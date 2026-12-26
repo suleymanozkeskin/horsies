@@ -25,8 +25,10 @@ use crate::broker::history_reads::{
 };
 use crate::broker::ops::limit_list::list_limits;
 use crate::broker::ops::workflow_view::{read_workflow_view, StepFacts, WorkflowViewBounds};
+use crate::broker::output_chunks::cut_outputs::list_cut_outputs;
 use crate::broker::published_values::{list_task_published_values, TaskPublishedValueList};
 use crate::broker::queue_pauses::{list_paused_queues, PausedQueueInfo, QueuePauseError};
+use crate::broker::registries::WorkflowForm;
 use crate::broker::schedules::{
     list_schedules, ScheduleError, ScheduleFiringState, ScheduleListCursor,
     ScheduleListPageRequest, ScheduleOwner,
@@ -48,14 +50,16 @@ use crate::workflow_engine::quarantine::list::{
 };
 
 use super::app::{open_pools_of, WebState};
+use super::closed_values::{value_by_name, value_in};
 use super::codec::RunDetailCodec;
 use super::common::{parse_run_id, ApiCode, ApiError, QueryValues};
 use super::run_parts::{published_value_views, SHOWN_VALUE_STORED_BYTES};
 use super::schedule_fires::next_fires_asked;
 use super::view::{
     graph_nodes, quarantine_page, quarantined_child_wait, segment_fill_warning, step_views,
-    task_page, workflow_page, PageView, QuarantineEntryView, RunLimitView, ScheduleView,
-    TaskDetailView, TaskRunView, WorkflowDetailView, WorkflowRunView, NEWEST_ROWS_MAXIMUM,
+    task_page, workflow_page, AttemptView, PageView, QuarantineEntryView, RunLimitView,
+    ScheduleView, TaskDetailView, TaskOutputView, TaskRunView, WorkflowDetailView, WorkflowRunView,
+    NEWEST_ROWS_MAXIMUM,
 };
 
 const LOG: StatementLog = StatementLog::Off;
@@ -173,14 +177,6 @@ pub(super) fn found_run<T>(
     }
 }
 
-pub(crate) fn parse_enum<T: serde::de::DeserializeOwned>(
-    name: &str,
-    raw: &str,
-) -> Result<T, ApiError> {
-    serde_plain::from_str::<T>(raw)
-        .map_err(|_| ApiError::invalid(format!("{name} {raw:?} is not a known value")))
-}
-
 pub(super) fn cursor_text<E: std::fmt::Display>(
     cursor: Result<String, E>,
 ) -> Result<String, ApiError> {
@@ -207,7 +203,7 @@ async fn list_tasks(
         request = request.with_task_name(name);
     }
     if let Some(origin) = query.last("origin") {
-        request = request.with_origin(parse_enum::<TaskRunOrigin>("origin", origin)?);
+        request = request.with_origin(value_by_name::<TaskRunOrigin>("origin", origin)?);
     }
     request = request.with_live_only(query.flag("live_only")?);
     let pools = state.open().await?;
@@ -219,6 +215,34 @@ async fn list_tasks(
         .map(|c| cursor_text(c.to_text()))
         .transpose()?;
     Ok(Json(task_page(&page, cursor)))
+}
+
+/// The attempts of the task run `task_run_id`, and what the database holds of its live output.
+async fn attempts_and_output(
+    pool: &crate::db::CorePool,
+    task_run_id: Uuid,
+    class: i16,
+    codec: &RunDetailCodec,
+) -> Result<(Vec<AttemptView>, TaskOutputView), ApiError> {
+    let attempts =
+        match read_task_run_attempts(pool, LOG, task_run_id, Some(class), Some(codec), None)
+            .await
+            .map_err(|error| task_read_error(&error))?
+        {
+            TaskReadOutcome::Found(read) => read.attempts,
+            TaskReadOutcome::Absent { reason, .. } => {
+                return Err(task_absence(task_run_id, reason))
+            }
+        };
+    let last_attempt = attempts
+        .iter()
+        .map(|entry| entry.attempt)
+        .max()
+        .unwrap_or(0);
+    let output = list_cut_outputs(pool, LOG, task_run_id, class, last_attempt)
+        .await
+        .map_err(|error| ApiError::from_broker("cut outputs", &error))?;
+    Ok((attempts.iter().map(Into::into).collect(), output.into()))
 }
 
 async fn task_detail(
@@ -238,16 +262,7 @@ async fn task_detail(
         TaskReadOutcome::Absent { reason, .. } => return Err(task_absence(task_run_id, reason)),
     };
     let class = detail.run.retention_class_id;
-    let attempts =
-        match read_task_run_attempts(pool, LOG, task_run_id, Some(class), Some(&codec), None)
-            .await
-            .map_err(|error| task_read_error(&error))?
-        {
-            TaskReadOutcome::Found(read) => read.attempts.iter().map(Into::into).collect(),
-            TaskReadOutcome::Absent { reason, .. } => {
-                return Err(task_absence(task_run_id, reason))
-            }
-        };
+    let (attempts, output) = attempts_and_output(pool, task_run_id, class, &codec).await?;
     let published =
         list_task_published_values(pool, LOG, task_run_id, class, SHOWN_VALUE_STORED_BYTES)
             .await
@@ -267,6 +282,7 @@ async fn task_detail(
     Ok(Json(TaskDetailView {
         run: TaskRunView::of(&detail)?,
         attempts,
+        output,
         published_values,
     }))
 }
@@ -292,27 +308,32 @@ fn workflow_request(query: &QueryValues) -> Result<WorkflowListPageRequest, ApiE
         request = request.with_version(version);
     }
     if let Some(form) = query.last("form") {
-        request = request.with_form(parse_form(form)?);
+        request = request.with_form(value_in("form", form, WORKFLOW_FORMS)?);
     }
     if let Some(state) = query.last("state") {
-        request = request.with_state(parse_enum::<WorkflowRunState>("state", state)?);
+        request = request.with_state(value_by_name::<WorkflowRunState>("state", state)?);
     }
     if let Some(origin) = query.last("origin") {
-        request = request.with_origin(parse_enum("origin", origin)?);
+        request = request.with_origin(value_by_name("origin", origin)?);
     }
     Ok(request.with_open_only(query.flag("open_only")?))
 }
 
-fn parse_form(raw: &str) -> Result<crate::broker::registries::WorkflowForm, ApiError> {
-    use crate::broker::registries::WorkflowForm;
-    match raw {
-        "GRAPH" => Ok(WorkflowForm::Graph),
-        "DURABLE_FUNCTION" => Ok(WorkflowForm::DurableFunction),
-        other => Err(ApiError::invalid(format!(
-            "form {other:?} is not GRAPH or DURABLE_FUNCTION"
-        ))),
-    }
-}
+/// Each owner of a schedule with its name in the query.
+const SCHEDULE_OWNERS: &[(&str, ScheduleOwner)] =
+    &[("CODE", ScheduleOwner::Code), ("DATA", ScheduleOwner::Data)];
+
+/// Each firing state of a schedule with its name in the query.
+const FIRING_STATES: &[(&str, ScheduleFiringState)] = &[
+    ("FIRING", ScheduleFiringState::Firing),
+    ("PAUSED", ScheduleFiringState::Paused),
+];
+
+/// The names of the forms in the query.
+const WORKFLOW_FORMS: &[(&str, WorkflowForm)] = &[
+    ("GRAPH", WorkflowForm::Graph),
+    ("DURABLE_FUNCTION", WorkflowForm::DurableFunction),
+];
 
 async fn list_workflows(
     State(state): State<WebState>,
@@ -416,7 +437,7 @@ fn quarantine_request(query: &QueryValues) -> Result<QuarantinedRunListRequest, 
     }
     if let Some(reason) = query.last("reason") {
         request.reasons =
-            ReasonFilter::Only(vec![parse_enum::<QuarantineReason>("reason", reason)?]);
+            ReasonFilter::Only(vec![value_by_name::<QuarantineReason>("reason", reason)?]);
     }
     request.versions = match (query.last("workflow_name"), query.last("version")) {
         (None, None) => VersionFilter::Every,
@@ -547,23 +568,11 @@ async fn list_data_schedules(
     }
     request.owner = query
         .last("owner")
-        .map(|owner| match owner {
-            "CODE" => Ok(ScheduleOwner::Code),
-            "DATA" => Ok(ScheduleOwner::Data),
-            other => Err(ApiError::invalid(format!(
-                "owner {other:?} is not CODE or DATA"
-            ))),
-        })
+        .map(|owner| value_in("owner", owner, SCHEDULE_OWNERS))
         .transpose()?;
     request.firing_state = query
         .last("firing_state")
-        .map(|state| match state {
-            "FIRING" => Ok(ScheduleFiringState::Firing),
-            "PAUSED" => Ok(ScheduleFiringState::Paused),
-            other => Err(ApiError::invalid(format!(
-                "firing_state {other:?} is not FIRING or PAUSED"
-            ))),
-        })
+        .map(|state| value_in("firing_state", state, FIRING_STATES))
         .transpose()?;
     let pools = state.open().await?;
     let page = list_schedules(pools.main(), LOG, &request)
@@ -631,4 +640,17 @@ async fn paused_queues(
         .await
         .map_err(|error| queue_error(&error))?;
     Ok(Json(queues.iter().map(PausedQueueView::from).collect()))
+}
+
+#[cfg(test)]
+mod query_name_tests {
+    use super::*;
+    use crate::web::closed_values::assert_names_fit;
+
+    #[test]
+    fn each_name_of_the_query_stands_for_the_value_of_that_name() {
+        assert_names_fit(WORKFLOW_FORMS);
+        assert_names_fit(SCHEDULE_OWNERS);
+        assert_names_fit(FIRING_STATES);
+    }
 }

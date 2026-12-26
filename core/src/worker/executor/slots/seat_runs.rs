@@ -1135,15 +1135,11 @@ pub fn first_backstop(work: RunWork) -> Duration {
 }
 
 /// Whether the child reported the step of the stop that is due at the first
-/// backstop: the deadline of a thread run, the second cancel of an async
-/// run (a leftover cancel counts the same). A refusal reports none, so its
-/// backstop always kills.
+/// backstop: the deadline of a thread run, also after a stop, and the second
+/// cancel of an async run (a leftover cancel counts the same). A refusal
+/// reports none, so its backstop always kills.
 pub fn due_step_reported(work: RunWork, report: &RunStopReport) -> bool {
     match (work, report) {
-        // A thread run that the child applied a cancel to runs on: the
-        // child answered, and the thread may pass its deadline with no
-        // report.
-        (RunWork::ThreadTask { .. }, RunStopReport::CancelReported { .. }) => true,
         (RunWork::ThreadTask { .. }, report) => report.deadline_reported(),
         (
             RunWork::AsyncTask { .. },
@@ -1225,6 +1221,17 @@ impl Backstop {
         match self {
             Self::First { at, hold } | Self::Stuck { at, hold } => Some(hold.check_time(at)),
             Self::Done => None,
+        }
+    }
+
+    /// Whether this backstop came due and waits for the frames of the child. Pure.
+    pub fn is_held(self) -> bool {
+        match self {
+            Self::First { hold, .. } | Self::Stuck { hold, .. } => match hold {
+                ReceptionHold::NotHeld => false,
+                ReceptionHold::HeldForFrame { .. } | ReceptionHold::HeldForGap { .. } => true,
+            },
+            Self::Done => false,
         }
     }
 

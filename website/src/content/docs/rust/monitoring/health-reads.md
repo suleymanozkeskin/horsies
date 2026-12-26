@@ -47,6 +47,10 @@ has registered its definitions, `FUTURE_ID_RANGES` passes with zero classes ahea
 `TASK_NOT_REGISTERED`, and a start with `WORKFLOW_VERSION_NOT_REGISTERED`. So a program that waits for its first worker
 waits for both: the entry of the worker is `WorkerEntry::Reported`, and the check passes.
 
+### Refused Held Calls
+
+`refused_held_calls` counts the calls of `tx.after_commit()`, and of an app outbox, that were refused at their apply. The transaction of the caller committed, and the run was not made. `window` is how far back the counts go: 24 hours, or less when that time has more than 10,000 refusals. `by_code` has one entry for each refusal code, with `code` and `calls`, the most frequent first. It is a fact, and no check fails for it: a key conflict or a full run limit is a normal result of a call. A deploy code or an invalid call code needs a repair. The metric [`horsies.held_calls.refused`](/horsies/observability/metric-reference/#horsiesheld_callsrefused) counts the same refusals.
+
 ## Database Time and Workers
 
 - `app.ops().database_time().await` gives the database clock as a `Timestamp`. Use it to pin a run-list snapshot while
@@ -54,7 +58,7 @@ waits for both: the entry of the worker is `WorkerEntry::Reported`, and the chec
 - `app.ops().drain_worker(&worker_id, reason).await` asks a worker to finish its running work and claim nothing new.
   Running work finishes. An attempt is released with no failure and no retry only when its body ends with the
   `WorkerDraining` stop request (`AttemptStop::Stopped`). The command gives `CommandOutcome`.
-- `app.ops().registered_workflow(name, version).await` lists the registered versions of a workflow.
+- `app.ops().registered_workflow(name, None).await` lists every registered version of a workflow; `Some(version)` reads one.
 - `app.queues().state(name)`, `app.queues().pause(name, reason)` and `app.queues().resume(name, reason)` read and
   control the claim state of a queue. See [Monitoring and Operations](/horsies/rust/monitoring/monitoring-queries/).
 

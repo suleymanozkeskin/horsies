@@ -4,10 +4,10 @@ use std::convert::Infallible;
 use std::time::Duration;
 
 use horsies::blocking;
-use horsies::{SignalArrival, SignalReceived, WorkflowContext};
+use horsies::{SignalArrival, SignalReceived, WorkflowContext, wait_first};
 
 use crate::generated::interpreter::{
-    MemberAnswer, Slot, WaitResult, first_of_1, first_of_2, first_of_3, first_of_4,
+    MemberAnswer, Slot, WaitResult, came, only_member, time_reached,
 };
 use crate::generated::palette_types::{
     GEN_ASK, GEN_NOTE, GEN_TIGHT, KEYED_GEN_ASK, KEYED_GEN_NOTE, KEYED_GEN_TIGHT, PaletteNodeValue,
@@ -41,38 +41,35 @@ pub async fn wait_first_async(
 ) -> WaitResult {
     match members {
         [a] => match a {
-            Slot::Step(p0) => {
-                let answer = ctx.wait_first((p0.clone(),), until).await;
-                first_of_1(answer)
-            }
-            Slot::Durable(p0) => {
-                let answer = ctx.wait_first((p0.clone(),), until).await;
-                first_of_1(answer)
-            }
-            Slot::Graph(p0) => {
-                let answer = ctx.wait_first((p0.clone(),), until).await;
-                first_of_1(answer)
-            }
+            Slot::Step(p0) => only_member(ctx.wait(p0.clone(), until).await),
+            Slot::Durable(p0) => only_member(ctx.wait(p0.clone(), until).await),
+            Slot::Graph(p0) => only_member(ctx.wait(p0.clone(), until).await),
             Slot::Arrival {
                 signal: s0,
                 match_key: k0,
-            } => {
-                let answer = ctx.wait_first((arrival_member(s0, k0),), until).await;
-                first_of_1(answer)
-            }
+            } => only_member(ctx.wait(arrival_member(s0, k0), until).await),
         },
         [a, b] => match (a, b) {
             (Slot::Step(p0), Slot::Step(p1)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone()), until).await;
-                first_of_2(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Step(p0), Slot::Durable(p1)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone()), until).await;
-                first_of_2(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Step(p0), Slot::Graph(p1)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone()), until).await;
-                first_of_2(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -81,22 +78,32 @@ pub async fn wait_first_async(
                     match_key: k1,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), arrival_member(s1, k1)), until)
-                    .await;
-                first_of_2(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Step(p1)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone()), until).await;
-                first_of_2(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Durable(p1)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone()), until).await;
-                first_of_2(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Graph(p1)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone()), until).await;
-                first_of_2(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -105,22 +112,32 @@ pub async fn wait_first_async(
                     match_key: k1,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), arrival_member(s1, k1)), until)
-                    .await;
-                first_of_2(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Step(p1)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone()), until).await;
-                first_of_2(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Durable(p1)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone()), until).await;
-                first_of_2(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Graph(p1)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone()), until).await;
-                first_of_2(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -129,10 +146,11 @@ pub async fn wait_first_async(
                     match_key: k1,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), arrival_member(s1, k1)), until)
-                    .await;
-                first_of_2(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -141,10 +159,11 @@ pub async fn wait_first_async(
                 },
                 Slot::Step(p1),
             ) => {
-                let answer = ctx
-                    .wait_first((arrival_member(s0, k0), p1.clone()), until)
-                    .await;
-                first_of_2(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -153,10 +172,11 @@ pub async fn wait_first_async(
                 },
                 Slot::Durable(p1),
             ) => {
-                let answer = ctx
-                    .wait_first((arrival_member(s0, k0), p1.clone()), until)
-                    .await;
-                first_of_2(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -165,10 +185,11 @@ pub async fn wait_first_async(
                 },
                 Slot::Graph(p1),
             ) => {
-                let answer = ctx
-                    .wait_first((arrival_member(s0, k0), p1.clone()), until)
-                    .await;
-                first_of_2(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -180,30 +201,37 @@ pub async fn wait_first_async(
                     match_key: k1,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first((arrival_member(s0, k0), arrival_member(s1, k1)), until)
-                    .await;
-                first_of_2(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    timeout => time_reached(),
+                })
             }
         },
         [a, b, c] => match (a, b, c) {
             (Slot::Step(p0), Slot::Step(p1), Slot::Step(p2)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone()), until)
-                    .await;
-                first_of_3(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Step(p0), Slot::Step(p1), Slot::Durable(p2)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone()), until)
-                    .await;
-                first_of_3(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Step(p0), Slot::Step(p1), Slot::Graph(p2)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone()), until)
-                    .await;
-                first_of_3(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -213,28 +241,36 @@ pub async fn wait_first_async(
                     match_key: k2,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2)), until)
-                    .await;
-                first_of_3(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Step(p0), Slot::Durable(p1), Slot::Step(p2)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone()), until)
-                    .await;
-                first_of_3(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Step(p0), Slot::Durable(p1), Slot::Durable(p2)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone()), until)
-                    .await;
-                first_of_3(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Step(p0), Slot::Durable(p1), Slot::Graph(p2)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone()), until)
-                    .await;
-                first_of_3(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -244,28 +280,36 @@ pub async fn wait_first_async(
                     match_key: k2,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2)), until)
-                    .await;
-                first_of_3(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Step(p0), Slot::Graph(p1), Slot::Step(p2)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone()), until)
-                    .await;
-                first_of_3(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Step(p0), Slot::Graph(p1), Slot::Durable(p2)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone()), until)
-                    .await;
-                first_of_3(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Step(p0), Slot::Graph(p1), Slot::Graph(p2)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone()), until)
-                    .await;
-                first_of_3(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -275,10 +319,12 @@ pub async fn wait_first_async(
                     match_key: k2,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2)), until)
-                    .await;
-                first_of_3(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -288,10 +334,12 @@ pub async fn wait_first_async(
                 },
                 Slot::Step(p2),
             ) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), arrival_member(s1, k1), p2.clone()), until)
-                    .await;
-                first_of_3(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -301,10 +349,12 @@ pub async fn wait_first_async(
                 },
                 Slot::Durable(p2),
             ) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), arrival_member(s1, k1), p2.clone()), until)
-                    .await;
-                first_of_3(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -314,10 +364,12 @@ pub async fn wait_first_async(
                 },
                 Slot::Graph(p2),
             ) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), arrival_member(s1, k1), p2.clone()), until)
-                    .await;
-                first_of_3(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -330,31 +382,36 @@ pub async fn wait_first_async(
                     match_key: k2,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), arrival_member(s1, k1), arrival_member(s2, k2)),
-                        until,
-                    )
-                    .await;
-                first_of_3(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Step(p1), Slot::Step(p2)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone()), until)
-                    .await;
-                first_of_3(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Step(p1), Slot::Durable(p2)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone()), until)
-                    .await;
-                first_of_3(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Step(p1), Slot::Graph(p2)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone()), until)
-                    .await;
-                first_of_3(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -364,28 +421,36 @@ pub async fn wait_first_async(
                     match_key: k2,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2)), until)
-                    .await;
-                first_of_3(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Durable(p1), Slot::Step(p2)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone()), until)
-                    .await;
-                first_of_3(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Durable(p1), Slot::Durable(p2)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone()), until)
-                    .await;
-                first_of_3(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Durable(p1), Slot::Graph(p2)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone()), until)
-                    .await;
-                first_of_3(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -395,28 +460,36 @@ pub async fn wait_first_async(
                     match_key: k2,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2)), until)
-                    .await;
-                first_of_3(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Graph(p1), Slot::Step(p2)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone()), until)
-                    .await;
-                first_of_3(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Graph(p1), Slot::Durable(p2)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone()), until)
-                    .await;
-                first_of_3(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Graph(p1), Slot::Graph(p2)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone()), until)
-                    .await;
-                first_of_3(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -426,10 +499,12 @@ pub async fn wait_first_async(
                     match_key: k2,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2)), until)
-                    .await;
-                first_of_3(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -439,10 +514,12 @@ pub async fn wait_first_async(
                 },
                 Slot::Step(p2),
             ) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), arrival_member(s1, k1), p2.clone()), until)
-                    .await;
-                first_of_3(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -452,10 +529,12 @@ pub async fn wait_first_async(
                 },
                 Slot::Durable(p2),
             ) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), arrival_member(s1, k1), p2.clone()), until)
-                    .await;
-                first_of_3(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -465,10 +544,12 @@ pub async fn wait_first_async(
                 },
                 Slot::Graph(p2),
             ) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), arrival_member(s1, k1), p2.clone()), until)
-                    .await;
-                first_of_3(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -481,31 +562,36 @@ pub async fn wait_first_async(
                     match_key: k2,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), arrival_member(s1, k1), arrival_member(s2, k2)),
-                        until,
-                    )
-                    .await;
-                first_of_3(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Step(p1), Slot::Step(p2)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone()), until)
-                    .await;
-                first_of_3(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Step(p1), Slot::Durable(p2)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone()), until)
-                    .await;
-                first_of_3(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Step(p1), Slot::Graph(p2)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone()), until)
-                    .await;
-                first_of_3(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -515,28 +601,36 @@ pub async fn wait_first_async(
                     match_key: k2,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2)), until)
-                    .await;
-                first_of_3(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Durable(p1), Slot::Step(p2)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone()), until)
-                    .await;
-                first_of_3(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Durable(p1), Slot::Durable(p2)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone()), until)
-                    .await;
-                first_of_3(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Durable(p1), Slot::Graph(p2)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone()), until)
-                    .await;
-                first_of_3(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -546,28 +640,36 @@ pub async fn wait_first_async(
                     match_key: k2,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2)), until)
-                    .await;
-                first_of_3(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Graph(p1), Slot::Step(p2)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone()), until)
-                    .await;
-                first_of_3(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Graph(p1), Slot::Durable(p2)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone()), until)
-                    .await;
-                first_of_3(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Graph(p1), Slot::Graph(p2)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone()), until)
-                    .await;
-                first_of_3(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -577,10 +679,12 @@ pub async fn wait_first_async(
                     match_key: k2,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2)), until)
-                    .await;
-                first_of_3(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -590,10 +694,12 @@ pub async fn wait_first_async(
                 },
                 Slot::Step(p2),
             ) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), arrival_member(s1, k1), p2.clone()), until)
-                    .await;
-                first_of_3(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -603,10 +709,12 @@ pub async fn wait_first_async(
                 },
                 Slot::Durable(p2),
             ) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), arrival_member(s1, k1), p2.clone()), until)
-                    .await;
-                first_of_3(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -616,10 +724,12 @@ pub async fn wait_first_async(
                 },
                 Slot::Graph(p2),
             ) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), arrival_member(s1, k1), p2.clone()), until)
-                    .await;
-                first_of_3(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -632,13 +742,12 @@ pub async fn wait_first_async(
                     match_key: k2,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), arrival_member(s1, k1), arrival_member(s2, k2)),
-                        until,
-                    )
-                    .await;
-                first_of_3(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -648,10 +757,12 @@ pub async fn wait_first_async(
                 Slot::Step(p1),
                 Slot::Step(p2),
             ) => {
-                let answer = ctx
-                    .wait_first((arrival_member(s0, k0), p1.clone(), p2.clone()), until)
-                    .await;
-                first_of_3(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -661,10 +772,12 @@ pub async fn wait_first_async(
                 Slot::Step(p1),
                 Slot::Durable(p2),
             ) => {
-                let answer = ctx
-                    .wait_first((arrival_member(s0, k0), p1.clone(), p2.clone()), until)
-                    .await;
-                first_of_3(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -674,10 +787,12 @@ pub async fn wait_first_async(
                 Slot::Step(p1),
                 Slot::Graph(p2),
             ) => {
-                let answer = ctx
-                    .wait_first((arrival_member(s0, k0), p1.clone(), p2.clone()), until)
-                    .await;
-                first_of_3(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -690,13 +805,12 @@ pub async fn wait_first_async(
                     match_key: k2,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (arrival_member(s0, k0), p1.clone(), arrival_member(s2, k2)),
-                        until,
-                    )
-                    .await;
-                first_of_3(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -706,10 +820,12 @@ pub async fn wait_first_async(
                 Slot::Durable(p1),
                 Slot::Step(p2),
             ) => {
-                let answer = ctx
-                    .wait_first((arrival_member(s0, k0), p1.clone(), p2.clone()), until)
-                    .await;
-                first_of_3(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -719,10 +835,12 @@ pub async fn wait_first_async(
                 Slot::Durable(p1),
                 Slot::Durable(p2),
             ) => {
-                let answer = ctx
-                    .wait_first((arrival_member(s0, k0), p1.clone(), p2.clone()), until)
-                    .await;
-                first_of_3(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -732,10 +850,12 @@ pub async fn wait_first_async(
                 Slot::Durable(p1),
                 Slot::Graph(p2),
             ) => {
-                let answer = ctx
-                    .wait_first((arrival_member(s0, k0), p1.clone(), p2.clone()), until)
-                    .await;
-                first_of_3(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -748,13 +868,12 @@ pub async fn wait_first_async(
                     match_key: k2,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (arrival_member(s0, k0), p1.clone(), arrival_member(s2, k2)),
-                        until,
-                    )
-                    .await;
-                first_of_3(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -764,10 +883,12 @@ pub async fn wait_first_async(
                 Slot::Graph(p1),
                 Slot::Step(p2),
             ) => {
-                let answer = ctx
-                    .wait_first((arrival_member(s0, k0), p1.clone(), p2.clone()), until)
-                    .await;
-                first_of_3(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -777,10 +898,12 @@ pub async fn wait_first_async(
                 Slot::Graph(p1),
                 Slot::Durable(p2),
             ) => {
-                let answer = ctx
-                    .wait_first((arrival_member(s0, k0), p1.clone(), p2.clone()), until)
-                    .await;
-                first_of_3(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -790,10 +913,12 @@ pub async fn wait_first_async(
                 Slot::Graph(p1),
                 Slot::Graph(p2),
             ) => {
-                let answer = ctx
-                    .wait_first((arrival_member(s0, k0), p1.clone(), p2.clone()), until)
-                    .await;
-                first_of_3(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -806,13 +931,12 @@ pub async fn wait_first_async(
                     match_key: k2,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (arrival_member(s0, k0), p1.clone(), arrival_member(s2, k2)),
-                        until,
-                    )
-                    .await;
-                first_of_3(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -825,13 +949,12 @@ pub async fn wait_first_async(
                 },
                 Slot::Step(p2),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (arrival_member(s0, k0), arrival_member(s1, k1), p2.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_3(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -844,13 +967,12 @@ pub async fn wait_first_async(
                 },
                 Slot::Durable(p2),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (arrival_member(s0, k0), arrival_member(s1, k1), p2.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_3(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -863,13 +985,12 @@ pub async fn wait_first_async(
                 },
                 Slot::Graph(p2),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (arrival_member(s0, k0), arrival_member(s1, k1), p2.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_3(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -885,37 +1006,41 @@ pub async fn wait_first_async(
                     match_key: k2,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (
-                            arrival_member(s0, k0),
-                            arrival_member(s1, k1),
-                            arrival_member(s2, k2),
-                        ),
-                        until,
-                    )
-                    .await;
-                first_of_3(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
         },
         [a, b, c, d] => match (a, b, c, d) {
             (Slot::Step(p0), Slot::Step(p1), Slot::Step(p2), Slot::Step(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Step(p0), Slot::Step(p1), Slot::Step(p2), Slot::Durable(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Step(p0), Slot::Step(p1), Slot::Step(p2), Slot::Graph(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -926,31 +1051,40 @@ pub async fn wait_first_async(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Step(p0), Slot::Step(p1), Slot::Durable(p2), Slot::Step(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Step(p0), Slot::Step(p1), Slot::Durable(p2), Slot::Durable(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Step(p0), Slot::Step(p1), Slot::Durable(p2), Slot::Graph(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -961,31 +1095,40 @@ pub async fn wait_first_async(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Step(p0), Slot::Step(p1), Slot::Graph(p2), Slot::Step(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Step(p0), Slot::Step(p1), Slot::Graph(p2), Slot::Durable(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Step(p0), Slot::Step(p1), Slot::Graph(p2), Slot::Graph(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -996,13 +1139,13 @@ pub async fn wait_first_async(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -1013,13 +1156,13 @@ pub async fn wait_first_async(
                 },
                 Slot::Step(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -1030,13 +1173,13 @@ pub async fn wait_first_async(
                 },
                 Slot::Durable(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -1047,13 +1190,13 @@ pub async fn wait_first_async(
                 },
                 Slot::Graph(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -1067,36 +1210,40 @@ pub async fn wait_first_async(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (
-                            p0.clone(),
-                            p1.clone(),
-                            arrival_member(s2, k2),
-                            arrival_member(s3, k3),
-                        ),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Step(p0), Slot::Durable(p1), Slot::Step(p2), Slot::Step(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Step(p0), Slot::Durable(p1), Slot::Step(p2), Slot::Durable(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Step(p0), Slot::Durable(p1), Slot::Step(p2), Slot::Graph(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -1107,31 +1254,40 @@ pub async fn wait_first_async(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Step(p0), Slot::Durable(p1), Slot::Durable(p2), Slot::Step(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Step(p0), Slot::Durable(p1), Slot::Durable(p2), Slot::Durable(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Step(p0), Slot::Durable(p1), Slot::Durable(p2), Slot::Graph(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -1142,31 +1298,40 @@ pub async fn wait_first_async(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Step(p0), Slot::Durable(p1), Slot::Graph(p2), Slot::Step(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Step(p0), Slot::Durable(p1), Slot::Graph(p2), Slot::Durable(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Step(p0), Slot::Durable(p1), Slot::Graph(p2), Slot::Graph(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -1177,13 +1342,13 @@ pub async fn wait_first_async(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -1194,13 +1359,13 @@ pub async fn wait_first_async(
                 },
                 Slot::Step(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -1211,13 +1376,13 @@ pub async fn wait_first_async(
                 },
                 Slot::Durable(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -1228,13 +1393,13 @@ pub async fn wait_first_async(
                 },
                 Slot::Graph(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -1248,36 +1413,40 @@ pub async fn wait_first_async(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (
-                            p0.clone(),
-                            p1.clone(),
-                            arrival_member(s2, k2),
-                            arrival_member(s3, k3),
-                        ),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Step(p0), Slot::Graph(p1), Slot::Step(p2), Slot::Step(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Step(p0), Slot::Graph(p1), Slot::Step(p2), Slot::Durable(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Step(p0), Slot::Graph(p1), Slot::Step(p2), Slot::Graph(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -1288,31 +1457,40 @@ pub async fn wait_first_async(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Step(p0), Slot::Graph(p1), Slot::Durable(p2), Slot::Step(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Step(p0), Slot::Graph(p1), Slot::Durable(p2), Slot::Durable(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Step(p0), Slot::Graph(p1), Slot::Durable(p2), Slot::Graph(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -1323,31 +1501,40 @@ pub async fn wait_first_async(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Step(p0), Slot::Graph(p1), Slot::Graph(p2), Slot::Step(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Step(p0), Slot::Graph(p1), Slot::Graph(p2), Slot::Durable(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Step(p0), Slot::Graph(p1), Slot::Graph(p2), Slot::Graph(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -1358,13 +1545,13 @@ pub async fn wait_first_async(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -1375,13 +1562,13 @@ pub async fn wait_first_async(
                 },
                 Slot::Step(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -1392,13 +1579,13 @@ pub async fn wait_first_async(
                 },
                 Slot::Durable(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -1409,13 +1596,13 @@ pub async fn wait_first_async(
                 },
                 Slot::Graph(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -1429,18 +1616,13 @@ pub async fn wait_first_async(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (
-                            p0.clone(),
-                            p1.clone(),
-                            arrival_member(s2, k2),
-                            arrival_member(s3, k3),
-                        ),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -1451,13 +1633,13 @@ pub async fn wait_first_async(
                 Slot::Step(p2),
                 Slot::Step(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -1468,13 +1650,13 @@ pub async fn wait_first_async(
                 Slot::Step(p2),
                 Slot::Durable(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -1485,13 +1667,13 @@ pub async fn wait_first_async(
                 Slot::Step(p2),
                 Slot::Graph(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -1505,18 +1687,13 @@ pub async fn wait_first_async(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (
-                            p0.clone(),
-                            arrival_member(s1, k1),
-                            p2.clone(),
-                            arrival_member(s3, k3),
-                        ),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -1527,13 +1704,13 @@ pub async fn wait_first_async(
                 Slot::Durable(p2),
                 Slot::Step(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -1544,13 +1721,13 @@ pub async fn wait_first_async(
                 Slot::Durable(p2),
                 Slot::Durable(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -1561,13 +1738,13 @@ pub async fn wait_first_async(
                 Slot::Durable(p2),
                 Slot::Graph(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -1581,18 +1758,13 @@ pub async fn wait_first_async(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (
-                            p0.clone(),
-                            arrival_member(s1, k1),
-                            p2.clone(),
-                            arrival_member(s3, k3),
-                        ),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -1603,13 +1775,13 @@ pub async fn wait_first_async(
                 Slot::Graph(p2),
                 Slot::Step(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -1620,13 +1792,13 @@ pub async fn wait_first_async(
                 Slot::Graph(p2),
                 Slot::Durable(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -1637,13 +1809,13 @@ pub async fn wait_first_async(
                 Slot::Graph(p2),
                 Slot::Graph(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -1657,18 +1829,13 @@ pub async fn wait_first_async(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (
-                            p0.clone(),
-                            arrival_member(s1, k1),
-                            p2.clone(),
-                            arrival_member(s3, k3),
-                        ),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -1682,18 +1849,13 @@ pub async fn wait_first_async(
                 },
                 Slot::Step(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (
-                            p0.clone(),
-                            arrival_member(s1, k1),
-                            arrival_member(s2, k2),
-                            p3.clone(),
-                        ),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -1707,18 +1869,13 @@ pub async fn wait_first_async(
                 },
                 Slot::Durable(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (
-                            p0.clone(),
-                            arrival_member(s1, k1),
-                            arrival_member(s2, k2),
-                            p3.clone(),
-                        ),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -1732,18 +1889,13 @@ pub async fn wait_first_async(
                 },
                 Slot::Graph(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (
-                            p0.clone(),
-                            arrival_member(s1, k1),
-                            arrival_member(s2, k2),
-                            p3.clone(),
-                        ),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -1760,36 +1912,40 @@ pub async fn wait_first_async(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (
-                            p0.clone(),
-                            arrival_member(s1, k1),
-                            arrival_member(s2, k2),
-                            arrival_member(s3, k3),
-                        ),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Step(p1), Slot::Step(p2), Slot::Step(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Step(p1), Slot::Step(p2), Slot::Durable(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Step(p1), Slot::Step(p2), Slot::Graph(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -1800,31 +1956,40 @@ pub async fn wait_first_async(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Step(p1), Slot::Durable(p2), Slot::Step(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Step(p1), Slot::Durable(p2), Slot::Durable(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Step(p1), Slot::Durable(p2), Slot::Graph(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -1835,31 +2000,40 @@ pub async fn wait_first_async(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Step(p1), Slot::Graph(p2), Slot::Step(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Step(p1), Slot::Graph(p2), Slot::Durable(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Step(p1), Slot::Graph(p2), Slot::Graph(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -1870,13 +2044,13 @@ pub async fn wait_first_async(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -1887,13 +2061,13 @@ pub async fn wait_first_async(
                 },
                 Slot::Step(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -1904,13 +2078,13 @@ pub async fn wait_first_async(
                 },
                 Slot::Durable(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -1921,13 +2095,13 @@ pub async fn wait_first_async(
                 },
                 Slot::Graph(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -1941,36 +2115,40 @@ pub async fn wait_first_async(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (
-                            p0.clone(),
-                            p1.clone(),
-                            arrival_member(s2, k2),
-                            arrival_member(s3, k3),
-                        ),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Durable(p1), Slot::Step(p2), Slot::Step(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Durable(p1), Slot::Step(p2), Slot::Durable(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Durable(p1), Slot::Step(p2), Slot::Graph(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -1981,31 +2159,40 @@ pub async fn wait_first_async(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Durable(p1), Slot::Durable(p2), Slot::Step(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Durable(p1), Slot::Durable(p2), Slot::Durable(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Durable(p1), Slot::Durable(p2), Slot::Graph(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -2016,31 +2203,40 @@ pub async fn wait_first_async(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Durable(p1), Slot::Graph(p2), Slot::Step(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Durable(p1), Slot::Graph(p2), Slot::Durable(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Durable(p1), Slot::Graph(p2), Slot::Graph(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -2051,13 +2247,13 @@ pub async fn wait_first_async(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -2068,13 +2264,13 @@ pub async fn wait_first_async(
                 },
                 Slot::Step(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -2085,13 +2281,13 @@ pub async fn wait_first_async(
                 },
                 Slot::Durable(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -2102,13 +2298,13 @@ pub async fn wait_first_async(
                 },
                 Slot::Graph(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -2122,36 +2318,40 @@ pub async fn wait_first_async(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (
-                            p0.clone(),
-                            p1.clone(),
-                            arrival_member(s2, k2),
-                            arrival_member(s3, k3),
-                        ),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Graph(p1), Slot::Step(p2), Slot::Step(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Graph(p1), Slot::Step(p2), Slot::Durable(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Graph(p1), Slot::Step(p2), Slot::Graph(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -2162,31 +2362,40 @@ pub async fn wait_first_async(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Graph(p1), Slot::Durable(p2), Slot::Step(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Graph(p1), Slot::Durable(p2), Slot::Durable(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Graph(p1), Slot::Durable(p2), Slot::Graph(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -2197,31 +2406,40 @@ pub async fn wait_first_async(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Graph(p1), Slot::Graph(p2), Slot::Step(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Graph(p1), Slot::Graph(p2), Slot::Durable(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Graph(p1), Slot::Graph(p2), Slot::Graph(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -2232,13 +2450,13 @@ pub async fn wait_first_async(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -2249,13 +2467,13 @@ pub async fn wait_first_async(
                 },
                 Slot::Step(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -2266,13 +2484,13 @@ pub async fn wait_first_async(
                 },
                 Slot::Durable(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -2283,13 +2501,13 @@ pub async fn wait_first_async(
                 },
                 Slot::Graph(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -2303,18 +2521,13 @@ pub async fn wait_first_async(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (
-                            p0.clone(),
-                            p1.clone(),
-                            arrival_member(s2, k2),
-                            arrival_member(s3, k3),
-                        ),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -2325,13 +2538,13 @@ pub async fn wait_first_async(
                 Slot::Step(p2),
                 Slot::Step(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -2342,13 +2555,13 @@ pub async fn wait_first_async(
                 Slot::Step(p2),
                 Slot::Durable(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -2359,13 +2572,13 @@ pub async fn wait_first_async(
                 Slot::Step(p2),
                 Slot::Graph(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -2379,18 +2592,13 @@ pub async fn wait_first_async(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (
-                            p0.clone(),
-                            arrival_member(s1, k1),
-                            p2.clone(),
-                            arrival_member(s3, k3),
-                        ),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -2401,13 +2609,13 @@ pub async fn wait_first_async(
                 Slot::Durable(p2),
                 Slot::Step(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -2418,13 +2626,13 @@ pub async fn wait_first_async(
                 Slot::Durable(p2),
                 Slot::Durable(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -2435,13 +2643,13 @@ pub async fn wait_first_async(
                 Slot::Durable(p2),
                 Slot::Graph(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -2455,18 +2663,13 @@ pub async fn wait_first_async(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (
-                            p0.clone(),
-                            arrival_member(s1, k1),
-                            p2.clone(),
-                            arrival_member(s3, k3),
-                        ),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -2477,13 +2680,13 @@ pub async fn wait_first_async(
                 Slot::Graph(p2),
                 Slot::Step(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -2494,13 +2697,13 @@ pub async fn wait_first_async(
                 Slot::Graph(p2),
                 Slot::Durable(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -2511,13 +2714,13 @@ pub async fn wait_first_async(
                 Slot::Graph(p2),
                 Slot::Graph(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -2531,18 +2734,13 @@ pub async fn wait_first_async(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (
-                            p0.clone(),
-                            arrival_member(s1, k1),
-                            p2.clone(),
-                            arrival_member(s3, k3),
-                        ),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -2556,18 +2754,13 @@ pub async fn wait_first_async(
                 },
                 Slot::Step(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (
-                            p0.clone(),
-                            arrival_member(s1, k1),
-                            arrival_member(s2, k2),
-                            p3.clone(),
-                        ),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -2581,18 +2774,13 @@ pub async fn wait_first_async(
                 },
                 Slot::Durable(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (
-                            p0.clone(),
-                            arrival_member(s1, k1),
-                            arrival_member(s2, k2),
-                            p3.clone(),
-                        ),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -2606,18 +2794,13 @@ pub async fn wait_first_async(
                 },
                 Slot::Graph(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (
-                            p0.clone(),
-                            arrival_member(s1, k1),
-                            arrival_member(s2, k2),
-                            p3.clone(),
-                        ),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -2634,36 +2817,40 @@ pub async fn wait_first_async(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (
-                            p0.clone(),
-                            arrival_member(s1, k1),
-                            arrival_member(s2, k2),
-                            arrival_member(s3, k3),
-                        ),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Step(p1), Slot::Step(p2), Slot::Step(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Step(p1), Slot::Step(p2), Slot::Durable(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Step(p1), Slot::Step(p2), Slot::Graph(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -2674,31 +2861,40 @@ pub async fn wait_first_async(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Step(p1), Slot::Durable(p2), Slot::Step(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Step(p1), Slot::Durable(p2), Slot::Durable(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Step(p1), Slot::Durable(p2), Slot::Graph(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -2709,31 +2905,40 @@ pub async fn wait_first_async(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Step(p1), Slot::Graph(p2), Slot::Step(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Step(p1), Slot::Graph(p2), Slot::Durable(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Step(p1), Slot::Graph(p2), Slot::Graph(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -2744,13 +2949,13 @@ pub async fn wait_first_async(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -2761,13 +2966,13 @@ pub async fn wait_first_async(
                 },
                 Slot::Step(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -2778,13 +2983,13 @@ pub async fn wait_first_async(
                 },
                 Slot::Durable(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -2795,13 +3000,13 @@ pub async fn wait_first_async(
                 },
                 Slot::Graph(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -2815,36 +3020,40 @@ pub async fn wait_first_async(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (
-                            p0.clone(),
-                            p1.clone(),
-                            arrival_member(s2, k2),
-                            arrival_member(s3, k3),
-                        ),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Durable(p1), Slot::Step(p2), Slot::Step(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Durable(p1), Slot::Step(p2), Slot::Durable(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Durable(p1), Slot::Step(p2), Slot::Graph(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -2855,31 +3064,40 @@ pub async fn wait_first_async(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Durable(p1), Slot::Durable(p2), Slot::Step(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Durable(p1), Slot::Durable(p2), Slot::Durable(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Durable(p1), Slot::Durable(p2), Slot::Graph(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -2890,31 +3108,40 @@ pub async fn wait_first_async(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Durable(p1), Slot::Graph(p2), Slot::Step(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Durable(p1), Slot::Graph(p2), Slot::Durable(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Durable(p1), Slot::Graph(p2), Slot::Graph(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -2925,13 +3152,13 @@ pub async fn wait_first_async(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -2942,13 +3169,13 @@ pub async fn wait_first_async(
                 },
                 Slot::Step(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -2959,13 +3186,13 @@ pub async fn wait_first_async(
                 },
                 Slot::Durable(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -2976,13 +3203,13 @@ pub async fn wait_first_async(
                 },
                 Slot::Graph(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -2996,36 +3223,40 @@ pub async fn wait_first_async(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (
-                            p0.clone(),
-                            p1.clone(),
-                            arrival_member(s2, k2),
-                            arrival_member(s3, k3),
-                        ),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Graph(p1), Slot::Step(p2), Slot::Step(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Graph(p1), Slot::Step(p2), Slot::Durable(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Graph(p1), Slot::Step(p2), Slot::Graph(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -3036,31 +3267,40 @@ pub async fn wait_first_async(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Graph(p1), Slot::Durable(p2), Slot::Step(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Graph(p1), Slot::Durable(p2), Slot::Durable(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Graph(p1), Slot::Durable(p2), Slot::Graph(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -3071,31 +3311,40 @@ pub async fn wait_first_async(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Graph(p1), Slot::Graph(p2), Slot::Step(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Graph(p1), Slot::Graph(p2), Slot::Durable(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Graph(p1), Slot::Graph(p2), Slot::Graph(p3)) => {
-                let answer = ctx
-                    .wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until)
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -3106,13 +3355,13 @@ pub async fn wait_first_async(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -3123,13 +3372,13 @@ pub async fn wait_first_async(
                 },
                 Slot::Step(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -3140,13 +3389,13 @@ pub async fn wait_first_async(
                 },
                 Slot::Durable(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -3157,13 +3406,13 @@ pub async fn wait_first_async(
                 },
                 Slot::Graph(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -3177,18 +3426,13 @@ pub async fn wait_first_async(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (
-                            p0.clone(),
-                            p1.clone(),
-                            arrival_member(s2, k2),
-                            arrival_member(s3, k3),
-                        ),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -3199,13 +3443,13 @@ pub async fn wait_first_async(
                 Slot::Step(p2),
                 Slot::Step(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -3216,13 +3460,13 @@ pub async fn wait_first_async(
                 Slot::Step(p2),
                 Slot::Durable(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -3233,13 +3477,13 @@ pub async fn wait_first_async(
                 Slot::Step(p2),
                 Slot::Graph(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -3253,18 +3497,13 @@ pub async fn wait_first_async(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (
-                            p0.clone(),
-                            arrival_member(s1, k1),
-                            p2.clone(),
-                            arrival_member(s3, k3),
-                        ),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -3275,13 +3514,13 @@ pub async fn wait_first_async(
                 Slot::Durable(p2),
                 Slot::Step(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -3292,13 +3531,13 @@ pub async fn wait_first_async(
                 Slot::Durable(p2),
                 Slot::Durable(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -3309,13 +3548,13 @@ pub async fn wait_first_async(
                 Slot::Durable(p2),
                 Slot::Graph(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -3329,18 +3568,13 @@ pub async fn wait_first_async(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (
-                            p0.clone(),
-                            arrival_member(s1, k1),
-                            p2.clone(),
-                            arrival_member(s3, k3),
-                        ),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -3351,13 +3585,13 @@ pub async fn wait_first_async(
                 Slot::Graph(p2),
                 Slot::Step(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -3368,13 +3602,13 @@ pub async fn wait_first_async(
                 Slot::Graph(p2),
                 Slot::Durable(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -3385,13 +3619,13 @@ pub async fn wait_first_async(
                 Slot::Graph(p2),
                 Slot::Graph(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -3405,18 +3639,13 @@ pub async fn wait_first_async(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (
-                            p0.clone(),
-                            arrival_member(s1, k1),
-                            p2.clone(),
-                            arrival_member(s3, k3),
-                        ),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -3430,18 +3659,13 @@ pub async fn wait_first_async(
                 },
                 Slot::Step(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (
-                            p0.clone(),
-                            arrival_member(s1, k1),
-                            arrival_member(s2, k2),
-                            p3.clone(),
-                        ),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -3455,18 +3679,13 @@ pub async fn wait_first_async(
                 },
                 Slot::Durable(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (
-                            p0.clone(),
-                            arrival_member(s1, k1),
-                            arrival_member(s2, k2),
-                            p3.clone(),
-                        ),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -3480,18 +3699,13 @@ pub async fn wait_first_async(
                 },
                 Slot::Graph(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (
-                            p0.clone(),
-                            arrival_member(s1, k1),
-                            arrival_member(s2, k2),
-                            p3.clone(),
-                        ),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -3508,18 +3722,13 @@ pub async fn wait_first_async(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (
-                            p0.clone(),
-                            arrival_member(s1, k1),
-                            arrival_member(s2, k2),
-                            arrival_member(s3, k3),
-                        ),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -3530,13 +3739,13 @@ pub async fn wait_first_async(
                 Slot::Step(p2),
                 Slot::Step(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -3547,13 +3756,13 @@ pub async fn wait_first_async(
                 Slot::Step(p2),
                 Slot::Durable(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -3564,13 +3773,13 @@ pub async fn wait_first_async(
                 Slot::Step(p2),
                 Slot::Graph(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -3584,18 +3793,13 @@ pub async fn wait_first_async(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (
-                            arrival_member(s0, k0),
-                            p1.clone(),
-                            p2.clone(),
-                            arrival_member(s3, k3),
-                        ),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -3606,13 +3810,13 @@ pub async fn wait_first_async(
                 Slot::Durable(p2),
                 Slot::Step(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -3623,13 +3827,13 @@ pub async fn wait_first_async(
                 Slot::Durable(p2),
                 Slot::Durable(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -3640,13 +3844,13 @@ pub async fn wait_first_async(
                 Slot::Durable(p2),
                 Slot::Graph(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -3660,18 +3864,13 @@ pub async fn wait_first_async(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (
-                            arrival_member(s0, k0),
-                            p1.clone(),
-                            p2.clone(),
-                            arrival_member(s3, k3),
-                        ),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -3682,13 +3881,13 @@ pub async fn wait_first_async(
                 Slot::Graph(p2),
                 Slot::Step(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -3699,13 +3898,13 @@ pub async fn wait_first_async(
                 Slot::Graph(p2),
                 Slot::Durable(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -3716,13 +3915,13 @@ pub async fn wait_first_async(
                 Slot::Graph(p2),
                 Slot::Graph(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -3736,18 +3935,13 @@ pub async fn wait_first_async(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (
-                            arrival_member(s0, k0),
-                            p1.clone(),
-                            p2.clone(),
-                            arrival_member(s3, k3),
-                        ),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -3761,18 +3955,13 @@ pub async fn wait_first_async(
                 },
                 Slot::Step(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (
-                            arrival_member(s0, k0),
-                            p1.clone(),
-                            arrival_member(s2, k2),
-                            p3.clone(),
-                        ),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -3786,18 +3975,13 @@ pub async fn wait_first_async(
                 },
                 Slot::Durable(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (
-                            arrival_member(s0, k0),
-                            p1.clone(),
-                            arrival_member(s2, k2),
-                            p3.clone(),
-                        ),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -3811,18 +3995,13 @@ pub async fn wait_first_async(
                 },
                 Slot::Graph(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (
-                            arrival_member(s0, k0),
-                            p1.clone(),
-                            arrival_member(s2, k2),
-                            p3.clone(),
-                        ),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -3839,18 +4018,13 @@ pub async fn wait_first_async(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (
-                            arrival_member(s0, k0),
-                            p1.clone(),
-                            arrival_member(s2, k2),
-                            arrival_member(s3, k3),
-                        ),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -3861,13 +4035,13 @@ pub async fn wait_first_async(
                 Slot::Step(p2),
                 Slot::Step(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -3878,13 +4052,13 @@ pub async fn wait_first_async(
                 Slot::Step(p2),
                 Slot::Durable(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -3895,13 +4069,13 @@ pub async fn wait_first_async(
                 Slot::Step(p2),
                 Slot::Graph(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -3915,18 +4089,13 @@ pub async fn wait_first_async(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (
-                            arrival_member(s0, k0),
-                            p1.clone(),
-                            p2.clone(),
-                            arrival_member(s3, k3),
-                        ),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -3937,13 +4106,13 @@ pub async fn wait_first_async(
                 Slot::Durable(p2),
                 Slot::Step(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -3954,13 +4123,13 @@ pub async fn wait_first_async(
                 Slot::Durable(p2),
                 Slot::Durable(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -3971,13 +4140,13 @@ pub async fn wait_first_async(
                 Slot::Durable(p2),
                 Slot::Graph(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -3991,18 +4160,13 @@ pub async fn wait_first_async(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (
-                            arrival_member(s0, k0),
-                            p1.clone(),
-                            p2.clone(),
-                            arrival_member(s3, k3),
-                        ),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -4013,13 +4177,13 @@ pub async fn wait_first_async(
                 Slot::Graph(p2),
                 Slot::Step(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -4030,13 +4194,13 @@ pub async fn wait_first_async(
                 Slot::Graph(p2),
                 Slot::Durable(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -4047,13 +4211,13 @@ pub async fn wait_first_async(
                 Slot::Graph(p2),
                 Slot::Graph(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -4067,18 +4231,13 @@ pub async fn wait_first_async(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (
-                            arrival_member(s0, k0),
-                            p1.clone(),
-                            p2.clone(),
-                            arrival_member(s3, k3),
-                        ),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -4092,18 +4251,13 @@ pub async fn wait_first_async(
                 },
                 Slot::Step(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (
-                            arrival_member(s0, k0),
-                            p1.clone(),
-                            arrival_member(s2, k2),
-                            p3.clone(),
-                        ),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -4117,18 +4271,13 @@ pub async fn wait_first_async(
                 },
                 Slot::Durable(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (
-                            arrival_member(s0, k0),
-                            p1.clone(),
-                            arrival_member(s2, k2),
-                            p3.clone(),
-                        ),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -4142,18 +4291,13 @@ pub async fn wait_first_async(
                 },
                 Slot::Graph(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (
-                            arrival_member(s0, k0),
-                            p1.clone(),
-                            arrival_member(s2, k2),
-                            p3.clone(),
-                        ),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -4170,18 +4314,13 @@ pub async fn wait_first_async(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (
-                            arrival_member(s0, k0),
-                            p1.clone(),
-                            arrival_member(s2, k2),
-                            arrival_member(s3, k3),
-                        ),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -4192,13 +4331,13 @@ pub async fn wait_first_async(
                 Slot::Step(p2),
                 Slot::Step(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -4209,13 +4348,13 @@ pub async fn wait_first_async(
                 Slot::Step(p2),
                 Slot::Durable(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -4226,13 +4365,13 @@ pub async fn wait_first_async(
                 Slot::Step(p2),
                 Slot::Graph(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -4246,18 +4385,13 @@ pub async fn wait_first_async(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (
-                            arrival_member(s0, k0),
-                            p1.clone(),
-                            p2.clone(),
-                            arrival_member(s3, k3),
-                        ),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -4268,13 +4402,13 @@ pub async fn wait_first_async(
                 Slot::Durable(p2),
                 Slot::Step(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -4285,13 +4419,13 @@ pub async fn wait_first_async(
                 Slot::Durable(p2),
                 Slot::Durable(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -4302,13 +4436,13 @@ pub async fn wait_first_async(
                 Slot::Durable(p2),
                 Slot::Graph(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -4322,18 +4456,13 @@ pub async fn wait_first_async(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (
-                            arrival_member(s0, k0),
-                            p1.clone(),
-                            p2.clone(),
-                            arrival_member(s3, k3),
-                        ),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -4344,13 +4473,13 @@ pub async fn wait_first_async(
                 Slot::Graph(p2),
                 Slot::Step(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -4361,13 +4490,13 @@ pub async fn wait_first_async(
                 Slot::Graph(p2),
                 Slot::Durable(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -4378,13 +4507,13 @@ pub async fn wait_first_async(
                 Slot::Graph(p2),
                 Slot::Graph(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -4398,18 +4527,13 @@ pub async fn wait_first_async(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (
-                            arrival_member(s0, k0),
-                            p1.clone(),
-                            p2.clone(),
-                            arrival_member(s3, k3),
-                        ),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -4423,18 +4547,13 @@ pub async fn wait_first_async(
                 },
                 Slot::Step(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (
-                            arrival_member(s0, k0),
-                            p1.clone(),
-                            arrival_member(s2, k2),
-                            p3.clone(),
-                        ),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -4448,18 +4567,13 @@ pub async fn wait_first_async(
                 },
                 Slot::Durable(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (
-                            arrival_member(s0, k0),
-                            p1.clone(),
-                            arrival_member(s2, k2),
-                            p3.clone(),
-                        ),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -4473,18 +4587,13 @@ pub async fn wait_first_async(
                 },
                 Slot::Graph(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (
-                            arrival_member(s0, k0),
-                            p1.clone(),
-                            arrival_member(s2, k2),
-                            p3.clone(),
-                        ),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -4501,18 +4610,13 @@ pub async fn wait_first_async(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (
-                            arrival_member(s0, k0),
-                            p1.clone(),
-                            arrival_member(s2, k2),
-                            arrival_member(s3, k3),
-                        ),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -4526,18 +4630,13 @@ pub async fn wait_first_async(
                 Slot::Step(p2),
                 Slot::Step(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (
-                            arrival_member(s0, k0),
-                            arrival_member(s1, k1),
-                            p2.clone(),
-                            p3.clone(),
-                        ),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -4551,18 +4650,13 @@ pub async fn wait_first_async(
                 Slot::Step(p2),
                 Slot::Durable(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (
-                            arrival_member(s0, k0),
-                            arrival_member(s1, k1),
-                            p2.clone(),
-                            p3.clone(),
-                        ),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -4576,18 +4670,13 @@ pub async fn wait_first_async(
                 Slot::Step(p2),
                 Slot::Graph(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (
-                            arrival_member(s0, k0),
-                            arrival_member(s1, k1),
-                            p2.clone(),
-                            p3.clone(),
-                        ),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -4604,18 +4693,13 @@ pub async fn wait_first_async(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (
-                            arrival_member(s0, k0),
-                            arrival_member(s1, k1),
-                            p2.clone(),
-                            arrival_member(s3, k3),
-                        ),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -4629,18 +4713,13 @@ pub async fn wait_first_async(
                 Slot::Durable(p2),
                 Slot::Step(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (
-                            arrival_member(s0, k0),
-                            arrival_member(s1, k1),
-                            p2.clone(),
-                            p3.clone(),
-                        ),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -4654,18 +4733,13 @@ pub async fn wait_first_async(
                 Slot::Durable(p2),
                 Slot::Durable(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (
-                            arrival_member(s0, k0),
-                            arrival_member(s1, k1),
-                            p2.clone(),
-                            p3.clone(),
-                        ),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -4679,18 +4753,13 @@ pub async fn wait_first_async(
                 Slot::Durable(p2),
                 Slot::Graph(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (
-                            arrival_member(s0, k0),
-                            arrival_member(s1, k1),
-                            p2.clone(),
-                            p3.clone(),
-                        ),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -4707,18 +4776,13 @@ pub async fn wait_first_async(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (
-                            arrival_member(s0, k0),
-                            arrival_member(s1, k1),
-                            p2.clone(),
-                            arrival_member(s3, k3),
-                        ),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -4732,18 +4796,13 @@ pub async fn wait_first_async(
                 Slot::Graph(p2),
                 Slot::Step(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (
-                            arrival_member(s0, k0),
-                            arrival_member(s1, k1),
-                            p2.clone(),
-                            p3.clone(),
-                        ),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -4757,18 +4816,13 @@ pub async fn wait_first_async(
                 Slot::Graph(p2),
                 Slot::Durable(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (
-                            arrival_member(s0, k0),
-                            arrival_member(s1, k1),
-                            p2.clone(),
-                            p3.clone(),
-                        ),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -4782,18 +4836,13 @@ pub async fn wait_first_async(
                 Slot::Graph(p2),
                 Slot::Graph(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (
-                            arrival_member(s0, k0),
-                            arrival_member(s1, k1),
-                            p2.clone(),
-                            p3.clone(),
-                        ),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -4810,18 +4859,13 @@ pub async fn wait_first_async(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (
-                            arrival_member(s0, k0),
-                            arrival_member(s1, k1),
-                            p2.clone(),
-                            arrival_member(s3, k3),
-                        ),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -4838,18 +4882,13 @@ pub async fn wait_first_async(
                 },
                 Slot::Step(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (
-                            arrival_member(s0, k0),
-                            arrival_member(s1, k1),
-                            arrival_member(s2, k2),
-                            p3.clone(),
-                        ),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -4866,18 +4905,13 @@ pub async fn wait_first_async(
                 },
                 Slot::Durable(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (
-                            arrival_member(s0, k0),
-                            arrival_member(s1, k1),
-                            arrival_member(s2, k2),
-                            p3.clone(),
-                        ),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -4894,18 +4928,13 @@ pub async fn wait_first_async(
                 },
                 Slot::Graph(p3),
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (
-                            arrival_member(s0, k0),
-                            arrival_member(s1, k1),
-                            arrival_member(s2, k2),
-                            p3.clone(),
-                        ),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -4925,18 +4954,13 @@ pub async fn wait_first_async(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx
-                    .wait_first(
-                        (
-                            arrival_member(s0, k0),
-                            arrival_member(s1, k1),
-                            arrival_member(s2, k2),
-                            arrival_member(s3, k3),
-                        ),
-                        until,
-                    )
-                    .await;
-                first_of_4(answer)
+                wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
         },
         _ => panic!("a wait_first has 1 to 4 members"),
@@ -6123,38 +6147,35 @@ pub fn wait_first_blocking(
 ) -> WaitResult {
     match members {
         [a] => match a {
-            Slot::Step(p0) => {
-                let answer = ctx.wait_first((p0.clone(),), until);
-                first_of_1(answer)
-            }
-            Slot::Durable(p0) => {
-                let answer = ctx.wait_first((p0.clone(),), until);
-                first_of_1(answer)
-            }
-            Slot::Graph(p0) => {
-                let answer = ctx.wait_first((p0.clone(),), until);
-                first_of_1(answer)
-            }
+            Slot::Step(p0) => only_member(ctx.wait(p0.clone(), until)),
+            Slot::Durable(p0) => only_member(ctx.wait(p0.clone(), until)),
+            Slot::Graph(p0) => only_member(ctx.wait(p0.clone(), until)),
             Slot::Arrival {
                 signal: s0,
                 match_key: k0,
-            } => {
-                let answer = ctx.wait_first((arrival_member(s0, k0),), until);
-                first_of_1(answer)
-            }
+            } => only_member(ctx.wait(arrival_member(s0, k0), until)),
         },
         [a, b] => match (a, b) {
             (Slot::Step(p0), Slot::Step(p1)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone()), until);
-                first_of_2(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Step(p0), Slot::Durable(p1)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone()), until);
-                first_of_2(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Step(p0), Slot::Graph(p1)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone()), until);
-                first_of_2(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -6163,20 +6184,32 @@ pub fn wait_first_blocking(
                     match_key: k1,
                 },
             ) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1)), until);
-                first_of_2(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Step(p1)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone()), until);
-                first_of_2(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Durable(p1)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone()), until);
-                first_of_2(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Graph(p1)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone()), until);
-                first_of_2(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -6185,20 +6218,32 @@ pub fn wait_first_blocking(
                     match_key: k1,
                 },
             ) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1)), until);
-                first_of_2(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Step(p1)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone()), until);
-                first_of_2(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Durable(p1)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone()), until);
-                first_of_2(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Graph(p1)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone()), until);
-                first_of_2(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -6207,8 +6252,11 @@ pub fn wait_first_blocking(
                     match_key: k1,
                 },
             ) => {
-                let answer = ctx.wait_first((p0.clone(), arrival_member(s1, k1)), until);
-                first_of_2(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -6217,8 +6265,11 @@ pub fn wait_first_blocking(
                 },
                 Slot::Step(p1),
             ) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone()), until);
-                first_of_2(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -6227,8 +6278,11 @@ pub fn wait_first_blocking(
                 },
                 Slot::Durable(p1),
             ) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone()), until);
-                first_of_2(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -6237,8 +6291,11 @@ pub fn wait_first_blocking(
                 },
                 Slot::Graph(p1),
             ) => {
-                let answer = ctx.wait_first((arrival_member(s0, k0), p1.clone()), until);
-                first_of_2(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -6250,23 +6307,37 @@ pub fn wait_first_blocking(
                     match_key: k1,
                 },
             ) => {
-                let answer =
-                    ctx.wait_first((arrival_member(s0, k0), arrival_member(s1, k1)), until);
-                first_of_2(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    timeout => time_reached(),
+                })
             }
         },
         [a, b, c] => match (a, b, c) {
             (Slot::Step(p0), Slot::Step(p1), Slot::Step(p2)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone()), until);
-                first_of_3(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Step(p0), Slot::Step(p1), Slot::Durable(p2)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone()), until);
-                first_of_3(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Step(p0), Slot::Step(p1), Slot::Graph(p2)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone()), until);
-                first_of_3(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -6276,21 +6347,36 @@ pub fn wait_first_blocking(
                     match_key: k2,
                 },
             ) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2)), until);
-                first_of_3(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Step(p0), Slot::Durable(p1), Slot::Step(p2)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone()), until);
-                first_of_3(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Step(p0), Slot::Durable(p1), Slot::Durable(p2)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone()), until);
-                first_of_3(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Step(p0), Slot::Durable(p1), Slot::Graph(p2)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone()), until);
-                first_of_3(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -6300,21 +6386,36 @@ pub fn wait_first_blocking(
                     match_key: k2,
                 },
             ) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2)), until);
-                first_of_3(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Step(p0), Slot::Graph(p1), Slot::Step(p2)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone()), until);
-                first_of_3(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Step(p0), Slot::Graph(p1), Slot::Durable(p2)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone()), until);
-                first_of_3(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Step(p0), Slot::Graph(p1), Slot::Graph(p2)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone()), until);
-                first_of_3(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -6324,9 +6425,12 @@ pub fn wait_first_blocking(
                     match_key: k2,
                 },
             ) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2)), until);
-                first_of_3(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -6336,9 +6440,12 @@ pub fn wait_first_blocking(
                 },
                 Slot::Step(p2),
             ) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone()), until);
-                first_of_3(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -6348,9 +6455,12 @@ pub fn wait_first_blocking(
                 },
                 Slot::Durable(p2),
             ) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone()), until);
-                first_of_3(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -6360,9 +6470,12 @@ pub fn wait_first_blocking(
                 },
                 Slot::Graph(p2),
             ) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone()), until);
-                first_of_3(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -6375,23 +6488,36 @@ pub fn wait_first_blocking(
                     match_key: k2,
                 },
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), arrival_member(s1, k1), arrival_member(s2, k2)),
-                    until,
-                );
-                first_of_3(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Step(p1), Slot::Step(p2)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone()), until);
-                first_of_3(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Step(p1), Slot::Durable(p2)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone()), until);
-                first_of_3(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Step(p1), Slot::Graph(p2)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone()), until);
-                first_of_3(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -6401,21 +6527,36 @@ pub fn wait_first_blocking(
                     match_key: k2,
                 },
             ) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2)), until);
-                first_of_3(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Durable(p1), Slot::Step(p2)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone()), until);
-                first_of_3(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Durable(p1), Slot::Durable(p2)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone()), until);
-                first_of_3(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Durable(p1), Slot::Graph(p2)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone()), until);
-                first_of_3(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -6425,21 +6566,36 @@ pub fn wait_first_blocking(
                     match_key: k2,
                 },
             ) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2)), until);
-                first_of_3(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Graph(p1), Slot::Step(p2)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone()), until);
-                first_of_3(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Graph(p1), Slot::Durable(p2)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone()), until);
-                first_of_3(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Graph(p1), Slot::Graph(p2)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone()), until);
-                first_of_3(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -6449,9 +6605,12 @@ pub fn wait_first_blocking(
                     match_key: k2,
                 },
             ) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2)), until);
-                first_of_3(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -6461,9 +6620,12 @@ pub fn wait_first_blocking(
                 },
                 Slot::Step(p2),
             ) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone()), until);
-                first_of_3(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -6473,9 +6635,12 @@ pub fn wait_first_blocking(
                 },
                 Slot::Durable(p2),
             ) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone()), until);
-                first_of_3(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -6485,9 +6650,12 @@ pub fn wait_first_blocking(
                 },
                 Slot::Graph(p2),
             ) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone()), until);
-                first_of_3(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -6500,23 +6668,36 @@ pub fn wait_first_blocking(
                     match_key: k2,
                 },
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), arrival_member(s1, k1), arrival_member(s2, k2)),
-                    until,
-                );
-                first_of_3(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Step(p1), Slot::Step(p2)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone()), until);
-                first_of_3(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Step(p1), Slot::Durable(p2)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone()), until);
-                first_of_3(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Step(p1), Slot::Graph(p2)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone()), until);
-                first_of_3(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -6526,21 +6707,36 @@ pub fn wait_first_blocking(
                     match_key: k2,
                 },
             ) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2)), until);
-                first_of_3(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Durable(p1), Slot::Step(p2)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone()), until);
-                first_of_3(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Durable(p1), Slot::Durable(p2)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone()), until);
-                first_of_3(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Durable(p1), Slot::Graph(p2)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone()), until);
-                first_of_3(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -6550,21 +6746,36 @@ pub fn wait_first_blocking(
                     match_key: k2,
                 },
             ) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2)), until);
-                first_of_3(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Graph(p1), Slot::Step(p2)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone()), until);
-                first_of_3(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Graph(p1), Slot::Durable(p2)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone()), until);
-                first_of_3(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Graph(p1), Slot::Graph(p2)) => {
-                let answer = ctx.wait_first((p0.clone(), p1.clone(), p2.clone()), until);
-                first_of_3(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -6574,9 +6785,12 @@ pub fn wait_first_blocking(
                     match_key: k2,
                 },
             ) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), arrival_member(s2, k2)), until);
-                first_of_3(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -6586,9 +6800,12 @@ pub fn wait_first_blocking(
                 },
                 Slot::Step(p2),
             ) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone()), until);
-                first_of_3(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -6598,9 +6815,12 @@ pub fn wait_first_blocking(
                 },
                 Slot::Durable(p2),
             ) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone()), until);
-                first_of_3(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -6610,9 +6830,12 @@ pub fn wait_first_blocking(
                 },
                 Slot::Graph(p2),
             ) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), arrival_member(s1, k1), p2.clone()), until);
-                first_of_3(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -6625,11 +6848,12 @@ pub fn wait_first_blocking(
                     match_key: k2,
                 },
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), arrival_member(s1, k1), arrival_member(s2, k2)),
-                    until,
-                );
-                first_of_3(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -6639,9 +6863,12 @@ pub fn wait_first_blocking(
                 Slot::Step(p1),
                 Slot::Step(p2),
             ) => {
-                let answer =
-                    ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone()), until);
-                first_of_3(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -6651,9 +6878,12 @@ pub fn wait_first_blocking(
                 Slot::Step(p1),
                 Slot::Durable(p2),
             ) => {
-                let answer =
-                    ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone()), until);
-                first_of_3(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -6663,9 +6893,12 @@ pub fn wait_first_blocking(
                 Slot::Step(p1),
                 Slot::Graph(p2),
             ) => {
-                let answer =
-                    ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone()), until);
-                first_of_3(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -6678,11 +6911,12 @@ pub fn wait_first_blocking(
                     match_key: k2,
                 },
             ) => {
-                let answer = ctx.wait_first(
-                    (arrival_member(s0, k0), p1.clone(), arrival_member(s2, k2)),
-                    until,
-                );
-                first_of_3(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -6692,9 +6926,12 @@ pub fn wait_first_blocking(
                 Slot::Durable(p1),
                 Slot::Step(p2),
             ) => {
-                let answer =
-                    ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone()), until);
-                first_of_3(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -6704,9 +6941,12 @@ pub fn wait_first_blocking(
                 Slot::Durable(p1),
                 Slot::Durable(p2),
             ) => {
-                let answer =
-                    ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone()), until);
-                first_of_3(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -6716,9 +6956,12 @@ pub fn wait_first_blocking(
                 Slot::Durable(p1),
                 Slot::Graph(p2),
             ) => {
-                let answer =
-                    ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone()), until);
-                first_of_3(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -6731,11 +6974,12 @@ pub fn wait_first_blocking(
                     match_key: k2,
                 },
             ) => {
-                let answer = ctx.wait_first(
-                    (arrival_member(s0, k0), p1.clone(), arrival_member(s2, k2)),
-                    until,
-                );
-                first_of_3(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -6745,9 +6989,12 @@ pub fn wait_first_blocking(
                 Slot::Graph(p1),
                 Slot::Step(p2),
             ) => {
-                let answer =
-                    ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone()), until);
-                first_of_3(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -6757,9 +7004,12 @@ pub fn wait_first_blocking(
                 Slot::Graph(p1),
                 Slot::Durable(p2),
             ) => {
-                let answer =
-                    ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone()), until);
-                first_of_3(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -6769,9 +7019,12 @@ pub fn wait_first_blocking(
                 Slot::Graph(p1),
                 Slot::Graph(p2),
             ) => {
-                let answer =
-                    ctx.wait_first((arrival_member(s0, k0), p1.clone(), p2.clone()), until);
-                first_of_3(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -6784,11 +7037,12 @@ pub fn wait_first_blocking(
                     match_key: k2,
                 },
             ) => {
-                let answer = ctx.wait_first(
-                    (arrival_member(s0, k0), p1.clone(), arrival_member(s2, k2)),
-                    until,
-                );
-                first_of_3(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -6801,11 +7055,12 @@ pub fn wait_first_blocking(
                 },
                 Slot::Step(p2),
             ) => {
-                let answer = ctx.wait_first(
-                    (arrival_member(s0, k0), arrival_member(s1, k1), p2.clone()),
-                    until,
-                );
-                first_of_3(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -6818,11 +7073,12 @@ pub fn wait_first_blocking(
                 },
                 Slot::Durable(p2),
             ) => {
-                let answer = ctx.wait_first(
-                    (arrival_member(s0, k0), arrival_member(s1, k1), p2.clone()),
-                    until,
-                );
-                first_of_3(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -6835,11 +7091,12 @@ pub fn wait_first_blocking(
                 },
                 Slot::Graph(p2),
             ) => {
-                let answer = ctx.wait_first(
-                    (arrival_member(s0, k0), arrival_member(s1, k1), p2.clone()),
-                    until,
-                );
-                first_of_3(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -6855,32 +7112,41 @@ pub fn wait_first_blocking(
                     match_key: k2,
                 },
             ) => {
-                let answer = ctx.wait_first(
-                    (
-                        arrival_member(s0, k0),
-                        arrival_member(s1, k1),
-                        arrival_member(s2, k2),
-                    ),
-                    until,
-                );
-                first_of_3(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    timeout => time_reached(),
+                })
             }
         },
         [a, b, c, d] => match (a, b, c, d) {
             (Slot::Step(p0), Slot::Step(p1), Slot::Step(p2), Slot::Step(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Step(p0), Slot::Step(p1), Slot::Step(p2), Slot::Durable(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Step(p0), Slot::Step(p1), Slot::Step(p2), Slot::Graph(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -6891,26 +7157,40 @@ pub fn wait_first_blocking(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Step(p0), Slot::Step(p1), Slot::Durable(p2), Slot::Step(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Step(p0), Slot::Step(p1), Slot::Durable(p2), Slot::Durable(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Step(p0), Slot::Step(p1), Slot::Durable(p2), Slot::Graph(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -6921,26 +7201,40 @@ pub fn wait_first_blocking(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Step(p0), Slot::Step(p1), Slot::Graph(p2), Slot::Step(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Step(p0), Slot::Step(p1), Slot::Graph(p2), Slot::Durable(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Step(p0), Slot::Step(p1), Slot::Graph(p2), Slot::Graph(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -6951,11 +7245,13 @@ pub fn wait_first_blocking(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -6966,11 +7262,13 @@ pub fn wait_first_blocking(
                 },
                 Slot::Step(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -6981,11 +7279,13 @@ pub fn wait_first_blocking(
                 },
                 Slot::Durable(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -6996,11 +7296,13 @@ pub fn wait_first_blocking(
                 },
                 Slot::Graph(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -7014,31 +7316,40 @@ pub fn wait_first_blocking(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx.wait_first(
-                    (
-                        p0.clone(),
-                        p1.clone(),
-                        arrival_member(s2, k2),
-                        arrival_member(s3, k3),
-                    ),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Step(p0), Slot::Durable(p1), Slot::Step(p2), Slot::Step(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Step(p0), Slot::Durable(p1), Slot::Step(p2), Slot::Durable(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Step(p0), Slot::Durable(p1), Slot::Step(p2), Slot::Graph(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -7049,26 +7360,40 @@ pub fn wait_first_blocking(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Step(p0), Slot::Durable(p1), Slot::Durable(p2), Slot::Step(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Step(p0), Slot::Durable(p1), Slot::Durable(p2), Slot::Durable(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Step(p0), Slot::Durable(p1), Slot::Durable(p2), Slot::Graph(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -7079,26 +7404,40 @@ pub fn wait_first_blocking(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Step(p0), Slot::Durable(p1), Slot::Graph(p2), Slot::Step(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Step(p0), Slot::Durable(p1), Slot::Graph(p2), Slot::Durable(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Step(p0), Slot::Durable(p1), Slot::Graph(p2), Slot::Graph(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -7109,11 +7448,13 @@ pub fn wait_first_blocking(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -7124,11 +7465,13 @@ pub fn wait_first_blocking(
                 },
                 Slot::Step(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -7139,11 +7482,13 @@ pub fn wait_first_blocking(
                 },
                 Slot::Durable(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -7154,11 +7499,13 @@ pub fn wait_first_blocking(
                 },
                 Slot::Graph(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -7172,31 +7519,40 @@ pub fn wait_first_blocking(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx.wait_first(
-                    (
-                        p0.clone(),
-                        p1.clone(),
-                        arrival_member(s2, k2),
-                        arrival_member(s3, k3),
-                    ),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Step(p0), Slot::Graph(p1), Slot::Step(p2), Slot::Step(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Step(p0), Slot::Graph(p1), Slot::Step(p2), Slot::Durable(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Step(p0), Slot::Graph(p1), Slot::Step(p2), Slot::Graph(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -7207,26 +7563,40 @@ pub fn wait_first_blocking(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Step(p0), Slot::Graph(p1), Slot::Durable(p2), Slot::Step(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Step(p0), Slot::Graph(p1), Slot::Durable(p2), Slot::Durable(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Step(p0), Slot::Graph(p1), Slot::Durable(p2), Slot::Graph(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -7237,26 +7607,40 @@ pub fn wait_first_blocking(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Step(p0), Slot::Graph(p1), Slot::Graph(p2), Slot::Step(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Step(p0), Slot::Graph(p1), Slot::Graph(p2), Slot::Durable(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Step(p0), Slot::Graph(p1), Slot::Graph(p2), Slot::Graph(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -7267,11 +7651,13 @@ pub fn wait_first_blocking(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -7282,11 +7668,13 @@ pub fn wait_first_blocking(
                 },
                 Slot::Step(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -7297,11 +7685,13 @@ pub fn wait_first_blocking(
                 },
                 Slot::Durable(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -7312,11 +7702,13 @@ pub fn wait_first_blocking(
                 },
                 Slot::Graph(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -7330,16 +7722,13 @@ pub fn wait_first_blocking(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx.wait_first(
-                    (
-                        p0.clone(),
-                        p1.clone(),
-                        arrival_member(s2, k2),
-                        arrival_member(s3, k3),
-                    ),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -7350,11 +7739,13 @@ pub fn wait_first_blocking(
                 Slot::Step(p2),
                 Slot::Step(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -7365,11 +7756,13 @@ pub fn wait_first_blocking(
                 Slot::Step(p2),
                 Slot::Durable(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -7380,11 +7773,13 @@ pub fn wait_first_blocking(
                 Slot::Step(p2),
                 Slot::Graph(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -7398,16 +7793,13 @@ pub fn wait_first_blocking(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx.wait_first(
-                    (
-                        p0.clone(),
-                        arrival_member(s1, k1),
-                        p2.clone(),
-                        arrival_member(s3, k3),
-                    ),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -7418,11 +7810,13 @@ pub fn wait_first_blocking(
                 Slot::Durable(p2),
                 Slot::Step(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -7433,11 +7827,13 @@ pub fn wait_first_blocking(
                 Slot::Durable(p2),
                 Slot::Durable(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -7448,11 +7844,13 @@ pub fn wait_first_blocking(
                 Slot::Durable(p2),
                 Slot::Graph(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -7466,16 +7864,13 @@ pub fn wait_first_blocking(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx.wait_first(
-                    (
-                        p0.clone(),
-                        arrival_member(s1, k1),
-                        p2.clone(),
-                        arrival_member(s3, k3),
-                    ),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -7486,11 +7881,13 @@ pub fn wait_first_blocking(
                 Slot::Graph(p2),
                 Slot::Step(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -7501,11 +7898,13 @@ pub fn wait_first_blocking(
                 Slot::Graph(p2),
                 Slot::Durable(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -7516,11 +7915,13 @@ pub fn wait_first_blocking(
                 Slot::Graph(p2),
                 Slot::Graph(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -7534,16 +7935,13 @@ pub fn wait_first_blocking(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx.wait_first(
-                    (
-                        p0.clone(),
-                        arrival_member(s1, k1),
-                        p2.clone(),
-                        arrival_member(s3, k3),
-                    ),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -7557,16 +7955,13 @@ pub fn wait_first_blocking(
                 },
                 Slot::Step(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (
-                        p0.clone(),
-                        arrival_member(s1, k1),
-                        arrival_member(s2, k2),
-                        p3.clone(),
-                    ),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -7580,16 +7975,13 @@ pub fn wait_first_blocking(
                 },
                 Slot::Durable(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (
-                        p0.clone(),
-                        arrival_member(s1, k1),
-                        arrival_member(s2, k2),
-                        p3.clone(),
-                    ),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -7603,16 +7995,13 @@ pub fn wait_first_blocking(
                 },
                 Slot::Graph(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (
-                        p0.clone(),
-                        arrival_member(s1, k1),
-                        arrival_member(s2, k2),
-                        p3.clone(),
-                    ),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Step(p0),
@@ -7629,31 +8018,40 @@ pub fn wait_first_blocking(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx.wait_first(
-                    (
-                        p0.clone(),
-                        arrival_member(s1, k1),
-                        arrival_member(s2, k2),
-                        arrival_member(s3, k3),
-                    ),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Step(p1), Slot::Step(p2), Slot::Step(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Step(p1), Slot::Step(p2), Slot::Durable(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Step(p1), Slot::Step(p2), Slot::Graph(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -7664,26 +8062,40 @@ pub fn wait_first_blocking(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Step(p1), Slot::Durable(p2), Slot::Step(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Step(p1), Slot::Durable(p2), Slot::Durable(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Step(p1), Slot::Durable(p2), Slot::Graph(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -7694,26 +8106,40 @@ pub fn wait_first_blocking(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Step(p1), Slot::Graph(p2), Slot::Step(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Step(p1), Slot::Graph(p2), Slot::Durable(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Step(p1), Slot::Graph(p2), Slot::Graph(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -7724,11 +8150,13 @@ pub fn wait_first_blocking(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -7739,11 +8167,13 @@ pub fn wait_first_blocking(
                 },
                 Slot::Step(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -7754,11 +8184,13 @@ pub fn wait_first_blocking(
                 },
                 Slot::Durable(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -7769,11 +8201,13 @@ pub fn wait_first_blocking(
                 },
                 Slot::Graph(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -7787,31 +8221,40 @@ pub fn wait_first_blocking(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx.wait_first(
-                    (
-                        p0.clone(),
-                        p1.clone(),
-                        arrival_member(s2, k2),
-                        arrival_member(s3, k3),
-                    ),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Durable(p1), Slot::Step(p2), Slot::Step(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Durable(p1), Slot::Step(p2), Slot::Durable(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Durable(p1), Slot::Step(p2), Slot::Graph(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -7822,26 +8265,40 @@ pub fn wait_first_blocking(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Durable(p1), Slot::Durable(p2), Slot::Step(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Durable(p1), Slot::Durable(p2), Slot::Durable(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Durable(p1), Slot::Durable(p2), Slot::Graph(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -7852,26 +8309,40 @@ pub fn wait_first_blocking(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Durable(p1), Slot::Graph(p2), Slot::Step(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Durable(p1), Slot::Graph(p2), Slot::Durable(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Durable(p1), Slot::Graph(p2), Slot::Graph(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -7882,11 +8353,13 @@ pub fn wait_first_blocking(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -7897,11 +8370,13 @@ pub fn wait_first_blocking(
                 },
                 Slot::Step(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -7912,11 +8387,13 @@ pub fn wait_first_blocking(
                 },
                 Slot::Durable(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -7927,11 +8404,13 @@ pub fn wait_first_blocking(
                 },
                 Slot::Graph(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -7945,31 +8424,40 @@ pub fn wait_first_blocking(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx.wait_first(
-                    (
-                        p0.clone(),
-                        p1.clone(),
-                        arrival_member(s2, k2),
-                        arrival_member(s3, k3),
-                    ),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Graph(p1), Slot::Step(p2), Slot::Step(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Graph(p1), Slot::Step(p2), Slot::Durable(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Graph(p1), Slot::Step(p2), Slot::Graph(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -7980,26 +8468,40 @@ pub fn wait_first_blocking(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Graph(p1), Slot::Durable(p2), Slot::Step(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Graph(p1), Slot::Durable(p2), Slot::Durable(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Graph(p1), Slot::Durable(p2), Slot::Graph(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -8010,26 +8512,40 @@ pub fn wait_first_blocking(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Graph(p1), Slot::Graph(p2), Slot::Step(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Graph(p1), Slot::Graph(p2), Slot::Durable(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Durable(p0), Slot::Graph(p1), Slot::Graph(p2), Slot::Graph(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -8040,11 +8556,13 @@ pub fn wait_first_blocking(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -8055,11 +8573,13 @@ pub fn wait_first_blocking(
                 },
                 Slot::Step(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -8070,11 +8590,13 @@ pub fn wait_first_blocking(
                 },
                 Slot::Durable(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -8085,11 +8607,13 @@ pub fn wait_first_blocking(
                 },
                 Slot::Graph(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -8103,16 +8627,13 @@ pub fn wait_first_blocking(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx.wait_first(
-                    (
-                        p0.clone(),
-                        p1.clone(),
-                        arrival_member(s2, k2),
-                        arrival_member(s3, k3),
-                    ),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -8123,11 +8644,13 @@ pub fn wait_first_blocking(
                 Slot::Step(p2),
                 Slot::Step(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -8138,11 +8661,13 @@ pub fn wait_first_blocking(
                 Slot::Step(p2),
                 Slot::Durable(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -8153,11 +8678,13 @@ pub fn wait_first_blocking(
                 Slot::Step(p2),
                 Slot::Graph(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -8171,16 +8698,13 @@ pub fn wait_first_blocking(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx.wait_first(
-                    (
-                        p0.clone(),
-                        arrival_member(s1, k1),
-                        p2.clone(),
-                        arrival_member(s3, k3),
-                    ),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -8191,11 +8715,13 @@ pub fn wait_first_blocking(
                 Slot::Durable(p2),
                 Slot::Step(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -8206,11 +8732,13 @@ pub fn wait_first_blocking(
                 Slot::Durable(p2),
                 Slot::Durable(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -8221,11 +8749,13 @@ pub fn wait_first_blocking(
                 Slot::Durable(p2),
                 Slot::Graph(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -8239,16 +8769,13 @@ pub fn wait_first_blocking(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx.wait_first(
-                    (
-                        p0.clone(),
-                        arrival_member(s1, k1),
-                        p2.clone(),
-                        arrival_member(s3, k3),
-                    ),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -8259,11 +8786,13 @@ pub fn wait_first_blocking(
                 Slot::Graph(p2),
                 Slot::Step(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -8274,11 +8803,13 @@ pub fn wait_first_blocking(
                 Slot::Graph(p2),
                 Slot::Durable(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -8289,11 +8820,13 @@ pub fn wait_first_blocking(
                 Slot::Graph(p2),
                 Slot::Graph(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -8307,16 +8840,13 @@ pub fn wait_first_blocking(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx.wait_first(
-                    (
-                        p0.clone(),
-                        arrival_member(s1, k1),
-                        p2.clone(),
-                        arrival_member(s3, k3),
-                    ),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -8330,16 +8860,13 @@ pub fn wait_first_blocking(
                 },
                 Slot::Step(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (
-                        p0.clone(),
-                        arrival_member(s1, k1),
-                        arrival_member(s2, k2),
-                        p3.clone(),
-                    ),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -8353,16 +8880,13 @@ pub fn wait_first_blocking(
                 },
                 Slot::Durable(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (
-                        p0.clone(),
-                        arrival_member(s1, k1),
-                        arrival_member(s2, k2),
-                        p3.clone(),
-                    ),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -8376,16 +8900,13 @@ pub fn wait_first_blocking(
                 },
                 Slot::Graph(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (
-                        p0.clone(),
-                        arrival_member(s1, k1),
-                        arrival_member(s2, k2),
-                        p3.clone(),
-                    ),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Durable(p0),
@@ -8402,31 +8923,40 @@ pub fn wait_first_blocking(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx.wait_first(
-                    (
-                        p0.clone(),
-                        arrival_member(s1, k1),
-                        arrival_member(s2, k2),
-                        arrival_member(s3, k3),
-                    ),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Step(p1), Slot::Step(p2), Slot::Step(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Step(p1), Slot::Step(p2), Slot::Durable(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Step(p1), Slot::Step(p2), Slot::Graph(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -8437,26 +8967,40 @@ pub fn wait_first_blocking(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Step(p1), Slot::Durable(p2), Slot::Step(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Step(p1), Slot::Durable(p2), Slot::Durable(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Step(p1), Slot::Durable(p2), Slot::Graph(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -8467,26 +9011,40 @@ pub fn wait_first_blocking(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Step(p1), Slot::Graph(p2), Slot::Step(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Step(p1), Slot::Graph(p2), Slot::Durable(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Step(p1), Slot::Graph(p2), Slot::Graph(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -8497,11 +9055,13 @@ pub fn wait_first_blocking(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -8512,11 +9072,13 @@ pub fn wait_first_blocking(
                 },
                 Slot::Step(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -8527,11 +9089,13 @@ pub fn wait_first_blocking(
                 },
                 Slot::Durable(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -8542,11 +9106,13 @@ pub fn wait_first_blocking(
                 },
                 Slot::Graph(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -8560,31 +9126,40 @@ pub fn wait_first_blocking(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx.wait_first(
-                    (
-                        p0.clone(),
-                        p1.clone(),
-                        arrival_member(s2, k2),
-                        arrival_member(s3, k3),
-                    ),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Durable(p1), Slot::Step(p2), Slot::Step(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Durable(p1), Slot::Step(p2), Slot::Durable(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Durable(p1), Slot::Step(p2), Slot::Graph(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -8595,26 +9170,40 @@ pub fn wait_first_blocking(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Durable(p1), Slot::Durable(p2), Slot::Step(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Durable(p1), Slot::Durable(p2), Slot::Durable(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Durable(p1), Slot::Durable(p2), Slot::Graph(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -8625,26 +9214,40 @@ pub fn wait_first_blocking(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Durable(p1), Slot::Graph(p2), Slot::Step(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Durable(p1), Slot::Graph(p2), Slot::Durable(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Durable(p1), Slot::Graph(p2), Slot::Graph(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -8655,11 +9258,13 @@ pub fn wait_first_blocking(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -8670,11 +9275,13 @@ pub fn wait_first_blocking(
                 },
                 Slot::Step(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -8685,11 +9292,13 @@ pub fn wait_first_blocking(
                 },
                 Slot::Durable(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -8700,11 +9309,13 @@ pub fn wait_first_blocking(
                 },
                 Slot::Graph(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -8718,31 +9329,40 @@ pub fn wait_first_blocking(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx.wait_first(
-                    (
-                        p0.clone(),
-                        p1.clone(),
-                        arrival_member(s2, k2),
-                        arrival_member(s3, k3),
-                    ),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Graph(p1), Slot::Step(p2), Slot::Step(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Graph(p1), Slot::Step(p2), Slot::Durable(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Graph(p1), Slot::Step(p2), Slot::Graph(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -8753,26 +9373,40 @@ pub fn wait_first_blocking(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Graph(p1), Slot::Durable(p2), Slot::Step(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Graph(p1), Slot::Durable(p2), Slot::Durable(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Graph(p1), Slot::Durable(p2), Slot::Graph(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -8783,26 +9417,40 @@ pub fn wait_first_blocking(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Graph(p1), Slot::Graph(p2), Slot::Step(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Graph(p1), Slot::Graph(p2), Slot::Durable(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (Slot::Graph(p0), Slot::Graph(p1), Slot::Graph(p2), Slot::Graph(p3)) => {
-                let answer =
-                    ctx.wait_first((p0.clone(), p1.clone(), p2.clone(), p3.clone()), until);
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -8813,11 +9461,13 @@ pub fn wait_first_blocking(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), p1.clone(), p2.clone(), arrival_member(s3, k3)),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -8828,11 +9478,13 @@ pub fn wait_first_blocking(
                 },
                 Slot::Step(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -8843,11 +9495,13 @@ pub fn wait_first_blocking(
                 },
                 Slot::Durable(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -8858,11 +9512,13 @@ pub fn wait_first_blocking(
                 },
                 Slot::Graph(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), p1.clone(), arrival_member(s2, k2), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -8876,16 +9532,13 @@ pub fn wait_first_blocking(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx.wait_first(
-                    (
-                        p0.clone(),
-                        p1.clone(),
-                        arrival_member(s2, k2),
-                        arrival_member(s3, k3),
-                    ),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -8896,11 +9549,13 @@ pub fn wait_first_blocking(
                 Slot::Step(p2),
                 Slot::Step(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -8911,11 +9566,13 @@ pub fn wait_first_blocking(
                 Slot::Step(p2),
                 Slot::Durable(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -8926,11 +9583,13 @@ pub fn wait_first_blocking(
                 Slot::Step(p2),
                 Slot::Graph(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -8944,16 +9603,13 @@ pub fn wait_first_blocking(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx.wait_first(
-                    (
-                        p0.clone(),
-                        arrival_member(s1, k1),
-                        p2.clone(),
-                        arrival_member(s3, k3),
-                    ),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -8964,11 +9620,13 @@ pub fn wait_first_blocking(
                 Slot::Durable(p2),
                 Slot::Step(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -8979,11 +9637,13 @@ pub fn wait_first_blocking(
                 Slot::Durable(p2),
                 Slot::Durable(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -8994,11 +9654,13 @@ pub fn wait_first_blocking(
                 Slot::Durable(p2),
                 Slot::Graph(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -9012,16 +9674,13 @@ pub fn wait_first_blocking(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx.wait_first(
-                    (
-                        p0.clone(),
-                        arrival_member(s1, k1),
-                        p2.clone(),
-                        arrival_member(s3, k3),
-                    ),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -9032,11 +9691,13 @@ pub fn wait_first_blocking(
                 Slot::Graph(p2),
                 Slot::Step(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -9047,11 +9708,13 @@ pub fn wait_first_blocking(
                 Slot::Graph(p2),
                 Slot::Durable(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -9062,11 +9725,13 @@ pub fn wait_first_blocking(
                 Slot::Graph(p2),
                 Slot::Graph(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (p0.clone(), arrival_member(s1, k1), p2.clone(), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -9080,16 +9745,13 @@ pub fn wait_first_blocking(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx.wait_first(
-                    (
-                        p0.clone(),
-                        arrival_member(s1, k1),
-                        p2.clone(),
-                        arrival_member(s3, k3),
-                    ),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -9103,16 +9765,13 @@ pub fn wait_first_blocking(
                 },
                 Slot::Step(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (
-                        p0.clone(),
-                        arrival_member(s1, k1),
-                        arrival_member(s2, k2),
-                        p3.clone(),
-                    ),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -9126,16 +9785,13 @@ pub fn wait_first_blocking(
                 },
                 Slot::Durable(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (
-                        p0.clone(),
-                        arrival_member(s1, k1),
-                        arrival_member(s2, k2),
-                        p3.clone(),
-                    ),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -9149,16 +9805,13 @@ pub fn wait_first_blocking(
                 },
                 Slot::Graph(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (
-                        p0.clone(),
-                        arrival_member(s1, k1),
-                        arrival_member(s2, k2),
-                        p3.clone(),
-                    ),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Graph(p0),
@@ -9175,16 +9828,13 @@ pub fn wait_first_blocking(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx.wait_first(
-                    (
-                        p0.clone(),
-                        arrival_member(s1, k1),
-                        arrival_member(s2, k2),
-                        arrival_member(s3, k3),
-                    ),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = p0.clone() => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -9195,11 +9845,13 @@ pub fn wait_first_blocking(
                 Slot::Step(p2),
                 Slot::Step(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -9210,11 +9862,13 @@ pub fn wait_first_blocking(
                 Slot::Step(p2),
                 Slot::Durable(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -9225,11 +9879,13 @@ pub fn wait_first_blocking(
                 Slot::Step(p2),
                 Slot::Graph(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -9243,16 +9899,13 @@ pub fn wait_first_blocking(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx.wait_first(
-                    (
-                        arrival_member(s0, k0),
-                        p1.clone(),
-                        p2.clone(),
-                        arrival_member(s3, k3),
-                    ),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -9263,11 +9916,13 @@ pub fn wait_first_blocking(
                 Slot::Durable(p2),
                 Slot::Step(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -9278,11 +9933,13 @@ pub fn wait_first_blocking(
                 Slot::Durable(p2),
                 Slot::Durable(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -9293,11 +9950,13 @@ pub fn wait_first_blocking(
                 Slot::Durable(p2),
                 Slot::Graph(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -9311,16 +9970,13 @@ pub fn wait_first_blocking(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx.wait_first(
-                    (
-                        arrival_member(s0, k0),
-                        p1.clone(),
-                        p2.clone(),
-                        arrival_member(s3, k3),
-                    ),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -9331,11 +9987,13 @@ pub fn wait_first_blocking(
                 Slot::Graph(p2),
                 Slot::Step(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -9346,11 +10004,13 @@ pub fn wait_first_blocking(
                 Slot::Graph(p2),
                 Slot::Durable(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -9361,11 +10021,13 @@ pub fn wait_first_blocking(
                 Slot::Graph(p2),
                 Slot::Graph(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -9379,39 +10041,13 @@ pub fn wait_first_blocking(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx.wait_first(
-                    (
-                        arrival_member(s0, k0),
-                        p1.clone(),
-                        p2.clone(),
-                        arrival_member(s3, k3),
-                    ),
-                    until,
-                );
-                first_of_4(answer)
-            }
-            (
-                Slot::Arrival {
-                    signal: s0,
-                    match_key: k0,
-                },
-                Slot::Step(p1),
-                Slot::Arrival {
-                    signal: s2,
-                    match_key: k2,
-                },
-                Slot::Step(p3),
-            ) => {
-                let answer = ctx.wait_first(
-                    (
-                        arrival_member(s0, k0),
-                        p1.clone(),
-                        arrival_member(s2, k2),
-                        p3.clone(),
-                    ),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -9423,18 +10059,35 @@ pub fn wait_first_blocking(
                     signal: s2,
                     match_key: k2,
                 },
+                Slot::Step(p3),
+            ) => {
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
+            }
+            (
+                Slot::Arrival {
+                    signal: s0,
+                    match_key: k0,
+                },
+                Slot::Step(p1),
+                Slot::Arrival {
+                    signal: s2,
+                    match_key: k2,
+                },
                 Slot::Durable(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (
-                        arrival_member(s0, k0),
-                        p1.clone(),
-                        arrival_member(s2, k2),
-                        p3.clone(),
-                    ),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -9448,16 +10101,13 @@ pub fn wait_first_blocking(
                 },
                 Slot::Graph(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (
-                        arrival_member(s0, k0),
-                        p1.clone(),
-                        arrival_member(s2, k2),
-                        p3.clone(),
-                    ),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -9474,16 +10124,13 @@ pub fn wait_first_blocking(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx.wait_first(
-                    (
-                        arrival_member(s0, k0),
-                        p1.clone(),
-                        arrival_member(s2, k2),
-                        arrival_member(s3, k3),
-                    ),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -9494,11 +10141,13 @@ pub fn wait_first_blocking(
                 Slot::Step(p2),
                 Slot::Step(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -9509,11 +10158,13 @@ pub fn wait_first_blocking(
                 Slot::Step(p2),
                 Slot::Durable(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -9524,11 +10175,13 @@ pub fn wait_first_blocking(
                 Slot::Step(p2),
                 Slot::Graph(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -9542,16 +10195,13 @@ pub fn wait_first_blocking(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx.wait_first(
-                    (
-                        arrival_member(s0, k0),
-                        p1.clone(),
-                        p2.clone(),
-                        arrival_member(s3, k3),
-                    ),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -9562,11 +10212,13 @@ pub fn wait_first_blocking(
                 Slot::Durable(p2),
                 Slot::Step(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -9577,11 +10229,13 @@ pub fn wait_first_blocking(
                 Slot::Durable(p2),
                 Slot::Durable(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -9592,11 +10246,13 @@ pub fn wait_first_blocking(
                 Slot::Durable(p2),
                 Slot::Graph(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -9610,16 +10266,13 @@ pub fn wait_first_blocking(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx.wait_first(
-                    (
-                        arrival_member(s0, k0),
-                        p1.clone(),
-                        p2.clone(),
-                        arrival_member(s3, k3),
-                    ),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -9630,11 +10283,13 @@ pub fn wait_first_blocking(
                 Slot::Graph(p2),
                 Slot::Step(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -9645,11 +10300,13 @@ pub fn wait_first_blocking(
                 Slot::Graph(p2),
                 Slot::Durable(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -9660,11 +10317,13 @@ pub fn wait_first_blocking(
                 Slot::Graph(p2),
                 Slot::Graph(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -9678,16 +10337,13 @@ pub fn wait_first_blocking(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx.wait_first(
-                    (
-                        arrival_member(s0, k0),
-                        p1.clone(),
-                        p2.clone(),
-                        arrival_member(s3, k3),
-                    ),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -9701,16 +10357,13 @@ pub fn wait_first_blocking(
                 },
                 Slot::Step(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (
-                        arrival_member(s0, k0),
-                        p1.clone(),
-                        arrival_member(s2, k2),
-                        p3.clone(),
-                    ),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -9724,16 +10377,13 @@ pub fn wait_first_blocking(
                 },
                 Slot::Durable(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (
-                        arrival_member(s0, k0),
-                        p1.clone(),
-                        arrival_member(s2, k2),
-                        p3.clone(),
-                    ),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -9747,16 +10397,13 @@ pub fn wait_first_blocking(
                 },
                 Slot::Graph(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (
-                        arrival_member(s0, k0),
-                        p1.clone(),
-                        arrival_member(s2, k2),
-                        p3.clone(),
-                    ),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -9773,16 +10420,13 @@ pub fn wait_first_blocking(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx.wait_first(
-                    (
-                        arrival_member(s0, k0),
-                        p1.clone(),
-                        arrival_member(s2, k2),
-                        arrival_member(s3, k3),
-                    ),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -9793,11 +10437,13 @@ pub fn wait_first_blocking(
                 Slot::Step(p2),
                 Slot::Step(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -9808,11 +10454,13 @@ pub fn wait_first_blocking(
                 Slot::Step(p2),
                 Slot::Durable(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -9823,11 +10471,13 @@ pub fn wait_first_blocking(
                 Slot::Step(p2),
                 Slot::Graph(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -9841,16 +10491,13 @@ pub fn wait_first_blocking(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx.wait_first(
-                    (
-                        arrival_member(s0, k0),
-                        p1.clone(),
-                        p2.clone(),
-                        arrival_member(s3, k3),
-                    ),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -9861,11 +10508,13 @@ pub fn wait_first_blocking(
                 Slot::Durable(p2),
                 Slot::Step(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -9876,11 +10525,13 @@ pub fn wait_first_blocking(
                 Slot::Durable(p2),
                 Slot::Durable(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -9891,11 +10542,13 @@ pub fn wait_first_blocking(
                 Slot::Durable(p2),
                 Slot::Graph(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -9909,16 +10562,13 @@ pub fn wait_first_blocking(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx.wait_first(
-                    (
-                        arrival_member(s0, k0),
-                        p1.clone(),
-                        p2.clone(),
-                        arrival_member(s3, k3),
-                    ),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -9929,11 +10579,13 @@ pub fn wait_first_blocking(
                 Slot::Graph(p2),
                 Slot::Step(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -9944,11 +10596,13 @@ pub fn wait_first_blocking(
                 Slot::Graph(p2),
                 Slot::Durable(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -9959,11 +10613,13 @@ pub fn wait_first_blocking(
                 Slot::Graph(p2),
                 Slot::Graph(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (arrival_member(s0, k0), p1.clone(), p2.clone(), p3.clone()),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -9977,16 +10633,13 @@ pub fn wait_first_blocking(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx.wait_first(
-                    (
-                        arrival_member(s0, k0),
-                        p1.clone(),
-                        p2.clone(),
-                        arrival_member(s3, k3),
-                    ),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -10000,16 +10653,13 @@ pub fn wait_first_blocking(
                 },
                 Slot::Step(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (
-                        arrival_member(s0, k0),
-                        p1.clone(),
-                        arrival_member(s2, k2),
-                        p3.clone(),
-                    ),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -10023,16 +10673,13 @@ pub fn wait_first_blocking(
                 },
                 Slot::Durable(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (
-                        arrival_member(s0, k0),
-                        p1.clone(),
-                        arrival_member(s2, k2),
-                        p3.clone(),
-                    ),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -10046,16 +10693,13 @@ pub fn wait_first_blocking(
                 },
                 Slot::Graph(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (
-                        arrival_member(s0, k0),
-                        p1.clone(),
-                        arrival_member(s2, k2),
-                        p3.clone(),
-                    ),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -10072,16 +10716,13 @@ pub fn wait_first_blocking(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx.wait_first(
-                    (
-                        arrival_member(s0, k0),
-                        p1.clone(),
-                        arrival_member(s2, k2),
-                        arrival_member(s3, k3),
-                    ),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = p1.clone() => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -10095,16 +10736,13 @@ pub fn wait_first_blocking(
                 Slot::Step(p2),
                 Slot::Step(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (
-                        arrival_member(s0, k0),
-                        arrival_member(s1, k1),
-                        p2.clone(),
-                        p3.clone(),
-                    ),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -10118,16 +10756,13 @@ pub fn wait_first_blocking(
                 Slot::Step(p2),
                 Slot::Durable(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (
-                        arrival_member(s0, k0),
-                        arrival_member(s1, k1),
-                        p2.clone(),
-                        p3.clone(),
-                    ),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -10141,16 +10776,13 @@ pub fn wait_first_blocking(
                 Slot::Step(p2),
                 Slot::Graph(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (
-                        arrival_member(s0, k0),
-                        arrival_member(s1, k1),
-                        p2.clone(),
-                        p3.clone(),
-                    ),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -10167,16 +10799,13 @@ pub fn wait_first_blocking(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx.wait_first(
-                    (
-                        arrival_member(s0, k0),
-                        arrival_member(s1, k1),
-                        p2.clone(),
-                        arrival_member(s3, k3),
-                    ),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -10190,16 +10819,13 @@ pub fn wait_first_blocking(
                 Slot::Durable(p2),
                 Slot::Step(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (
-                        arrival_member(s0, k0),
-                        arrival_member(s1, k1),
-                        p2.clone(),
-                        p3.clone(),
-                    ),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -10213,16 +10839,13 @@ pub fn wait_first_blocking(
                 Slot::Durable(p2),
                 Slot::Durable(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (
-                        arrival_member(s0, k0),
-                        arrival_member(s1, k1),
-                        p2.clone(),
-                        p3.clone(),
-                    ),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -10236,16 +10859,13 @@ pub fn wait_first_blocking(
                 Slot::Durable(p2),
                 Slot::Graph(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (
-                        arrival_member(s0, k0),
-                        arrival_member(s1, k1),
-                        p2.clone(),
-                        p3.clone(),
-                    ),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -10262,16 +10882,13 @@ pub fn wait_first_blocking(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx.wait_first(
-                    (
-                        arrival_member(s0, k0),
-                        arrival_member(s1, k1),
-                        p2.clone(),
-                        arrival_member(s3, k3),
-                    ),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -10285,16 +10902,13 @@ pub fn wait_first_blocking(
                 Slot::Graph(p2),
                 Slot::Step(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (
-                        arrival_member(s0, k0),
-                        arrival_member(s1, k1),
-                        p2.clone(),
-                        p3.clone(),
-                    ),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -10308,16 +10922,13 @@ pub fn wait_first_blocking(
                 Slot::Graph(p2),
                 Slot::Durable(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (
-                        arrival_member(s0, k0),
-                        arrival_member(s1, k1),
-                        p2.clone(),
-                        p3.clone(),
-                    ),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -10331,16 +10942,13 @@ pub fn wait_first_blocking(
                 Slot::Graph(p2),
                 Slot::Graph(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (
-                        arrival_member(s0, k0),
-                        arrival_member(s1, k1),
-                        p2.clone(),
-                        p3.clone(),
-                    ),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -10357,16 +10965,13 @@ pub fn wait_first_blocking(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx.wait_first(
-                    (
-                        arrival_member(s0, k0),
-                        arrival_member(s1, k1),
-                        p2.clone(),
-                        arrival_member(s3, k3),
-                    ),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = p2.clone() => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -10383,16 +10988,13 @@ pub fn wait_first_blocking(
                 },
                 Slot::Step(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (
-                        arrival_member(s0, k0),
-                        arrival_member(s1, k1),
-                        arrival_member(s2, k2),
-                        p3.clone(),
-                    ),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -10409,16 +11011,13 @@ pub fn wait_first_blocking(
                 },
                 Slot::Durable(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (
-                        arrival_member(s0, k0),
-                        arrival_member(s1, k1),
-                        arrival_member(s2, k2),
-                        p3.clone(),
-                    ),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -10435,16 +11034,13 @@ pub fn wait_first_blocking(
                 },
                 Slot::Graph(p3),
             ) => {
-                let answer = ctx.wait_first(
-                    (
-                        arrival_member(s0, k0),
-                        arrival_member(s1, k1),
-                        arrival_member(s2, k2),
-                        p3.clone(),
-                    ),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = p3.clone() => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
             (
                 Slot::Arrival {
@@ -10464,16 +11060,13 @@ pub fn wait_first_blocking(
                     match_key: k3,
                 },
             ) => {
-                let answer = ctx.wait_first(
-                    (
-                        arrival_member(s0, k0),
-                        arrival_member(s1, k1),
-                        arrival_member(s2, k2),
-                        arrival_member(s3, k3),
-                    ),
-                    until,
-                );
-                first_of_4(answer)
+                blocking::wait_first!(ctx, until = until, {
+                    m0 = arrival_member(s0, k0) => came(0, m0),
+                    m1 = arrival_member(s1, k1) => came(1, m1),
+                    m2 = arrival_member(s2, k2) => came(2, m2),
+                    m3 = arrival_member(s3, k3) => came(3, m3),
+                    timeout => time_reached(),
+                })
             }
         },
         _ => panic!("a wait_first has 1 to 4 members"),

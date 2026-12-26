@@ -7,8 +7,8 @@
 //!   holds a text of each member whose text has a form of the core, `remedies` the remedy of each check
 //!   code, and `lost_calls` the text of one lost call of each verb that a client repeats.
 //! - `refusals.json`: one refusal record of each class with each form of its payload, the refusal codes of each
-//!   operation, and the refusal codes that a held call of each verb stores. The field of an invalid call is an object
-//!   with the text of each client family; everything else in a record is the same for every client.
+//!   operation, and the refusal codes that a held call of each verb stores. The field of an invalid call, also of one
+//!   that is a cause, is an object with the text of each client family; everything else in a record is the same for every client.
 //! - `outcomes.jsonl`, `context_outcomes.jsonl` and `refusal_outcomes.json`: written by the Python client from the two
 //!   files above (`python -m tests.wire_answer_outcomes` in `clients/python`), not by the core. Write them again after
 //!   each change of the two files.
@@ -59,6 +59,7 @@ use crate::operations::wire::shape::{Presence, ValueSlot, WireField, WireShape, 
 use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::operations::{CallName, LostCallKeying, LostCallRecord, LostCallText};
 use crate::refusal::tests::one_of_each_domain_class;
+use crate::refusal::WhyUnknown;
 use crate::refusal::{
     ApplyRefusedCause, BatchIndex, BatchItemCause, BoundedRunIds, CallField, CallerStatementCause,
     CurrentQuarantine, NameKind, NamedTarget, NonEmptyRunIds, Refusal, RefusalCode, RefusalDetail,
@@ -273,6 +274,7 @@ const NAME_KINDS: [NameKind; 5] = [
 
 fn lost(keying: LostCallKeying, runs: Vec<RunId>) -> RefusalKind {
     RefusalKind::OutcomeUnknown {
+        why: WhyUnknown::ReplyLost,
         lost_call: LostCallRecord::new(
             CallName::Send,
             BoundedRunIds::new(runs).expect("a short list of ids"),
@@ -312,6 +314,23 @@ fn unsure_forms() -> [RefusalKind; 7] {
             ),
         },
     ]
+}
+
+/// An unknown outcome whose repeat was refused for an option that the call left out, while the first call can still
+/// arrive.
+fn repeat_refused_for_options() -> RefusalKind {
+    RefusalKind::OutcomeUnknown {
+        why: WhyUnknown::RepeatRefusedFirstMayArrive {
+            refusal: RefusalCode::OptionsOfDefinitionDiffer,
+            final_from: at(),
+        },
+        lost_call: LostCallRecord::new(
+            CallName::Send,
+            BoundedRunIds::new(vec![task_run()]).expect("a short list of ids"),
+            LostCallText::new("text".to_owned()).expect("a short text"),
+            LostCallKeying::Unkeyed,
+        ),
+    }
 }
 
 /// The forms of a payload that `one_of_each_domain_class` does not give: the other run kind, each state, each end, each
@@ -355,6 +374,7 @@ fn other_payload_forms() -> Vec<RefusalKind> {
         },
     ];
     kinds.extend(unsure_forms());
+    kinds.push(repeat_refused_for_options());
     kinds.extend(RunEndKind::ALL.map(|end| RefusalKind::RunAlreadyEnded {
         end,
         ended_at: at(),
@@ -432,8 +452,15 @@ fn sample_refusals() -> Vec<Refusal> {
 fn record_for_both_clients(refusal: &Refusal) -> Value {
     let mut record = refusal_record(refusal, ClientFamily::Python);
     let typescript = refusal_record(refusal, ClientFamily::TypeScript);
-    if record["field"] != typescript["field"] {
-        record["field"] = json!({"PYTHON": record["field"], "TYPESCRIPT": typescript["field"]});
+    for place in ["/field", "/cause/field"] {
+        let (Some(python), Some(typescript)) =
+            (record.pointer_mut(place), typescript.pointer(place))
+        else {
+            continue;
+        };
+        if *python != *typescript {
+            *python = json!({"PYTHON": python, "TYPESCRIPT": typescript});
+        }
     }
     record
 }

@@ -3,7 +3,7 @@
 # that only a durable-function run takes (request_end, move_to_version) refuses a graph run by type.
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from enum import Enum, StrEnum
 from typing import Final, Literal, final
 from uuid import UUID
@@ -959,10 +959,28 @@ class HealthCheck:
 
 @final
 @dataclass(frozen=True)
+class RefusedHeldCallCount:
+    """The refused held calls of one refusal code, as `HeldCallRefusedEvent.code` names it."""
+    code: HeldCallRefusalCode | DeployCode | InvalidCallCode
+    calls: int
+
+@final
+@dataclass(frozen=True)
+class RefusedHeldCalls:
+    """Held calls that were refused at their apply: the transaction of the caller committed, and the run was not made.
+    `window` is how far back the counts go: 24 hours, or less when that time has more than 10,000 refusals. `by_code`
+    has each code that refused a call, the most frequent first."""
+    window: timedelta
+    by_code: tuple[RefusedHeldCallCount, ...]
+
+@final
+@dataclass(frozen=True)
 class HealthReport:
-    """Cluster health snapshot (bounded worker list and built-in checks). A worker with no snapshot yet is a `WorkerWithoutSnapshot`."""
+    """Cluster health snapshot (bounded worker list and built-in checks). A worker with no snapshot yet is a `WorkerWithoutSnapshot`.
+    `refused_held_calls` is a fact for an operator, and no check fails for it."""
     workers: tuple[WorkerFacts | WorkerWithoutSnapshot, ...]
     checks: tuple[HealthCheck, ...]
+    refused_held_calls: RefusedHeldCalls
 
 @final
 @dataclass(frozen=True)
@@ -1073,7 +1091,7 @@ class SignalNotConsumedAtEndEvent:
     signal: str
 
 class WakeUpEndCode(Enum):
-    """How a workflow wake-up ended (22 codes)."""
+    """How a workflow wake-up ended."""
     SUSPENDED = "SUSPENDED"
     """The run waits, and only an event starts its next wake-up. Its deadline can still end it."""
     RE_ARMED = "RE_ARMED"
@@ -1118,6 +1136,10 @@ class WakeUpEndCode(Enum):
     """The seat failed with a defect."""
     DATABASE_CALL_FAILED = "DATABASE_CALL_FAILED"
     """A database call of the wake-up failed for a cause that can clear. The wake-up is due again after a delay that grows with each failure in a row, and nobody is blamed."""
+    DATABASE_STATEMENT_REFUSED = "DATABASE_STATEMENT_REFUSED"
+    """The database refused a statement of the wake-up for a cause that stays. The refused transaction writes nothing. The run is due again after a delay that grows with each failure in a row. This end counts toward `wake_up_crash_limit`. At the limit the run is quarantined with this reason."""
+    RECORD_UNREADABLE = "RECORD_UNREADABLE"
+    """A stored record of the run, or an answer of the database, broke the contract of its reader. The transaction that met it writes nothing. The run is due again after a delay that grows with each failure in a row. This end counts toward `wake_up_crash_limit`. At the limit the run is quarantined with this reason."""
 
 @final
 @dataclass(frozen=True)
@@ -1384,7 +1406,7 @@ type FeedEvent = (
 
 @final
 class EventAtPosition[E]:
-    """An event with its own `position`: pass it as `after` to resume at the next event."""
+    """An event with its own `position`: pass it as `acknowledge_to` to resume at the next event."""
     @property
     def event(self) -> E: ...
     @property

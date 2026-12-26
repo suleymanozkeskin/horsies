@@ -12,7 +12,7 @@ horsies has three sources of metrics. Each metric of the [Metric Reference](/hor
 
 | Source | Metrics | Served by |
 |--------|---------|-----------|
-| Each worker | Attempts, durations, retries, claims, children, seats, recovery, memory, feed, telemetry drops | The metrics endpoint of the worker: the metrics port of `Telemetry` |
+| Each worker | Attempts, durations, retries, claims, children, seats, recovery, memory, feed, telemetry drops | The metrics endpoint of the worker: the `MetricsEndpoint` of `Telemetry` |
 | Each producer | Task sends, send durations, workflow starts, start durations | The OpenTelemetry meter of the process (Python, TypeScript, and Rust). See [Metric Reference](/horsies/observability/metric-reference/#producer-metrics) |
 | The web UI | Queue depth, oldest waiting age, live workers, seats, unserved classes, workflows, schedules | `GET <mount>/metrics`. See [Fleet Collector](/horsies/observability/fleet-collector/) |
 
@@ -20,21 +20,22 @@ The worker records its metrics itself. No client library and no Prometheus packa
 
 ## Turn On the Endpoint
 
-Set the metrics port in the `Telemetry` of the app that the worker serves. `app.py` of the [Overview](/horsies/observability/overview/) does this in Python with `Telemetry(metrics_port=9464)`.
+Set the metrics endpoint in the `Telemetry` of the app that the worker serves. `app.py` of the [Overview](/horsies/observability/overview/) does this in Python with `Telemetry(metrics=MetricsEndpoint(port=9464))`.
 
-| Client | Form |
-|--------|------|
-| Python | `Telemetry(metrics_port=9464)` |
-| TypeScript | `telemetry: { metricsPort: 9464 }` |
-| Rust | `Telemetry::new().metrics_port(9464)` |
+| Client | On `localhost` | On every IPv4 address |
+|--------|----------------|-----------------------|
+| Python | `Telemetry(metrics=MetricsEndpoint(port=9464))` | `Telemetry(metrics=MetricsEndpoint(port=9464, host="0.0.0.0"))` |
+| TypeScript | `telemetry: { metrics: { port: 9464 } }` | `telemetry: { metrics: { port: 9464, host: "0.0.0.0" } }` |
+| Rust | `Telemetry::new().metrics(MetricsEndpoint::new(9464))` | `Telemetry::new().metrics(MetricsEndpoint::new(9464).host("0.0.0.0"))` |
 
-- The port is 1 to 65535. `None` is the default: the worker serves no endpoint.
-- The worker of every client binds the host name `localhost`. No setting and no flag names another host. The endpoint is not reachable from another host.
+- The port is 1 to 65535. An app with no metrics endpoint in its `Telemetry` has a worker that serves none.
+- The host is a host name or an IP address of 1 to 253 bytes. An IPv6 address has no brackets. A port or a host outside its bound is `VALUE_OUT_OF_BOUND` at `create`.
+- The default host is `localhost`: another host does not reach the endpoint, and a Kubernetes `httpGet` probe does not reach it. The endpoint has no authentication. See [Where a Worker Binds](/horsies/observability/deployment/#where-a-worker-binds).
 - `localhost` can resolve to more than one address. The worker takes the first address that binds. Where `localhost` lists `::1` first, the worker binds `::1`, and it binds `127.0.0.1` when the bind of `::1` fails.
 - The log record `serving the worker metrics on http://[::1]:9464/metrics, /livez and /readyz` names the address. It has the level INFO and the logger `horsies.worker`. Python shows it when the level of the logger is INFO or lower. A TypeScript worker process does not show it. See [Logs](/horsies/observability/logs/#the-lines-of-the-worker).
 - The endpoint binds before the worker connects to the database and before its child processes start, and it stays until the drain ended. So the probes answer during a long start.
 - Each worker process has its own endpoint. Two workers on one host need two ports.
-- A scraper on the same host uses `localhost:9464` as its target. See [Deployment](/horsies/observability/deployment/).
+- A scraper on the same host uses `localhost:9464` as its target when the host is `localhost` or `0.0.0.0`. See [Deployment](/horsies/observability/deployment/).
 
 ## The Endpoint
 
@@ -116,7 +117,7 @@ The [Metric Reference](/horsies/observability/metric-reference/) lists every met
 | End path | `horsies.end_path.retries`, `horsies.end_path.held_bytes`, `horsies.end_path.held_ends`, `horsies.end_path.held_ends.refused`, `horsies.end_path.span_ended` |
 | Recovery | `horsies.recovery.rows`, `horsies.recovery.pass.failures` |
 | Workflows | `horsies.workflow.wake_ups`, `horsies.workflow.wake_ups.unwritten`, `horsies.workflow.wake_up.duration`, `horsies.workflow.steps.recorded`, `horsies.workflow.quarantines`, `horsies.workflow.hooks.started`, `horsies.workflow.hooks.not_started`, `horsies.workflow.signals` |
-| Schedules and relay | `horsies.schedule.fires.refused`, `horsies.relay.commands` |
+| Schedules and relay | `horsies.schedule.fires.refused`, `horsies.relay.commands`, `horsies.held_calls.refused` |
 | Children and seats | `horsies.worker.children.started`, `horsies.worker.children.replaced`, `horsies.worker.child.boot.duration`, `horsies.worker.seats`, `horsies.worker.seats.in_use`, `horsies.worker.slots.down` |
 | Claim loop and database | `horsies.worker.claim.passes`, `horsies.worker.beats.failed`, `horsies.worker.listener.events`, `horsies.db.pool.oversized_evictions` |
 | Memory | `horsies.worker.memory.rss` with the label `process`: `parent`, `children`, `handler_child` |

@@ -57,6 +57,13 @@ export const Verdict = defineSignal({
   matchKey: "REQUIRED",
 });
 
+/** The signal as another service declares it: the same name, and no match key. */
+const VerdictWithNoKey = defineSignal({
+  name: VERDICT_SIGNAL,
+  payload: h.object({ officer: h.string() }),
+  bufferLimit: 2,
+});
+
 export interface Permit {
   readonly permitId: string;
 }
@@ -238,7 +245,7 @@ export function program(build: number): Program {
       throw new Error(`permit ${value.permitId}: lookup ended ${JSON.stringify(looked)}`);
     }
 
-    const verdict = await ctx.waitFirst([Verdict.arrival({ matchKey: value.permitId })], {
+    const verdict = await ctx.wait(Verdict.arrival({ matchKey: value.permitId }), {
       until: VERDICT_WINDOW,
     });
 
@@ -246,11 +253,11 @@ export function program(build: number): Program {
       throw new Error(`permit ${value.permitId}: no verdict within the window`);
     }
 
-    if (verdict.kind !== "FIRST") {
+    if (verdict.kind !== "SIGNAL_RECEIVED") {
       throw new Error(`permit ${value.permitId}: unexpected verdict wait ${JSON.stringify(verdict)}`);
     }
 
-    const officer = verdict.value.payload.officer;
+    const officer = verdict.payload.officer;
     const filed = await ctx.runStep(obs02FilePermit, { permitId: value.permitId, officer });
 
     if (filed.kind === "COMPLETED") {
@@ -283,6 +290,33 @@ export function program(build: number): Program {
   programs.set(build, result);
 
   return result;
+}
+
+/** The definitions of a service that declares the verdict signal with another match key rule: version 2 of the permit
+ * workflow. */
+export function otherServiceDefinitions(): DefinitionsType {
+  const permitReview = defineDurableFunction({
+    name: PERMIT_WORKFLOW,
+    version: 2,
+    input: h.object({ permitId: h.string() }),
+    output: h.string(),
+    execution: "SHARED_ASYNC",
+    deadline: WORKFLOW_DEADLINE,
+    retention: RETENTION,
+    signals: [VerdictWithNoKey],
+  });
+
+  const body = implement(permitReview, async (ctx, value) => {
+    const verdict = await ctx.wait(VerdictWithNoKey.arrival(), { until: VERDICT_WINDOW });
+
+    if (verdict.kind !== "SIGNAL_RECEIVED") {
+      throw new Error(`permit ${value.permitId}: ${JSON.stringify(verdict)}`);
+    }
+
+    return ok(verdict.payload.officer);
+  });
+
+  return scenarioDefinitions({ tasks: [], workflows: [body] });
 }
 
 export function sharedAsyncWorker(name: string): Worker {

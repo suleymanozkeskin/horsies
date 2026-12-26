@@ -241,6 +241,7 @@ __all__ = [
     'CtxRecordBeginAnsComputeNow',
     'CtxRecordBeginAns',
     'CtxRecordFinishReqComputedValue',
+    'CtxRecordFinishReqComputedAboveStoredMaximum',
     'CtxRecordFinishReqComputedRaised',
     'CtxRecordFinishReqComputed',
     'CtxRecordFinishReq',
@@ -1475,12 +1476,16 @@ class CtxRecordFinishReqComputedValue(WireRecord):
     value: bytes
 
 
+class CtxRecordFinishReqComputedAboveStoredMaximum(WireRecord):
+    pass
+
+
 class CtxRecordFinishReqComputedRaised(WireRecord):
     error_type: str
     message: str
 
 
-type CtxRecordFinishReqComputed = CtxRecordFinishReqComputedValue | CtxRecordFinishReqComputedRaised
+type CtxRecordFinishReqComputed = CtxRecordFinishReqComputedValue | CtxRecordFinishReqComputedAboveStoredMaximum | CtxRecordFinishReqComputedRaised
 
 
 class CtxRecordFinishReq(WireRecord):
@@ -4621,6 +4626,11 @@ def _enc_CtxRecordFinishReqComputedValue(val: CtxRecordFinishReqComputedValue, e
     return obj
 
 
+def _enc_CtxRecordFinishReqComputedAboveStoredMaximum(val: CtxRecordFinishReqComputedAboveStoredMaximum, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    return obj
+
+
 def _enc_CtxRecordFinishReqComputedRaised(val: CtxRecordFinishReqComputedRaised, enc: WireEncoder) -> dict[str, object]:
     obj: dict[str, object] = {}
     obj['error_type'] = val.error_type
@@ -4633,6 +4643,10 @@ def _enc_CtxRecordFinishReqComputed(val: CtxRecordFinishReqComputed, enc: WireEn
         case CtxRecordFinishReqComputedValue():
             obj = _enc_CtxRecordFinishReqComputedValue(val, enc)
             obj['kind'] = 'value'
+            return obj
+        case CtxRecordFinishReqComputedAboveStoredMaximum():
+            obj = _enc_CtxRecordFinishReqComputedAboveStoredMaximum(val, enc)
+            obj['kind'] = 'above_stored_maximum'
             return obj
         case CtxRecordFinishReqComputedRaised():
             obj = _enc_CtxRecordFinishReqComputedRaised(val, enc)

@@ -27,8 +27,8 @@
 \set ON_ERROR_STOP on
 
 -- every registered workflow has the reserved signal name of the end request (buffer 1).
-INSERT INTO horsies_signal_names (signal_name_id, workflow_id, buffer_limit, name)
-SELECT 900 + workflow_id, workflow_id, 1, 'horsies.end_request' FROM horsies_workflows
+INSERT INTO horsies_signal_names (signal_name_id, workflow_id, buffer_limit, match_key_rule, name)
+SELECT 900 + workflow_id, workflow_id, 1, 1, 'horsies.end_request' FROM horsies_workflows
 ON CONFLICT (workflow_id, name) DO NOTHING;
 
 -- The hook targets of the cases: 1 task 1 with a 1 hour deadline, 2 task 1 with no deadline, 3 task 1 with a
@@ -68,10 +68,10 @@ $$;
 CREATE FUNCTION a_step_work(p_run uuid, p_seq int, p_entry_state smallint) RETURNS void LANGUAGE sql AS $$
 WITH feed_w AS (INSERT INTO horsies_task_runs (id, workflow_run_id, sent_by_workflow_run_id, limit_key_digest, request_digest, key_digest, rerun_of_task_run_id, rerun_root_task_run_id, trace_id, sent_at, due_at, deadline, deadline_scope, task_name_id, route_id, options_id, step_seq, sent_by_step_seq, run_limit_id, schedule_name_id, priority, max_attempts, retention_class_id, origin, hook_index, invocation, input, trace_carrier, key_text) VALUES (a_hook_id(4, p_run, p_seq, 0), p_run, NULL, NULL, NULL, NULL, NULL, NULL, NULL, horsies_now(), horsies_now(), NULL, NULL, 2, 1, 1, p_seq, NULL, NULL, NULL, 50, 3, 3, 4, NULL, 1, '\x00', NULL, NULL) RETURNING id AS feed_subject, sent_at AS feed_at)
 INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events) SELECT pg_current_xact_id()::text::bigint, nextval('horsies_feed_pending_seq'), count(*)::smallint, string_agg(horsies_feed_event(1::smallint, feed_subject, NULL, NULL, NULL, NULL, feed_at, NULL, NULL), ''::bytea) FROM feed_w HAVING count(*) > 0;
-INSERT INTO horsies_attempt_queue (task_run_id, workflow_run_id, limit_key_digest, due_at, lease_until, claimed_at, parked_at, claim_generation, begun_at, stop_requested_at, deadline, limit_wait_seq, route_id, worker_id, task_name_id, run_limit_id, priority, state, attempt, claims, origin, suspect_count, stop_cause, retention_class_id, queue_stripe, cluster_stripe) VALUES (a_hook_id(4, p_run, p_seq, 0), p_run, NULL, horsies_now(), CASE WHEN p_entry_state IN (2, 3) THEN horsies_now() + interval '1 minute' END,
+INSERT INTO horsies_attempt_queue (task_run_id, workflow_run_id, limit_key_digest, due_at, lease_until, claimed_at, parked_at, claim_generation, begun_at, stop_requested_at, deadline, limit_wait_seq, route_id, worker_id, task_name_id, run_limit_id, priority, state, attempt, claims, origin, suspect_count, stop_cause, retention_class_id, queue_stripe, cluster_stripe, step_seq) VALUES (a_hook_id(4, p_run, p_seq, 0), p_run, NULL, horsies_now(), CASE WHEN p_entry_state IN (2, 3) THEN horsies_now() + interval '1 minute' END,
         CASE WHEN p_entry_state IN (2, 3) THEN horsies_now() END, NULL, CASE WHEN p_entry_state IN (2, 3) THEN 7 END,
         CASE WHEN p_entry_state = 3 THEN horsies_now() END, NULL, NULL, NULL, 1, CASE WHEN p_entry_state IN (2, 3) THEN 7 END, 2,
-        NULL, 50, p_entry_state, 1, CASE WHEN p_entry_state IN (2, 3) THEN 1 ELSE 0 END, 4, 0, NULL, 3, NULL, NULL)
+        NULL, 50, p_entry_state, 1, CASE WHEN p_entry_state IN (2, 3) THEN 1 ELSE 0 END, 4, 0, NULL, 3, NULL, NULL, p_seq)
 $$;
 
 ------------------------------------------------------------------------------------------------------------------------

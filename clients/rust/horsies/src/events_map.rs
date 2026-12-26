@@ -205,7 +205,7 @@ fn held_call_reason_of(reason: HeldCallReasonNotice) -> HeldCallReason {
     }
 }
 
-fn held_call_code_of(refusal: HeldCallRefusalNotice) -> HeldCallRefusalCode {
+pub(crate) fn held_call_code_of(refusal: HeldCallRefusalNotice) -> HeldCallRefusalCode {
     match refusal {
         HeldCallRefusalNotice::Reason { code } => {
             HeldCallRefusalCode::Reason(held_call_reason_of(code))
@@ -709,6 +709,8 @@ fn wake_up_end_code_of(code: CoreWakeUpEndCode) -> WakeUpEndCode {
         CoreWakeUpEndCode::SeatOccupantLeaseExpired => WakeUpEndCode::SeatOccupantLeaseExpired,
         CoreWakeUpEndCode::SeatDefect => WakeUpEndCode::SeatDefect,
         CoreWakeUpEndCode::DatabaseCallFailed => WakeUpEndCode::DatabaseCallFailed,
+        CoreWakeUpEndCode::DatabaseStatementRefused => WakeUpEndCode::DatabaseStatementRefused,
+        CoreWakeUpEndCode::RecordUnreadable => WakeUpEndCode::RecordUnreadable,
     }
 }
 

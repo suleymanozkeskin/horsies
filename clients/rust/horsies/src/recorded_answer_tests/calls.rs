@@ -435,9 +435,13 @@ fn feed_and_ops(calls: &mut Vec<Call>, given: &GivenTexts) {
         "install_outbox": "ops.install_outbox" => |app| app.ops().install_outbox("orders"),
     }
     let position: FeedPosition = given.position.parse().expect("the text of a position");
-    calls.push(call("read_feed", "feed.read", move |app| {
+    calls.push(call("read_feed", "feed.acknowledge_and_read", move |app| {
         let after = position.clone();
-        async move { app.feed().read("sample_reader", &after, WAIT).await }
+        async move {
+            app.feed()
+                .acknowledge_and_read("sample_reader", &after, WAIT)
+                .await
+        }
     }));
     let worker: WorkerId = given.worker.parse().expect("the text of a worker");
     calls.push(call("drain_worker", "ops.drain_worker", move |app| {
@@ -483,6 +487,7 @@ fn lost_reply(call: &str, text: &str, run: Option<&RunId>) -> WireReply {
         "retry": "ONLY_AS_REPEAT",
         "subject": {"call": call, "target": target},
         "detail": "the detail",
+        "why": {"kind": "REPLY_LOST"},
         "lost_call": lost_call,
     });
     WireReply::Refused {

@@ -130,7 +130,7 @@ pub fn run_text(summary: &RunSummary) -> String {
 ## Event feed
 
 The feed is a sequenced, durable stream of events (task run sent and ended, workflow run started, ended, state changed, quarantined, signals, step records, schedule fire refusals, child process incidents).
-A registered reader keeps its unread events for `max_lag` (at least 1 minute). The position that you pass as `after` acknowledges the events before it.
+A registered reader keeps its unread events for `max_lag` (at least 1 minute). The position that you pass as `acknowledge_to` acknowledges every event up to it. Retention may drop every event up to `acknowledge_to`: pass only the position of the last event that you processed.
 
 ```rust
 use horsies::{FeedEvent, FeedPosition, FeedReadOutcome, FeedStart, FeedRegisterOutcome, TaskRunEvent};
@@ -143,7 +143,7 @@ pub async fn drain_feed(app: &Client, after: Option<FeedPosition>) -> Result<Fee
         FeedRegisterOutcome::MaybeReaderRegistered(maybe) => return Err(format!("not confirmed, register again: {}", maybe.reason)),
     };
     let current = after.unwrap_or(start);
-    match app.feed().read("audit", &current, Duration::from_secs(1)).await {
+    match app.feed().acknowledge_and_read("audit", &current, Duration::from_secs(1)).await {
         FeedReadOutcome::FeedWindow { events, last_position } => {
             for item in &events {
                 if let FeedEvent::TaskRun(TaskRunEvent::Ended { run, end, .. }) = &item.event {
@@ -177,6 +177,7 @@ pub async fn drain_feed(app: &Client, after: Option<FeedPosition>) -> Result<Fee
 
 - `app.ops().health().await` gives `Ok(HealthReport)`: one entry per worker (`WorkerEntry::Reported(WorkerFacts)`, or `WorkerEntry::WithoutSnapshot`) and a list of named checks
   (`Schema`, `FutureIdRanges`, `FeedReaderLag`, `TaskBodyMissing`, ...), each `HealthCheckStatus::Passing` or `Failing`, with a detail.
+  `refused_held_calls` counts the held calls that were refused at their apply in the last 24 hours, by code. It is a fact, and no check fails for it. `check --live` lists the same counts as the finding `HELD_CALLS_REFUSED`.
 - Worker states: `WorkerStateCode::Live`, `DrainRequested`, `Stopped`, `DeclaredDead`.
 - `app.ops().drain_worker(&worker_id, reason)` asks a worker to finish its running work and claim nothing new. A run that it claimed and did not begin goes back to the queue. An attempt is released with no failure and no retry only when its body returns the `WorkerDraining` stop request.
 - `app.ops().check_live()` runs the live checks (see `configs.md`). `app.ops().registered_workflow(name, version)` lists the registered versions of a workflow.
@@ -243,8 +244,8 @@ pub async fn read_web_meta(web: &WebUi) -> WebUiResponse {
 
 ## Telemetry
 
-`Telemetry::new().logs(LogFormat::Json).metrics_port(9464).otlp_trace_endpoint("http://collector:4318")` goes in `Config::telemetry(..)`.
-Logs are text by default. The worker and its child processes write the records of the levels INFO, WARNING and ERROR to stderr. The metrics port binds on localhost only: run the scraper and each probe (`curl http://localhost:9464/livez`) beside the worker, in the same container or pod. A task attempt runs inside a span; `trace_id` of a run is captured from the context of the send.
+`Telemetry::new().logs(LogFormat::Json).metrics(MetricsEndpoint::new(9464)).otlp_trace_endpoint("http://collector:4318")` goes in `Config::telemetry(..)`.
+Logs are text by default. The worker and its child processes write the records of the levels INFO, WARNING and ERROR to stderr. The metrics endpoint listens on `localhost` by default: only the same container or pod reaches it. For a Prometheus on another host or a Kubernetes `httpGet` probe (`/livez`, `/readyz`), give the host: `MetricsEndpoint::new(9464).host("0.0.0.0")`. The endpoint has no authentication. A task attempt runs inside a span; `trace_id` of a run is captured from the context of the send.
 `app.ops().on_notice(handler)` and the feed carry run events for your own metrics.
 
 ## Run it on the test runtime

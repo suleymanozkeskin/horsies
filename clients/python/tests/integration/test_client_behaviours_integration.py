@@ -245,8 +245,8 @@ async def _int_signal_flow(ctx: horsies.AsyncWorkflowContext, mode: str) -> hors
     if mode == 'buffer_sleep':
         await ctx.sleep(timedelta(minutes=5))
         return horsies.Ok('slept')
-    match await ctx.wait_first(_PingSig.arrival(match_key='m1'), until=timedelta(minutes=10)):
-        case horsies.First(horsies.SignalReceived(payload=_PingSig(tag=tag)) as sig):
+    match await ctx.wait(_PingSig.arrival(match_key='m1'), until=timedelta(minutes=10)):
+        case horsies.SignalReceived(payload=_PingSig(tag=tag)) as sig:
             await ctx.reply(sig, f'first:{tag}')
             if mode == 'double_reply':
                 await ctx.reply(sig, f'second:{tag}')
@@ -267,8 +267,8 @@ async def _int_signal_flow(ctx: horsies.AsyncWorkflowContext, mode: str) -> hors
     retention=horsies.Retention.days(7),
 )
 async def _int_end_request_flow(ctx: horsies.AsyncWorkflowContext, tag: str) -> horsies.WorkflowResult[str]:
-    match await ctx.wait_first(horsies.EndRequest.arrival(), until=timedelta(minutes=30)):
-        case horsies.First(horsies.EndRequested() as requested):
+    match await ctx.wait(horsies.EndRequest.arrival(), until=timedelta(minutes=30)):
+        case horsies.EndRequested() as requested:
             return requested.end_run_cancelled()
         case _:
             return horsies.Ok(f'no-end:{tag}')

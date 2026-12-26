@@ -3,7 +3,8 @@
 //! - `#[derive(HorsiesError)]` declares the closed error enum of a task or a durable function. It writes
 //!   `impl horsies::HorsiesError` (the code of a value, and the list of codes) and one associated constant per variant,
 //!   named by its code and typed `horsies::ErrorCode<Self>` (`ChargeError::GATEWAY_TIMEOUT`), so a retry policy names
-//!   only codes of the task's own error type. A missing code, a repeated code or a code outside the grammar is a
+//!   only codes of the task's own error type. It also lets `?` pass the error of a step up to a run with the same
+//!   error type. A missing code, a repeated code or a code outside the grammar is a
 //!   compile error.
 //! - `#[horsies::task]` is required on `impl Task` and `impl BlockingTask`. It writes the hidden trait item
 //!   `TASK_ATTRIBUTE`, so an impl without the attribute does not compile. In the client the attribute also puts
@@ -15,7 +16,13 @@
 //!   calls) and gives one `compile_error!` per finding at the span of the call. This design crate writes the item and
 //!   does not scan.
 //!
+//! - `wait_first!` and `blocking::wait_first!` wait for the first of 2 to 8 named members. These are compile
+//!   errors: a repeated name, the name `_`, a name that is no ASCII identifier, fewer than 2 members, more than 8
+//!   members, and no `timeout` arm.
+//!
 //! Written with no `syn` or `quote` (no crates.io on this machine).
+
+mod wait_first;
 
 use proc_macro::{Delimiter, Group, TokenStream, TokenTree};
 
@@ -224,12 +231,39 @@ fn render(parsed: &ParsedEnum) -> TokenStream {
             const CODES: &'static [&'static str] = &[{codes}]; \
             fn code(&self) -> &'static str {{ {match_body} }} \
          }} \
+         impl ::horsies::ErrorOfRun<{name}> for {name} {{ \
+            fn into_error_of_run(self) -> {name} {{ self }} \
+         }} \
          #[allow(dead_code)] impl {name} {{ {constants} }}",
         codes = codes.join(", "),
         constants = constants.join(" "),
     )
     .parse()
     .expect("generated code parses")
+}
+
+/// Waits for the first of 2 to 8 named members of an async durable body, or for the time bound:
+///
+/// ```text
+/// wait_first!(ctx, until = Duration::from_secs(600), unfinished = Unfinished::LetRun, {
+///     primary = primary_step => { .. },
+///     stop = EndRequest::arrival() => { .. },
+///     timeout(reached) => { .. },
+/// })
+/// ```
+///
+/// The name of a member is its answer in its arm. Each arm is code of the body around it: `return`, `?` and `.await` work
+/// in it. `unfinished` says what happens to the members that have not finished when the answer comes; left out, they go
+/// on. `timeout` is the last arm, with or without a name for the passed bound.
+#[proc_macro]
+pub fn wait_first(arguments: TokenStream) -> TokenStream {
+    wait_first::expand(arguments, wait_first::WaitForm::Awaited)
+}
+
+/// `wait_first!` of a blocking durable body: the same call, with no `.await`.
+#[proc_macro]
+pub fn blocking_wait_first(arguments: TokenStream) -> TokenStream {
+    wait_first::expand(arguments, wait_first::WaitForm::Blocking)
 }
 
 /// `#[horsies::task]`: required on `impl Task` and `impl BlockingTask`. It writes `TASK_ATTRIBUTE`.

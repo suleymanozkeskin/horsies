@@ -10,10 +10,10 @@ use std::convert::Infallible;
 use std::time::Duration;
 
 use horsies::{
-    Attempt, AttemptStop, Client, Config, Database, Definitions, DurableFunction,
-    DurableFunctionCall, DurableFunctionSpec, EndHook, Execution, FirstOf1, InvalidConfig,
-    MatchKeyRequired, NoError, RunEndHookInput, RunStop, Signal, Task, TaskSpec, Telemetry, Worker,
-    WorkflowContext,
+    Attempt, AttemptStop, BoundedWaitAnswer, Client, Config, Database, Definitions,
+    DurableFunction, DurableFunctionCall, DurableFunctionSpec, EndHook, Execution, InvalidConfig,
+    MatchKeyRequired, MetricsEndpoint, NoError, RunEndHookInput, RunStop, Signal, Task, TaskSpec,
+    Telemetry, Worker, WorkflowContext,
 };
 use serde::{Deserialize, Serialize};
 
@@ -88,13 +88,13 @@ impl DurableFunction for Receiver {
 
     async fn run(ctx: WorkflowContext, value: ReceiverIn) -> Result<ReceiverOut, RunStop<NoError>> {
         match ctx
-            .wait_first((LETTER.arrival_matching(&value.awaited),), LETTER_WINDOW)
+            .wait(LETTER.arrival_matching(&value.awaited), LETTER_WINDOW)
             .await
         {
-            FirstOf1::First(received) => Ok(ReceiverOut {
+            BoundedWaitAnswer::Member(received) => Ok(ReceiverOut {
                 text: received.payload.text,
             }),
-            FirstOf1::TimeReached(_) => {
+            BoundedWaitAnswer::TimeReached(_) => {
                 panic!(
                     "obs01_receiver: no letter {} within the bound",
                     value.awaited
@@ -134,7 +134,7 @@ pub fn client(mode: Mode, url: &str, port: Option<u16>) -> Result<Client, Invali
         Mode::SharedThread => panic!("OBS-01 metrics run on isolated and shared async seats"),
     };
     let telemetry = match port {
-        Some(port) => Telemetry::new().metrics_port(port),
+        Some(port) => Telemetry::new().metrics(MetricsEndpoint::new(port)),
         None => Telemetry::new(),
     };
     Client::create(

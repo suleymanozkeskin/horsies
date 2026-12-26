@@ -30,6 +30,7 @@ use crate::broker::core_rows::{checkout_batch, first_row, query_unnamed_on, Stat
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::WorkflowRunState;
+use crate::core::history::partitions::drop_order::leaves_in_drop_order;
 use crate::core::value_codec::{
     decode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
 };
@@ -122,8 +123,12 @@ struct RunLeaves {
 /// the value name's id when the workflow declares it, and the publishing
 /// step, its kind and its stored value when the run published it.
 fn read_sql(leaves: &RunLeaves) -> String {
+    // The unused WITH part takes the locks of the leaves in the order of their drop
+    // (`leaves_in_drop_order`): without it the joins below take them in another order. The
+    // scan `core/tests/leaf_lock_order.rs` accepts this statement because of it.
     format!(
-        "SELECT r.root_workflow_run_id, r.state, r.state_change_seq, vn.value_name_id, pv.step_seq, \
+        "{in_drop_order}\
+         SELECT r.root_workflow_run_id, r.state, r.state_change_seq, vn.value_name_id, pv.step_seq, \
                 pv.publish_count, s.kind AS step_kind, \
                 coalesce(o.envelope, sg.payload) AS stored_value \
          FROM horsies.{runs} r \
@@ -135,6 +140,13 @@ fn read_sql(leaves: &RunLeaves) -> String {
           AND pv.retention_class_id = $2 \
          {publishing_step} \
          WHERE r.id = $1 AND r.retention_class_id = $2",
+        in_drop_order = leaves_in_drop_order(&[
+            ("horsies_workflow_runs", &leaves.runs),
+            ("horsies_workflow_run_steps", &leaves.steps),
+            ("horsies_workflow_run_step_outcomes", &leaves.outcomes),
+            ("horsies_workflow_run_signals", &leaves.signals),
+            ("horsies_workflow_run_published_values", &leaves.published),
+        ]),
         runs = leaves.runs,
         published = leaves.published,
         publishing_step = publishing_step_joins(&leaves.steps, &leaves.outcomes, &leaves.signals),

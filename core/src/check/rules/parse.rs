@@ -563,6 +563,7 @@ fn checked_signal(
     Some(SignalDeclaration {
         name: signal.name.clone(),
         buffer_limit,
+        match_key_rule: signal.match_key_rule,
     })
 }
 

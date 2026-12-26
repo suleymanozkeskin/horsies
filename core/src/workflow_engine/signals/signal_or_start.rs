@@ -394,7 +394,7 @@ async fn run_tries(
     for _try in 0..SIGNAL_OR_START_TRIES {
         let mut conn = checkout_batch(pool, &READ_KEY_ROW, deadline).await?;
         let mut tx = conn
-            .begin(IsolationLevel::ReadCommitted, deadline)
+            .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
             .await
             .map_err(BrokerError::from)?;
         let attempt = match earlier {

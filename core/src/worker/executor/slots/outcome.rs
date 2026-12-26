@@ -61,6 +61,7 @@ use crate::core::lifecycle::{decide_solo_probation, AttemptFence, ExitFacts};
 use crate::core::task::result::{read_task_result_text, TaskResultText};
 use crate::core::value_codec::ValueCodec;
 use crate::db::CorePool;
+use crate::telemetry::labels::ClaimReleaseReason;
 use crate::worker::claim_release::{
     log_claim_release, ClaimRelease, EndOfSends, ReleaseNotWritten,
 };
@@ -227,7 +228,12 @@ fn decode_result_envelope(task: &ClaimedTask, text: &str, policy: &PayloadPolicy
         }
         Ok(TaskResultText::Err(err)) => {
             let error_code = err.error_code.to_string();
-            let retry_delay = compute_retry_delay(task, Some(&error_code));
+            // A value over a size bound is not tried again, whether the core
+            // or a client finds it.
+            let retry_delay = match error_code == BuiltInCode::ResultTooLarge.as_str() {
+                true => None,
+                false => compute_retry_delay(task, Some(&error_code)),
+            };
             let error_data = err.data.as_ref().and_then(|v| serde_json::to_vec(v).ok());
             ReadEnd::Failed {
                 seat_end: SeatEndCode::BodyEnded,
@@ -545,10 +551,21 @@ impl OutcomeWriter {
     /// a resend (the worker stops by the liveness rule, and the reaper decides
     /// the row);
     /// `WriteFailed` at a failure that no send can clear. What the release came
-    /// to is logged once ([`log_claim_release`]).
-    pub async fn release_unreached(&self, claimed: &ClaimedAttempt, due: ReleaseDue) -> Settlement {
-        self.release_unreached_claim(&AttemptClaim::of_claimed(claimed), due)
-            .await
+    /// to is logged once ([`log_claim_release`]). A release that the database
+    /// confirmed counts under `reason` in the claims-released metric.
+    pub async fn release_unreached(
+        &self,
+        claimed: &ClaimedAttempt,
+        due: ReleaseDue,
+        reason: ClaimReleaseReason,
+    ) -> Settlement {
+        let settlement = self
+            .release_unreached_claim(&AttemptClaim::of_claimed(claimed), due)
+            .await;
+        if settlement == Settlement::Written(WrittenEnd::ClaimReleased) {
+            self.held_ends.telemetry().released(reason);
+        }
+        settlement
     }
 
     /// [`Self::release_unreached`] of the attempt of `claim`.

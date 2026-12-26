@@ -87,6 +87,7 @@ from horsies._outcomes import (
     Published,
     NotRead,
     NotTested,
+    OutputCut,
     OutputDone,
     OutputRead,
     ReaderAlreadyAbsent,
@@ -177,6 +178,9 @@ from horsies._runs import (
     HealthCheckName,
     HealthCheckStatus,
     HealthReport,
+    HeldCallRefusalCode,
+    RefusedHeldCallCount,
+    RefusedHeldCalls,
     Origin,
     OutputChunk,
     OutputPosition,
@@ -1359,6 +1363,8 @@ def decode_wait_output_reply(answered: bool, meta: bytes, values: bytes) -> Outp
         return NoOutputYet(state=TaskRunStateCode(ans.last_state))
     if isinstance(ans, wo.WaitOutputAnsDone):
         return OutputDone(end=run_end_kind_of(ans.end.outcome, 'wire.output'))
+    if isinstance(ans, wo.WaitOutputAnsCut):
+        return OutputCut(position=OutputPosition(attempt=ans.attempt, number=ans.seq))
     chunks: list[OutputChunk] = []
     for item in ans.chunks:
         match item.data:
@@ -1367,11 +1373,11 @@ def decode_wait_output_reply(answered: bool, meta: bytes, values: bytes) -> Outp
             case wo.WaitOutputAnsChunksChunksItemDataDecoded(bytes=data):
                 chunks.append(OutputChunk(number=item.seq, data=data))
             case wo.WaitOutputAnsChunksChunksItemDataEndMarker():
-                # The core gives the marker as `end_marker` of the answer.
+                # The core answers the marker as `WaitOutputAnsCut`, never as a chunk.
                 continue
             case _:
                 assert_never(item.data)
-    return OutputRead(attempt=ans.attempt, chunks=tuple(chunks), end_marker=ans.end_marker)
+    return OutputRead(attempt=ans.attempt, chunks=tuple(chunks))
 
 
 # --- Commands
@@ -1926,6 +1932,19 @@ def _worker_facts(w: wo.ReadHealthAnsWorkersWorkersItemReportedWorker) -> Worker
     )
 
 
+def _refusal_code(count: wo.ReadHealthAnsRefusedHeldCallsByCodeItem) -> HeldCallRefusalCode | DeployCode | InvalidCallCode:
+    match count.kind:
+        case 'REASON':
+            # SAFETY: the core gives the kind `REASON` with a member of `HeldCallRefusalCode` only.
+            return cast('HeldCallRefusalCode', count.code)
+        case 'DEPLOY':
+            return DeployCode(count.code)
+        case 'INVALID_CALL':
+            return InvalidCallCode(count.code)
+        case _:
+            assert_never(count.kind)
+
+
 def decode_health_reply(answered: bool, meta: bytes, values: bytes) -> HealthOutcome:
     if not answered:
         # SAFETY: the call's own decoder gives the narrow reason union of this call.
@@ -1951,7 +1970,15 @@ def decode_health_reply(answered: bool, meta: bytes, values: bytes) -> HealthOut
         HealthCheck(name=HealthCheckName(c.name), status=HealthCheckStatus(c.status), detail=c.detail)
         for c in ans.checks
     )
-    return Found(HealthReport(workers=tuple(workers), checks=checks))
+    refused = ans.refused_held_calls
+    counts = tuple(RefusedHeldCallCount(code=_refusal_code(one), calls=one.calls) for one in refused.by_code)
+    return Found(
+        HealthReport(
+            workers=tuple(workers),
+            checks=checks,
+            refused_held_calls=RefusedHeldCalls(window=refused.window, by_code=counts),
+        )
+    )
 
 
 def decode_registered_workflow_reply(answered: bool, meta: bytes, values: bytes) -> RegisteredWorkflowOutcome:

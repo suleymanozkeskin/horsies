@@ -212,6 +212,7 @@ check passed: 5 definitions, 0 builders
 [DEFAULT] retry (task add): none (at most one attempt)
 [DEFAULT] retention (task add): 7 days
 [DEFAULT] cancel_grace (task add): 5 s
+[DEFAULT] output_limit (task add): 1 GiB
 [DEFAULT] queue (task slugify): default (priority 50)
 [DEFAULT] retry (task slugify): none (at most one attempt)
 [DEFAULT] retention (task slugify): 7 days
@@ -220,10 +221,13 @@ check passed: 5 definitions, 0 builders
 [DEFAULT] retry (task divide): none (at most one attempt)
 [DEFAULT] retention (task divide): 7 days
 [DEFAULT] cancel_grace (task divide): 5 s
+[DEFAULT] output_limit (task divide): 1 GiB
 [DEFAULT] queue (task explode): default (priority 50)
 [DEFAULT] retry (task explode): none (at most one attempt)
 [DEFAULT] retention (task explode): 7 days
 [DEFAULT] cancel_grace (task explode): 5 s
+[DEFAULT] output_limit (task explode): 1 GiB
+[WORKER] a lost worker is declared dead after 185 s (self_stop_after 120 s + beat_interval 30 s + kill of the children 5 s + liveness_margin 30 s); its running work is recovered within 310 s (+ beat_interval 30 s + kill of the children 5 s + 3 recovery turns of 30 s)
 add: Completed(value=5)
 slugify: Completed(value='hello-world')
 render_report: Completed(value='report:q4:attempt-1')
@@ -244,7 +248,8 @@ explode: failed with UNHANDLED_EXCEPTION
 | `retry` | no | `Retry.none()` | Which failures start a new attempt. See [Retry Policy](/horsies/tasks/retry-policy/). |
 | `retention` | no | `Definitions(default_retention=...)`, 7 days | How long the record of an ended run is kept. |
 | `cancel_grace` | no | 5 seconds | The time that the body has to stop after a cancel, and on an async seat or in an isolated child after the timeout too. Then horsies stops it. A shared `def` body takes none. An isolated task with `LEAVE_TO_BODY` takes no default grace. |
-| `on_stop_request` | no | `OnStopRequest.KILL_AFTER_GRACE` | Isolated tasks only: what happens after `cancel_grace`. `LEAVE_TO_BODY` leaves the stop to the body: the body must call `attempt.stop_request()`. `horsies check` lists a body that never calls it with the finding `STOP_REQUEST_NOT_READ`. |
+| `on_stop_request` | no | `OnStopRequest.KILL_AFTER_GRACE` | Isolated tasks only: what happens after `cancel_grace`. `LEAVE_TO_BODY` leaves the stop to the body: the body must call `attempt.stop_request()` or `attempt.wait_stop_request()`. `horsies check` lists a body that calls neither with the finding `STOP_REQUEST_NOT_READ`. |
+| `output_limit` | no | 1 GiB | How much live output one attempt stores: `OutputLimit.at_most(bytes)` or `OutputLimit.UNLIMITED`. See [Live Output](/horsies/tasks/retrieving-results/#live-output). |
 | `published` | no | none | The published values that the task writes. See [Retrieving Results](/horsies/tasks/retrieving-results/). |
 | `run_limit` | no | none | A `RunLimit` or `KeyedRunLimit` that bounds the open runs of this kind. |
 
@@ -263,7 +268,7 @@ A body reads a stop request with `attempt.stop_request()`. What stops the body d
 | Seat | After a cancel | At the `timeout` | At a worker drain |
 |------|----------------|------------------|-------------------|
 | Async seat | horsies cancels the coroutine when `cancel_grace` passes: `asyncio.CancelledError` is raised at its current `await`. | As after a cancel. | The worker waits for the body, up to `shutdown_wait_limit`. |
-| Thread seat | The body runs on. A thread cannot be cancelled. | The body runs on. The child process takes no new run. The worker kills it when only stuck runs remain in it, or `max_drain_time` later at the latest. | The worker waits for the body, up to `shutdown_wait_limit`. |
+| Thread seat | The body runs on: a thread cannot be cancelled. Its `timeout` still applies. | The body runs on. The child process takes no new run. The worker kills it when only stuck runs remain in it, or `max_drain_time` later at the latest. | The worker waits for the body, up to `shutdown_wait_limit`. |
 | Isolated child process | The child process is killed when `cancel_grace` passes. With `on_stop_request=OnStopRequest.LEAVE_TO_BODY` the body stops itself. | As after a cancel. With `on_stop_request=OnStopRequest.LEAVE_TO_BODY` the child process is killed 5 seconds after the timeout. | The worker waits for the body, up to `shutdown_wait_limit`. |
 
 See [Stop Requests](/horsies/tasks/error-handling/#stop-requests).
@@ -280,6 +285,7 @@ The body takes the attempt and one input value and returns a `TaskResult`.
 - To change a type while runs hold values of it, add a field with a default and deploy the workers before the producers. A stored value that does not fit is refused when it is read. See [Change a Stored Type](/horsies/operations/deploying-code-changes/#change-a-stored-type).
 - An `async def` body awaits the asyncio tasks that it starts. horsies waits for a task that the body leaves, and then cancels it: see [Tasks That the Body Leaves](/horsies/workers/shared-async-tasks/#tasks-that-the-body-leaves).
 - `Ok(value)` ends the run as completed with the value.
+- A value that a body returned belongs to horsies until the end of the run is stored. Other code must not change it: no asyncio task, thread or shared cache may write to a list, dict or object that the body returned. A large value is encoded in pieces, and other code of the process runs between them, so a change can be stored in part. When other code keeps the object, return a copy.
 - `Err(error)` ends the run with a declared error. The error is an instance of a class that extends `horsies.Error` and names its code with `code=`. The result type lists it: `TaskResult[int, DivisionByZero]`. The code starts with `A-Z` and then uses `A-Z`, `0-9` and `_`, and has 1 to 64 bytes; another text gives `ERROR_CODE_TEXT_INVALID`. A code that equals a built-in code, `WORKFLOW_STOPPED`, an outcome kind, or a reason name or code is refused with `ERROR_CODE_RESERVED`.
 - An exception that the body does not catch ends the attempt with the code `UNHANDLED_EXCEPTION`. A returned value of the wrong type ends it with `RETURN_TYPE_MISMATCH`. Neither is a declared error.
 
@@ -288,16 +294,17 @@ The attempt gives the facts of this try:
 | Property | Meaning |
 |----------|---------|
 | `attempt.number` | The 1-based attempt number. |
-| `attempt.operation_key` | The same text in every attempt of the run. Pass it to an outside system as its equality key. |
+| `attempt.operation_key` | The same text in every attempt of the run and in every rerun of it. Pass it to an outside system as its equality key. |
 | `attempt.fencing_token` | Grows with every attempt. Pass it to a store that refuses a write with a lower token. See [Fencing Token](/horsies/concepts/fencing-token/). |
 | `attempt.run` | The id of the task run. |
-| `attempt.app` | The calls that a body may make without waiting: `send`, `start`, `signal`, reads. A call that writes commits only while the attempt holds its claim: after that it gives `AttemptLostClaim`, and nothing was written. |
+| `attempt.app` | The calls that a body may make without waiting: sends, starts, signals, `repeat`, the commands on a run, and the reads `state`, `published` and `workflow_run`. A call that writes commits only while the attempt holds its claim: after that it gives `AttemptLostClaim`, and nothing was written. |
 | `attempt.origin` | What made this run, as an `Origin` value: `SentByCaller`, `ScheduledFire`, `SentByRun`, `RerunOf` or `EndHookOf`. |
 | `attempt.root_origin` | The origin of the root run of the run tree of this attempt. A rerun starts a new tree, so every attempt in that tree reads `RerunOf` with the direct source of the rerun. |
 | `attempt.worker` | The id of the worker, or `RanOnTestRuntime` on the test runtime. |
 | `attempt.publish(declaration, value)`, `attempt.read_published(declaration)` | Write a published value, and read the latest one that this run wrote. See [Published Values](/horsies/tasks/retrieving-results/#published-values). |
 | `attempt.output.write(chunk)` | Append a chunk to the live output. See [Live Output](/horsies/tasks/retrieving-results/#live-output). |
 | `attempt.stop_request()` | The stop request that reached the attempt, or `NoStopRequest`. See [Stop Requests](/horsies/tasks/error-handling/#stop-requests). |
+| `await attempt.wait_stop_request()` | Waits until a stop request reaches the attempt, and gives it (`async def` bodies only). See [Wait for a Stop Request](/horsies/tasks/error-handling/#wait-for-a-stop-request). |
 
 ## Definitions
 

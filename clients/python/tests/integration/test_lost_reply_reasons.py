@@ -11,7 +11,14 @@ from zoneinfo import ZoneInfo
 import pytest
 
 import horsies
-from horsies._reasons import CallName, HorsiesDefect, LostReply, ReasonSubject, RetryCondition
+from horsies._reasons import (
+    CallName,
+    HorsiesDefect,
+    LostReply,
+    ReasonSubject,
+    ReplyLost,
+    RetryCondition,
+)
 from horsies.core.outcome_map import WriteVerb, failed_write
 from horsies.core.refusals import CallAgainWire, LostWriteWire
 from tests.flow_support import Num, ok_task
@@ -37,9 +44,9 @@ class _Ping(horsies.Signal[Never]):
 )
 async def _wf(ctx: horsies.AsyncWorkflowContext, data: Num) -> horsies.WorkflowResult[int]:
     _ = data
-    got = await ctx.wait_first(_Ping.arrival(), until=timedelta(minutes=1))
-    if isinstance(got, horsies.First):
-        return horsies.Ok(got.value.payload.value)
+    got = await ctx.wait(_Ping.arrival(), until=timedelta(minutes=1))
+    if isinstance(got, horsies.SignalReceived):
+        return horsies.Ok(got.payload.value)
     return horsies.Ok(0)
 
 
@@ -71,6 +78,7 @@ def _call_again(call: CallName) -> CallAgainWire:
 def _unkeyed_lost(call: CallName) -> LostWriteWire:
     return LostWriteWire(
         retry=RetryCondition.ONLY_AS_REPEAT,
+        why=ReplyLost(),
         subject=_subject(call),
         detail='lost repeat',
         new_runs=(),
@@ -82,6 +90,7 @@ def _unkeyed_lost(call: CallName) -> LostWriteWire:
 def _keyed_lost(call: CallName) -> LostWriteWire:
     return LostWriteWire(
         retry=RetryCondition.SAME_CALL_AGAIN,
+        why=ReplyLost(),
         subject=_subject(call),
         detail='lost keyed',
         new_runs=(),
@@ -180,7 +189,7 @@ async def test_every_lost_reply_outcome_reports_the_retry_the_core_sends(db_url:
         assert isinstance(registered, horsies.ReaderRegistered), registered
 
         rt.lose_reply_until_give_up(horsies.CallName.READ_FEED)
-        read = await rt.app.feed.read('lr_reader_live', after=registered.position, max_wait=timedelta(milliseconds=100))
+        read = await rt.app.feed.acknowledge_and_read('lr_reader_live', acknowledge_to=registered.position, max_wait=timedelta(milliseconds=100))
         assert isinstance(read, horsies.MaybeAcknowledged), read
         assert read.reason.retry is RetryCondition.SAME_CALL_AGAIN, read
 

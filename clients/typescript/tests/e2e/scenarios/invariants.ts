@@ -870,7 +870,7 @@ export async function feedEndEvent(app: H.Horsies, run: AnyWorkflowRunRef): Prom
     let found: H.WorkflowRunEndedEvent | undefined;
 
     for (;;) {
-      const read = await app.feed.read(reader, { after: position, maxWait: FEED_READ_WAIT });
+      const read = await app.feed.acknowledgeAndRead(reader, { acknowledgeTo: position, maxWait: FEED_READ_WAIT });
 
       if (read.kind === "FEED_WINDOW") {
         position = read.lastPosition;
@@ -1293,10 +1293,12 @@ export function attemptCodeForWakeUp(code: H.WakeUpEndCode): H.BuiltInCode | und
       return "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED";
     // The other ends lose no attempt of an inline step with the wake-up (Python `attempt_code_for_wake_up`: None).
     case "DATABASE_CALL_FAILED":
+    case "DATABASE_STATEMENT_REFUSED":
     case "END_NOT_RECORDED":
     case "KILLED_AS_NEIGHBOUR_OF_STUCK_OCCUPANT":
     case "NEW_SEGMENT":
     case "QUARANTINED_WORKFLOW_RUN":
+    case "RECORD_UNREADABLE":
     case "RE_ARMED":
     case "SEAT_DEFECT":
     case "SEAT_OCCUPANT_LEASE_EXPIRED":

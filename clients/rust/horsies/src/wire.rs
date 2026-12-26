@@ -104,8 +104,19 @@ pub(crate) fn key_text_wire(
     })
 }
 
+/// `length` rounded up to the next whole microsecond. Pure. A length that the microseconds of [`std::time::Duration::from_micros`]
+/// cannot hold is over every bound of a wait, so it keeps only its whole seconds and the bound refuses it.
+fn rounded_up_to_microseconds(length: std::time::Duration) -> std::time::Duration {
+    match u64::try_from(length.as_nanos().div_ceil(1_000)) {
+        Ok(micros) => std::time::Duration::from_micros(micros),
+        Err(_above_u64) => std::time::Duration::from_secs(length.as_secs()),
+    }
+}
+
+/// The bound of a wait, rounded up to the next whole microsecond: the time left until a deadline has a part below one
+/// microsecond, and no wait bound is stored. A length that is stored keeps the strict rule.
 pub(crate) fn max_wait(call: CallName, wait: std::time::Duration) -> Result<MaxWait, InvalidCall> {
-    MaxWait::new(wait).map_err(|refused| {
+    MaxWait::new(rounded_up_to_microseconds(wait)).map_err(|refused| {
         invalid_call(
             call,
             crate::link::invalid_call_code_of_core(refused.invalid_call()),
@@ -588,7 +599,6 @@ pub(crate) fn task_target_and_item<In, T, E>(
 ) -> Result<(TaskTarget, TaskItem), InvalidCall> {
     let entry = specs.task(call.task_name());
     let options = call.options();
-    refuse_candidates(name_of_call, options.candidates.as_deref())?;
     let input_json = input_bytes(name_of_call, call.encoded_input())?;
     let input = user_json(name_of_call, "input", input_json.to_vec())?;
     let run_limit = match entry {
@@ -696,22 +706,6 @@ pub(crate) fn send_task_batch_request<In, T, E>(
     }
 }
 
-/// Refuses `among` on a call that is no step and no child: no run waits for its target, so the list would say nothing. Pure.
-fn refuse_candidates(
-    name_of_call: CallName,
-    candidates: Option<&[&'static str]>,
-) -> Result<(), InvalidCall> {
-    match candidates {
-        None => Ok(()),
-        Some(_) => Err(invalid_call(
-            name_of_call,
-            InvalidCallCode::InputRefused,
-            "call",
-            "`among` is for a step or a child of a durable function",
-        )),
-    }
-}
-
 /// The target and the item of the start of `call`, with the idempotency key `key` when it has one.
 pub(crate) fn workflow_target_and_item<S: StartCall>(
     specs: &CallSpecs,
@@ -722,7 +716,6 @@ pub(crate) fn workflow_target_and_item<S: StartCall>(
     let parts = call.start_parts();
     let entry = specs.workflow(parts.name, parts.version);
     let options = parts.options;
-    refuse_candidates(name_of_call, options.candidates.as_deref())?;
     let input_json = input_bytes(name_of_call, parts.encoded_input)?;
     let input = user_json(name_of_call, "input", input_json.to_vec())?;
     let run_limit = match entry {
@@ -1071,6 +1064,29 @@ mod tests {
     fn wire_instant_refuses_a_part_below_one_microsecond() {
         let refused = wire_instant(CALL, "delay", instant_with_nanos(123_456_789));
         assert_eq!(code_of(refused), InvalidCallCode::TimeNotWholeMicroseconds);
+    }
+
+    #[test]
+    fn a_wait_bound_with_a_part_below_one_microsecond_is_rounded_up() {
+        let bound = max_wait(CALL, Duration::new(4, 999_873_412)).expect("accepted");
+        assert_eq!(bound.get(), Duration::new(4, 999_874_000));
+        let shortest = max_wait(CALL, Duration::from_nanos(1)).expect("accepted");
+        assert_eq!(shortest.get(), Duration::from_micros(1));
+    }
+
+    #[test]
+    fn a_wait_bound_of_whole_microseconds_and_a_zero_bound_stay_as_they_are() {
+        for length in [Duration::ZERO, Duration::from_micros(1_500_000)] {
+            assert_eq!(max_wait(CALL, length).expect("accepted").get(), length);
+        }
+    }
+
+    #[test]
+    fn a_wait_bound_above_its_maximum_is_refused() {
+        for length in [above_wire_range(), Duration::MAX] {
+            let refused = max_wait(CALL, length);
+            assert_eq!(code_of(refused), InvalidCallCode::DurationOutOfRange);
+        }
     }
 
     #[test]

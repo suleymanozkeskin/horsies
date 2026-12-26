@@ -379,7 +379,7 @@ pub enum SendValidationError {
     KeyWindowOutOfRange { keep_micros: u64 },
     #[error("delay of {delay_secs}s overflows representable timestamp duration")]
     DueTimeOverMaximum { delay_secs: u64 },
-    #[error("deadline must be strictly after due time")]
+    #[error("start_by must be strictly after due time")]
     DeadlineNotAfterDueTime,
     #[error("trace carrier of {actual_bytes} bytes exceeds maximum of {limit_bytes} bytes")]
     TraceCarrierTooLarge {
@@ -596,6 +596,7 @@ fn prepare_single_item(
                 other @ (ValueCodecError::StoredSizeExceeded { .. }
                 | ValueCodecError::RecordedValueTooLarge { .. }
                 | ValueCodecError::CodecPanicked { .. }
+                | ValueCodecError::CodecReturnedFailure { .. }
                 | ValueCodecError::CodecMissingForEncodedValue { .. }
                 | ValueCodecError::MalformedHeader { .. }
                 | ValueCodecError::Erased(_)) => SendValidationError::ValueCodecRefused {
@@ -631,6 +632,7 @@ fn prepare_single_item(
         other @ (ValueCodecError::KeyTextTooLong { .. }
         | ValueCodecError::RecordedValueTooLarge { .. }
         | ValueCodecError::CodecPanicked { .. }
+        | ValueCodecError::CodecReturnedFailure { .. }
         | ValueCodecError::CodecMissingForEncodedValue { .. }
         | ValueCodecError::MalformedHeader { .. }
         | ValueCodecError::Erased(_)) => SendValidationError::ValueCodecRefused {

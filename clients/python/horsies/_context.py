@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta
 from enum import Enum
-from typing import Any, Literal, Never, cast, final, overload
+from typing import Any, Literal, LiteralString, Never, cast, final, overload
 from uuid import UUID
 
 from horsies._definitions import (
@@ -23,14 +23,6 @@ from horsies._definitions import (
     Task,
 )
 from horsies._outcomes import (
-    Eighth,
-    Fifth,
-    First,
-    Fourth,
-    Second,
-    Seventh,
-    Sixth,
-    Third,
     DurableEndChange,
     GraphChildNodeOutcome,
     GraphEndChange,
@@ -44,7 +36,6 @@ from horsies._outcomes import (
     TaskEndChange,
 )
 from horsies._reasons import ChildStepReleased, EndJoinNotMet, HorsiesDefect
-from horsies._other_members import OtherMembers as OtherMembers
 from horsies._runs import (
     AnyRunRef,
     AnyWorkflowRunRef,
@@ -59,33 +50,11 @@ from horsies._runs import (
     WorkflowRunId,
     workflow_form_of,
 )
+from horsies._unfinished import Unfinished as Unfinished
 from horsies.core.codec import NodeBindingPlaceholder
 from horsies.core.end_kind import step_end_kind_of
 from horsies.core.graph import GraphBuildState
 from horsies.core.graph_mistake import GraphBuildMistake, GraphBuildMistakeCode
-
-_ANSWER_BY_POSITION: tuple[type[Any], ...] = (First, Second, Third, Fourth, Fifth, Sixth, Seventh, Eighth)
-"""The wait_first answer class of each member position (0 to 7)."""
-
-
-type NumberedAnswer = (
-    First[object]
-    | Second[object]
-    | Third[object]
-    | Fourth[object]
-    | Fifth[object]
-    | Sixth[object]
-    | Seventh[object]
-    | Eighth[object]
-)
-
-
-# SAFETY: the answer of a wait member has the type of that member; the numbered class only holds it.
-def numbered_answer(index: int, answer: object) -> NumberedAnswer:
-    """`First(answer)` for member 0, `Second(answer)` for member 1, and so on up to `Eighth`."""
-    if not 0 <= index < len(_ANSWER_BY_POSITION):
-        raise HorsiesDefect('ctx.wait_first', f'the core named the member {index}, and a wait has 1 to 8 members')
-    return _ANSWER_BY_POSITION[index](answer)
 
 
 class ChildAtParentEnd(Enum):
@@ -103,6 +72,22 @@ class WaitMember[A]:
 
     def _answer(self) -> A:
         raise HorsiesDefect('WaitMember._answer', 'type-check marker only')
+
+
+@final
+class Named[K: LiteralString, A]:
+    """One member of `wait_first` with its name: `Named("primary", step)`. The name is a fixed text that is an
+    identifier: an ASCII letter or `_` first, then ASCII letters, digits or `_`, and not `_`
+    alone.
+    """
+
+    __slots__ = ('_name', '_member')
+    _name: K
+    _member: WaitMember[A]
+
+    def __init__(self, name: K, member: WaitMember[A], /) -> None:
+        self._name = name
+        self._member = member
 
 
 class WaitAllMember[A](WaitMember[A]):
@@ -319,7 +304,7 @@ class NewSegment:
 
 
 class Pending[A](WaitAllMember[A]):
-    """A started step that is not waited for yet; pass it to `wait_first`, `wait_all`, `wait_all_list` or `stop_steps`.
+    """A started step that is not waited for yet; pass it to `wait`, `wait_first`, `wait_all`, their list forms or `stop_steps`.
     """
 
     __slots__ = ('_step_seq', '_kind', '_task_run_id', '_child_workflow_run_id', '_ok_type', '_error_map', '_refused_start')

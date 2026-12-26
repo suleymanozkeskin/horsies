@@ -13,8 +13,8 @@ use std::time::Duration;
 use horsies::blocking;
 use horsies::{
     AllOf, Attempt, AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec,
-    BlockingTask, BlockingTaskSpec, BuiltInCode, ChildAtParentEnd, Definitions, DurableFunction,
-    DurableFunctionCall, DurableFunctionSpec, DurableRunRef, Execution, FirstOf1, Graph,
+    BlockingTask, BlockingTaskSpec, BoundedWaitAnswer, BuiltInCode, ChildAtParentEnd, Definitions,
+    DurableFunction, DurableFunctionCall, DurableFunctionSpec, DurableRunRef, Execution, Graph,
     GraphBuilder, GraphChildEndReason, GraphEnd, GraphRunRef, GraphSpec, HorsiesError, NoError,
     RunDeadline, RunStop, Signal, StepError, StopRequestAnswer, Task, TaskRunRef, TaskSpec, Worker,
     WorkflowContext,
@@ -294,7 +294,7 @@ macro_rules! async_program {
                 }
 
                 fn build(g: &mut GraphBuilder, value: Label) -> GraphEnd<Done> {
-                    let check = g.task("check", LedgerStep::call(value));
+                    let check = g.task("check", LedgerStep::node_call(value));
                     g.end(&check, AllOf::new().completed(&check))
                 }
             }
@@ -321,7 +321,7 @@ macro_rules! async_program {
                         label: value.name.clone(),
                     };
                     match value.kind.as_str() {
-                        "complete" => match ctx.run_step(SettleStep::call(label)).await {
+                        "complete" => match ctx.run_step(SettleStep::step_call(label)).await {
                             Ok(_) => Ok(Settled { name: value.name }),
                             Err(failure) => Err(failure.into()),
                         },
@@ -330,13 +330,13 @@ macro_rules! async_program {
                             reason: FROZEN_REASON.to_owned(),
                         }
                         .into()),
-                        "exhaust" => match ctx.run_step(FlakyStep::call(label)).await {
+                        "exhaust" => match ctx.run_step(FlakyStep::step_call(label)).await {
                             Ok(_) => Ok(Settled { name: value.name }),
                             Err(failure) => Err(failure.into()),
                         },
-                        _ => match ctx.wait_first((HOLD.arrival(),), HOLD_WINDOW).await {
-                            FirstOf1::First(_) => Ok(Settled { name: value.name }),
-                            FirstOf1::TimeReached(_) => Ok(Settled {
+                        _ => match ctx.wait(HOLD.arrival(), HOLD_WINDOW).await {
+                            BoundedWaitAnswer::Member(_) => Ok(Settled { name: value.name }),
+                            BoundedWaitAnswer::TimeReached(_) => Ok(Settled {
                                 name: format!("{} expired", value.name),
                             }),
                         },
@@ -368,38 +368,38 @@ macro_rules! async_program {
                     };
                     let a1 = ctx
                         .start_child(
-                            SettleAccount::call(account("a1", "complete")),
+                            SettleAccount::child_call(account("a1", "complete")),
                             ChildAtParentEnd::Cancel,
                         )
                         .await;
                     let a2 = ctx
                         .start_child(
-                            SettleAccount::call(account("a2", "frozen")),
+                            SettleAccount::child_call(account("a2", "frozen")),
                             ChildAtParentEnd::Cancel,
                         )
                         .await;
                     let a3 = ctx
                         .start_child(
-                            SettleAccount::call(account("a3", "exhaust")),
+                            SettleAccount::child_call(account("a3", "exhaust")),
                             ChildAtParentEnd::Cancel,
                         )
                         .await;
                     let a4 = ctx
                         .start_child(
-                            SettleAccount::call(account("a4", "hold")),
+                            SettleAccount::child_call(account("a4", "hold")),
                             ChildAtParentEnd::Cancel,
                         )
                         .await;
                     let a5 = ctx
                         .start_child(
-                            SettleAccount::call(account("a5", "hold"))
+                            SettleAccount::child_call(account("a5", "hold"))
                                 .deadline(RunDeadline::After(CHILD_DEADLINE)),
                             ChildAtParentEnd::Cancel,
                         )
                         .await;
                     let l1 = ctx
                         .start_child(
-                            LedgerCheck::call(Label {
+                            LedgerCheck::child_call(Label {
                                 label: "l1".to_owned(),
                             }),
                             ChildAtParentEnd::Cancel,
@@ -407,7 +407,7 @@ macro_rules! async_program {
                         .await;
                     let l2 = ctx
                         .start_child(
-                            LedgerCheck::call(Label {
+                            LedgerCheck::child_call(Label {
                                 label: "l2".to_owned(),
                             }),
                             ChildAtParentEnd::Cancel,
@@ -415,7 +415,7 @@ macro_rules! async_program {
                         .await;
                     let l3 = ctx
                         .start_child(
-                            LedgerCheck::call(Label {
+                            LedgerCheck::child_call(Label {
                                 label: "l3".to_owned(),
                             })
                             .deadline(RunDeadline::After(CHILD_DEADLINE)),
@@ -442,7 +442,7 @@ macro_rules! async_program {
                         batch_id: value.batch_id,
                         ends,
                     };
-                    ctx.run_step(RecordSettlement::call(settlement.clone()))
+                    ctx.run_step(RecordSettlement::step_call(settlement.clone()))
                         .await?;
                     Ok(settlement)
                 }
@@ -603,7 +603,7 @@ pub mod shared_thread {
         }
 
         fn build(g: &mut GraphBuilder, value: Label) -> GraphEnd<Done> {
-            let check = g.task("check", LedgerStep::call(value));
+            let check = g.task("check", LedgerStep::node_call(value));
             g.end(&check, AllOf::new().completed(&check))
         }
     }
@@ -630,7 +630,7 @@ pub mod shared_thread {
                 label: value.name.clone(),
             };
             match value.kind.as_str() {
-                "complete" => match ctx.run_step(SettleStep::call(label)) {
+                "complete" => match ctx.run_step(SettleStep::step_call(label)) {
                     Ok(_) => Ok(Settled { name: value.name }),
                     Err(failure) => Err(failure.into()),
                 },
@@ -639,13 +639,13 @@ pub mod shared_thread {
                     reason: FROZEN_REASON.to_owned(),
                 }
                 .into()),
-                "exhaust" => match ctx.run_step(FlakyStep::call(label)) {
+                "exhaust" => match ctx.run_step(FlakyStep::step_call(label)) {
                     Ok(_) => Ok(Settled { name: value.name }),
                     Err(failure) => Err(failure.into()),
                 },
-                _ => match ctx.wait_first((HOLD.arrival(),), HOLD_WINDOW) {
-                    FirstOf1::First(_) => Ok(Settled { name: value.name }),
-                    FirstOf1::TimeReached(_) => Ok(Settled {
+                _ => match ctx.wait(HOLD.arrival(), HOLD_WINDOW) {
+                    BoundedWaitAnswer::Member(_) => Ok(Settled { name: value.name }),
+                    BoundedWaitAnswer::TimeReached(_) => Ok(Settled {
                         name: format!("{} expired", value.name),
                     }),
                 },
@@ -676,40 +676,40 @@ pub mod shared_thread {
                 kind: kind.to_owned(),
             };
             let a1 = ctx.start_child(
-                SettleAccount::call(account("a1", "complete")),
+                SettleAccount::child_call(account("a1", "complete")),
                 ChildAtParentEnd::Cancel,
             );
             let a2 = ctx.start_child(
-                SettleAccount::call(account("a2", "frozen")),
+                SettleAccount::child_call(account("a2", "frozen")),
                 ChildAtParentEnd::Cancel,
             );
             let a3 = ctx.start_child(
-                SettleAccount::call(account("a3", "exhaust")),
+                SettleAccount::child_call(account("a3", "exhaust")),
                 ChildAtParentEnd::Cancel,
             );
             let a4 = ctx.start_child(
-                SettleAccount::call(account("a4", "hold")),
+                SettleAccount::child_call(account("a4", "hold")),
                 ChildAtParentEnd::Cancel,
             );
             let a5 = ctx.start_child(
-                SettleAccount::call(account("a5", "hold"))
+                SettleAccount::child_call(account("a5", "hold"))
                     .deadline(RunDeadline::After(CHILD_DEADLINE)),
                 ChildAtParentEnd::Cancel,
             );
             let l1 = ctx.start_child(
-                LedgerCheck::call(Label {
+                LedgerCheck::child_call(Label {
                     label: "l1".to_owned(),
                 }),
                 ChildAtParentEnd::Cancel,
             );
             let l2 = ctx.start_child(
-                LedgerCheck::call(Label {
+                LedgerCheck::child_call(Label {
                     label: "l2".to_owned(),
                 }),
                 ChildAtParentEnd::Cancel,
             );
             let l3 = ctx.start_child(
-                LedgerCheck::call(Label {
+                LedgerCheck::child_call(Label {
                     label: "l3".to_owned(),
                 })
                 .deadline(RunDeadline::After(CHILD_DEADLINE)),
@@ -734,7 +734,7 @@ pub mod shared_thread {
                 batch_id: value.batch_id,
                 ends,
             };
-            ctx.run_step(RecordSettlement::call(settlement.clone()))?;
+            ctx.run_step(RecordSettlement::step_call(settlement.clone()))?;
             Ok(settlement)
         }
     }

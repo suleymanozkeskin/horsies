@@ -17,8 +17,9 @@ use crate::definitions::{
 };
 use crate::outcomes::StepError;
 use crate::reasons::*;
-use crate::run_ops::StoredError;
+use crate::run_ops::{RerunSource, StoredError};
 use crate::sealed::Sealed;
+use horsies_core::definitions::WorkflowForm as CoreWorkflowForm;
 use serde::de::DeserializeOwned;
 
 mod json_form;
@@ -422,9 +423,14 @@ pub(crate) fn screaming(camel: &str) -> String {
 
 /// A run ref as the target of a call: what each call answers for its run kind. Implemented by [`TaskRunRef`],
 /// [`DurableRunRef`] and [`GraphRunRef`] only.
+#[expect(
+    private_bounds,
+    reason = "a program cannot call the methods of the private supertrait `RerunSource`, which give types of the core"
+)]
 pub trait RunRef:
     'static
     + Sealed
+    + crate::run_ops::RerunSource
     + crate::run_ops::RunOps<
         OpsIn = <Self as RunRef>::Input,
         OpsOut = <Self as RunRef>::Output,
@@ -476,20 +482,6 @@ pub trait RunRef:
     /// The outcome of this run as a step of a workflow run, as `app.step` reads it.
     type StepOutcome;
     fn id(&self) -> &Self::Id;
-    /// The source task name of a task rerun, when the ref names it.
-    fn rerun_task_name(&self) -> Option<&str> {
-        None
-    }
-    /// The source definition of a workflow rerun, when the ref names it.
-    fn rerun_workflow_target(
-        &self,
-    ) -> Option<(&str, u16, horsies_core::definitions::WorkflowForm)> {
-        None
-    }
-    /// The workflow form of a workflow rerun from the ref's type (`Graph` or `DurableFunction`).
-    fn rerun_workflow_form(&self) -> Option<horsies_core::definitions::WorkflowForm> {
-        None
-    }
 }
 
 /// A workflow run ref: a durable-function run or a graph run. Signals, `pause`, `resume`, `unblock`, `fail`, the
@@ -914,6 +906,9 @@ impl<In: DeserializeOwned + 'static, T: DeserializeOwned + 'static, E: StoredErr
     fn id(&self) -> &TaskRunId {
         &self.id
     }
+}
+
+impl<In, T, E> RerunSource for TaskRunRef<In, T, E> {
     fn rerun_task_name(&self) -> Option<&str> {
         self.task_name.as_deref()
     }
@@ -944,22 +939,17 @@ impl<In: DeserializeOwned + 'static, T: DeserializeOwned + 'static, E: StoredErr
     fn id(&self) -> &WorkflowRunId {
         &self.id
     }
-    fn rerun_workflow_target(
-        &self,
-    ) -> Option<(&str, u16, horsies_core::definitions::WorkflowForm)> {
+}
+
+impl<In, T, E> RerunSource for DurableRunRef<In, T, E> {
+    fn rerun_workflow_target(&self) -> Option<(&str, u16, CoreWorkflowForm)> {
         self.workflow_name
             .as_deref()
             .zip(self.workflow_version)
-            .map(|(name, version)| {
-                (
-                    name,
-                    version,
-                    horsies_core::definitions::WorkflowForm::DurableFunction,
-                )
-            })
+            .map(|(name, version)| (name, version, CoreWorkflowForm::DurableFunction))
     }
-    fn rerun_workflow_form(&self) -> Option<horsies_core::definitions::WorkflowForm> {
-        Some(horsies_core::definitions::WorkflowForm::DurableFunction)
+    fn rerun_workflow_form(&self) -> Option<CoreWorkflowForm> {
+        Some(CoreWorkflowForm::DurableFunction)
     }
 }
 
@@ -986,22 +976,17 @@ impl<In: DeserializeOwned + 'static, T: DeserializeOwned + 'static> RunRef for G
     fn id(&self) -> &WorkflowRunId {
         &self.id
     }
-    fn rerun_workflow_target(
-        &self,
-    ) -> Option<(&str, u16, horsies_core::definitions::WorkflowForm)> {
+}
+
+impl<In, T> RerunSource for GraphRunRef<In, T> {
+    fn rerun_workflow_target(&self) -> Option<(&str, u16, CoreWorkflowForm)> {
         self.workflow_name
             .as_deref()
             .zip(self.workflow_version)
-            .map(|(name, version)| {
-                (
-                    name,
-                    version,
-                    horsies_core::definitions::WorkflowForm::Graph,
-                )
-            })
+            .map(|(name, version)| (name, version, CoreWorkflowForm::Graph))
     }
-    fn rerun_workflow_form(&self) -> Option<horsies_core::definitions::WorkflowForm> {
-        Some(horsies_core::definitions::WorkflowForm::Graph)
+    fn rerun_workflow_form(&self) -> Option<CoreWorkflowForm> {
+        Some(CoreWorkflowForm::Graph)
     }
 }
 
@@ -1408,6 +1393,9 @@ pub enum QuarantineReason {
     /// A replay issued a different step sequence or kind than the journal holds.
     JournalMismatch,
     StepInputChanged,
+    /// The count of failed wake-ups of the run reached `wake_up_crash_limit` at a crash of the child process alone, a
+    /// blocked event loop, the wake-up time limit in the code of the run, or a body that did not stop. Or a worker with a
+    /// lower limit began a wake-up of the run, and the count was at that limit already.
     WakeUpCrashLimitReached,
     StepNotInDefinitions,
     SentRunNotInDefinitions,
@@ -1425,8 +1413,8 @@ pub enum QuarantineReason {
     /// Durable code caught or suppressed the engine's suspension point.
     DurableSuspendSwallowed,
     StepStartDeploymentProblem,
-    /// The database refused a statement of horsies for this run, in `wake_up_crash_limit` wake-ups in a row. The detail
-    /// names the statement, the SQLSTATE and the text of the server.
+    /// The database refused a statement of horsies for this run, for a cause that stays, in the wake-up that reached
+    /// `wake_up_crash_limit`. The detail names the statement, the SQLSTATE and the text of the server.
     DatabaseStatementRefused,
     NewSegmentDropsBufferedSignal,
     NewSegmentChangesRunLimit,
@@ -2134,7 +2122,7 @@ pub struct RunLimitState {
 pub enum FeedStart {
     Now,
     Oldest,
-    /// After this position (exclusive, as `read(after)`).
+    /// After this position (exclusive): the first event that the reader gets is the next one.
     After(FeedPosition),
 }
 
@@ -2274,11 +2262,31 @@ pub struct HealthCheck {
     pub detail: String,
 }
 
+/// The refused held calls of one refusal code, as the event of a refused held call names it.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct RefusedHeldCallCount {
+    pub code: HeldCallRefusalCode,
+    pub calls: u64,
+}
+
+/// Held calls that were refused at their apply: the transaction of the caller committed, and the run was not made.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct RefusedHeldCalls {
+    /// How far back the counts go: 24 hours, or less when that time has more than 10,000 refusals.
+    pub window: std::time::Duration,
+    /// Each code that refused a call, the most frequent first.
+    pub by_code: Vec<RefusedHeldCallCount>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct HealthReport {
     pub workers: Vec<WorkerEntry>,
     pub checks: Vec<HealthCheck>,
+    /// A fact for an operator: no check fails for it.
+    pub refused_held_calls: RefusedHeldCalls,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -2469,7 +2477,7 @@ pub struct SuspectGroup {
     pub runs: Vec<RunId>,
 }
 
-/// How a workflow wake-up ended (22 codes).
+/// How a workflow wake-up ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WakeUpEndCode {
     /// The run waits, and only an event starts its next wake-up. Its deadline can still end it.
@@ -2499,6 +2507,14 @@ pub enum WakeUpEndCode {
     /// A database call of the wake-up failed for a cause that can clear. The wake-up is due again after a delay
     /// that grows with each failure in a row, and nobody is blamed.
     DatabaseCallFailed,
+    /// The database refused a statement of the wake-up for a cause that stays. The refused transaction writes nothing.
+    /// The run is due again after a delay that grows with each failure in a row. This end counts toward
+    /// `wake_up_crash_limit`. At the limit the run is quarantined with this reason.
+    DatabaseStatementRefused,
+    /// A stored record of the run, or an answer of the database, broke the contract of its reader. The transaction that
+    /// met it writes nothing. The run is due again after a delay that grows with each failure in a row. This end counts
+    /// toward `wake_up_crash_limit`. At the limit the run is quarantined with this reason.
+    RecordUnreadable,
 }
 
 /// The reason of an end request was erased: the value codec of the app no longer has the key of the run.
@@ -2726,7 +2742,7 @@ pub enum FeedEvent {
     },
 }
 
-/// An event with its own feed position and commit time. Pass `position` as `after` to resume at the next event.
+/// An event with its own feed position and commit time. Pass `position` as `acknowledge_to` to resume at the next event.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct EventAtPosition<E> {

@@ -5,12 +5,26 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Callable, Mapping
-from datetime import datetime, timedelta, timezone
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Final, Literal, cast
 
-from horsies._catalog.wire_common import RefusalRecord, WireDecodeError, decode_refusal_record
-from horsies._outcomes import BatchSent, BatchStarted, Ok, Rerun, Sent, Signaled, SignaledOpenRun, Started, StartedWithSignal
+from horsies._catalog.wire_common import (
+    RefusalRecord,
+    WireDecodeError,
+    decode_refusal_record,
+)
+from horsies._outcomes import (
+    BatchSent,
+    BatchStarted,
+    Ok,
+    Rerun,
+    Sent,
+    Signaled,
+    SignaledOpenRun,
+    Started,
+    StartedWithSignal,
+)
 from horsies._reasons import (
     ApplyRefused,
     AttemptLostClaim,
@@ -34,6 +48,7 @@ from horsies._reasons import (
     IdRangeClosed,
     InvalidCall,
     InvalidCallCode,
+    ItemLimitReached,
     KeyRunEndedInsideWindow,
     KeyRunEndedKeyKeptForever,
     KeyRunEnding,
@@ -44,8 +59,12 @@ from horsies._reasons import (
     OutcomeUnknowable,
     QuarantineNotCurrent,
     Reason,
+    ReasonCode,
     ReasonSubject,
     RepeatRefusedFirstCallNotCommitted,
+    RepeatRefusedFirstMayArrive,
+    RepeatRefusedFirstStillRuns,
+    ReplyLost,
     RerunRefusedSourceCompleted,
     RerunRefusedSourceNotEnded,
     RerunSourceIsChild,
@@ -62,7 +81,6 @@ from horsies._reasons import (
     SignalBufferFull,
     SignalDedupKeyConflict,
     SignalRefusedWorkflowRunEnding,
-    ItemLimitReached,
     StepNotInGraph,
     StepNotRecordedYet,
     TaskRunIsStepOfWorkflowRun,
@@ -73,10 +91,10 @@ from horsies._reasons import (
     VersionMoveChangesRunLimit,
     VersionMoveDropsBufferedSignal,
     WaitTargetRunsInsideWakeUp,
+    WhyUnknown,
     WorkerAlreadyDeclaredDead,
     WorkerNotFound,
 )
-from horsies.core.end_kind import run_end_kind_of
 from horsies._runs import (
     FeedPosition,
     QuarantineId,
@@ -85,6 +103,7 @@ from horsies._runs import (
     WorkflowRunId,
     WorkflowRunStateCode,
 )
+from horsies.core.end_kind import run_end_kind_of
 
 
 @dataclass(frozen=True)
@@ -112,6 +131,7 @@ class LostWriteWire:
     new_runs: tuple[TaskRunId | WorkflowRunId, ...]
     text: str
     retry: Literal[RetryCondition.SAME_CALL_AGAIN, RetryCondition.ONLY_AS_REPEAT]
+    why: WhyUnknown
     subject: ReasonSubject
     detail: str
     decoder: LostDecoder | None
@@ -299,7 +319,9 @@ def _decode_payload_refusal(
                 detail=detail,
             )
         case 'OutcomeUnknown':
-            return _decode_outcome_unknown(payload['lost_call'], subject, detail, lost_decoder=lost_decoder)
+            return _decode_outcome_unknown(
+                payload['lost_call'], decode_why_unknown(payload['why']), subject, detail, lost_decoder=lost_decoder
+            )
         case 'OutcomeUnknowable':
             return OutcomeUnknowable(run_ids=_parse_runs_to_reconcile(payload['run_ids']), subject=subject, detail=detail)
         case _:
@@ -491,9 +513,36 @@ def _lost_call_retry(
             raise WireDecodeError(f'lost_call.keying must be KEYED or UNKEYED, got {raw!r}')
 
 
+def _refusal_code(text: str) -> ReasonCode | TransientCode | DeployCode | InvalidCallCode:
+    """The code of a refusal, of the catalog that holds it. No text is in two of them."""
+    for catalog in (ReasonCode, TransientCode, DeployCode, InvalidCallCode):
+        for code in catalog:
+            if code.value == text:
+                return code
+    raise WireDecodeError(f'why.refusal is no code of a refusal: {text!r}')
+
+
+# SAFETY: `raw` is a parsed JSON value of unknown shape; `_req_dict` checks that it is an object, and every field is read through `_req_str` or `_parse_micros_dt`.
+def decode_why_unknown(raw: object) -> WhyUnknown:
+    d = _req_dict(raw)
+    kind = _req_str(d.get('kind'))
+    match kind:
+        case 'REPLY_LOST':
+            return ReplyLost()
+        case 'REPEAT_REFUSED_FIRST_MAY_ARRIVE':
+            return RepeatRefusedFirstMayArrive(
+                refusal=_refusal_code(_req_str(d.get('refusal'))), final_from=_parse_micros_dt(d.get('final_from'))
+            )
+        case 'REPEAT_REFUSED_FIRST_STILL_RUNS':
+            return RepeatRefusedFirstStillRuns(refusal=_refusal_code(_req_str(d.get('refusal'))))
+        case _:
+            raise WireDecodeError(f'why.kind names no reason of an unknown outcome: {kind!r}')
+
+
 # SAFETY: `raw` is a parsed JSON value of unknown shape; `_req_dict` checks that it is an object, and every field is read through `_req_*` or a `_parse_*` function.
 def _decode_outcome_unknown(
     raw: object,
+    why: WhyUnknown,
     subject: ReasonSubject,
     detail: str,
     *,
@@ -509,6 +558,7 @@ def _decode_outcome_unknown(
         new_runs=new_runs,
         text=_req_str(d.get('text')),
         retry=_lost_call_retry(d.get('keying')),
+        why=why,
         subject=subject,
         detail=detail,
         decoder=lost_decoder,

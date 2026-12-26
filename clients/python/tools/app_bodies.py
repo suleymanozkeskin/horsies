@@ -949,6 +949,15 @@ with the_one_serve_of_this_process():
 APP_BODIES[(_H, '__aenter__')] = 'return self'
 APP_BODIES[(_H, '__aexit__')] = '_ = (kind, error, trace)\nawait self._core.close_async()'
 APP_BODIES[(_H, 'close')] = 'await self._core.close_async()'
+APP_BODIES[(_H, 'with_give_up_after')] = '''\
+from horsies._give_up import give_up_micros
+
+app = AsyncHorsies(
+    self._core.with_give_up_after(give_up_micros(give_up_after)), self._definitions, self._database, self._worker, self._value_codec,
+)
+app._notice_handlers = self._notice_handlers
+app._ops = AsyncOps(app._core, self._worker, self._notice_handlers, _workflow_segment_limits(self._definitions))
+return app'''
 
 # ---------------------------------------------------------------------------------------------- caller transactions
 _TX_NOW = 'AsyncCallsNow'
@@ -1099,8 +1108,8 @@ APP_BODIES[(_F, 'unregister')] = '''\
 meta, values = wo.encode_unregister_feed_reader(wo.UnregisterFeedReaderReq(name=name))
 answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
 return decode_unregister_feed_reply(answered, ans_meta, ans_values)'''
-APP_BODIES[(_F, 'read')] = '''\
-meta, values = wo.encode_read_feed(wo.ReadFeedReq(name=name, after=after.to_text(), max_wait=max_wait))
+APP_BODIES[(_F, 'acknowledge_and_read')] = '''\
+meta, values = wo.encode_read_feed(wo.ReadFeedReq(name=name, after=acknowledge_to.to_text(), max_wait=max_wait))
 answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
 return decode_read_feed_reply(answered, ans_meta, ans_values)'''
 APP_BODIES[(_F, 'current_position')] = '''\
@@ -1195,7 +1204,7 @@ _TEXT_GUARDS: dict[tuple[str, str], tuple[str, str, tuple[str, ...]]] = {
     (_L, 'list_runs'): ('LIMIT_RUNS', 'NotRead', ('name', 'key')),
     (_F, 'register'): ('REGISTER_FEED_READER', 'ReaderNotRegistered', ('name',)),
     (_F, 'unregister'): ('UNREGISTER_FEED_READER', 'ReaderNotRemoved', ('name',)),
-    (_F, 'read'): ('READ_FEED', 'NotRead', ('name',)),
+    (_F, 'acknowledge_and_read'): ('READ_FEED', 'NotRead', ('name',)),
     (_O, 'registered_workflow'): ('REGISTERED_WORKFLOW', 'NotRead', ('name',)),
     (_O, 'drain_worker'): ('DRAIN_WORKER', 'NotApplied', ('reason',)),
     (_O, 'install_outbox'): ('INSTALL_OUTBOX', 'OutboxNotInstalled', ('database',)),
@@ -1521,6 +1530,15 @@ with the_one_serve_of_this_process():
     return decode_serve_outcome(raw)'''
 BLOCKING_BODIES[('Horsies', '__exit__')] = '_ = (kind, error, trace)\nself._core.close_blocking()'
 BLOCKING_BODIES[('Horsies', 'close')] = 'self._core.close_blocking()'
+BLOCKING_BODIES[('Horsies', 'with_give_up_after')] = '''\
+from horsies._give_up import give_up_micros
+
+app = Horsies(
+    self._core.client.with_give_up_after(give_up_micros(give_up_after)), self._definitions, self._database, self._worker, self._value_codec,
+)
+app._notice_handlers = self._notice_handlers
+app._ops = Ops(app._core, self._worker, self._notice_handlers, _workflow_segment_limits(self._definitions))
+return app'''
 BLOCKING_BODIES[('Ops', 'web_ui')] = '''\
 from horsies.core.web import AsgiWebUi
 

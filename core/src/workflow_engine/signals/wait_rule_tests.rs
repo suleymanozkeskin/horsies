@@ -104,7 +104,7 @@ fn hand_off() -> (HandOff, oneshot::Receiver<()>, oneshot::Sender<()>) {
 /// Runs the next due wake-up, whose code stops at an open wait.
 async fn suspends<F>(h: &GraphTestHarness, body: F)
 where
-    F: for<'a> FnOnce(&'a mut DurableContext) -> BodyFuture<'a>,
+    F: for<'a> FnOnce(&'a mut DurableContext) -> BodyFuture<'a> + Send,
 {
     let report = turn(h, body).await;
     assert!(
@@ -222,7 +222,7 @@ async fn run_with_a_buffered_approval_and_its_peer(
 /// Runs the next wake-up of `run` with `body`; the peer replies at its hand-off.
 async fn turn_with_a_reply_inside<F>(h: &GraphTestHarness, run: Uuid, body: F)
 where
-    F: for<'a> FnOnce(&'a mut DurableContext, HandOff) -> BodyFuture<'a>,
+    F: for<'a> FnOnce(&'a mut DurableContext, HandOff) -> BodyFuture<'a> + Send,
 {
     let (peer_replies, reached, go_on) = hand_off();
     let reply = async {

@@ -2,8 +2,8 @@ use std::convert::Infallible;
 use std::time::Duration;
 
 use horsies::{
-    DurableFunction, DurableFunctionSpec, Execution, FirstOf1, HorsiesError, PublishedValue, Queue,
-    Retention, RunStop, Signal, StepError, Task, WorkflowContext,
+    BoundedWaitAnswer, DurableFunction, DurableFunctionSpec, Execution, HorsiesError,
+    PublishedValue, Queue, Retention, RunStop, Signal, StepError, Task, WorkflowContext,
 };
 use serde::{Deserialize, Serialize};
 
@@ -47,7 +47,7 @@ async fn release_reserved_stock(
     reservation_id: &str,
     reason: &str,
 ) {
-    let call = ReleaseStock::call(ReleaseStockInput {
+    let call = ReleaseStock::step_call(ReleaseStockInput {
         order_id: order_id.to_string(),
         reservation_id: reservation_id.to_string(),
         reason: reason.to_string(),
@@ -90,7 +90,7 @@ impl DurableFunction for CheckoutWorkflow {
         ctx.publish(CHECKOUT_STAGE, CheckoutStage::ReservingStock)
             .await;
 
-        let reserve_call = ReserveStock::call(ReserveStockInput {
+        let reserve_call = ReserveStock::step_call(ReserveStockInput {
             order_id: input.order_id.clone(),
             items: input.items.clone(),
         });
@@ -113,7 +113,7 @@ impl DurableFunction for CheckoutWorkflow {
         ctx.publish(CHECKOUT_STAGE, CheckoutStage::AwaitingPayment)
             .await;
 
-        let pay_request_call = RequestPayment::call(RequestPaymentInput {
+        let pay_request_call = RequestPayment::step_call(RequestPaymentInput {
             order_id: input.order_id.clone(),
             customer_id: input.customer_id.clone(),
             total_cents: input.total_cents,
@@ -149,11 +149,11 @@ impl DurableFunction for CheckoutWorkflow {
         }
 
         let payment = match ctx
-            .wait_first((PAYMENT_RESULT.arrival(),), Duration::from_secs(30 * 60))
+            .wait(PAYMENT_RESULT.arrival(), Duration::from_secs(30 * 60))
             .await
         {
-            FirstOf1::First(received) => received.payload,
-            FirstOf1::TimeReached(_) => {
+            BoundedWaitAnswer::Member(received) => received.payload,
+            BoundedWaitAnswer::TimeReached(_) => {
                 release_reserved_stock(
                     &ctx,
                     &input.order_id,
@@ -191,7 +191,7 @@ impl DurableFunction for CheckoutWorkflow {
 
         ctx.publish(CHECKOUT_STAGE, CheckoutStage::Shipping).await;
 
-        let ship_call = ShipOrder::call(ShipOrderInput {
+        let ship_call = ShipOrder::step_call(ShipOrderInput {
             order_id: input.order_id.clone(),
             reservation_id: reservation.reservation_id.clone(),
             shipping_address: input.shipping_address.clone(),

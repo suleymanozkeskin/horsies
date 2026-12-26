@@ -12,9 +12,9 @@ use std::convert::Infallible;
 use std::time::Duration;
 
 use horsies::{
-    Attempt, AttemptStop, ChildAtParentEnd, Definitions, DurableFunction, DurableFunctionSpec,
-    Execution, FirstOf1, FirstOf2, NoError, RunStop, Signal, StopRequestAnswer, Task, TaskSpec,
-    Worker, WorkflowContext,
+    Attempt, AttemptStop, BoundedWaitAnswer, ChildAtParentEnd, Definitions, DurableFunction,
+    DurableFunctionSpec, Execution, FirstOf2, NoError, RunStop, Signal, StopRequestAnswer, Task,
+    TaskSpec, Worker, WorkflowContext, wait_first,
 };
 use serde::{Deserialize, Serialize};
 
@@ -128,7 +128,7 @@ impl DurableFunction for Child {
     }
 
     async fn run(ctx: WorkflowContext, value: Label) -> Result<Done, RunStop<NoError>> {
-        match ctx.run_step(Step::call(value)).await {
+        match ctx.run_step(Step::step_call(value)).await {
             Ok(ended) => Ok(ended),
             Err(failure) => Err(failure.into()),
         }
@@ -137,12 +137,9 @@ impl DurableFunction for Child {
 
 /// The second wait, after a member end won the first: the signal that the first wait left in the buffer.
 async fn buffered_nudge(ctx: &WorkflowContext) -> WindowOut {
-    let second_nudge = match ctx
-        .wait_first((NUDGE.arrival(),), BUFFERED_NUDGE_WINDOW)
-        .await
-    {
-        FirstOf1::First(received) => Some(received.payload.value),
-        FirstOf1::TimeReached(_) => None,
+    let second_nudge = match ctx.wait(NUDGE.arrival(), BUFFERED_NUDGE_WINDOW).await {
+        BoundedWaitAnswer::Member(received) => Some(received.payload.value),
+        BoundedWaitAnswer::TimeReached(_) => None,
     };
     WindowOut {
         winner: Winner::Member,
@@ -183,16 +180,13 @@ impl DurableFunction for ChildVsSignal {
 
     async fn run(ctx: WorkflowContext, value: Label) -> Result<WindowOut, RunStop<NoError>> {
         let pending = ctx
-            .start_child(Child::call(value), ChildAtParentEnd::Cancel)
+            .start_child(Child::child_call(value), ChildAtParentEnd::Cancel)
             .await;
-        match ctx
-            .wait_first((pending, NUDGE.arrival()), WAIT_WINDOW)
-            .await
-        {
-            FirstOf2::First(_) => Ok(buffered_nudge(&ctx).await),
-            FirstOf2::Second(received) => Ok(taken(received.payload)),
-            FirstOf2::TimeReached(_) => Ok(TIMED_OUT),
-        }
+        wait_first!(ctx, until = WAIT_WINDOW, {
+            _step = pending => Ok(buffered_nudge(&ctx).await),
+            nudge = NUDGE.arrival() => Ok(taken(nudge.payload)),
+            timeout => Ok(TIMED_OUT),
+        })
     }
 }
 
@@ -213,15 +207,12 @@ impl DurableFunction for StepVsSignal {
     }
 
     async fn run(ctx: WorkflowContext, value: Label) -> Result<WindowOut, RunStop<NoError>> {
-        let pending = ctx.start_step(Step::call(value)).await;
-        match ctx
-            .wait_first((pending, NUDGE.arrival()), WAIT_WINDOW)
-            .await
-        {
-            FirstOf2::First(_) => Ok(buffered_nudge(&ctx).await),
-            FirstOf2::Second(received) => Ok(taken(received.payload)),
-            FirstOf2::TimeReached(_) => Ok(TIMED_OUT),
-        }
+        let pending = ctx.start_step(Step::step_call(value)).await;
+        wait_first!(ctx, until = WAIT_WINDOW, {
+            _step = pending => Ok(buffered_nudge(&ctx).await),
+            nudge = NUDGE.arrival() => Ok(taken(nudge.payload)),
+            timeout => Ok(TIMED_OUT),
+        })
     }
 }
 
@@ -242,7 +233,7 @@ impl DurableFunction for AllVsSignal {
     }
 
     async fn run(ctx: WorkflowContext, value: Label) -> Result<WindowOut, RunStop<NoError>> {
-        let pending = ctx.start_step(Step::call(value)).await;
+        let pending = ctx.start_step(Step::step_call(value)).await;
         match ctx
             .wait_all_or_signal((pending,), NUDGE.arrival(), WAIT_WINDOW)
             .await
@@ -270,9 +261,9 @@ impl DurableFunction for TimerVsSignal {
 
     async fn run(ctx: WorkflowContext, value: TimerIn) -> Result<WindowOut, RunStop<NoError>> {
         let until = Duration::from_millis(value.timeout_ms);
-        match ctx.wait_first((NUDGE.arrival(),), until).await {
-            FirstOf1::First(received) => Ok(taken(received.payload)),
-            FirstOf1::TimeReached(_) => Ok(TIMED_OUT),
+        match ctx.wait(NUDGE.arrival(), until).await {
+            BoundedWaitAnswer::Member(received) => Ok(taken(received.payload)),
+            BoundedWaitAnswer::TimeReached(_) => Ok(TIMED_OUT),
         }
     }
 }

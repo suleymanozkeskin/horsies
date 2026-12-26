@@ -24,7 +24,7 @@ from . import WEB_BASE_URL, bullet, heading, run_url, say, send
 def run() -> int:
     """Send the exports and print the kill drill."""
     heading('Acme Clothing: chaos')
-    say(f'database: {DATABASE.database_name}  (resolved from {DATABASE.source})')
+    say(f'database: {DATABASE.database_name}')
 
     heading(f'{tuning.CHAOS_EXPORT_COUNT} exports, some of which end their process')
     bullet(f'sent {tuning.CHAOS_EXPORT_SPACING_SECONDS} s apart')
@@ -32,21 +32,24 @@ def run() -> int:
     say()
 
     crashing = 0
+    refused = 0
     for index in range(tuning.CHAOS_EXPORT_COUNT):
         export_id = f'EXP-{index:04d}'
         will_crash = simulate.draw(tuning.CHAOS_EXPORT_CRASH_RATE, export_id, 'crash')
-        crashing += 1 if will_crash else 0
         seconds = index * tuning.CHAOS_EXPORT_SPACING_SECONDS
         delay = timedelta(seconds=seconds) if seconds else None
         run_id = send(flaky_export, ExportInput(export_id=export_id), delay=delay)
-        if run_id is not None:
-            say(
-                f'{export_id}  +{seconds:3d}s  {"CRASHES" if will_crash else "clean"}'
-                f'  ->  {run_url(run_id)}'
-            )
+        if run_id is None:
+            refused += 1
+            continue
+        crashing += 1 if will_crash else 0
+        say(
+            f'{export_id}  +{seconds:3d}s  {"CRASHES" if will_crash else "clean"}'
+            f'  ->  {run_url(run_id)}'
+        )
 
     say()
-    say(f'{crashing} of {tuning.CHAOS_EXPORT_COUNT} will end their child process')
+    say(f'{crashing} of {tuning.CHAOS_EXPORT_COUNT - refused} sent exports will end their child process')
 
     heading('what to watch')
     bullet(f'{WEB_BASE_URL}  the web UI')
@@ -60,4 +63,7 @@ def run() -> int:
     bullet('5. restart it:        uv run horsies worker examples.acme.app:app')
     bullet('6. a claimed run that did not start runs on the new worker')
     bullet('7. a running attempt is lost and retries by its retry policy')
+    if refused:
+        say(f'{refused} exports were not sent')
+        return 1
     return 0

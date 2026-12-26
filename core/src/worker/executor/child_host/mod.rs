@@ -169,9 +169,9 @@ pub use role::{process_role, thread_role, wait_inside_task_message, ProcessRole,
 pub use run_work::{
     current_run, end_path_latch, end_path_step, enter_end_path, in_end_path, run_cancel_signal,
     run_cancel_state, run_fencing_token, run_stop_request, run_task_attempt, spawn_in_run,
-    CancelCause, EndPathLatch, HostStopState, HostWork, HostWorkRefused, RunCancelSignal,
-    RunCancelState, RunHandle, RunHandleRefused, RunSignalRefused, RunSpawnRefused, RunStopRequest,
-    WorkStopCause, MAX_RUN_WORK,
+    CancelCause, EndPathLatch, HostStopState, HostWork, HostWorkRefused, RequestedStop,
+    RunCancelSignal, RunCancelState, RunHandle, RunHandleRefused, RunSignalRefused,
+    RunSpawnRefused, RunStopRequest, WorkStopCause, MAX_RUN_WORK,
 };
 pub(crate) use run_work::{with_blocking_inline_step_scope, Fire, InlineAttemptScope};
 pub(crate) use wake_up_body_scope::{WakeUpBodyScope, WakeUpTime};

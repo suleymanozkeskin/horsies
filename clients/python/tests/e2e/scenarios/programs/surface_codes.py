@@ -114,7 +114,7 @@ async def _run_step_with_unlisted_hook(
 
 async def _new_unlisted_segment(
     ctx_like: horsies.AsyncWorkflowContext, workflow: horsies.DurableFunction[Label, Done, Never], value: Label
-) -> horsies.Ok[horsies.NewSegment] | horsies.Err[horsies.NewSegmentWithOpenSteps]:
+) -> horsies.Ok[horsies.NewSegment] | horsies.Err[horsies.NewSegmentWithOpenSteps] | horsies.Err[horsies.InvalidCall[horsies.RecordedValueInvalid]]:
     return ctx_like.new_segment(workflow, value)
 
 
@@ -513,10 +513,10 @@ def program() -> Program:
             case horsies.NotSent() as refused:
                 raise AssertionError(f'cancel_task_by_run {value.label}: send refused: {refused}')
             case horsies.Sent(run=target):
-                match await ctx.wait_first(Go.arrival(match_key=value.label), until=timedelta(seconds=30)):
+                match await ctx.wait(Go.arrival(match_key=value.label), until=timedelta(seconds=30)):
                     case horsies.TimeReached():
                         raise AssertionError(f'cancel_task_by_run {value.label}: signal did not arrive')
-                    case horsies.First():
+                    case horsies.SignalReceived():
                         pass
                 cancelled = await ctx.cancel(
                     target, scope=horsies.CancelScope.STOP_IF_RUNNING, reason='stop by run'

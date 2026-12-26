@@ -11,9 +11,10 @@ from typing import TYPE_CHECKING, Any, Final, Literal, Never, Protocol, assert_n
 
 import horsies._core as _core
 from horsies.core.bridge_dict import BridgeDict
-from horsies._class_markers import MatchKeyRule, signal_match_key_rule_of, signal_name_of
+from horsies.core.wait_member_names import WAIT_MEMBERS_MAXIMUM, WAIT_MEMBERS_MINIMUM, is_wait_member_identifier
+from horsies._class_markers import MatchKeyRule, error_code_of, signal_match_key_rule_of, signal_name_of
 from horsies._catalog import wire_context as wc
-from horsies._catalog.defaults import BATCH_ITEM_MAXIMUM, CLUSTER_STORED_VALUE_LIMIT_BYTES
+from horsies._catalog.defaults import BATCH_ITEM_MAXIMUM, CLUSTER_STORED_VALUE_LIMIT_BYTES, STORED_VALUE_MAXIMUM
 from horsies._outcomes import (
     AnyOutcome,
     Applied,
@@ -54,6 +55,8 @@ from horsies._outcomes import (
     StartedWithSignal,
     StepOutcome,
     VersionMoveRecorded,
+    First,
+    FirstOfList,
 )
 from horsies._outcome_support import (
     BodyEndClean,
@@ -118,9 +121,10 @@ from horsies._runs import (
     WorkflowRunId,
     WorkflowRunStateCode,
 )
-from horsies.core.codec_failures import DecodeFailure
+from horsies.core.codec_failures import AboveStoredMaximum, DecodeFailure, TextAboveLimit
 from horsies.core.start_by import bounds_first_attempt_only
-from horsies.core.declared_members import encode_as_declared
+from horsies.core.declared_members import encode_as_declared, encode_as_declared_in_pieces
+from horsies.core.pieces import Pieces, at_once, in_turns
 from horsies.core.retry_wire import stored_step_options
 from horsies.core.text_refusal import key_refusal, text_refusal
 from horsies.core.end_kind import run_end_kind_of
@@ -128,11 +132,12 @@ from horsies.core.body_log import durable_body, log_raised
 from horsies.core.exception_text import exception_message
 from horsies.core.codec import (
     cancelled_ordeadline_passed_end,
+    WalkWork,
     decode_bytes,
+    decode_in_pieces,
     decode_error_outcome,
     deadline_passed_end,
-    encode_failed_outcome_error_data,
-    extract_declared_error_payload,
+    declared_error_payload_in_pieces,
     extract_signal_reply_type,
     is_never_type,
     log_codec_failure,
@@ -140,6 +145,7 @@ from horsies.core.codec import (
     stored_text_of_hook_input,
 )
 from horsies.core.events_conv import decode_origin_dict
+from horsies.core.returned_outcome import returned_outcome_end
 from horsies.core.telemetry import context_trace_of
 from horsies.core.wire_reads import decode_task_state_record, decode_wf_state_record, required_dedup_digest
 from horsies.core.run_limit_key import limit_key_json
@@ -147,9 +153,10 @@ from horsies.core.wire_sends import _encoded, buffered_count_of, encode_run_limi
 
 if TYPE_CHECKING:
     from horsies._app import CodecRole, CodecRoot, ValueCodec
-    from horsies._codes import RecordedSendInvalid, RecordedKeyedSendInvalid
+    from horsies._codes import RecordedKeyedSendInvalid, RecordedSendInvalid, RecordedValueInvalid
     from horsies._context import (
         ChildAtParentEnd,
+        Named,
         NewSegment,
         Pending,
         SignalArrival,
@@ -442,6 +449,8 @@ def _handle_unanswered(
                     match ref:
                         case wc.CtxUnansweredReplyFailedErrorNewSegmentRefusalNewSegmentWithOpenSteps(open_steps=steps) if allow_new_segment_refusal:
                             return NewSegmentWithOpenSteps(open_steps=steps, subject=_subject(call), detail=detail)
+                        case wc.CtxUnansweredReplyFailedErrorNewSegmentRefusalCarryValueTooLarge() if allow_new_segment_refusal:
+                            return _make_invalid(call, InvalidCallCode.VALUE_TOO_LARGE.value, 'input', detail)
                         case (
                             wc.CtxUnansweredReplyFailedErrorNewSegmentRefusalNewSegmentWithOpenSteps()
                             | wc.CtxUnansweredReplyFailedErrorNewSegmentRefusalCarryValueTooLarge()
@@ -1115,6 +1124,35 @@ def _step_handle_kind(member: Pending[Any]) -> _StepHandleKind:
     return cast('_StepHandleKind', member._kind)
 
 
+# SAFETY: an untyped caller can pass any object as a member; the function checks the class of each one.
+def checked_named_members(members: Sequence[object]) -> list[Named[Any, Any]]:
+    """Gives the members back when their count is 2 to 8 and each one is a `Named` with a name of its own that is an
+    identifier. Another list is a defect of the body: `horsies check` finds a name before the deploy, and this is the last
+    guard."""
+    from horsies._context import Named
+
+    if not WAIT_MEMBERS_MINIMUM <= len(members) <= WAIT_MEMBERS_MAXIMUM:
+        raise HorsiesDefect('ctx.wait_first', f'the call has {len(members)} members, and it takes 2 to 8; `ctx.wait` takes one')
+    checked: list[Named[Any, Any]] = []
+    names: set[str] = set()
+    for position, member in enumerate(members, start=1):
+        if not isinstance(member, Named):
+            kind = type(member).__name__
+            raise HorsiesDefect('ctx.wait_first', f'member {position} is a {kind}: wrap it in Named(name, member)')
+        # SAFETY: the check above holds; a `Named` of any caller has a name and a member of any type.
+        named = cast('Named[Any, Any]', member)
+        name: str = named._name
+        if name == '':
+            raise HorsiesDefect('ctx.wait_first', f'the name of member {position} is empty')
+        if not is_wait_member_identifier(name):
+            raise HorsiesDefect('ctx.wait_first', f'the name {name!r} of member {position} is no identifier')
+        if name in names:
+            raise HorsiesDefect('ctx.wait_first', f'two members have the name {name!r}')
+        names.add(name)
+        checked.append(named)
+    return checked
+
+
 def encode_wait_first_member(member: WaitMember[Any]) -> wc.CtxWaitFirstReqMembersItem:
     from horsies._context import Pending, SignalArrival, _ChangeMember
 
@@ -1145,7 +1183,7 @@ def encode_wait_first_member(member: WaitMember[Any]) -> wc.CtxWaitFirstReqMembe
 
 
 # SAFETY: the members of a wait have answers of different types; the caller reads the member by its class.
-def _member_at[Member: WaitMember[Any]](members: Sequence[Member], index: int) -> Member:
+def _member_at[Member](members: Sequence[Member], index: int) -> Member:
     """The member of a wait that the core names in its answer. An index that the wait does not have is a defect."""
     if index not in range(len(members)):
         raise HorsiesDefect('ctx.wait', f'the core answered the wait member {index}, and the wait has {len(members)} members')
@@ -1695,6 +1733,7 @@ class DurableContextEngine:
         workflow: WorkflowDefinition,
         input_val: object,
         deadline: timedelta | None,
+        priority: int | None,
         end_hooks: Sequence[EndHook],
         among: Sequence[WorkflowDefinition] | None,
     ) -> tuple[bytes, bytes]:
@@ -1707,7 +1746,7 @@ class DurableContextEngine:
             workflow_name=workflow.name,
             version=workflow.version,
             plain_input=encoded_or_defect(input_val, 'ctx.run_child', 'the step input', declared=workflow._input_type),
-            priority_override=None,
+            priority_override=priority,
             when_parent_ends='CANCEL',
             limit_key=_step_limit_key(workflow._run_limit, input_val, 'ctx.run_child'),
             end_hooks=_encode_hooks_for(
@@ -1729,6 +1768,7 @@ class DurableContextEngine:
         input_val: object,
         when_parent_ends: ChildAtParentEnd,
         deadline: timedelta | None,
+        priority: int | None,
         end_hooks: Sequence[EndHook],
         among: Sequence[WorkflowDefinition] | None,
     ) -> tuple[bytes, bytes]:
@@ -1741,7 +1781,7 @@ class DurableContextEngine:
             workflow_name=workflow.name,
             version=workflow.version,
             plain_input=encoded_or_defect(input_val, 'ctx.start_child', 'the step input', declared=workflow._input_type),
-            priority_override=None,
+            priority_override=priority,
             when_parent_ends=when_parent_ends.value,
             limit_key=_step_limit_key(workflow._run_limit, input_val, 'ctx.start_child'),
             end_hooks=_encode_hooks_for(
@@ -2235,13 +2275,19 @@ class DurableContextEngine:
         # SAFETY: the stored value decoded with the declared value type of `published`.
         return Published(cast('V', value))
 
-    def decode_wait_first_answer(self, ans: wc.CtxWaitFirstAns, members: Sequence[WaitMember[Any]]) -> object:
-        """`First(answer)` to `Eighth(answer)` for the member that came first, or `TimeReached`."""
-        from horsies._context import numbered_answer
-
+    def decode_wait_first_answer(self, ans: wc.CtxWaitFirstAns, members: Sequence[Named[Any, Any]]) -> object:
+        """`First(name, answer)` for the member that came first, or `TimeReached`."""
         if isinstance(ans, wc.CtxWaitFirstAnsTimeReached):
             return _time_reached(ans)
-        return numbered_answer(ans.member, self._answer_of_member(ans, members))
+        first = _member_at(members, ans.member)
+        return First(first._name, self._answer_of_member(ans, [named._member for named in members]))
+
+    def decode_wait_first_list_answer(self, ans: wc.CtxWaitFirstAns, members: Sequence[WaitMember[Any]]) -> object:
+        """`FirstOfList(index, answer)` for the member that came first, or `TimeReached`."""
+        if isinstance(ans, wc.CtxWaitFirstAnsTimeReached):
+            return _time_reached(ans)
+        _ = _member_at(members, ans.member)
+        return FirstOfList(ans.member, self._answer_of_member(ans, members))
 
     def decode_wait_answer(self, ans: wc.CtxWaitFirstAns, member: WaitMember[Any]) -> object:
         """The answer of `member`, or `TimeReached`."""
@@ -2507,7 +2553,7 @@ class DurableContextEngine:
     # SAFETY: `input_val` is the caller's input of any type; `encoded_or_defect` or `_encoded` refuses a value that does not fit its declared type before the request is built.
     def new_segment(
         self, workflow: DurableFunction[Any, Any, Any], input_val: object
-    ) -> Ok[NewSegment] | Err[NewSegmentWithOpenSteps]:
+    ) -> Ok[NewSegment] | Err[NewSegmentWithOpenSteps] | Err[InvalidCall[RecordedValueInvalid]]:
         from horsies._context import NewSegment
 
         if workflow.name != self._wf_name:
@@ -2525,7 +2571,8 @@ class DurableContextEngine:
             res = _handle_unanswered(ans_meta, ans_values, call=CallName.START, allow_new_segment_refusal=True)
             if isinstance(res, NewSegmentWithOpenSteps):
                 return Err(res)
-            raise HorsiesDefect('ctx.new_segment', 'the core refused new_segment with a reason that is not a catalog entry')
+            # SAFETY: with `allow_new_segment_refusal` the one other refusal is an input over the limit (`VALUE_TOO_LARGE`).
+            return Err(cast('InvalidCall[RecordedValueInvalid]', res))
         ans = wc.decode_ctx_new_segment_answer(ans_meta, ans_values)
         match ans:
             case wc.CtxNewSegmentAnsNewSegment(carry=recorded, target_version=version):
@@ -2820,47 +2867,49 @@ def decode_reply_answer(meta: bytes, values: bytes) -> None:
     _ = wc.decode_ctx_reply_answer(meta, values)
 
 
-# SAFETY: `result` is the return value of a user durable body (any type); `judge_body_end` and `encode_durable_return_dict` accept `Ok`, `Err`, `EndRunCancelled`, `NewSegment` or a failed outcome, and raise a defect for every other value. `ok_type` is the declared output type of the function (any typing form), which only `encode_as_declared` reads.
-def encode_durable_end(result: object, ledger: LookedAtLedger, ok_type: object) -> BridgeDict:
+# SAFETY: `result` is the return value of a user durable body (any type); `judge_body_end` and `durable_return_in_pieces` accept `Ok`, `Err`, `EndRunCancelled`, `NewSegment` or a failed outcome, and raise a defect for every other value. `ok_type` is the declared output type of the function (any typing form), which only `encode_as_declared` reads.
+def durable_end_in_pieces(
+    result: object, ledger: LookedAtLedger, ok_type: object, *, text_limit: int = STORED_VALUE_MAXIMUM
+) -> Pieces[BridgeDict]:
     """The end of a durable body: its return value, or the end that the core builds for a failed outcome that the body
     left unlooked at (`UNHANDLED_FAILED_OUTCOME`, `UNHANDLED_MAYBE_OUTCOME` for a Maybe) or returned
     (`FAILED_OUTCOME_RETURNED`). The client names the call and the outcome. The core builds the code and the message.
+    `text_limit`: as in `wrap_task_body`.
     """
     match judge_body_end(result, ledger):
         case UnhandledMaybeOutcome(call=call, outcome_type=outcome_type):
             return {'kind': 'UNHANDLED_MAYBE_OUTCOME', 'call': call, 'outcome': outcome_type}
         case UnhandledFailedOutcome(call=call, outcome_type=outcome_type):
             return {'kind': 'UNHANDLED_FAILED_OUTCOME', 'call': call, 'outcome': outcome_type}
-        case FailedOutcomeReturned(call=call, outcome_type=outcome_type, reason_code=reason_code):
-            data = encode_failed_outcome_error_data(result)
-            out: BridgeDict = {
-                'kind': 'FAILED_OUTCOME_RETURNED',
-                'call': call,
-                'outcome': outcome_type,
-                'reason_code': reason_code,
-            }
-            if data is not None:
-                out['error_data'] = data
-            return out
+        case FailedOutcomeReturned() as returned:
+            return returned_outcome_end(result, returned)
         case BodyEndClean():
-            return encode_durable_return_dict(result, ok_type)
+            return (yield from durable_return_in_pieces(result, ok_type, text_limit=text_limit))
 
 
 # SAFETY: `result` is the return value of a user durable body (any type); the `isinstance` checks below accept `Ok`, `Err`, `NewSegment` or `EndRunCancelled`, and the function raises a defect for every other value. `ok_type` is the declared output type of the function (any typing form), which only `encode_as_declared` reads.
-def encode_durable_return_dict(result: object, ok_type: object) -> BridgeDict:
+def durable_return_in_pieces(result: object, ok_type: object, *, text_limit: int = STORED_VALUE_MAXIMUM) -> Pieces[BridgeDict]:
     """Convert the return value of a durable body (`Ok`, `Err`, `EndRunCancelled`, `NewSegment`) to the bridge dict. The
-    value of an `Ok` must fit the declared output type: a reader of the run could not read it otherwise."""
+    value of an `Ok` must fit the declared output type: a reader of the run could not read it otherwise. A value or error
+    data above `text_limit` is not sent: the core ends the run `RESULT_TOO_LARGE`."""
     from horsies._context import EndRunCancelled, NewSegment
 
     if isinstance(result, Ok):
-        # SAFETY: `isinstance(result, Ok)` above holds; the payload has any type, and `encoded_or_defect` checks that it fits `ok_type`.
-        val = cast('Ok[object]', result).value
-        return {'kind': 'COMPLETED', 'output': encoded_or_defect(val, 'durable body', 'the return value', declared=ok_type)}
+        # SAFETY: `isinstance(result, Ok)` above holds; the payload has any type, and `encode_as_declared_in_pieces` checks that it fits `ok_type`.
+        encoded = yield from encode_as_declared_in_pieces(cast('Ok[object]', result).value, ok_type, text_limit=text_limit)
+        if isinstance(encoded, Ok):
+            return {'kind': 'COMPLETED', 'output': encoded.value}
+        if isinstance(encoded.error, (AboveStoredMaximum, TextAboveLimit)):
+            return {'kind': 'OUTPUT_ABOVE_STORED_MAXIMUM'}
+        raise HorsiesDefect('durable body', f'the return value cannot be encoded: {encoded.error.message}')
     if isinstance(result, Err):
-        # SAFETY: `isinstance(result, Err)` above holds; the payload has any type, and `extract_declared_error_payload` checks that it is a declared error.
+        # SAFETY: `isinstance(result, Err)` above holds; the payload has any type, and `declared_error_payload_in_pieces` checks that it is a declared error.
         err_val = cast('Err[object]', result).error
-        payload = extract_declared_error_payload(err_val)
+        payload = yield from declared_error_payload_in_pieces(err_val, WalkWork(limit=text_limit))
         if isinstance(payload, Err):
+            error_code = error_code_of(type(err_val))
+            if isinstance(payload.error, (AboveStoredMaximum, TextAboveLimit)) and error_code is not None:
+                return {'kind': 'ERROR_DATA_ABOVE_STORED_MAXIMUM', 'error_code': error_code}
             raise HorsiesDefect('durable body', f'the data of the declared error cannot be encoded: {payload.error.message}')
         code, message, data_bytes = payload.value
         return {'kind': 'FAILED', 'error_code': code, 'error_message': message, 'error_data': data_bytes}
@@ -2902,10 +2951,10 @@ def wrap_async_durable_body(
         ledger, token = begin_ledger()
         try:
             decoded_in = _decoded_or_unreadable(
-                decode_bytes(core_ctx.input_bytes, wf._input_type), 'RUN_INPUT', wf._input_type, 'the stored input'
+                await in_turns(decode_in_pieces(core_ctx.input_bytes, wf._input_type, WalkWork(limit=None)), None), 'RUN_INPUT', wf._input_type, 'the stored input'
             )
             res = await wf._body(ctx, decoded_in)
-            end: BridgeDict = encode_durable_end(res, ledger, wf._ok_type)
+            end: BridgeDict = await in_turns(durable_end_in_pieces(res, ledger, wf._ok_type), None)
         except _UnreadableRecord as exc:
             end = _unreadable_record_end(exc)
         except _HorsiesSuspend:
@@ -2935,7 +2984,7 @@ def wrap_blocking_durable_body(
                 decode_bytes(core_ctx.input_bytes, wf._input_type), 'RUN_INPUT', wf._input_type, 'the stored input'
             )
             res = wf._body(ctx, decoded_in)
-            end: BridgeDict = encode_durable_end(res, ledger, wf._ok_type)
+            end: BridgeDict = at_once(durable_end_in_pieces(res, ledger, wf._ok_type), None)
         except _UnreadableRecord as exc:
             end = _unreadable_record_end(exc)
         except _HorsiesSuspend:

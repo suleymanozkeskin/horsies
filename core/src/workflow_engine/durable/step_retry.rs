@@ -17,6 +17,7 @@
 
 use std::time::Duration;
 
+use crate::catalog::BuiltInCode;
 use crate::worker::retry::{stored_retry_of, RetryRule, StoredRetry};
 
 /// A retry policy of a step: up to [`StepRetryPolicy::max_attempts`]
@@ -80,10 +81,15 @@ impl StepRetry {
     }
 
     /// What follows attempt `attempt` that failed with `error_code`: a retry
-    /// when the policy names the code and attempts are left. Pure but for
+    /// when the policy names the code and attempts are left. A value over a
+    /// size bound is never tried again, whether the core or a client finds it,
+    /// also when the policy names its code. Pure but for
     /// the jitter of the delay.
     pub(super) fn after_failure(&self, attempt: i16, error_code: &str) -> AfterFailure {
         match self {
+            Self::Retry(_) if error_code == BuiltInCode::ResultTooLarge.as_str() => {
+                AfterFailure::EndStep
+            }
             Self::Retry(policy)
                 if attempt < policy.max_attempts() && policy.rule.names_code(error_code) =>
             {
@@ -141,6 +147,19 @@ mod tests {
         assert_eq!(retry.after_failure(1, "OTHER"), AfterFailure::EndStep);
         assert_eq!(
             StepRetry::NoRetry.after_failure(1, "FLAKY"),
+            AfterFailure::EndStep
+        );
+    }
+
+    #[test]
+    fn a_result_over_a_size_bound_is_not_tried_again_also_when_the_policy_names_its_code() {
+        let options = String::from_utf8(THREE_RETRIES.to_vec())
+            .expect("the options are text")
+            .replace("FLAKY", "RESULT_TOO_LARGE");
+        let retry = StepRetry::from_stored_options(options.as_bytes());
+        assert_eq!(retry.max_attempts(), 4);
+        assert_eq!(
+            retry.after_failure(1, "RESULT_TOO_LARGE"),
             AfterFailure::EndStep
         );
     }

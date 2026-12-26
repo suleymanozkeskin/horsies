@@ -1501,10 +1501,12 @@ async fn begin_attempt_batch_group_b_workflow_states() {
             .execute(
                 "INSERT INTO horsies.horsies_attempt_queue ( \
                      task_run_id, workflow_run_id, due_at, route_id, task_name_id, \
-                     priority, state, attempt, claims, origin, suspect_count, retention_class_id \
+                     priority, state, attempt, claims, origin, suspect_count, retention_class_id, \
+                     step_seq \
                  ) VALUES ( \
                      $1, $2, horsies.horsies_now(), $3, $4, \
-                     50, 1, 1, 0, 4, 0, $5 \
+                     50, 1, 1, 0, 4, 0, $5, \
+                     1 \
                  )",
                 &[&task_id, &wf_id, &route_id, &task_name_id, &wf_class],
             )

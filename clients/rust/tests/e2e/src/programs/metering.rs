@@ -9,9 +9,9 @@ use std::time::Duration;
 
 use horsies::{
     AllOf, Attempt, AttemptStop, DefinitionRef, Definitions, DurableFunction, DurableFunctionCall,
-    DurableFunctionSpec, DurableRunRef, Execution, FirstOf2, Graph, GraphBuilder, GraphCall,
-    GraphEnd, GraphRunRef, GraphSpec, HorsiesError, NoError, NodeValue, RunStop, Signal, Task,
-    TaskRunId, TaskRunRef, TaskSpec, Worker, WorkflowContext, WorkflowRunId,
+    DurableFunctionSpec, DurableRunRef, Execution, Graph, GraphBuilder, GraphCall, GraphEnd,
+    GraphRunRef, GraphSpec, HorsiesError, NoError, NodeValue, RunStop, Signal, Task, TaskRunId,
+    TaskRunRef, TaskSpec, Worker, WorkflowContext, WorkflowRunId, wait_first,
 };
 use serde::{Deserialize, Serialize};
 
@@ -155,16 +155,13 @@ macro_rules! async_program {
                 ) -> Result<Metered, RunStop<MeterError>> {
                     let mut total: i64 = 0;
                     for _ in 0..EVENTS_PER_SESSION {
-                        match ctx
-                            .wait_first((USAGE.arrival(), CLOSE.arrival()), SIGNAL_WINDOW)
-                            .await
-                        {
-                            FirstOf2::First(received) => {
-                                total += received.payload.units;
+                        wait_first!(ctx, until = SIGNAL_WINDOW, {
+                            usage = USAGE.arrival() => {
+                                total += usage.payload.units;
                             }
-                            FirstOf2::Second(_closed) => {
+                            _close = CLOSE.arrival() => {
                                 let _billed = ctx
-                                    .run_step(Bill::call(BillIn {
+                                    .run_step(Bill::step_call(BillIn {
                                         customer: input.customer.clone(),
                                         total,
                                     }))
@@ -174,13 +171,13 @@ macro_rules! async_program {
                                     total,
                                 });
                             }
-                            FirstOf2::TimeReached(_reached) => {
+                            timeout => {
                                 return Err(MeterError::SessionAbandoned {
                                     customer: input.customer,
                                 }
                                 .into());
                             }
-                        }
+                        });
                     }
                     Err(MeterError::SessionAbandoned {
                         customer: input.customer,
@@ -213,7 +210,7 @@ macro_rules! async_program {
                     let take = g.signal_wait("take", USAGE.arrival(), SIGNAL_WINDOW);
                     let recorded = g.task_after(
                         "record",
-                        Record::call(RecordIn {
+                        Record::node_call(RecordIn {
                             usage: take.value(),
                         }),
                         AllOf::new().completed(&take),

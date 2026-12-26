@@ -106,6 +106,9 @@ class DeployCode(StrEnum):
     RETENTION_CLASS_NOT_REGISTERED = "RETENTION_CLASS_NOT_REGISTERED"
     RUN_LIMIT_NOT_REGISTERED = "RUN_LIMIT_NOT_REGISTERED"
     RUN_LIMIT_OF_DEFINITION_DIFFERS = "RUN_LIMIT_OF_DEFINITION_DIFFERS"
+    OPTIONS_OF_DEFINITION_DIFFER = "OPTIONS_OF_DEFINITION_DIFFER"
+    """The call left an option out, and the definition has another value for it now than when the call was made. The
+    repeat wrote nothing."""
     SCHEDULE_NOT_REGISTERED = "SCHEDULE_NOT_REGISTERED"
     SCHEDULE_TARGET_NOT_REGISTERED = "SCHEDULE_TARGET_NOT_REGISTERED"
     CLUSTER_SETTINGS_NOT_REGISTERED = "CLUSTER_SETTINGS_NOT_REGISTERED"
@@ -356,6 +359,7 @@ class QuarantineReason(StrEnum):
     JOURNAL_MISMATCH = "JOURNAL_MISMATCH"
     STEP_INPUT_CHANGED = "STEP_INPUT_CHANGED"
     WAKE_UP_CRASH_LIMIT_REACHED = "WAKE_UP_CRASH_LIMIT_REACHED"
+    """The count of failed wake-ups of the run reached `wake_up_crash_limit` at a crash of the child process alone, a blocked event loop, the wake-up time limit in the code of the run, or a body that did not stop. Or a worker with a lower limit began a wake-up of the run, and the count was at that limit already."""
     STEP_NOT_IN_DEFINITIONS = "STEP_NOT_IN_DEFINITIONS"
     SENT_RUN_NOT_IN_DEFINITIONS = "SENT_RUN_NOT_IN_DEFINITIONS"
     OBSERVED_RUN_NOT_IN_DEFINITIONS = "OBSERVED_RUN_NOT_IN_DEFINITIONS"
@@ -369,7 +373,7 @@ class QuarantineReason(StrEnum):
     DURABLE_SUSPEND_SWALLOWED = "DURABLE_SUSPEND_SWALLOWED"
     STEP_START_DEPLOYMENT_PROBLEM = "STEP_START_DEPLOYMENT_PROBLEM"
     DATABASE_STATEMENT_REFUSED = "DATABASE_STATEMENT_REFUSED"
-    """The database refused a statement of horsies for this run, in `wake_up_crash_limit` wake-ups in a row. The detail names the statement, the SQLSTATE and the text of the server."""
+    """The database refused a statement of horsies for this run, for a cause that stays, in the wake-up that reached `wake_up_crash_limit`. The detail names the statement, the SQLSTATE and the text of the server."""
     NEW_SEGMENT_DROPS_BUFFERED_SIGNAL = "NEW_SEGMENT_DROPS_BUFFERED_SIGNAL"
     NEW_SEGMENT_CHANGES_RUN_LIMIT = "NEW_SEGMENT_CHANGES_RUN_LIMIT"
 class CallName(Enum):
@@ -557,14 +561,39 @@ type _LostReplyRetry = Literal[
 ]
 
 @final
+@dataclass(frozen=True)
+class ReplyLost:
+    """The reply of the call, or of its repeat, was lost. Repeat the call now, as `retry` says."""
+
+@final
+@dataclass(frozen=True)
+class RepeatRefusedFirstMayArrive:
+    """The repeat was refused with the code `refusal` and wrote nothing. The first call did not run then, and it can
+    still arrive and write. A repeat at `final_from` or later gives a final answer."""
+    refusal: ReasonCode | TransientCode | DeployCode | InvalidCallCode
+    final_from: datetime
+
+@final
+@dataclass(frozen=True)
+class RepeatRefusedFirstStillRuns:
+    """The repeat was refused with the code `refusal` and wrote nothing, while the first call ran. Repeat it again."""
+    refusal: ReasonCode | TransientCode | DeployCode | InvalidCallCode
+
+type WhyUnknown = ReplyLost | RepeatRefusedFirstMayArrive | RepeatRefusedFirstStillRuns
+"""Why the outcome of a write is unknown."""
+
+@final
 class LostReply[Y: _LostReplyRetry = _LostReplyRetry](_ReasonWithDetail):
     """The reply of a write was lost after every repeat inside `give_up_after`; the write may have happened.
     `retry` says the repair: `SAME_CALL_AGAIN` for a call with a key, `ONLY_AS_REPEAT` for a send, a start, a signal or
-    a rerun without one, `SAME_CALL_READS_THE_STATE` for a command, a schedule create and a schedule fire."""
+    a rerun without one, `SAME_CALL_READS_THE_STATE` for a command, a schedule create and a schedule fire. `why` says
+    what is unknown: after a refused repeat it holds the refusal, and from when a repeat gives a final answer."""
     @property
     def code(self) -> Literal[ReasonCode.LOST_REPLY]: ...
     @property
     def retry(self) -> Y: ...
+    @property
+    def why(self) -> WhyUnknown: ...
 
 type LostReplyOnlyAsRepeat = LostReply[Literal[RetryCondition.ONLY_AS_REPEAT]]
 """The lost reply of a send, a batch send, a start, a batch start, a signal or a rerun with no key. Only `app.repeat(maybe)` repairs it, with the ids of the first call."""
@@ -896,7 +925,7 @@ class GraphNotBuiltYet(_RetryAfterTargetStateChange):
 
 @final
 class FeedGap(_RetryNever):
-    """`feed.read`: retention dropped unread events; resume from `lowest_position`."""
+    """`feed.acknowledge_and_read`: retention dropped unread events; resume from `lowest_position`."""
     @property
     def code(self) -> Literal[ReasonCode.FEED_GAP]: ...
     @property
@@ -910,7 +939,7 @@ class FeedReaderNotRegistered(_RetryAfterTargetStateChange):
 
 @final
 class FeedPositionAheadOfReader(_RetryAfterCallChange):
-    """`feed.read`: `after` is a position that the feed does not have: past its last event, or past the last event of
+    """`feed.acknowledge_and_read`: `acknowledge_to` is a position that the feed does not have: past its last event, or past the last event of
     its group (a position of another database, or one saved before a restore)."""
     @property
     def code(self) -> Literal[ReasonCode.FEED_POSITION_AHEAD_OF_READER]: ...

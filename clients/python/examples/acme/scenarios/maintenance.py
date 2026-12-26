@@ -27,19 +27,20 @@ def _start[In, T, E: Error](
     label: str,
     workflow: Graph[In, T] | DurableFunction[In, T, E],
     input: In,
-) -> None:
+) -> bool:
     """Start one run and print its address."""
     run_id = start(workflow, input)
     if run_id is None:
         say(f'{label} did not start')
-    else:
-        say(f'{label:22s} ->  {run_url(run_id)}')
+        return False
+    say(f'{label:22s} ->  {run_url(run_id)}')
+    return True
 
 
 def run() -> int:
     """Start one run of each back office workflow. Returns a process exit code."""
     heading('Acme Clothing: maintenance')
-    say(f'database: {DATABASE.database_name}  (resolved from {DATABASE.source})')
+    say(f'database: {DATABASE.database_name}')
 
     match store.list_catalog():
         case Err(error):
@@ -52,28 +53,30 @@ def run() -> int:
             skus = [entry.product.sku for entry in catalog]
 
     heading('back office runs')
-    _start('price_sync', price_sync, CampaignParams(campaign_id='SYNC-0001', sku=skus[0]))
-    _start(
-        'customer_winback',
-        customer_winback,
-        WinbackParams(
-            segment='winback-manual',
-            older_than_minutes=tuning.ABANDONED_CART_AGE_MINUTES,
+    started = [
+        _start('price_sync', price_sync, CampaignParams(campaign_id='SYNC-0001', sku=skus[0])),
+        _start(
+            'customer_winback',
+            customer_winback,
+            WinbackParams(
+                segment='winback-manual',
+                older_than_minutes=tuning.ABANDONED_CART_AGE_MINUTES,
+            ),
         ),
-    )
-    _start(
-        'warehouse_transfer',
-        warehouse_transfer,
-        TransferParams(sku=skus[1], quantity=5),
-    )
-    _start(
-        'seasonal_markdown',
-        seasonal_markdown,
-        MarkdownParams(
-            campaign_id='MARKDOWN-0001',
-            skus=tuple(skus[: tuning.FLASH_SALE_SKUS]),
+        _start(
+            'warehouse_transfer',
+            warehouse_transfer,
+            TransferParams(sku=skus[1], quantity=5),
         ),
-    )
+        _start(
+            'seasonal_markdown',
+            seasonal_markdown,
+            MarkdownParams(
+                campaign_id='MARKDOWN-0001',
+                skus=tuple(skus[: tuning.FLASH_SALE_SKUS]),
+            ),
+        ),
+    ]
 
     match store.list_returnable_orders(1):
         case Err(error):
@@ -83,13 +86,15 @@ def run() -> int:
             if not orders:
                 say('fraud_review skipped: no captured order to dispute yet')
                 say('run steady first, then run this scenario again')
-                return 0
+                return 0 if all(started) else 1
             disputed_order_id = orders[0][0]
 
-    _start(
-        'fraud_review',
-        fraud_review,
-        DisputeParams(order_id=disputed_order_id, amount_cents=4_900),
+    started.append(
+        _start(
+            'fraud_review',
+            fraud_review,
+            DisputeParams(order_id=disputed_order_id, amount_cents=4_900),
+        ),
     )
 
     heading('what to watch')
@@ -97,4 +102,4 @@ def run() -> int:
     bullet('price_sync waits for both publishes; compare it with flash_sale')
     bullet('seasonal_markdown ends with one node after the fan-out')
     bullet('fraud_review waits for a person when the reconciliation fails')
-    return 0
+    return 0 if all(started) else 1

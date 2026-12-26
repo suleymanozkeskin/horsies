@@ -9,7 +9,7 @@ use std::time::Duration;
 use chrono::{TimeZone, Utc};
 use horsies::{
     AttemptStop, Definitions, DurableFunction, DurableFunctionCall, DurableFunctionSpec, Execution,
-    HorsiesError, NoError, RunDeadline, RunStop, StartBy, StepError, Task, TaskCall, TaskSpec,
+    HorsiesError, NoError, RunDeadline, RunStop, StartBy, StepCall, StepError, Task, TaskSpec,
     TestRuntime, TestRuntimeReason, TestSettings, Value, WorkflowContext, WorkflowRunState,
 };
 use horsies_test_support::database::TestDatabase;
@@ -95,9 +95,9 @@ impl DurableFunction for FanOut {
             .with_ymd_and_hms(2020, 1, 1, 0, 0, 0)
             .single()
             .expect("one time");
-        let late = Halve::call(count).start_by(StartBy::FirstAttempt(long_ago));
+        let late = Halve::step_call(count).start_by(StartBy::FirstAttempt(long_ago));
         let pending = ctx
-            .start_steps((0..count - 1).map(Halve::call).chain([late]).collect())
+            .start_steps((0..count - 1).map(Halve::step_call).chain([late]).collect())
             .await;
         let outcomes = ctx.wait_all_list(pending).await;
         Ok(outcomes.into_iter().map(text_of).collect())
@@ -122,7 +122,7 @@ impl DurableFunction for StartAndCount {
 
     async fn run(ctx: WorkflowContext, count: i64) -> Result<usize, RunStop<NoError>> {
         Ok(ctx
-            .start_steps((0..count).map(Halve::call).collect())
+            .start_steps((0..count).map(Halve::step_call).collect())
             .await
             .len())
     }
@@ -144,7 +144,8 @@ impl DurableFunction for MixesTwoTasks {
     }
 
     async fn run(ctx: WorkflowContext, _input: ()) -> Result<usize, RunStop<NoError>> {
-        let calls: Vec<TaskCall<i64, i64, NotEven>> = vec![Halve::call(2), Third::call(3)];
+        let calls: Vec<StepCall<i64, i64, NotEven>> =
+            vec![Halve::step_call(2), Third::step_call(3)];
         Ok(ctx.start_steps(calls).await.len())
     }
 }

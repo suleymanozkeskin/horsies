@@ -78,22 +78,24 @@ def _open_returns() -> int:
         case Ok(returnable):
             if not returnable:
                 say('no captured order to return yet: run steady first')
+            exit_code = 0
             for order_id, sku, quantity in returnable:
                 started = open_return_for(order_id, sku, quantity)
                 if started is None:
+                    exit_code = 1
                     continue
                 damaged = will_find_damage(started.return_id)
                 say(
                     f'{started.return_id}  {"damaged" if damaged else "resellable"}'
                     f'  ->  {run_url(started.run_id)}'
                 )
-            return 0
+            return exit_code
 
 
 def run() -> int:
     """Create the failures. Returns a process exit code."""
     heading('Acme Clothing: problem child')
-    say(f'database: {DATABASE.database_name}  (resolved from {DATABASE.source})')
+    say(f'database: {DATABASE.database_name}')
 
     match load_catalog_or_explain():
         case Err(_):
@@ -108,14 +110,17 @@ def run() -> int:
         declined = _order_that(_declines, entries)
         if declined is None:
             return 1
-        start_fulfillment(declined)
-        send_standalone(declined)
+        started = start_fulfillment(declined)
+        sent = send_standalone(declined)
+        if not (started and sent):
+            return 1
 
     heading('one order with a discontinued SKU')
     short = _order_that(_runs_short, entries)
     if short is None:
         return 1
-    start_fulfillment(short)
+    if not start_fulfillment(short):
+        return 1
 
     if _open_returns() != 0:
         return 1

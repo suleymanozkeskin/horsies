@@ -81,6 +81,7 @@ fn build(
     workflow.signals.push(SignalDeclaration {
         name: "paid".to_owned(),
         buffer_limit: signal_bound,
+        match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
     });
     request.workflows.push(workflow);
     request

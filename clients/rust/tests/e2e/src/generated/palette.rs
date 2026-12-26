@@ -7,10 +7,11 @@ use horsies::{
     Attempt, AttemptStop, BlockingDatabaseStepSpec, BlockingDatabaseStepTask,
     BlockingDurableFunction, BlockingDurableFunctionSpec, BlockingTask, BlockingTaskSpec,
     BuiltInCode, CallerTransaction, DatabaseStepCall, DatabaseStepSpec, DatabaseStepStop,
-    DatabaseStepTask, DefinitionRef, Definitions, DurableFunction, DurableFunctionCall,
-    DurableFunctionSpec, Execution, Graph, GraphBuilder, GraphCall, GraphEnd, GraphSpec,
-    InlineStepCall, NewSegment, NewSegmentWithOpenSteps, Retry, RunDeadline, RunLimit, RunStop,
-    StepEndHookInput, Task, TaskCall, TaskRunRef, TaskSpec, WhenFull, WorkflowContext,
+    DatabaseStepTask, DefinitionRef, Definitions, DurableChildCall, DurableFunction,
+    DurableFunctionCall, DurableFunctionSpec, Execution, Graph, GraphBuilder, GraphCall,
+    GraphChildCall, GraphEnd, GraphSpec, InlineStepCall, NewSegment, NewSegmentReason, NodeCall,
+    Retry, RunDeadline, RunLimit, RunStop, StepCall, StepEndHookInput, Task, TaskCall, TaskRunRef,
+    TaskSpec, WhenFull, WorkflowContext,
 };
 
 use crate::generated::case_model::{Mode, Run as CaseRun, canonical_run};
@@ -455,6 +456,8 @@ macro_rules! palette_hook_task {
 }
 
 pub type TaskCallMaker = fn(&str, WorkIn) -> Option<TaskCall<WorkIn, TaskOutput, GenError>>;
+pub type NodeCallMaker = fn(&str, WorkIn) -> Option<NodeCall<WorkIn, TaskOutput, GenError>>;
+pub type StepCallMaker = fn(&str, WorkIn) -> Option<StepCall<WorkIn, TaskOutput, GenError>>;
 pub type InlineCallMaker = fn(&str, WorkIn) -> Option<InlineStepCall<WorkIn, TaskOutput, GenError>>;
 pub type DatabaseCallMaker =
     fn(&str, WorkIn) -> Option<DatabaseStepCall<WorkIn, TaskOutput, GenError>>;
@@ -467,15 +470,18 @@ pub struct PaletteOps {
     pub mode: Mode,
     pub inline_allowed: bool,
     pub task_call: TaskCallMaker,
+    pub step_call: StepCallMaker,
+    pub node_call: NodeCallMaker,
+    pub durable_child_call: fn(u8, RunIn) -> DurableChildCall<RunIn, PaletteNodeValue, GenError>,
+    pub graph_child_call: fn(RunIn) -> GraphChildCall<RunIn, PaletteNodeValue>,
     pub inline_call: InlineCallMaker,
     pub database_call: DatabaseCallMaker,
     pub hook_definition: HookDefinitionMaker,
     pub durable_call: fn(u8, RunIn) -> DurableFunctionCall<RunIn, PaletteNodeValue, GenError>,
     pub graph_call: fn(RunIn) -> GraphCall<RunIn, PaletteNodeValue>,
-    pub async_new_segment:
-        fn(&WorkflowContext, u8, RunIn) -> Result<NewSegment, NewSegmentWithOpenSteps>,
+    pub async_new_segment: fn(&WorkflowContext, u8, RunIn) -> Result<NewSegment, NewSegmentReason>,
     pub blocking_new_segment:
-        fn(&blocking::WorkflowContext, u8, RunIn) -> Result<NewSegment, NewSegmentWithOpenSteps>,
+        fn(&blocking::WorkflowContext, u8, RunIn) -> Result<NewSegment, NewSegmentReason>,
     pub durable_v1_ref:
         fn(horsies::WorkflowRunId) -> horsies::DurableRunRef<RunIn, PaletteNodeValue, GenError>,
     pub durable_v2_ref:
@@ -488,7 +494,7 @@ fn unavailable_async_new_segment(
     _ctx: &WorkflowContext,
     _version: u8,
     _input: RunIn,
-) -> Result<NewSegment, NewSegmentWithOpenSteps> {
+) -> Result<NewSegment, NewSegmentReason> {
     panic!("a blocking palette has no async new_segment")
 }
 
@@ -496,7 +502,7 @@ fn unavailable_blocking_new_segment(
     _ctx: &blocking::WorkflowContext,
     _version: u8,
     _input: RunIn,
-) -> Result<NewSegment, NewSegmentWithOpenSteps> {
+) -> Result<NewSegment, NewSegmentReason> {
     panic!("an async palette has no blocking new_segment")
 }
 
@@ -641,7 +647,7 @@ macro_rules! define_new_segment {
             ctx: &WorkflowContext,
             version: u8,
             input: RunIn,
-        ) -> Result<NewSegment, NewSegmentWithOpenSteps> {
+        ) -> Result<NewSegment, NewSegmentReason> {
             match version {
                 1 => ctx.new_segment::<$v1>(input),
                 _ => ctx.new_segment::<$v2>(input),
@@ -651,26 +657,26 @@ macro_rules! define_new_segment {
             ctx: &blocking::WorkflowContext,
             version: u8,
             input: RunIn,
-        ) -> Result<NewSegment, NewSegmentWithOpenSteps> {
+        ) -> Result<NewSegment, NewSegmentReason> {
             unavailable_blocking_new_segment(ctx, version, input)
         }
         const NEW_SEGMENT_ASYNC: fn(
             &WorkflowContext,
             u8,
             RunIn,
-        ) -> Result<NewSegment, NewSegmentWithOpenSteps> = new_segment_async;
+        ) -> Result<NewSegment, NewSegmentReason> = new_segment_async;
         const NEW_SEGMENT_BLOCKING: fn(
             &blocking::WorkflowContext,
             u8,
             RunIn,
-        ) -> Result<NewSegment, NewSegmentWithOpenSteps> = new_segment_blocking;
+        ) -> Result<NewSegment, NewSegmentReason> = new_segment_blocking;
     };
     (blocking, $v1:ident, $v2:ident) => {
         fn new_segment_blocking(
             ctx: &blocking::WorkflowContext,
             version: u8,
             input: RunIn,
-        ) -> Result<NewSegment, NewSegmentWithOpenSteps> {
+        ) -> Result<NewSegment, NewSegmentReason> {
             match version {
                 1 => ctx.new_segment::<$v1>(input),
                 _ => ctx.new_segment::<$v2>(input),
@@ -680,19 +686,19 @@ macro_rules! define_new_segment {
             ctx: &WorkflowContext,
             version: u8,
             input: RunIn,
-        ) -> Result<NewSegment, NewSegmentWithOpenSteps> {
+        ) -> Result<NewSegment, NewSegmentReason> {
             unavailable_async_new_segment(ctx, version, input)
         }
         const NEW_SEGMENT_ASYNC: fn(
             &WorkflowContext,
             u8,
             RunIn,
-        ) -> Result<NewSegment, NewSegmentWithOpenSteps> = new_segment_async;
+        ) -> Result<NewSegment, NewSegmentReason> = new_segment_async;
         const NEW_SEGMENT_BLOCKING: fn(
             &blocking::WorkflowContext,
             u8,
             RunIn,
-        ) -> Result<NewSegment, NewSegmentWithOpenSteps> = new_segment_blocking;
+        ) -> Result<NewSegment, NewSegmentReason> = new_segment_blocking;
     };
 }
 
@@ -756,6 +762,35 @@ macro_rules! define_mode {
                     )+
                     _ => None,
                 }
+            }
+
+            pub fn step_call(name: &str, input: WorkIn) -> Option<StepCall<WorkIn, TaskOutput, GenError>> {
+                match name {
+                    $(
+                        $task_name => Some(<$task_ty>::step_call(input)),
+                    )+
+                    _ => None,
+                }
+            }
+
+            pub fn node_call(name: &str, input: WorkIn) -> Option<NodeCall<WorkIn, TaskOutput, GenError>> {
+                match name {
+                    $(
+                        $task_name => Some(<$task_ty>::node_call(input)),
+                    )+
+                    _ => None,
+                }
+            }
+
+            pub fn durable_child_call(version: u8, input: RunIn) -> DurableChildCall<RunIn, PaletteNodeValue, GenError> {
+                match version {
+                    1 => DurableV1::child_call(input),
+                    _ => DurableV2::child_call(input),
+                }
+            }
+
+            pub fn graph_child_call(input: RunIn) -> GraphChildCall<RunIn, PaletteNodeValue> {
+                GenGraph::child_call(input)
             }
 
             pub fn inline_call(name: &str, input: WorkIn) -> Option<InlineStepCall<WorkIn, TaskOutput, GenError>> {
@@ -830,6 +865,10 @@ macro_rules! define_mode {
                 mode: $mode,
                 inline_allowed: $inline_allowed,
                 task_call,
+                step_call,
+                node_call,
+                durable_child_call,
+                graph_child_call,
                 inline_call,
                 database_call,
                 hook_definition,

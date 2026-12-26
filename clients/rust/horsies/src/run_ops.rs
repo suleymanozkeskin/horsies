@@ -5,13 +5,14 @@
 use std::convert::Infallible;
 use std::time::Duration;
 
+use horsies_core::definitions::WorkflowForm;
 use horsies_core::operations::reads::ExpectedForm;
 use horsies_core::operations::reads::public_state::PublicWorkflowStep;
 use horsies_core::operations::wire::context::request_members::RefFormWire;
 use horsies_core::operations::wire::families::reads::StepDefinition;
 
 use crate::calls::BoxedCall;
-use crate::client::ClientShared;
+use crate::client_shared::ClientShared;
 use crate::code_sets::*;
 use crate::definitions::{
     DefinitionRef, HorsiesError, MatchKey, NoError, PublishedValue, Signal, Value,
@@ -126,6 +127,24 @@ impl<In, T> WorkflowOps for GraphRunRef<In, T> {
             name: self.workflow_name_str(),
             form: ExpectedForm::Graph,
         }
+    }
+}
+
+/// What a run ref names as the source of a rerun. A supertrait of the public sealed trait [`RunRef`](crate::RunRef). The
+/// trait is private to the crate, so a generic function of a program cannot call its methods, which give types of the
+/// core.
+pub(crate) trait RerunSource {
+    /// The source task name of a task rerun, when the ref names it.
+    fn rerun_task_name(&self) -> Option<&str> {
+        None
+    }
+    /// The source definition of a workflow rerun, when the ref names it.
+    fn rerun_workflow_target(&self) -> Option<(&str, u16, WorkflowForm)> {
+        None
+    }
+    /// The workflow form of a workflow rerun from the ref's type (`Graph` or `DurableFunction`).
+    fn rerun_workflow_form(&self) -> Option<WorkflowForm> {
+        None
     }
 }
 

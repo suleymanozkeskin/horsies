@@ -90,7 +90,7 @@ async function listFailed(app: Horsies): Promise<readonly RunSummary[]> {
     case "FOUND":
       return listed.value.items;
     case "NOT_READ":
-      return [];
+      throw new Error(`list not read: ${listed.reason.code}`);
     default:
       return listed satisfies never;
   }
@@ -120,7 +120,7 @@ function runText(summary: RunSummary): string {
 ## Event feed
 
 The feed is a sequenced, durable stream of events (task run sent and ended, workflow run started, ended, state changed, quarantined, signals, step records, schedule fire refusals, child process incidents).
-A registered reader keeps its unread events for `maxLag` (at least 1 minute). The position that you pass as `after` acknowledges the events before it.
+A registered reader keeps its unread events for `maxLag` (at least 1 minute). The position that you pass as `acknowledgeTo` acknowledges every event up to it. Retention may drop every event up to `acknowledgeTo`: pass only the position of the last event that you processed.
 
 ```ts
 import type { FeedPosition } from "horsies";
@@ -145,10 +145,10 @@ async function drainFeed(app: Horsies, saved: FeedPosition | undefined): Promise
   }
 
   // A saved position resumes the reader. With none, read from the position of the registration:
-  // `read` acknowledges every event up to `after`, so the position of `currentPosition()` would skip the backlog.
+  // `acknowledgeAndRead` acknowledges every event up to `acknowledgeTo`, so the position of `currentPosition()` would skip the backlog.
   const after = saved ?? registered.position;
 
-  const window = await app.feed.read("audit", { after, maxWait: Duration.seconds(1) });
+  const window = await app.feed.acknowledgeAndRead("audit", { acknowledgeTo: after, maxWait: Duration.seconds(1) });
 
   switch (window.kind) {
     case "FEED_WINDOW":
@@ -186,6 +186,7 @@ async function drainFeed(app: Horsies, saved: FeedPosition | undefined): Promise
 
 - `app.ops.health()` gives `FOUND` with a report: one entry per worker (`WORKER_FACTS` with its snapshot, or `WORKER_WITHOUT_SNAPSHOT`) and a list of named checks
   (`SCHEMA`, `FUTURE_ID_RANGES`, `FEED_READER_LAG`, ...), each `PASSING` or `FAILING`, with a detail.
+  `refusedHeldCalls` counts the held calls that were refused at their apply in the last 24 hours, by code. It is a fact, and no check fails for it. `check --live` lists the same counts as the finding `HELD_CALLS_REFUSED`.
 - Worker states: `LIVE`, `DRAIN_REQUESTED`, `STOPPED`, `DECLARED_DEAD`.
 - `app.ops.drainWorker(workerId, { reason })` asks a worker to finish its running work and claim nothing new. A run that it claimed and did not begin goes back to the queue. An attempt is released with no failure and no retry only when its body returns the `WORKER_DRAINING` stop request.
 - `app.ops.checkLive()` runs the live checks (see `configs.md`). `app.ops.registeredWorkflow(name)` lists the registered versions of a workflow.
@@ -252,8 +253,8 @@ It needs an app from `Horsies.create`: the app of a test runtime has no web UI (
 
 ## Telemetry
 
-`telemetry: { logs: "JSON", metricsPort: 9464, otlpTraceEndpoint: "http://collector:4318/v1/traces" }` goes in `Horsies.create(..., { telemetry })`.
-Logs are text by default. The worker process and a process that only sends write the records of the levels WARNING and ERROR to stderr. A child process of the worker writes INFO too. The level has no setting. The metrics port binds on localhost only: run the scraper and each probe (`curl http://localhost:9464/livez`) beside the worker, in the same container or pod. A task attempt runs inside a span; the `traceId` of a run is captured from the active OpenTelemetry span at the send (it needs the optional peer `@opentelemetry/api`).
+`telemetry: { logs: "JSON", metrics: { port: 9464 }, otlpTraceEndpoint: "http://collector:4318/v1/traces" }` goes in `Horsies.create(..., { telemetry })`.
+Logs are text by default. A worker and its child processes write the records of INFO and above to stderr, and a process that only sends writes WARNING and above. `configureLogging({ levels, sink })` sets other thresholds and a sink function; call it where the program loads. The metrics endpoint listens on `localhost` by default: only the same container or pod reaches it. For a Prometheus on another host or a Kubernetes `httpGet` probe (`/livez`, `/readyz`), give the host: `metrics: { port: 9464, host: "0.0.0.0" }`. The endpoint has no authentication. A task attempt runs inside a span; the `traceId` of a run is captured from the active OpenTelemetry span at the send (it needs the optional peer `@opentelemetry/api`).
 `app.ops.onNotice(handler)` and the feed carry run events for your own metrics.
 
 ## Run it on the test runtime
@@ -334,7 +335,7 @@ export async function runMonitoringExample(url: string): Promise<void> {
 
     assert.ok(reader.kind === "READER_REGISTERED");
 
-    const fromStart = await app.feed.read("replay", { after: reader.position, maxWait: Duration.seconds(1) });
+    const fromStart = await app.feed.acknowledgeAndRead("replay", { acknowledgeTo: reader.position, maxWait: Duration.seconds(1) });
 
     assert.ok(fromStart.kind === "FEED_WINDOW" || fromStart.kind === "FEED_EMPTY");
 

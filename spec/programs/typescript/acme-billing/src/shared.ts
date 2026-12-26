@@ -101,6 +101,8 @@ export type DunningSweepInput = h.infer<typeof DunningSweepInput>;
 
 export const DunningSummary = h.object({
   remindersSent: h.int(),
+  /** Refused, or the reply was lost; the next sweep tries again. */
+  remindersNotConfirmed: h.int(),
 });
 export type DunningSummary = h.infer<typeof DunningSummary>;
 

@@ -68,7 +68,7 @@ impl Graph for FulfilOrder {
     }
 
     fn build(g: &mut GraphBuilder, input: OrderInput) -> GraphEnd<Receipt> {
-        let stock = g.task("reserve", ReserveStock::call(input));
+        let stock = g.task("reserve", ReserveStock::node_call(input));
         g.end(&stock, AllOf::new().completed(&stock))
     }
 }
@@ -115,7 +115,7 @@ impl DurableFunction for OrderFlow {
 
     async fn run(ctx: WorkflowContext, input: OrderInput) -> Result<Receipt, RunStop<OrderError>> {
         let order_id = input.order_id.clone();
-        let receipt = ctx.run_step(ReserveStock::call(input)).await?;
+        let receipt = ctx.run_step(ReserveStock::step_call(input)).await?;
         match ctx.wait(APPROVAL.arrival(), Duration::from_secs(600)).await {
             BoundedWaitAnswer::Member(_approval) => Ok(receipt),
             BoundedWaitAnswer::TimeReached(_) => Err(OrderError::NotApproved { order_id }.into()),
@@ -128,7 +128,7 @@ The run waits up to 10 minutes for the signal `approval`. With the signal it com
 
 - A durable function body is `async fn run(ctx: WorkflowContext, input: Self::Input) -> Result<Self::Output, RunStop<Self::Error>>`. `BlockingDurableFunction` is its blocking twin with `blocking::WorkflowContext`.
 - `ctx.run_step(call).await` returns a `StepOutcome`: `Ok(value)`, `Err(StepError::Failed(error))` or `Err(StepError::NotCompleted(..))`. `?` works on a step with no declared error.
-- Other calls on `ctx`: `start_step`, `start_steps`, `run_inline_step`, `run_database_step`, `run_child`, `start_child`, `wait_first`, `wait_all`, `wait_all_until`, `wait_first_list`, `wait_all_list`, `sleep`, `now`, `new_id`, `record`, `patch_applies`, `segment_steps_left` and `new_segment`.
+- Other calls on `ctx`: `start_step`, `start_steps`, `run_inline_step`, `run_database_step`, `run_child`, `start_child`, `wait_all`, `wait_all_until`, `wait_first_list`, `wait_all_list`, `sleep`, `now`, `new_id`, `record`, `patch_applies`, `segment_steps_left` and `new_segment`. `wait_first!` waits for the first of several named members.
 - `#[horsies::workflow]` scans the body at compile time and refuses a clock read, randomness, file access, network or other I/O (`DURABLE_BODY_READS_CLOCK`, `DURABLE_BODY_CALLS_NETWORK`, and others). The body is deterministic; put side effects in tasks. A replay returns the recorded answer of each call.
 - `DurableFunctionSpec::new(execution, deadline)` takes options `.queue`, `.retention`, `.signal`, `.publish`, `.end_hook`, `.run_limit`, `.patch`, `.max_steps_per_segment` and `.other_target`.
 

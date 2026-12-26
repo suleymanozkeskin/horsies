@@ -6,12 +6,12 @@ use std::convert::Infallible;
 use std::time::Duration;
 
 use horsies::{
-    DurableFunction, DurableFunctionSpec, Execution, FirstOf1, RunDeadline, RunStop, Signal,
-    StepError, Task, WorkflowContext,
+    BoundedWaitAnswer, DurableFunction, DurableFunctionSpec, Execution, RunDeadline, RunStop,
+    Signal, StepError, Task, WorkflowContext,
 };
 use serde::{Deserialize, Serialize};
 
-use super::{ReviewStage, REVIEW_STAGE};
+use super::{REVIEW_STAGE, ReviewStage};
 use crate::domain::{AcmeCode, RestockDecision};
 use crate::tasks::returns::{
     InspectItem, InspectItemInput, ReceiveReturn, ReceiveReturnInput, RestockOrWriteoff,
@@ -63,19 +63,15 @@ impl DurableFunction for ReturnsReview {
         params: ReturnsParams,
     ) -> Result<RestockDecision, RunStop<AcmeCode>> {
         let return_id = params.return_id.clone();
-        let receive = ReceiveReturn::call(ReceiveReturnInput {
+        let receive = ReceiveReturn::step_call(ReceiveReturnInput {
             return_id: params.return_id,
             order_id: params.order_id,
             sku: params.sku,
             quantity: params.quantity,
         });
-        match ctx.run_step(receive).await {
-            Ok(_receipt) => {}
-            Err(StepError::Failed(code)) => return Err(code.into()),
-            Err(StepError::NotCompleted(failure)) => return Err(failure.into()),
-        }
+        ctx.run_step(receive).await?;
 
-        let inspect = InspectItem::call(InspectItemInput {
+        let inspect = InspectItem::step_call(InspectItemInput {
             return_id: return_id.clone(),
         });
         let action = match ctx.run_step(inspect).await {
@@ -84,28 +80,25 @@ impl DurableFunction for ReturnsReview {
                 ctx.publish(REVIEW_STAGE, ReviewStage::WaitingForPerson)
                     .await;
                 match ctx
-                    .wait_first((RETURN_DECISION.arrival(),), HUMAN_DECISION_TIMEOUT)
+                    .wait(RETURN_DECISION.arrival(), HUMAN_DECISION_TIMEOUT)
                     .await
                 {
-                    FirstOf1::First(received) => {
+                    BoundedWaitAnswer::Member(received) => {
                         ctx.publish(REVIEW_STAGE, ReviewStage::Decided).await;
                         match received.payload {
                             ReturnDecision::WriteOff => SettleAction::WriteOff,
                             ReturnDecision::KeepOpen => return Err(AcmeCode::ReturnKeptOpen.into()),
                         }
                     }
-                    FirstOf1::TimeReached(_) => return Err(AcmeCode::ReturnDecisionExpired.into()),
+                    BoundedWaitAnswer::TimeReached(_) => {
+                        return Err(AcmeCode::ReturnDecisionExpired.into());
+                    }
                 }
             }
-            Err(StepError::Failed(code)) => return Err(code.into()),
-            Err(StepError::NotCompleted(failure)) => return Err(failure.into()),
+            Err(failure) => return Err(failure.into()),
         };
 
-        let settle = RestockOrWriteoff::call(RestockOrWriteoffInput { return_id, action });
-        match ctx.run_step(settle).await {
-            Ok(decision) => Ok(decision),
-            Err(StepError::Failed(code)) => Err(code.into()),
-            Err(StepError::NotCompleted(failure)) => Err(failure.into()),
-        }
+        let settle = RestockOrWriteoff::step_call(RestockOrWriteoffInput { return_id, action });
+        Ok(ctx.run_step(settle).await?)
     }
 }

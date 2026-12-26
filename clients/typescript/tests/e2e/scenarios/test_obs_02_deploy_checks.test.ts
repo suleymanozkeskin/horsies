@@ -25,6 +25,7 @@ import {
   VERDICT_SIGNAL,
   Verdict,
   program,
+  otherServiceDefinitions,
 } from "./programs/deploy_check.ts";
 
 const SERVE_ENTRY = path.resolve(import.meta.dirname, "serve_entry.ts");
@@ -190,6 +191,23 @@ test("obs_02_check_live_names_what_a_deploy_would_break_and_the_command_exits_by
           ["REFERENCED_TASK_REMOVED", "PROBLEM", helpersH.must(permit.filePermit, "missing file_permit").name, otherTargets],
           ["REFERENCED_TASK_REMOVED", "PROBLEM", helpersH.must(permit.lookup, "missing lookup").name, otherTargets],
         ]);
+
+        // Another service declares the signal of the running build with no match key. Its live check names the difference.
+        await harness.openApp(otherServiceDefinitions(), url, async (appOther) => {
+          const otherService = programProblems(await appOther.ops.checkLive());
+
+          assert.deepEqual(
+            otherService
+              .filter((problem) => problem.code === "SIGNAL_MATCH_KEY_RULE_CHANGED")
+              .map((problem) => [problem.severity, problem.subject.text, problem.detail]),
+            [[
+              "FINDING",
+              `workflow ${PERMIT_WORKFLOW} signal ${VERDICT_SIGNAL}`,
+              "the registry holds the match key rule REQUIRED, this build declares NOT_TAKEN",
+            ]],
+            JSON.stringify(otherService),
+          );
+        });
 
         // The command: the exit code says the worst kind of problem (none 0, findings 7, problems 8) and the lines name
         // each problem. The build that drops the version exits 8 and prints the four problems of the program.

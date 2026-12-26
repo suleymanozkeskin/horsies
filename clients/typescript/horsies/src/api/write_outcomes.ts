@@ -169,7 +169,7 @@ export function failedWrite(wire: WireRefusal, spec: FailedWriteSpec): object {
       );
     }
 
-    const reason: LostReply = makeLostReply(wire.subject, wire.detail, { retry: expected, text, runs: facts.runs });
+    const reason: LostReply = makeLostReply(wire.subject, wire.detail, { retry: expected, why: wire.why, text, runs: facts.runs });
 
     const outcome = makeOutcome(
       spec.kinds.maybe,

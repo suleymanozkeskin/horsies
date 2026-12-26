@@ -70,10 +70,13 @@ impl Graph for SampleAnalysis {
     }
 
     fn build(g: &mut GraphBuilder, input: SampleSpec) -> GraphEnd<SampleVariantReport> {
-        let align = g.task("align_reads", AlignReads::call(input.clone()));
-        let qc = g.task("compute_qc", ComputeQualityControl::call(input.clone()));
+        let align = g.task("align_reads", AlignReads::node_call(input.clone()));
+        let qc = g.task(
+            "compute_qc",
+            ComputeQualityControl::node_call(input.clone()),
+        );
 
-        let call_variants = CallVariants::call(CallVariantsInput {
+        let call_variants = CallVariants::node_call(CallVariantsInput {
             cohort_id: input.cohort_id,
             sample_id: input.sample_id,
             aligned: align.value(),
@@ -117,14 +120,14 @@ impl Graph for GenomicsPipeline {
             .into_iter()
             .map(|sample| {
                 let node_id = format!("sample:{}", sample.sample_id);
-                g.child(node_id, SampleAnalysis::call(sample))
+                g.child(node_id, SampleAnalysis::child_call(sample))
             })
             .collect();
 
         let quorum_required = (total * QUORUM_PERCENT).div_ceil(100);
         let quorum = QuorumOf::new(quorum_required).all_completed(&children);
 
-        let finalize_call = FinalizeCohort::call(FinalizeCohortInput {
+        let finalize_call = FinalizeCohort::node_call(FinalizeCohortInput {
             cohort_id: input.cohort_id,
             total_samples: total as u32,
             quorum_required: quorum_required as u32,

@@ -10,10 +10,10 @@ use std::convert::Infallible;
 use std::time::Duration;
 
 use horsies::{
-    AllOf, Attempt, AttemptStop, Definitions, DurableFunction, DurableFunctionCall,
-    DurableFunctionSpec, DurableRunRef, Execution, FirstOf1, Graph, GraphBuilder, GraphCall,
-    GraphEnd, GraphRunRef, GraphSpec, MatchKeyRequired, NoError, RunStop, Signal, StepError, Task,
-    TaskCall, TaskRunRef, TaskSpec, Worker, WorkflowContext,
+    AllOf, Attempt, AttemptStop, BoundedWaitAnswer, Definitions, DurableFunction,
+    DurableFunctionCall, DurableFunctionSpec, DurableRunRef, Execution, Graph, GraphBuilder,
+    GraphCall, GraphEnd, GraphRunRef, GraphSpec, MatchKeyRequired, NoError, RunStop, Signal,
+    StepError, Task, TaskCall, TaskRunRef, TaskSpec, Worker, WorkflowContext,
 };
 use serde::{Deserialize, Serialize};
 
@@ -142,15 +142,15 @@ impl DurableFunction for Fulfil {
 
     async fn run(ctx: WorkflowContext, input: OrderRef) -> Result<Done, RunStop<NoError>> {
         match ctx
-            .wait_first((PAID.arrival_matching(&input.order_id),), PAID_WINDOW)
+            .wait(PAID.arrival_matching(&input.order_id), PAID_WINDOW)
             .await
         {
-            FirstOf1::First(_received) => {}
-            FirstOf1::TimeReached(_reached) => {
+            BoundedWaitAnswer::Member(_received) => {}
+            BoundedWaitAnswer::TimeReached(_reached) => {
                 panic!("{}: no Paid signal within the bound", input.order_id)
             }
         }
-        match ctx.run_step(Ship::call(input)).await {
+        match ctx.run_step(Ship::step_call(input)).await {
             Ok(done) => Ok(done),
             Err(StepError::Failed(never)) => match never {},
             Err(StepError::NotCompleted(failure)) => Err(failure.into()),
@@ -177,7 +177,7 @@ impl Graph for Invoice {
     }
 
     fn build(g: &mut GraphBuilder, input: OrderRef) -> GraphEnd<Done> {
-        let line = g.task("invoice_line", InvoiceLine::call(input));
+        let line = g.task("invoice_line", InvoiceLine::node_call(input));
         g.end(&line, AllOf::new().completed(&line))
     }
 }

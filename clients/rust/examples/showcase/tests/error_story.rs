@@ -49,9 +49,7 @@ where
 #[tokio::test]
 #[serial]
 async fn three_error_codes_cross_the_worker() {
-    let Some((settings, _store)) = support::database().await else {
-        return;
-    };
+    let (settings, _store) = support::database().await;
     let showcase = build_app_for_url(settings.sqlx_url()).expect("the showcase app");
     let _worker = support::WorkerProcess::start(&showcase).await;
 

@@ -122,23 +122,6 @@ function signalArrival(signal: "GenNote" | "GenTight" | "GenAsk", matchKey: stri
   }
 }
 
-function waitIndex(kind: string): number | null {
-  const order: Readonly<Record<string, number>> = {
-    FIRST: 0,
-    SECOND: 1,
-    THIRD: 2,
-    FOURTH: 3,
-    FIFTH: 4,
-    SIXTH: 5,
-    SEVENTH: 6,
-    EIGHTH: 7,
-  };
-
-  const found = order[kind];
-
-  return found === undefined ? null : found;
-}
-
 function onceOf(key: SendKey): unknown {
   if (key.keep === "forever") {
     return Once.forever(key.text);
@@ -533,7 +516,7 @@ export function buildWorkflows(options: BuildOptions): WorkflowSet {
     const c = asRecord(ctx);
     const members = stmt.members.map((member) => memberOf(state, member));
 
-    const answer = await (c.waitFirst as (m: readonly unknown[], o: unknown) => Promise<unknown>)(members, {
+    const answer = await (c.waitFirstList as (m: readonly unknown[], o: unknown) => Promise<unknown>)(members, {
       until: Duration.hours(stmt.until),
     });
 
@@ -547,9 +530,9 @@ export function buildWorkflows(options: BuildOptions): WorkflowSet {
       return;
     }
 
-    const index = waitIndex(kind);
+    const index = asRecord(answer).index;
 
-    if (index === null) {
+    if (kind !== "FIRST_OF_LIST" || typeof index !== "number") {
       throw new Error(`unexpected wait answer ${JSON.stringify(answer)}`);
     }
 
@@ -560,7 +543,7 @@ export function buildWorkflows(options: BuildOptions): WorkflowSet {
     }
 
     entry.winner = member.label;
-    const inner = asRecord(answer).value;
+    const inner = asRecord(answer).answer;
 
     if (member.t === "PendingMember") {
       entry.view = viewOfOutcome(inner);

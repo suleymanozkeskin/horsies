@@ -25,6 +25,7 @@
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use crate::telemetry::labels::ClaimReleaseReason;
 use crate::worker::claim_pass::ClaimedAheadAttempt;
 use crate::worker::executor::slots::route::{ClaimPlan, ClaimRoute};
 use crate::worker::executor::slots::{ExecutionMode, FreeCapacity};
@@ -42,7 +43,15 @@ pub(super) struct HeldAhead {
 #[derive(Debug, Default)]
 pub(super) struct TakenAhead {
     pub(super) to_begin: Vec<HeldAhead>,
-    pub(super) to_release: Vec<ClaimedAheadAttempt>,
+    pub(super) to_release: Vec<NotBegunAhead>,
+}
+
+/// A claimed attempt that waited in the worker and that the worker releases
+/// with no begin, for `reason`.
+#[derive(Debug)]
+pub(super) struct NotBegunAhead {
+    pub(super) attempt: ClaimedAheadAttempt,
+    pub(super) reason: ClaimReleaseReason,
 }
 
 impl TakenAhead {
@@ -128,12 +137,18 @@ impl ClaimedAhead {
             let budget = match plan.route(class) {
                 ClaimRoute::ServedBy(budget) => budget,
                 ClaimRoute::NotServed => {
-                    out.to_release.push(entry.attempt);
+                    out.to_release.push(NotBegunAhead {
+                        attempt: entry.attempt,
+                        reason: ClaimReleaseReason::NoSeat,
+                    });
                     continue;
                 }
             };
             if now.saturating_duration_since(entry.held_since) > max_hold {
-                out.to_release.push(entry.attempt);
+                out.to_release.push(NotBegunAhead {
+                    attempt: entry.attempt,
+                    reason: ClaimReleaseReason::NotBegunInTime,
+                });
                 continue;
             }
             let places = match budget {
@@ -233,6 +248,15 @@ mod tests {
         attempts
             .iter()
             .map(|attempt| attempt.read.claimed.task_run_id)
+            .collect()
+    }
+
+    /// The attempts of `taken` to release, and why.
+    fn released(taken: &TakenAhead) -> Vec<(Uuid, ClaimReleaseReason)> {
+        taken
+            .to_release
+            .iter()
+            .map(|left| (left.attempt.read.claimed.task_run_id, left.reason))
             .collect()
     }
 
@@ -354,7 +378,13 @@ mod tests {
             max_hold,
         );
         assert!(expired.to_begin.is_empty());
-        assert_eq!(ids(&expired.to_release), vec![id1, id2]);
+        assert_eq!(
+            released(&expired),
+            vec![
+                (id1, ClaimReleaseReason::NotBegunInTime),
+                (id2, ClaimReleaseReason::NotBegunInTime),
+            ]
+        );
         assert_eq!(ahead.len(), 0);
 
         // An unserved mode is immediately released even before max_hold.
@@ -373,6 +403,6 @@ mod tests {
             max_hold,
         );
         assert!(unserved.to_begin.is_empty());
-        assert_eq!(ids(&unserved.to_release), vec![id3]);
+        assert_eq!(released(&unserved), vec![(id3, ClaimReleaseReason::NoSeat)]);
     }
 }

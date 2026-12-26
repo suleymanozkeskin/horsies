@@ -66,6 +66,7 @@ use crate::broker::error::BrokerError;
 use crate::broker::installation::{
     read_installation_on, InstallationQueryFailure, RecordedInstallation,
 };
+use crate::broker::ops::refused_calls::{read_refused_calls, RefusedCallsError, RefusedHeldCalls};
 use crate::broker::outbox::AppOutbox;
 use crate::broker::registries::{RegistrationRequest, RunLimitScope};
 use crate::check::CheckText;
@@ -80,6 +81,7 @@ pub use servers::{LOCK_ENTRIES_PER_WAKE_UP_SEAT, LOCK_ENTRIES_PER_WORKER_BASE};
 use crate::worker::connection_fit::{
     AppDatabaseRelayConnections, ServerAddress, WorkerWorkloadKind,
 };
+use crate::workflow_engine::signals::MatchKeyRule;
 
 /// The most findings one check reports; the rest of that check are not
 /// listed.
@@ -216,6 +218,14 @@ pub enum LiveFinding {
         signal: String,
         awaiting_runs: u64,
     },
+    /// The registry holds another match key rule of a signal than this build
+    /// declares: another build registered it.
+    SignalMatchKeyRuleDiffers {
+        workflow: String,
+        signal: String,
+        stored: MatchKeyRule,
+        declared: MatchKeyRule,
+    },
     /// A version with open runs waits on or hooks a task that this build does
     /// not declare.
     TaskRemovedWhileReferenced {
@@ -331,6 +341,8 @@ pub enum LiveFinding {
     ChildProcessExitNotSeen { worker_id: i32, child_pid: i32 },
     /// Task runs wait for a task whose registering worker is dead.
     TaskRunsWithoutLiveWorker { task: String, task_runs: u64 },
+    /// Held calls were refused at their apply in a recent window.
+    HeldCallsRefused { refused: RefusedHeldCalls },
     /// A registration of this build would meet a conflict with the registry.
     RegistryConflict(RegistryConflict),
     /// The outbox table of the separate app database is not the table of this
@@ -431,6 +443,8 @@ pub enum CheckLiveError {
     Workers(#[from] crate::broker::ops::worker_facts::WorkerFactsError),
     #[error("the installation id read failed: {0}")]
     Installation(#[from] InstallationQueryFailure),
+    #[error(transparent)]
+    RefusedCalls(#[from] RefusedCallsError),
 }
 
 /// An in-memory count as the bound of a statement.
@@ -447,6 +461,19 @@ fn count_of(
     value: i64,
 ) -> Result<u64, crate::broker::core_rows::RowDecodeError> {
     crate::broker::core_rows::count_column(statement, column, value)
+}
+
+/// The finding for the held calls that were refused in the window of the read,
+/// when there are any.
+async fn refused_call_finding(
+    pool: &CorePool,
+    log: StatementLog,
+) -> Result<Option<LiveFinding>, RefusedCallsError> {
+    let refused = read_refused_calls(pool, log).await?;
+    Ok(match refused.by_code.is_empty() {
+        true => None,
+        false => Some(LiveFinding::HeldCallsRefused { refused }),
+    })
 }
 
 /// Runs every check of the live check and returns the findings.
@@ -482,6 +509,7 @@ pub async fn check_live(
     );
     findings.extend(workers::child_exit_findings(pool, log).await?);
     findings.extend(workers::orphaned_task_run_findings(pool, log).await?);
+    findings.extend(refused_call_finding(pool, log).await?);
     findings.extend(routes::unserved_route_findings(pool, log).await?);
     let installation = read_installation_on(pool).await?;
     Ok(match findings.is_empty() {

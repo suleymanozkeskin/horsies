@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use crate::code_sets::*;
 use crate::definitions::{
-    DatabaseStepCall, DurableFunction, EndHook, HorsiesError, InlineStepCall, NoError, Once, Patch,
-    PublishedValue, SignalCall, StartCall, TaskCall, TimeBound, Value,
+    ChildCall, DatabaseStepCall, DurableFunction, EndHook, ErrorOfRun, HorsiesError, InlineStepCall,
+    NoError, Once, Patch, PublishedValue, SignalCall, StartCall, StepCall, TaskCall, TimeBound, Value,
 };
 use crate::outcomes::{
     BatchSendOutcome, BatchStartOutcome, CommandApplied, CommandOutcome, EndRequestAnswer,
@@ -276,8 +276,16 @@ impl Attempt {
     }
 }
 
-// The blocking attempt has no `spawn`: the work of a thread belongs to no attempt.
+// The blocking attempt has no `spawn` (the work of a thread belongs to no attempt) and no `wait_stop_request` (the wait
+// would hold the thread of the body).
 impl Attempt {
+    /// Waits until a stop request reaches the attempt, and gives it; at once when one reached it before. An attempt that
+    /// no stop request reaches never ends this wait, so wait beside the work with `tokio::select!`. The end of the body
+    /// follows [`Attempt::stop_request`]: return the request with `Err(requested.into())`.
+    pub async fn wait_stop_request(&self) -> StopRequested {
+        unimplemented!("API design crate")
+    }
+
     /// Starts `future` as work of this attempt, named `name` in the reports of the attempt, and gives its handle.
     ///
     /// The attempt ends only when its body returned and this work ended. After the return of the body the work has the
@@ -531,7 +539,7 @@ impl ChangeOf {
     }
 }
 
-/// The members of a `wait_first`: a tuple of 1 to 8 members of any kind.
+/// The members of a `wait_first!`: a tuple of 2 to 8 members of any kind.
 pub trait WaitFirstMembers: Sealed {
     type Answer;
 }
@@ -572,16 +580,7 @@ pub enum BoundedWaitAnswer<A> {
     TimeReached(TimeReached),
 }
 
-/// The answer of a `wait_first` of 1 member: the member that came first, in member order, or the `until`
-/// bound.
-#[derive(Debug)]
-#[must_use = "a wait answer says which member came first"]
-pub enum FirstOf1<A> {
-    First(A),
-    TimeReached(TimeReached),
-}
-
-/// The answer of a `wait_first` of 2 members: the member that came first, in member order, or the `until`
+/// The answer of a `wait_first!` of 2 members: the member that came first, in member order, or the `until`
 /// bound.
 #[derive(Debug)]
 #[must_use = "a wait answer says which member came first"]
@@ -591,7 +590,7 @@ pub enum FirstOf2<A, B> {
     TimeReached(TimeReached),
 }
 
-/// The answer of a `wait_first` of 3 members: the member that came first, in member order, or the `until`
+/// The answer of a `wait_first!` of 3 members: the member that came first, in member order, or the `until`
 /// bound.
 #[derive(Debug)]
 #[must_use = "a wait answer says which member came first"]
@@ -602,7 +601,7 @@ pub enum FirstOf3<A, B, C> {
     TimeReached(TimeReached),
 }
 
-/// The answer of a `wait_first` of 4 members: the member that came first, in member order, or the `until`
+/// The answer of a `wait_first!` of 4 members: the member that came first, in member order, or the `until`
 /// bound.
 #[derive(Debug)]
 #[must_use = "a wait answer says which member came first"]
@@ -614,7 +613,7 @@ pub enum FirstOf4<A, B, C, D> {
     TimeReached(TimeReached),
 }
 
-/// The answer of a `wait_first` of 5 members: the member that came first, in member order, or the `until`
+/// The answer of a `wait_first!` of 5 members: the member that came first, in member order, or the `until`
 /// bound.
 #[derive(Debug)]
 #[must_use = "a wait answer says which member came first"]
@@ -627,7 +626,7 @@ pub enum FirstOf5<A, B, C, D, E> {
     TimeReached(TimeReached),
 }
 
-/// The answer of a `wait_first` of 6 members: the member that came first, in member order, or the `until`
+/// The answer of a `wait_first!` of 6 members: the member that came first, in member order, or the `until`
 /// bound.
 #[derive(Debug)]
 #[must_use = "a wait answer says which member came first"]
@@ -641,7 +640,7 @@ pub enum FirstOf6<A, B, C, D, E, F> {
     TimeReached(TimeReached),
 }
 
-/// The answer of a `wait_first` of 7 members: the member that came first, in member order, or the `until`
+/// The answer of a `wait_first!` of 7 members: the member that came first, in member order, or the `until`
 /// bound.
 #[derive(Debug)]
 #[must_use = "a wait answer says which member came first"]
@@ -656,7 +655,7 @@ pub enum FirstOf7<A, B, C, D, E, F, G> {
     TimeReached(TimeReached),
 }
 
-/// The answer of a `wait_first` of 8 members: the member that came first, in member order, or the `until`
+/// The answer of a `wait_first!` of 8 members: the member that came first, in member order, or the `until`
 /// bound.
 #[derive(Debug)]
 #[must_use = "a wait answer says which member came first"]
@@ -672,23 +671,19 @@ pub enum FirstOf8<A, B, C, D, E, F, G, H> {
     TimeReached(TimeReached),
 }
 
-/// The answer of a `wait_first_list` over a runtime-length list: the member at `member` (0-based) came first with its
+/// The answer of a `wait_first_list` over a runtime-length list: the member at `index` (0-based) of the list came first with its
 /// `answer`, or the `until` bound.
 #[derive(Debug)]
 #[must_use = "a wait answer says which member came first"]
 pub enum FirstOfList<A> {
-    First { member: usize, answer: A },
+    First { index: usize, answer: A },
     TimeReached(TimeReached),
 }
 
-// Rust has no anonymous named sums, so the answer of a `wait_first` is `FirstOfN`
-// with one variant per member in order, written out per arity.
-macro_rules! first_of {
-    ($name:ident { $($param:ident),+ }) => {
+// The members of `wait_all`, its bounded forms and `stop_steps`: a tuple of 1 to 8.
+macro_rules! wait_members {
+    ($($param:ident),+) => {
         impl<$($param: AnyWaitMember),+> Sealed for ($($param,)+) {}
-        impl<$($param: AnyWaitMember),+> WaitFirstMembers for ($($param,)+) {
-            type Answer = $name<$($param::Answer),+>;
-        }
         impl<$($param: BoundedWaitMember),+> BoundedWaitMembers for ($($param,)+) {
             type Answers = ($($param::Answer,)+);
         }
@@ -698,7 +693,25 @@ macro_rules! first_of {
     };
 }
 
-first_of!(FirstOf1 { A });
+wait_members!(A);
+wait_members!(A, B);
+wait_members!(A, B, C);
+wait_members!(A, B, C, D);
+wait_members!(A, B, C, D, E);
+wait_members!(A, B, C, D, E, F);
+wait_members!(A, B, C, D, E, F, G);
+wait_members!(A, B, C, D, E, F, G, H);
+
+// Rust has no anonymous named sums, so the answer of a `wait_first!` is `FirstOfN`
+// with one variant per member in order, written out per arity.
+macro_rules! first_of {
+    ($name:ident { $($param:ident),+ }) => {
+        impl<$($param: AnyWaitMember),+> WaitFirstMembers for ($($param,)+) {
+            type Answer = $name<$($param::Answer),+>;
+        }
+    };
+}
+
 first_of!(FirstOf2 { A, B });
 first_of!(FirstOf3 { A, B, C });
 first_of!(FirstOf4 { A, B, C, D });
@@ -827,7 +840,7 @@ call_failure!(
     ChangeOfPublishedAfter(ChangeOfPublishedAfterReason),
     ChangeOfReply(ChangeOfReplyReason),
     Record(InvalidCall<RecordedValueInvalid>),
-    NewSegment(NewSegmentWithOpenSteps),
+    NewSegment(NewSegmentReason),
 );
 
 /// Why a task body gives no output. The body returns `Result<T, AttemptStop<E>>`: a declared error becomes a stop
@@ -1018,8 +1031,10 @@ attempt_read_failure_from!(
 /// with `.into()`, and so do a step that did not complete (`failure.into()`) and the failed outcome of a `ctx` call.
 /// A body also returns the declared-error outcome of a step or child as `RunStop::ReturnedDeclaredError`, which ends
 /// the run with `FailedOutcomeReturned`.
-/// `?` passes on a step with no declared error (`StepError<NoError>`); for a step with a declared error `?` does not
-/// compile, so a declared error that a task adds later fails the build on that line.
+/// `?` passes the failure of a step or a child up unchanged: a declared error ends the run with that error, and a step
+/// that did not complete is the cause of the end of the run. It compiles when the step declares the error type of the
+/// run, or no error. For another error type `?` does not compile: the author maps the error, and a declared error that a
+/// task adds later fails the build on that line.
 #[derive(Debug, Clone)]
 pub enum RunStop<E> {
     /// The run fails with a declared error.
@@ -1050,11 +1065,12 @@ macro_rules! step_stop_from {
                 RunStop::StepNotCompleted(StepNotCompleted::$variant(failure))
             }
         }
-        /// `?` on a step or a child with no declared error. A step with a declared error has no conversion.
-        impl<E> From<StepError<NoError, $reason>> for RunStop<E> {
-            fn from(failure: StepError<NoError, $reason>) -> RunStop<E> {
+        /// `?` on a step or a child whose declared error is the error of the run, or that has none. A step with another
+        /// declared error has no conversion.
+        impl<E, S: ErrorOfRun<E>> From<StepError<S, $reason>> for RunStop<E> {
+            fn from(failure: StepError<S, $reason>) -> RunStop<E> {
                 match failure {
-                    StepError::Failed(never) => match never {},
+                    StepError::Failed(error) => RunStop::Failed(error.into_error_of_run()),
                     StepError::NotCompleted(failure) => RunStop::StepNotCompleted(StepNotCompleted::$variant(failure)),
                 }
             }
@@ -1083,15 +1099,53 @@ pub enum ChildAtParentEnd {
 
 /// A call of `start_steps_with_end_hooks`: the call, with 0 to 8 hooks that start when its step ends.
 pub type CallWithEndHooks<In, T, E> =
-    (TaskCall<In, T, E>, Vec<EndHook<StepEndHookInput<In, T, E>>>);
+    (StepCall<In, T, E>, Vec<EndHook<StepEndHookInput<In, T, E>>>);
 
 /// The input of a step end hook of a child step of `S`.
 pub type ChildStepEndHookInput<S> = StepEndHookInput<
-    <<S as StartCall>::Run as RunRef>::Input,
-    <<S as StartCall>::Run as RunRef>::Output,
-    <<S as StartCall>::Run as RunRef>::Error,
-    <<S as StartCall>::Run as RunRef>::ChildEndReason,
+    <<S as ChildCall>::Run as RunRef>::Input,
+    <<S as ChildCall>::Run as RunRef>::Output,
+    <<S as ChildCall>::Run as RunRef>::Error,
+    <<S as ChildCall>::Run as RunRef>::ChildEndReason,
 >;
+
+/// What a wait does with its members that have not finished when its answer comes, also when `until` passes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unfinished {
+    /// They go on: a step or a child that the body does not stop runs to its end.
+    LetRun,
+    /// The open steps and children among them are stopped, as `stop_steps` does. The answer comes when they have ended,
+    /// so the body never goes on beside one. At most 1,000 members are steps or children.
+    Stop,
+}
+
+/// The waits of a durable body with the option [`Unfinished`]: `ctx.unfinished(Unfinished::Stop).wait(member, until)`,
+/// and `.wait_first_list(members, until)`.
+#[derive(Debug)]
+#[must_use = "the option belongs to the wait that comes after it"]
+pub struct UnfinishedWait<'c> {
+    _context: PhantomData<&'c WorkflowContext>,
+}
+
+impl UnfinishedWait<'_> {
+    /// Waits for one member, or for `until` (a `Duration` from now, or an instant).
+    pub async fn wait<M: AnyWaitMember>(
+        &self,
+        member: M,
+        until: impl TimeBound,
+    ) -> BoundedWaitAnswer<M::Answer> {
+        unimplemented!("API design crate")
+    }
+    /// Waits for the first member of a runtime-length list that comes, or for `until` (a `Duration` from now, or an
+    /// instant).
+    pub async fn wait_first_list<M: AnyWaitMember>(
+        &self,
+        members: Vec<M>,
+        until: impl TimeBound,
+    ) -> FirstOfList<M::Answer> {
+        unimplemented!("API design crate")
+    }
+}
 
 /// The context of an `async fn` durable body. Every call is recorded; a replay gives the recorded answer. The body
 /// must not read the clock, randomness, files, the network or the database directly (`#[horsies::workflow]` scans).
@@ -1101,17 +1155,17 @@ pub struct WorkflowContext {
 }
 
 impl WorkflowContext {
-    /// Runs a task as a queued step (its call carries the deadline and the priority) and waits for its end.
+    /// Runs a task as a queued step (its call carries the start bound and the priority) and waits for its end.
     pub async fn run_step<In: Value, T: Value, E: HorsiesError>(
         &self,
-        call: TaskCall<In, T, E>,
+        call: StepCall<In, T, E>,
     ) -> StepOutcome<T, E> {
         unimplemented!("API design crate")
     }
     /// As `run_step`, with 1 to 8 end hooks that start when the step ends.
     pub async fn run_step_with_end_hooks<In: Value, T: Value, E: HorsiesError>(
         &self,
-        call: TaskCall<In, T, E>,
+        call: StepCall<In, T, E>,
         hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, E>>>,
     ) -> StepOutcome<T, E> {
         unimplemented!("API design crate")
@@ -1119,24 +1173,24 @@ impl WorkflowContext {
     /// Starts a queued step and does not wait; wait on the [`Pending`].
     pub async fn start_step<In: Value, T: Value, E: HorsiesError>(
         &self,
-        call: TaskCall<In, T, E>,
+        call: StepCall<In, T, E>,
     ) -> Pending<StepOutcome<T, E>> {
         unimplemented!("API design crate")
     }
     /// As `start_step`, with 1 to 8 end hooks.
     pub async fn start_step_with_end_hooks<In: Value, T: Value, E: HorsiesError>(
         &self,
-        call: TaskCall<In, T, E>,
+        call: StepCall<In, T, E>,
         hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, E>>>,
     ) -> Pending<StepOutcome<T, E>> {
         unimplemented!("API design crate")
     }
     /// Starts one queued step for each of `calls` (1 to 10,000 calls of one task) and does not wait. Gives their
-    /// [`Pending`] in the order of the calls, for `wait_all_list`. A call that a full run limit or a passed deadline refuses
+    /// [`Pending`] in the order of the calls, for `wait_all_list`. A call that a full run limit or a passed start bound refuses
     /// is a step that failed; the other calls start.
     pub async fn start_steps<In: Value, T: Value, E: HorsiesError>(
         &self,
-        calls: Vec<TaskCall<In, T, E>>,
+        calls: Vec<StepCall<In, T, E>>,
     ) -> Vec<Pending<StepOutcome<T, E>>> {
         unimplemented!("API design crate")
     }
@@ -1180,11 +1234,11 @@ impl WorkflowContext {
     }
     /// Runs a child workflow (cancelled if this run ends) and waits for its end. A graph child can end
     /// `EndJoinNotMet`.
-    pub async fn run_child<S: StartCall>(&self, call: S) -> ChildOutcome<S::Run> {
+    pub async fn run_child<S: ChildCall>(&self, call: S) -> ChildOutcome<S::Run> {
         unimplemented!("API design crate")
     }
     /// As `run_child`, with 1 to 8 end hooks.
-    pub async fn run_child_with_end_hooks<S: StartCall>(
+    pub async fn run_child_with_end_hooks<S: ChildCall>(
         &self,
         call: S,
         hooks: impl IntoIterator<Item = EndHook<ChildStepEndHookInput<S>>>,
@@ -1193,7 +1247,7 @@ impl WorkflowContext {
     }
     /// Starts a child workflow and does not wait; `when_parent_ends` says whether it is cancelled or keeps running
     /// when this run ends.
-    pub async fn start_child<S: StartCall>(
+    pub async fn start_child<S: ChildCall>(
         &self,
         call: S,
         when_parent_ends: ChildAtParentEnd,
@@ -1201,7 +1255,7 @@ impl WorkflowContext {
         unimplemented!("API design crate")
     }
     /// As `start_child`, with 1 to 8 end hooks.
-    pub async fn start_child_with_end_hooks<S: StartCall>(
+    pub async fn start_child_with_end_hooks<S: ChildCall>(
         &self,
         call: S,
         when_parent_ends: ChildAtParentEnd,
@@ -1274,7 +1328,8 @@ impl WorkflowContext {
     pub async fn reply<P, R: Value>(&self, received: &SignalReceived<P, R>, value: R) {
         unimplemented!("API design crate")
     }
-    /// Waits for one member, or for `until` (a `Duration` from now, or an instant). It stops no work.
+    /// Waits for one member, or for `until` (a `Duration` from now, or an instant). A member that has not finished goes on:
+    /// `ctx.unfinished(Unfinished::Stop).wait(member, until)` stops it.
     pub async fn wait<M: AnyWaitMember>(
         &self,
         member: M,
@@ -1282,37 +1337,23 @@ impl WorkflowContext {
     ) -> BoundedWaitAnswer<M::Answer> {
         unimplemented!("API design crate")
     }
-    /// Waits for the first member that comes, or for `until` (a `Duration` from now, or an instant). The other members go
-    /// on: `wait_first_and_stop_others` stops them.
-    pub async fn wait_first<M: WaitFirstMembers>(
-        &self,
-        members: M,
-        until: impl TimeBound,
-    ) -> M::Answer {
+    /// The wait for one member with a choice of what happens to a member that has not finished.
+    pub fn unfinished(&self, unfinished: Unfinished) -> UnfinishedWait<'_> {
         unimplemented!("API design crate")
     }
-    /// As `wait_first`, and stops the open steps and child runs among the members that did not come first (every one
-    /// when `until` passed), as `stop_steps` does. The answer comes when they have ended, so the body never goes on
-    /// beside one.
-    pub async fn wait_first_and_stop_others<M: WaitFirstMembers>(
+    /// The wait that `wait_first!` writes: `Answer` is `FirstOf2` to `FirstOf8`, by the position of the member.
+    #[doc(hidden)]
+    pub async fn first_of_named_members<M: WaitFirstMembers>(
         &self,
         members: M,
         until: impl TimeBound,
+        unfinished: Unfinished,
     ) -> M::Answer {
         unimplemented!("API design crate")
     }
     /// Waits for the first member of a runtime-length list that comes, or for `until` (a `Duration` from now, or an
-    /// instant). The other members go on: `wait_first_list_and_stop_others` stops them.
+    /// instant). The other members go on: `ctx.unfinished(Unfinished::Stop).wait_first_list(members, until)` stops them.
     pub async fn wait_first_list<M: AnyWaitMember>(
-        &self,
-        members: Vec<M>,
-        until: impl TimeBound,
-    ) -> FirstOfList<M::Answer> {
-        unimplemented!("API design crate")
-    }
-    /// As `wait_first_list`, and stops the open steps and child runs among the members that did not come first, as
-    /// `wait_first_and_stop_others` does. At most 1,000 members are steps or child runs.
-    pub async fn wait_first_list_and_stop_others<M: AnyWaitMember>(
         &self,
         members: Vec<M>,
         until: impl TimeBound,
@@ -1405,11 +1446,13 @@ impl WorkflowContext {
     }
     /// Rolls this run over into a fresh segment of durable function `D` (the same workflow name; this or another
     /// registered version) with `input`. Wait for or stop every open step first, or this gives
-    /// `NewSegmentWithOpenSteps`. Return the [`NewSegment`] as the stop of the body (`Err(segment.into())`).
+    /// `NewSegmentWithOpenSteps`. Return the [`NewSegment`] as the stop of the body (`Err(segment.into())`), right
+    /// after this call: an input over the stored value limit gives `InvalidCall` (`ValueTooLarge`), but with another
+    /// `ctx` call between the two it holds the run (`WorkflowCodeRaised`).
     pub fn new_segment<D: DurableFunction>(
         &self,
         input: D::Input,
-    ) -> Result<NewSegment, NewSegmentWithOpenSteps> {
+    ) -> Result<NewSegment, NewSegmentReason> {
         unimplemented!("API design crate")
     }
     /// What made this run.

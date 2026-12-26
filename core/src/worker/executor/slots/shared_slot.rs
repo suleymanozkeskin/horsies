@@ -85,6 +85,7 @@ use super::booting::{boot_child_releasing_waiting, AfterFailedBoot, BootSlot, Bo
 use super::child_exit::{exit_facts_of, trigger_of_loss, ChildExitReport, SlotOccupant};
 use super::defects::{AfterDefect, CatchPanic, GenerationEnd, SharedSlotDefects, SlotDefect};
 use super::dispatch::{AttemptEnd, AttemptLog, NotRunCause, ReportedEnd};
+use super::hold_record::{HeldRun, HoldRecord};
 use super::idle_deaths::{ChildLife, IdleDeaths};
 use super::pool::{Answer, SlotHeldChild};
 use super::replacement::{reason_of_loss, tell_replaced, ChildLeave, GenerationChild};
@@ -150,8 +151,19 @@ pub(super) struct RunHold {
     answer: Answer,
     beats: Beats,
     backstop: Backstop,
+    /// The log record of the hold of `backstop`.
+    hold_record: HoldRecord,
     /// The log fields of the attempt.
     log: AttemptLog,
+}
+
+impl RunHold {
+    /// Gives the run `next`, a backstop that waits for no frame. A hold of the
+    /// backstop before it ends here.
+    fn end_hold_with(&mut self, next: Backstop) {
+        self.backstop = next;
+        self.hold_record = HoldRecord::NotHeld;
+    }
 }
 
 /// Whether the runs of a child were told that the pools stop.
@@ -790,7 +802,7 @@ fn note_stand_still(generation: &mut Generation, asleep_at: Instant, awake_at: I
         "the worker process stood still; the bounds of its shared child start again",
     );
     for (work, hold) in generation.runs.attached_with_work() {
-        hold.backstop = hold.backstop.after_stand_still(work, awake_at);
+        hold.end_hold_with(hold.backstop.after_stand_still(work, awake_at));
     }
     generation.wake_ups.after_stand_still(awake_at);
 }
@@ -984,6 +996,7 @@ async fn pull_runs(pool: &SharedPoolShared, local: usize, generation: &mut Gener
 async fn send_run(pool: &SharedPoolShared, generation: &mut Generation, queued: QueuedSeatRun) {
     let QueuedSeatRun {
         frame,
+        output_limit,
         mut answer,
         log,
     } = queued;
@@ -1028,6 +1041,7 @@ async fn send_run(pool: &SharedPoolShared, generation: &mut Generation, queued: 
             worker_id: frame.worker_id,
             attempt: frame.attempt,
             tree_root: frame.codec_root(),
+            output_limit,
             step: log.step,
         },
     );
@@ -1046,6 +1060,7 @@ async fn send_run(pool: &SharedPoolShared, generation: &mut Generation, queued: 
             answer,
             beats: Beats::Held { dispatch: held },
             backstop: Backstop::after_send(work, sent_at),
+            hold_record: HoldRecord::NotHeld,
             log,
         },
     });
@@ -1296,7 +1311,7 @@ async fn send_kill(generation: &mut Generation, reason: KillReason) {
     }
     for hold in generation.runs.attached_mut() {
         hold.beats = Beats::Ended;
-        hold.backstop = Backstop::Done;
+        hold.end_hold_with(Backstop::Done);
     }
     generation.wake_ups.end_holds();
     let _ = generation.channel.kill_for_caller().await;
@@ -1398,8 +1413,15 @@ async fn send_cancels(kind: SharedChildKind, generation: &mut Generation) {
 /// cleared.
 fn rearm_first_backstop(generation: &mut Generation, run: RunRef, rearm: FirstRearm) {
     let now = Instant::now();
+    let pid = generation.channel.pid().get();
     if let Some(hold) = generation.runs.attached_of(run.dispatch) {
+        let held = HeldRun {
+            run,
+            log: hold.log,
+            pid,
+        };
         hold.backstop = hold.backstop.rearmed(rearm, now);
+        hold.hold_record.follow(hold.backstop, held);
     }
 }
 
@@ -1924,6 +1946,7 @@ enum EndPathLog {
 /// frames that it is writing, or wait more ([`check_due_backstop`]).
 async fn run_backstops(generation: &mut Generation) {
     let now = Instant::now();
+    let pid = generation.channel.pid().get();
     let reception = generation.channel.reception();
     let mut due = Vec::new();
     for seat in generation.runs.iter() {
@@ -1964,6 +1987,7 @@ async fn run_backstops(generation: &mut Generation) {
         };
         if let Some(hold) = generation.runs.attached_of(run.dispatch) {
             hold.backstop = next;
+            hold.hold_record.follow(next, HeldRun { run, log, pid });
         }
     }
 }

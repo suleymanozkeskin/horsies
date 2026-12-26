@@ -335,7 +335,9 @@ def __getattr__(name: str) -> Any:
         case 'ig_shared_only_app':
             return _build('ig-shared-only', isolated=0, shared_async=1, definitions=SHARED_ONLY_DEFS, **_SHORT_LEASE)
         case 'ig_without_quick_app':
-            return _build('ig-without-quick', isolated=1, definitions=WITHOUT_QUICK_DEFS)
+            port = environment.optional_variable('HORSIES_METRICS_PORT')
+            telemetry = horsies.Telemetry(metrics=None if port is None else horsies.MetricsEndpoint(port=int(port)))
+            return _build('ig-without-quick', isolated=1, definitions=WITHOUT_QUICK_DEFS, telemetry=telemetry)
         case 'ig_thread_drain_app':
             return _build(
                 'ig-thread-drain', isolated=0, shared_thread=1, definitions=DRAIN_DEFS, max_drain_time=DRAIN_LIMIT
@@ -346,7 +348,12 @@ def __getattr__(name: str) -> Any:
             return _build(
                 'ig-metrics',
                 isolated=1,
-                telemetry=horsies.Telemetry(metrics_port=int(environment.required_variable('HORSIES_METRICS_PORT'))),
+                telemetry=horsies.Telemetry(
+                    metrics=horsies.MetricsEndpoint(
+                        port=int(environment.required_variable('HORSIES_METRICS_PORT')),
+                        host=environment.variable_or('HORSIES_METRICS_HOST', 'localhost'),
+                    )
+                ),
                 **_SHORT_LEASE,
             )
         case 'ig_collector_app':

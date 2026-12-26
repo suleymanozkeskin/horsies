@@ -509,7 +509,7 @@ async def feed_end_event(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunR
         deadline = time.monotonic() + FEED_END_BOUND.total_seconds()
         found: horsies.WorkflowRunEndedEvent | None = None
         while True:
-            read = await app.feed.read(reader, after=position, max_wait=FEED_READ_WAIT)
+            read = await app.feed.acknowledge_and_read(reader, acknowledge_to=position, max_wait=FEED_READ_WAIT)
             match read:
                 case horsies.FeedWindow(events=events, last_position=last_position):
                     position = last_position
@@ -885,6 +885,8 @@ def _attempt_code_for_wake_up(code: horsies.WakeUpEndCode) -> horsies.BuiltInCod
             | horsies.WakeUpEndCode.SEAT_OCCUPANT_LEASE_EXPIRED
             | horsies.WakeUpEndCode.SEAT_DEFECT
             | horsies.WakeUpEndCode.DATABASE_CALL_FAILED
+            | horsies.WakeUpEndCode.DATABASE_STATEMENT_REFUSED
+            | horsies.WakeUpEndCode.RECORD_UNREADABLE
         ):
             return None
 

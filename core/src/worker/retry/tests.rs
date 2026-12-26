@@ -1,6 +1,8 @@
 //! Pins of the retry rule.
 
 use super::*;
+use crate::core::task::options::TaskOptions;
+use crate::core::task::TaskOutputLimit;
 
 /// A stored options text with this retry policy object.
 fn options_with_policy(policy: &str) -> String {
@@ -38,6 +40,7 @@ fn no_options_read_as_no_timeout_and_no_policy() {
             timeout: StoredTimeout::NoTimeout,
             cancel_grace: StoredCancelGrace::NotStored,
             retry: StoredRetry::NoPolicy,
+            output_limit: OutputLimit::OF_NO_DECLARATION,
         }
     );
 }
@@ -152,6 +155,7 @@ fn a_timeout_outside_its_rule_refuses_the_run() {
                 timeout: StoredTimeout::Invalid(refusal),
                 cancel_grace: StoredCancelGrace::NotStored,
                 retry: StoredRetry::NoPolicy,
+                output_limit: OutputLimit::OF_NO_DECLARATION,
             },
             "{text}"
         );
@@ -658,49 +662,65 @@ fn exponential_backoff_doubles_the_base_interval() {
 }
 
 #[test]
-fn the_cap_applies_before_symmetric_jitter_and_the_floor_last() {
+fn no_delay_is_above_the_maximum_at_any_jitter() {
+    // A base of 30 s that doubles up to 100 s, with the largest jitter and with a small one.
+    for percent in [100_u8, 25] {
+        let rule = rule_of(&format!(
+            r#"{{"max_retries": 32766, "intervals_micros": [30000000], "backoff_strategy": "exponential",
+                "jitter_percent": {percent}, "max_delay_micros": 100000000, "retry_for": ["X"]}}"#
+        ));
+        let maximum = Duration::from_secs(100);
+        // Retry 1 waits 30 s, retry 2 waits 60 s, and each later one waits the maximum.
+        for retry in [1, 2, 3, 10, 32_766] {
+            for fraction in [0.0, 0.25, 0.5, 0.75, 1.0, f64::NAN] {
+                let delay = rule.retry_delay_with_jitter(retry, fraction);
+                assert!(
+                    delay <= maximum,
+                    "retry {retry}, {percent} percent at {fraction}: {delay:?}"
+                );
+            }
+            let drawn = rule.retry_delay(retry);
+            assert!(
+                drawn <= maximum,
+                "retry {retry}, {percent} percent: {drawn:?}"
+            );
+        }
+        assert_eq!(rule.retry_delay_with_jitter(3, 1.0), maximum);
+    }
+}
+
+#[test]
+fn a_delay_at_the_maximum_spreads_below_it_and_the_floor_is_last() {
     let rule = rule_of(
         r#"{"max_retries": 32766, "intervals_micros": [30000000], "backoff_strategy": "exponential",
             "jitter_percent": 25, "max_delay_micros": 100000000, "retry_for": ["X"]}"#,
     );
-    // Attempt 10 base is 30 * 512 = 15,360s -> capped to 100s FIRST -> symmetric ±25% = [75s, 125s].
-    assert_eq!(
-        rule.retry_delay_with_jitter(10, 0.0),
-        Duration::from_secs(75)
-    );
-    assert_eq!(
-        rule.retry_delay_with_jitter(10, 0.5),
-        Duration::from_secs(100)
-    );
-    assert_eq!(
-        rule.retry_delay_with_jitter(10, 1.0),
-        Duration::from_secs(125)
-    );
-    for attempt in [10, 20, 100, 2000, 32_766] {
-        let d = rule.retry_delay(attempt);
-        assert!(
-            (Duration::from_secs(75)..=Duration::from_secs(125)).contains(&d),
-            "attempt {attempt}: {d:?}"
+    // Retry 10 has the base 30 * 512 = 15,360 s, above the maximum of 100 s: the range is 75 s to 100 s.
+    for (fraction, expected) in [(0.0, 75_000), (0.5, 87_500), (1.0, 100_000)] {
+        assert_eq!(
+            rule.retry_delay_with_jitter(10, fraction),
+            Duration::from_millis(expected)
+        );
+    }
+    // Retry 2 has the base 60 s: its range of 45 s to 75 s does not meet the maximum.
+    for (fraction, expected) in [(0.0, 45), (0.5, 60), (1.0, 75)] {
+        assert_eq!(
+            rule.retry_delay_with_jitter(2, fraction),
+            Duration::from_secs(expected)
         );
     }
 
-    // Floor of 1 second is applied LAST even when downward jitter drops below 1 second.
+    // The floor of 1 s holds when the jitter goes below it.
     let small = rule_of(
         r#"{"max_retries": 3, "intervals_micros": [1200000], "backoff_strategy": "exponential",
             "jitter_percent": 50, "max_delay_micros": 1200000, "retry_for": ["X"]}"#,
     );
-    assert_eq!(
-        small.retry_delay_with_jitter(1, 0.0),
-        Duration::from_secs(1)
-    );
-    assert_eq!(
-        small.retry_delay_with_jitter(1, 0.5),
-        Duration::from_millis(1_200)
-    );
-    assert_eq!(
-        small.retry_delay_with_jitter(1, 1.0),
-        Duration::from_millis(1_800)
-    );
+    for (fraction, expected) in [(0.0, 1_000), (0.5, 1_000), (1.0, 1_200)] {
+        assert_eq!(
+            small.retry_delay_with_jitter(1, fraction),
+            Duration::from_millis(expected)
+        );
+    }
 }
 
 #[test]
@@ -974,5 +994,61 @@ fn a_stored_options_text_with_a_millisecond_key_is_unreadable() {
             ),
             other => panic!("{text} must be unreadable, got {other:?}"),
         }
+    }
+}
+
+// --- output limit ----------------------------------------------------------
+
+/// The worker reads back what the declaration of a task stores.
+#[test]
+fn a_declared_output_limit_reads_back_as_it_was_stored() {
+    let five = NonZeroU64::new(5).expect("above zero");
+    let cases = [
+        (TaskOutputLimit::NotDeclared, OutputLimit::OF_NO_DECLARATION),
+        (
+            TaskOutputLimit::Declared(OutputLimit::AtMost(five)),
+            OutputLimit::AtMost(five),
+        ),
+        (
+            TaskOutputLimit::Declared(OutputLimit::Unlimited),
+            OutputLimit::Unlimited,
+        ),
+    ];
+    for (declared, read) in cases {
+        let options: TaskOptions =
+            serde_json::from_str(r#"{"task_name": "t"}"#).expect("the options of a task");
+        let options = TaskOptions {
+            output_limit: declared,
+            ..options
+        };
+        let text = options.stored_options_text();
+        assert_eq!(
+            text.contains("output_limit"),
+            declared != TaskOutputLimit::NotDeclared,
+            "{text}"
+        );
+        assert_eq!(read_stored_options(Some(&text)).output_limit(), read);
+    }
+}
+
+/// A stored limit that no declaration can have refuses the run, as unreadable options do.
+#[test]
+fn a_stored_output_limit_that_no_declaration_has_is_unreadable() {
+    for value in [
+        "0",
+        "-1",
+        "1.5",
+        "true",
+        "\"NONE\"",
+        "[]",
+        "{}",
+        "9223372036854775808",
+    ] {
+        let text = format!(r#"{{"output_limit": {value}}}"#);
+        let options = read_stored_options(Some(&text));
+        assert!(
+            matches!(options, StoredOptions::Unreadable { .. }),
+            "{text}: {options:?}"
+        );
     }
 }

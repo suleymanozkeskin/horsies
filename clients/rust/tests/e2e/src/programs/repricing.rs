@@ -13,9 +13,9 @@ use horsies::blocking;
 use horsies::{
     Attempt, AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec, BlockingTask,
     BlockingTaskSpec, DefinitionRef, Definitions, DurableFunction, DurableFunctionCall,
-    DurableFunctionSpec, DurableRunRef, Execution, FirstOf4, FirstOf5, NoError, Retry, RunLimit,
-    RunStop, StopRequestAnswer, Task, TaskRunId, TaskRunRef, TaskSpec, WhenFull, Worker,
-    WorkflowContext, WorkflowRunId,
+    DurableFunctionSpec, DurableRunRef, Execution, NoError, Retry, RunLimit, RunStop,
+    StopRequestAnswer, Task, TaskRunId, TaskRunRef, TaskSpec, WhenFull, Worker, WorkflowContext,
+    WorkflowRunId, wait_first,
 };
 use serde::{Deserialize, Serialize};
 
@@ -88,6 +88,11 @@ fn probe_stopped(attempt: &Attempt) -> bool {
 
 fn probe_stopped_blocking(attempt: &blocking::Attempt) -> bool {
     matches!(attempt.stop_request(), StopRequestAnswer::StopRequested(_))
+}
+
+/// The scenario holds these probes until the body stops them, so none of them ends first.
+fn ended_while_held<T: std::fmt::Debug>(outcome: T) {
+    panic!("a probe that the scenario holds ended before it was stopped: {outcome:?}")
 }
 
 fn assert_completed(
@@ -196,7 +201,7 @@ macro_rules! async_program {
                     let mut priced = Vec::new();
                     for sku in 0..value.skus {
                         priced.push(
-                            ctx.start_step(PriceSku::call(PriceIn {
+                            ctx.start_step(PriceSku::step_call(PriceIn {
                                 sku,
                                 gated: sku < value.gated,
                             }))
@@ -207,74 +212,61 @@ macro_rules! async_program {
                         let _price: Price = outcome?;
                     }
                     let p0 = ctx
-                        .start_step(ProbeTask::call(ProbeIn {
+                        .start_step(ProbeTask::step_call(ProbeIn {
                             region: 0,
                             hold: false,
                         }))
                         .await;
                     let p1 = ctx
-                        .start_step(ProbeTask::call(ProbeIn {
+                        .start_step(ProbeTask::step_call(ProbeIn {
                             region: 1,
                             hold: false,
                         }))
                         .await;
                     let p2 = ctx
-                        .start_step(ProbeTask::call(ProbeIn {
+                        .start_step(ProbeTask::step_call(ProbeIn {
                             region: 2,
                             hold: true,
                         }))
                         .await;
                     let p3 = ctx
-                        .start_step(ProbeTask::call(ProbeIn {
+                        .start_step(ProbeTask::step_call(ProbeIn {
                             region: 3,
                             hold: true,
                         }))
                         .await;
                     let p4 = ctx
-                        .start_step(ProbeTask::call(ProbeIn {
+                        .start_step(ProbeTask::step_call(ProbeIn {
                             region: 4,
                             hold: true,
                         }))
                         .await;
-                    let first = ctx
-                        .wait_first(
-                            (p0.clone(), p1.clone(), p2.clone(), p3.clone(), p4.clone()),
-                            WAIT_WINDOW,
-                        )
-                        .await;
-                    match first {
-                        FirstOf5::First(outcome) => {
-                            assert_completed(outcome, "0");
-                            match ctx
-                                .wait_first(
-                                    (p1.clone(), p2.clone(), p3.clone(), p4.clone()),
-                                    WAIT_WINDOW,
-                                )
-                                .await
-                            {
-                                FirstOf4::First(outcome) => assert_completed(outcome, "1"),
-                                _ => panic!(
-                                    "a probe that the scenario holds ended before it was stopped"
-                                ),
-                            }
+                    wait_first!(ctx, until = WAIT_WINDOW, {
+                        probe_0 = p0.clone() => {
+                            assert_completed(probe_0, "0");
+                            wait_first!(ctx, until = WAIT_WINDOW, {
+                                probe_1 = p1.clone() => assert_completed(probe_1, "1"),
+                                held_2 = p2.clone() => ended_while_held(held_2),
+                                held_3 = p3.clone() => ended_while_held(held_3),
+                                held_4 = p4.clone() => ended_while_held(held_4),
+                                timeout => panic!("no other probe ended"),
+                            });
                         }
-                        FirstOf5::Second(outcome) => {
-                            assert_completed(outcome, "1");
-                            match ctx
-                                .wait_first(
-                                    (p0.clone(), p2.clone(), p3.clone(), p4.clone()),
-                                    WAIT_WINDOW,
-                                )
-                                .await
-                            {
-                                FirstOf4::First(outcome) => assert_completed(outcome, "0"),
-                                _ => panic!(
-                                    "a probe that the scenario holds ended before it was stopped"
-                                ),
-                            }
+                        probe_1 = p1.clone() => {
+                            assert_completed(probe_1, "1");
+                            wait_first!(ctx, until = WAIT_WINDOW, {
+                                probe_0 = p0.clone() => assert_completed(probe_0, "0"),
+                                held_2 = p2.clone() => ended_while_held(held_2),
+                                held_3 = p3.clone() => ended_while_held(held_3),
+                                held_4 = p4.clone() => ended_while_held(held_4),
+                                timeout => panic!("no other probe ended"),
+                            });
                         }
-                        _ => panic!("a probe that the scenario holds ended before it was stopped"),
-                    }
+                        held_2 = p2.clone() => ended_while_held(held_2),
+                        held_3 = p3.clone() => ended_while_held(held_3),
+                        held_4 = p4.clone() => ended_while_held(held_4),
+                        timeout => panic!("no probe ended"),
+                    });
                     let open_probes = vec![p2, p3, p4];
                     let stopped = u32::try_from(open_probes.len()).expect("the count fits u32");
                     ctx.stop_steps_list(open_probes).await;
@@ -394,7 +386,7 @@ pub mod shared_thread {
         ) -> Result<Repriced, RunStop<NoError>> {
             let mut priced = Vec::new();
             for sku in 0..value.skus {
-                priced.push(ctx.start_step(PriceSku::call(PriceIn {
+                priced.push(ctx.start_step(PriceSku::step_call(PriceIn {
                     sku,
                     gated: sku < value.gated,
                 })));
@@ -402,53 +394,52 @@ pub mod shared_thread {
             for outcome in ctx.wait_all_list(priced) {
                 let _price: Price = outcome?;
             }
-            let p0 = ctx.start_step(ProbeTask::call(ProbeIn {
+            let p0 = ctx.start_step(ProbeTask::step_call(ProbeIn {
                 region: 0,
                 hold: false,
             }));
-            let p1 = ctx.start_step(ProbeTask::call(ProbeIn {
+            let p1 = ctx.start_step(ProbeTask::step_call(ProbeIn {
                 region: 1,
                 hold: false,
             }));
-            let p2 = ctx.start_step(ProbeTask::call(ProbeIn {
+            let p2 = ctx.start_step(ProbeTask::step_call(ProbeIn {
                 region: 2,
                 hold: true,
             }));
-            let p3 = ctx.start_step(ProbeTask::call(ProbeIn {
+            let p3 = ctx.start_step(ProbeTask::step_call(ProbeIn {
                 region: 3,
                 hold: true,
             }));
-            let p4 = ctx.start_step(ProbeTask::call(ProbeIn {
+            let p4 = ctx.start_step(ProbeTask::step_call(ProbeIn {
                 region: 4,
                 hold: true,
             }));
-            let first = ctx.wait_first(
-                (p0.clone(), p1.clone(), p2.clone(), p3.clone(), p4.clone()),
-                WAIT_WINDOW,
-            );
-            match first {
-                FirstOf5::First(outcome) => {
-                    assert_completed(outcome, "0");
-                    match ctx.wait_first(
-                        (p1.clone(), p2.clone(), p3.clone(), p4.clone()),
-                        WAIT_WINDOW,
-                    ) {
-                        FirstOf4::First(outcome) => assert_completed(outcome, "1"),
-                        _ => panic!("a probe that the scenario holds ended before it was stopped"),
-                    }
+            blocking::wait_first!(ctx, until = WAIT_WINDOW, {
+                probe_0 = p0.clone() => {
+                    assert_completed(probe_0, "0");
+                    blocking::wait_first!(ctx, until = WAIT_WINDOW, {
+                        probe_1 = p1.clone() => assert_completed(probe_1, "1"),
+                        held_2 = p2.clone() => ended_while_held(held_2),
+                        held_3 = p3.clone() => ended_while_held(held_3),
+                        held_4 = p4.clone() => ended_while_held(held_4),
+                        timeout => panic!("no other probe ended"),
+                    });
                 }
-                FirstOf5::Second(outcome) => {
-                    assert_completed(outcome, "1");
-                    match ctx.wait_first(
-                        (p0.clone(), p2.clone(), p3.clone(), p4.clone()),
-                        WAIT_WINDOW,
-                    ) {
-                        FirstOf4::First(outcome) => assert_completed(outcome, "0"),
-                        _ => panic!("a probe that the scenario holds ended before it was stopped"),
-                    }
+                probe_1 = p1.clone() => {
+                    assert_completed(probe_1, "1");
+                    blocking::wait_first!(ctx, until = WAIT_WINDOW, {
+                        probe_0 = p0.clone() => assert_completed(probe_0, "0"),
+                        held_2 = p2.clone() => ended_while_held(held_2),
+                        held_3 = p3.clone() => ended_while_held(held_3),
+                        held_4 = p4.clone() => ended_while_held(held_4),
+                        timeout => panic!("no other probe ended"),
+                    });
                 }
-                _ => panic!("a probe that the scenario holds ended before it was stopped"),
-            }
+                held_2 = p2.clone() => ended_while_held(held_2),
+                held_3 = p3.clone() => ended_while_held(held_3),
+                held_4 = p4.clone() => ended_while_held(held_4),
+                timeout => panic!("no probe ended"),
+            });
             let open_probes = vec![p2, p3, p4];
             let stopped = u32::try_from(open_probes.len()).expect("the count fits u32");
             ctx.stop_steps_list(open_probes);

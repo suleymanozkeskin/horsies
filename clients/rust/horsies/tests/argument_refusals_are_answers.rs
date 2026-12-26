@@ -73,7 +73,7 @@ impl Graph for OneNode {
         GraphSpec::new(Execution::Shared, DAY, "check".to_owned()).retention(Retention::days(1))
     }
     fn build(g: &mut GraphBuilder, input: String) -> GraphEnd<String> {
-        let node = g.task("node", Echo::call(input));
+        let node = g.task("node", Echo::node_call(input));
         g.end(&node, AllOf::new().completed(&node))
     }
 }
@@ -269,7 +269,7 @@ async fn a_feed_reader_name_that_is_no_name_is_refused_by_the_unregister_and_the
     let answer = answered(async move {
         reading
             .feed()
-            .read("", &feed_position(), Duration::from_secs(1))
+            .acknowledge_and_read("", &feed_position(), Duration::from_secs(1))
             .await
     })
     .await;

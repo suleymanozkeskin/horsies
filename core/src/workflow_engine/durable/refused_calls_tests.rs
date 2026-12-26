@@ -2,7 +2,8 @@
 //! goes on. When the type of the call has no outcome for a refusal, the run is
 //! quarantined with the refused call. When the refusal is an answer of the
 //! call, each replay gives it again. A step whose deadline passed before its
-//! start is not refused: it ends failed, and each replay reads that end.
+//! start, or whose input is over the limit, is not refused: it ends failed, and
+//! each replay reads that end.
 
 #![deny(
     clippy::too_many_lines,
@@ -39,7 +40,7 @@ use super::{
 };
 use crate::broker::task_run_cancel::CancelScope;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::{DeadlineCause, InvalidCallCode, QuarantineReason};
+use crate::catalog::{BuiltInCode, DeadlineCause, InvalidCallCode, QuarantineReason};
 use crate::core::defaults::START_STEPS_ITEM_MAXIMUM;
 use crate::core::history::enqueue::TaskSendDeadline;
 use crate::core::history::identity::uuid7::mint_task_id;
@@ -142,45 +143,6 @@ fn app() -> Arc<AppCode> {
     let name = RegisteredName::new("work.db".to_owned()).expect("a name");
     let body: Arc<dyn DatabaseStepBody> = Arc::new(NeverRuns);
     app_with_database_steps(BTreeMap::from([(name, body)]))
-}
-
-/// Calls of a step or a child whose input is over the limit of a stored value.
-fn starts_with_an_oversized_input() -> Vec<Refused> {
-    let too_large = InvalidCallCode::ValueTooLarge;
-    vec![
-        Refused::new(ContextCallName::StartStep, too_large, |ctx| {
-            let request = DurableTaskRequest::new("work.echo", over_the_limit());
-            Box::pin(async move { heard(ctx.start_step(request).await) })
-        }),
-        Refused::new(ContextCallName::StartSteps, too_large, |ctx| {
-            Box::pin(start_two(ctx, over_the_limit(), None))
-        }),
-        Refused::new(ContextCallName::StartChild, too_large, |ctx| {
-            let request = DurableChildRequest::new("dur.child", over_the_limit());
-            Box::pin(async move { heard(ctx.start_child(request).await) })
-        }),
-        Refused::new(ContextCallName::RunInlineStep, too_large, |ctx| {
-            Box::pin(async move {
-                let step = ctx.inline_step(
-                    "work.inline".to_owned(),
-                    over_the_limit(),
-                    InlineStepConfig::default(),
-                    Vec::new(),
-                    |input| async move { Ok(input) },
-                );
-                heard(step.await)
-            })
-        }),
-        Refused::new(ContextCallName::RunDatabaseStep, too_large, |ctx| {
-            let step = DatabaseStepCall {
-                task_name: "work.db".to_owned(),
-                plain_input: over_the_limit(),
-                config: DatabaseStepConfig::default(),
-                end_hooks: Vec::new(),
-            };
-            Box::pin(async move { heard(ctx.run_database_step(step).await) })
-        }),
-    ]
 }
 
 /// Calls of a step or a child whose deadline has no length: no clock makes
@@ -405,11 +367,6 @@ async fn assert_each_quarantines_its_run(calls: Vec<Refused>) {
         unblock(&fx, run).await;
         assert_quarantined_with_the_refused_call(&fx, run, &refused, &body).await;
     }
-}
-
-#[tokio::test]
-async fn a_hidden_refusal_of_an_oversized_step_input_quarantines_the_run() {
-    assert_each_quarantines_its_run(starts_with_an_oversized_input()).await;
 }
 
 #[tokio::test]
@@ -772,6 +729,261 @@ async fn a_step_whose_named_deadline_passed_before_its_start_ends_failed_at_each
         [(1, task_step, failed), (2, task_step, failed), sleep]
     );
     assert_eq!(task_runs_of(&fx, run).await, 0);
+}
+
+/// The ends of one step of each kind whose input is over the limit: a queued step,
+/// the second item of a list, a child, an inline step and a database step.
+async fn ends_of_oversized_starts(
+    ctx: &DurableContextHandle,
+) -> Result<Vec<DurableStepOutcome>, DurableBodyError> {
+    let echo = DurableTaskRequest::new("work.echo", over_the_limit());
+    let queued = ctx.start_step(echo).await?;
+    let item = DurableTaskBatchItem {
+        plain_input: over_the_limit(),
+        priority_override: None,
+        limit_key_json: None,
+        end_hooks: Vec::new(),
+        deadline: None,
+    };
+    let list = DurableTaskBatch {
+        task_name: "work.echo".to_owned(),
+        items: vec![item],
+        items_after: 0,
+        candidates: crate::workflow_engine::durable::CallCandidates::NotDeclared,
+    };
+    let listed = ctx.start_steps(list).await?;
+    let child = DurableChildRequest::new("dur.child", over_the_limit());
+    let child = ctx.start_child(child).await?;
+    let mut ends = Vec::new();
+    for handle in [vec![queued], listed, vec![child]].concat() {
+        ends.push(or_pend(ctx.await_step(handle).await).await?);
+    }
+    let inline = ctx.inline_step(
+        "work.inline".to_owned(),
+        over_the_limit(),
+        InlineStepConfig::default(),
+        Vec::new(),
+        |input| async move { Ok(input) },
+    );
+    ends.push(inline.await?);
+    let in_transaction = DatabaseStepCall {
+        task_name: "work.db".to_owned(),
+        plain_input: over_the_limit(),
+        config: DatabaseStepConfig::default(),
+        end_hooks: Vec::new(),
+    };
+    ends.push(ctx.run_database_step(in_transaction).await?);
+    Ok(ends)
+}
+
+/// A body that notes the ends of its oversized starts, sleeps and completes.
+fn notes_oversized_starts(ends: Arc<Mutex<Vec<Vec<DurableStepOutcome>>>>) -> impl DurableBody {
+    move |ctx: DurableContextHandle| -> DurableBodyFuture {
+        let ends = Arc::clone(&ends);
+        Box::pin(async move {
+            let of_this_wake_up = ends_of_oversized_starts(&ctx).await?;
+            ends.lock().expect("the lock").push(of_this_wake_up);
+            let minute = Duration::from_micros(SLEEP_MICROS.unsigned_abs());
+            or_pend(ctx.sleep(DurableSleepRequest::after(minute)).await).await?;
+            Ok(DurableBodyResult::Completed(b"\"done\"".to_vec()))
+        })
+    }
+}
+
+/// An input over the limit of a stored value ends its step as failed, as at a
+/// node of a graph: the body decides what follows. The end is in the record, so
+/// the replay gives it again after an operator raised the limit.
+#[tokio::test]
+async fn a_step_with_an_oversized_input_ends_failed_and_the_replay_keeps_that_end() {
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+    let ends = Arc::new(Mutex::new(Vec::new()));
+    let body = notes_oversized_starts(Arc::clone(&ends));
+    let first = run_with(&fx, &app(), &body).await;
+    assert!(
+        matches!(first.outcome, DurableTurnOutcome::Suspend { .. }),
+        "{:?} with {}",
+        first.outcome,
+        fx.quarantine_text(run).await
+    );
+    fx.db
+        .client()
+        .batch_execute("UPDATE horsies.horsies_cluster_settings SET stored_value_limit = 16777216")
+        .await
+        .expect("raise the limit");
+    advance_past_the_sleep(&fx).await;
+    let second = run_with(&fx, &app(), &body).await;
+    assert!(
+        matches!(second.outcome, DurableTurnOutcome::Completed { .. }),
+        "{:?} with {}",
+        second.outcome,
+        fx.quarantine_text(run).await
+    );
+
+    let ends = ends.lock().expect("the lock").clone();
+    assert_eq!(ends.len(), 2, "one entry for each wake-up: {ends:?}");
+    assert_eq!(ends[0], ends[1], "the replay gives the recorded ends");
+    let refused = BuiltInCode::StepInputRefused.as_str();
+    for end in &ends[0] {
+        assert!(
+            matches!(
+                end,
+                DurableStepOutcome::Failed { error_code, error_message: Some(message), .. }
+                    if error_code == refused && message.contains("is above the limit of")
+            ),
+            "{end:?}"
+        );
+    }
+    let failed = DurableStepState::Failed.to_db_code();
+    let kinds = [
+        DurableStepKind::QueuedTask,
+        DurableStepKind::QueuedTask,
+        DurableStepKind::ChildWorkflow,
+        DurableStepKind::InlineTask,
+        DurableStepKind::DatabaseTask,
+    ];
+    let steps: Vec<(i32, i16, i16)> = (1..)
+        .zip(kinds.map(|kind| (kind.to_db_code(), failed)))
+        .map(|(step_seq, (kind, state))| (step_seq, kind, state))
+        .collect();
+    assert_eq!(journal(&fx, run).await[..5], steps);
+    assert_eq!(task_runs_of(&fx, run).await, 0);
+}
+
+/// A child with an input over the limit has no run, but its handle names the id
+/// that the run would have, as for each other refused child: in the first wake-up
+/// and in the replay. A client makes the ref of the child from it.
+#[tokio::test]
+async fn the_handle_of_a_child_with_an_oversized_input_names_the_same_run_at_each_replay() {
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+    let handles = Arc::new(Mutex::new(Vec::new()));
+    let body = {
+        let handles = Arc::clone(&handles);
+        move |ctx: DurableContextHandle| -> DurableBodyFuture {
+            let handles = Arc::clone(&handles);
+            Box::pin(async move {
+                let child = DurableChildRequest::new("dur.child", over_the_limit());
+                let handle = ctx.start_child(child).await?;
+                handles.lock().expect("the lock").push(handle);
+                let minute = Duration::from_micros(SLEEP_MICROS.unsigned_abs());
+                or_pend(ctx.sleep(DurableSleepRequest::after(minute)).await).await?;
+                Ok(DurableBodyResult::Completed(b"\"done\"".to_vec()))
+            })
+        }
+    };
+    let _suspended = run_with(&fx, &app(), &body).await;
+    advance_past_the_sleep(&fx).await;
+    let second = run_with(&fx, &app(), &body).await;
+    assert!(
+        matches!(second.outcome, DurableTurnOutcome::Completed { .. }),
+        "{:?} with {}",
+        second.outcome,
+        fx.quarantine_text(run).await
+    );
+    let handles = handles.lock().expect("the lock").clone();
+    assert_eq!(handles.len(), 2, "one for each wake-up");
+    assert!(handles[0].child_workflow_run_id.is_some(), "{handles:?}");
+    assert_eq!(handles[0], handles[1]);
+}
+
+/// How a body starts work whose target the definitions do not hold.
+#[derive(Debug, Clone, Copy)]
+enum UnlistedStart {
+    Step,
+    List,
+    Child,
+    Inline,
+    Database,
+}
+
+impl UnlistedStart {
+    const ALL: [Self; 5] = [
+        Self::Step,
+        Self::List,
+        Self::Child,
+        Self::Inline,
+        Self::Database,
+    ];
+
+    /// Starts the work with an input over the limit.
+    async fn call(self, ctx: &DurableContextHandle) -> Result<(), DurableBodyError> {
+        let task = || "work.not_defined".to_owned();
+        match self {
+            Self::Step => {
+                let request = DurableTaskRequest::new(task(), over_the_limit());
+                let _step = ctx.start_step(request).await?;
+            }
+            Self::List => {
+                let item = DurableTaskBatchItem {
+                    plain_input: over_the_limit(),
+                    priority_override: None,
+                    limit_key_json: None,
+                    end_hooks: Vec::new(),
+                    deadline: None,
+                };
+                let list = DurableTaskBatch {
+                    task_name: task(),
+                    items: vec![item],
+                    items_after: 0,
+                    candidates: crate::workflow_engine::durable::CallCandidates::NotDeclared,
+                };
+                let _steps = ctx.start_steps(list).await?;
+            }
+            Self::Child => {
+                let child = DurableChildRequest::new("dur.not_defined", over_the_limit());
+                let _child = ctx.start_child(child).await?;
+            }
+            Self::Inline => {
+                let config = InlineStepConfig::default();
+                let echo = |input| async move { Ok(input) };
+                let _end = ctx
+                    .inline_step(task(), over_the_limit(), config, Vec::new(), echo)
+                    .await?;
+            }
+            Self::Database => {
+                let step = DatabaseStepCall {
+                    task_name: task(),
+                    plain_input: over_the_limit(),
+                    config: DatabaseStepConfig::default(),
+                    end_hooks: Vec::new(),
+                };
+                let _end = ctx.run_database_step(step).await?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A target outside the definitions holds the run in each form of a start, also
+/// when the input is over the limit: the wrong definition does not hide behind the
+/// refused input, and no step is written.
+#[tokio::test]
+async fn an_oversized_input_does_not_hide_a_target_outside_the_definitions() {
+    let fx = DurableFixture::new().await;
+    for start in UnlistedStart::ALL {
+        let run = fx.start_parent(b"{}").await;
+        let body = move |ctx: DurableContextHandle| -> DurableBodyFuture {
+            Box::pin(async move {
+                start.call(&ctx).await?;
+                Ok(DurableBodyResult::Completed(b"\"done\"".to_vec()))
+            })
+        };
+        let report = run_with(&fx, &app(), &body).await;
+        assert!(
+            matches!(
+                report.outcome,
+                DurableTurnOutcome::Quarantined {
+                    reason: QuarantineReason::StepNotInDefinitions,
+                    ..
+                }
+            ),
+            "{start:?}: {:?} with {}",
+            report.outcome,
+            fx.quarantine_text(run).await
+        );
+        assert!(journal(&fx, run).await.is_empty(), "{start:?} wrote a step");
+    }
 }
 
 /// The number of task runs of the steps of `run`.

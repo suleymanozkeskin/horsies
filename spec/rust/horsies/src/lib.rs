@@ -68,6 +68,12 @@ macro_rules! catalog_codes {
                 unimplemented!("API design crate")
             }
         }
+        impl TryFrom<crate::code_sets::ReasonCode> for $name {
+            type Error = crate::reasons::CodeOutsideSet;
+            fn try_from(code: crate::code_sets::ReasonCode) -> Result<$name, crate::reasons::CodeOutsideSet> {
+                unimplemented!("API design crate")
+            }
+        }
     )*};
 }
 
@@ -96,6 +102,18 @@ macro_rules! code_set {
         impl From<$name> for crate::code_sets::ReasonCode {
             fn from(code: $name) -> crate::code_sets::ReasonCode {
                 match code { $($name::$variant => crate::code_sets::ReasonCode::$variant,)* }
+            }
+        }
+        impl TryFrom<crate::code_sets::ReasonCode> for $name {
+            type Error = crate::reasons::CodeOutsideSet;
+            fn try_from(code: crate::code_sets::ReasonCode) -> Result<$name, crate::reasons::CodeOutsideSet> {
+                unimplemented!("API design crate")
+            }
+        }
+        impl TryFrom<$catalog> for $name {
+            type Error = crate::reasons::CodeOutsideSet;
+            fn try_from(code: $catalog) -> Result<$name, crate::reasons::CodeOutsideSet> {
+                unimplemented!("API design crate")
             }
         }
         impl crate::reasons::CodeSet for $name {
@@ -197,6 +215,7 @@ pub(crate) mod sealed {
 /// The blocking forms: the blocking client, its caller transactions and the contexts of blocking bodies.
 pub mod blocking {
     pub use crate::blocking_forms::*;
+    pub use horsies_derive::blocking_wait_first as wait_first;
 }
 
 pub mod cli;
@@ -214,7 +233,7 @@ pub use code_sets::in_root::*;
 pub use context::*;
 pub use definitions::*;
 pub use graph::*;
-pub use horsies_derive::{HorsiesError, task, workflow};
+pub use horsies_derive::{HorsiesError, task, wait_first, workflow};
 pub use outcomes::*;
 pub use reasons::*;
 pub use runs::*;

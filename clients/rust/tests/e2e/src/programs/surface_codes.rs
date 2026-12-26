@@ -17,12 +17,11 @@ use horsies::{
     AllOf, AppDatabase, Attempt, AttemptStop, BoundedWaitAnswer, BuiltInCode, CancelScope,
     ChangeOf, Client, Cluster, CommandApplied, Config, Database, DatabaseStepSpec,
     DatabaseStepStop, DatabaseStepTask, Definitions, DurableFunction, DurableFunctionSpec, EndHook,
-    Execution, FirstOf1, Graph, GraphBuilder, GraphEnd, GraphSpec, InvalidConfig, MatchKeyRequired,
-    NoError, PublishedValue, Queue, Reason, RelayWake, Retention, Retry, RunEndAnswer,
-    RunEndHookInput, RunLimit, RunStop, SharedAsyncProcesses, SharedProcessSpec,
-    SharedThreadProcesses, Signal, StartBy, StepEndHookInput, StepEndReason, StepError, StopCause,
-    StopRequestAnswer, Task, TaskRunEndReason, TaskSpec, WhenFull, Worker, WorkflowContext,
-    WorkflowPolicy,
+    Execution, Graph, GraphBuilder, GraphEnd, GraphSpec, InvalidConfig, MatchKeyRequired, NoError,
+    PublishedValue, Queue, Reason, RelayWake, Retention, Retry, RunEndAnswer, RunEndHookInput,
+    RunLimit, RunStop, SharedAsyncProcesses, SharedProcessSpec, SharedThreadProcesses, Signal,
+    StartBy, StepEndHookInput, StepEndReason, StepError, StopCause, StopRequestAnswer, Task,
+    TaskRunEndReason, TaskSpec, WhenFull, Worker, WorkflowContext, WorkflowPolicy,
 };
 use serde::{Deserialize, Serialize};
 
@@ -615,7 +614,7 @@ impl Graph for LimitedGraph {
     }
 
     fn build(g: &mut GraphBuilder, value: Label) -> GraphEnd<Done> {
-        let node = g.task("gate", GateTask::call(value));
+        let node = g.task("gate", GateTask::node_call(value));
         g.end(&node, AllOf::new().completed(&node))
     }
 }
@@ -634,7 +633,7 @@ impl Graph for PublishedGraph {
     }
 
     fn build(g: &mut GraphBuilder, value: Label) -> GraphEnd<String> {
-        let node = g.task("pub", GraphText::call(value));
+        let node = g.task("pub", GraphText::node_call(value));
         g.publish_as(&node, BULK);
         g.end(&node, AllOf::new().completed(&node))
     }
@@ -746,7 +745,7 @@ impl DurableFunction for MissingHookFlow {
     async fn run(ctx: WorkflowContext, value: Label) -> Result<Done, RunStop<NoError>> {
         let step = ctx
             .run_step_with_end_hooks(
-                Echo::call(value),
+                Echo::step_call(value),
                 [EndHook::task(MissingHookTask::definition(), None)],
             )
             .await?;
@@ -844,14 +843,11 @@ impl DurableFunction for CancelTaskByRunFlow {
             ),
         };
         match ctx
-            .wait_first(
-                (GO.arrival_matching(&value.label),),
-                Duration::from_secs(30),
-            )
+            .wait(GO.arrival_matching(&value.label), Duration::from_secs(30))
             .await
         {
-            FirstOf1::First(_signal) => {}
-            FirstOf1::TimeReached(_) => {
+            BoundedWaitAnswer::Member(_signal) => {}
+            BoundedWaitAnswer::TimeReached(_) => {
                 panic!("cancel_task_by_run {}: signal did not arrive", value.label)
             }
         }

@@ -28,8 +28,9 @@ use crate::code_sets::*;
 use crate::definitions::HorsiesError;
 use crate::reasons::*;
 use crate::runs::{
-    DurableRunRef, EncodedError, EncodedValue, GraphRunRef, OutputChunk, RunEndKind, RunRef, Seen,
-    TaskRunRef, TaskRunStateCode, Timestamp, WorkflowRunId, WorkflowRunStateCode,
+    DurableRunRef, EncodedError, EncodedValue, GraphRunRef, OutputChunk, OutputPosition,
+    RunEndKind, RunRef, Seen, TaskRunRef, TaskRunStateCode, Timestamp, WorkflowRunId,
+    WorkflowRunStateCode,
 };
 use crate::sealed::Sealed;
 
@@ -468,7 +469,7 @@ pub type EncodedDurableRunRef = DurableRunRef<EncodedValue, EncodedValue, Encode
 /// A graph run ref whose values stay encoded.
 pub type EncodedGraphRunRef = GraphRunRef<EncodedValue, EncodedValue>;
 
-/// A stored lost call read back by [`parse_lost_call`], with its values encoded: one variant per repeatable write.
+/// A stored lost call read back by `text.parse::<LostCall>()`, with its values encoded: one variant per repeatable write.
 #[derive(Debug, Clone, PartialEq)]
 pub enum LostCall {
     Send(MaybeSent<EncodedTaskRunRef>),
@@ -483,10 +484,13 @@ pub enum LostCall {
     RerunGraph(MaybeRerun<EncodedGraphRunRef>),
 }
 
-/// Reads the stored text of any lost call that `repeat` takes (`maybe.to_text()`), its values encoded. A send or a
-/// start of a known definition reads typed with `Task::parse_lost_send` or `DurableFunction::parse_lost_start`.
-pub fn parse_lost_call(text: &str) -> Result<LostCall, InvalidCall<ParseInvalid>> {
-    crate::lost_parse::parse_lost_encoded(text)
+impl std::str::FromStr for LostCall {
+    type Err = InvalidCall<ParseInvalid>;
+    /// Reads the stored text of any lost call that `repeat` takes (`maybe.to_text()`), its values encoded. A send or a
+    /// start of a known definition reads typed with `Task::parse_lost_send` or `DurableFunction::parse_lost_start`.
+    fn from_str(text: &str) -> Result<LostCall, InvalidCall<ParseInvalid>> {
+        crate::lost_parse::parse_lost_encoded(text)
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -860,7 +864,6 @@ impl AnyHeldCall {
 
 impl std::str::FromStr for AnyHeldCall {
     type Err = InvalidCall<ParseHeldCallInvalid>;
-
     /// Reads a stored held call; its values stay encoded. Refuses `TextFormMalformed`, `TextOfAnotherKind`,
     /// `TextFromNewerFormat`, `CallOfAnotherDatabase`.
     fn from_str(text: &str) -> Result<AnyHeldCall, InvalidCall<ParseHeldCallInvalid>> {
@@ -1209,15 +1212,19 @@ pub enum PublishedWaitAnswer<V, S> {
 }
 
 /// The answer of `wait_output`: new chunks of attempt `attempt` after the position asked (at most 1,000 chunks or
-/// 4 MiB per read; `end_marker`: the output reached its bound at this chunk), no more output because the task run
+/// 4 MiB per read), the place where the output of the attempt was cut, no more output because the task run
 /// ended and every chunk after the position was read, or no new chunk within `max_wait`.
 #[derive(Debug, Clone, PartialEq)]
-#[must_use = "an output wait answers OutputRead, OutputDone or NoOutputYet"]
+#[must_use = "an output wait answers OutputRead, OutputCut, OutputDone or NoOutputYet"]
 pub enum OutputWaitAnswer {
     OutputRead {
         attempt: u32,
         chunks: Vec<OutputChunk>,
-        end_marker: Option<u32>,
+    },
+    /// The output of the attempt of `position` reached the output limit of its task, and every stored chunk was read.
+    /// Nothing more of this attempt comes. A read after `position` waits for the next attempt or the end of the run.
+    OutputCut {
+        position: OutputPosition,
     },
     OutputDone {
         end: RunEndKind,
@@ -1441,7 +1448,7 @@ pub enum FeedUnregisterOutcome {
     MaybeReaderRemoved(MaybeReaderRemoved),
 }
 
-/// `feed().read` acknowledges `after`; its reply was lost, so the acknowledgment may have happened and no events
+/// `feed().acknowledge_and_read` acknowledges `acknowledge_to`; its reply was lost, so the acknowledgment may have happened and no events
 /// came back. The same call again is safe.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
@@ -1449,9 +1456,9 @@ pub struct MaybeAcknowledged {
     pub reason: LostReply<RepairBySameCall>,
 }
 
-/// The outcome of `feed().read`: events after the reader's position, in feed order (at most 1,000), no event within
+/// The outcome of `feed().acknowledge_and_read`: events after the reader's position, in feed order (at most 1,000), no event within
 /// `max_wait`, the read was refused, or the reply was lost. A reader that saves the position of an event and crashes
-/// passes it as `after` and goes on at the next event.
+/// passes it as `acknowledge_to` and goes on at the next event.
 #[derive(Debug, Clone, PartialEq)]
 #[must_use = "a feed read answers FeedWindow, FeedEmpty, NotRead or MaybeAcknowledged"]
 pub enum FeedReadOutcome {
@@ -1707,6 +1714,7 @@ pub enum OutcomeKind {
     NoMoreValues,
     NoNewValueYet,
     OutputRead,
+    OutputCut,
     OutputDone,
     NoOutputYet,
     RunEndedValueTooLarge,
@@ -1726,13 +1734,7 @@ pub enum OutcomeKind {
     StopRequested,
     NoStopRequest,
     First,
-    Second,
-    Third,
-    Fourth,
-    Fifth,
-    Sixth,
-    Seventh,
-    Eighth,
+    FirstOfList,
     Committed,
     RolledBack,
     NotCommitted,
@@ -1826,6 +1828,7 @@ impl OutcomeKind {
             Self::NoMoreValues => "NO_MORE_VALUES",
             Self::NoNewValueYet => "NO_NEW_VALUE_YET",
             Self::OutputRead => "OUTPUT_READ",
+            Self::OutputCut => "OUTPUT_CUT",
             Self::OutputDone => "OUTPUT_DONE",
             Self::NoOutputYet => "NO_OUTPUT_YET",
             Self::RunEndedValueTooLarge => "RUN_ENDED_VALUE_TOO_LARGE",
@@ -1845,13 +1848,7 @@ impl OutcomeKind {
             Self::StopRequested => "STOP_REQUESTED",
             Self::NoStopRequest => "NO_STOP_REQUEST",
             Self::First => "FIRST",
-            Self::Second => "SECOND",
-            Self::Third => "THIRD",
-            Self::Fourth => "FOURTH",
-            Self::Fifth => "FIFTH",
-            Self::Sixth => "SIXTH",
-            Self::Seventh => "SEVENTH",
-            Self::Eighth => "EIGHTH",
+            Self::FirstOfList => "FIRST_OF_LIST",
             Self::Committed => "COMMITTED",
             Self::RolledBack => "ROLLED_BACK",
             Self::NotCommitted => "NOT_COMMITTED",

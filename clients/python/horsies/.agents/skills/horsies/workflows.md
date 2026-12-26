@@ -24,7 +24,8 @@ from datetime import timedelta
 
 import horsies
 from horsies import (
-    AllOf, AsyncAttempt, Completed, Err, Execution, GraphBuilder, GraphEnd, NodeOutcome, Ok, TaskResult, outcomes_of,
+    AllOf, AsyncAttempt, Completed, Err, Execution, GraphBuilder, GraphEnd, NodeNotEnded, NodeOutcome, NotCompleted, Ok,
+    TaskResult, outcomes_of,
 )
 
 
@@ -42,6 +43,10 @@ class OutOfStock(horsies.Error, code='OUT_OF_STOCK'):
     sku: str
 
 
+class SizeNotKnown(horsies.Error, code='SIZE_NOT_KNOWN'):
+    pass
+
+
 @dataclass(frozen=True)
 class SizesInput:
     sizes: tuple[NodeOutcome[int, OutOfStock], ...]
@@ -55,14 +60,16 @@ async def check_stock(attempt: AsyncAttempt, input: Item) -> TaskResult[int, Out
 
 
 @horsies.task('sum_sizes', execution=Execution.SHARED, timeout=timedelta(seconds=30))
-async def sum_sizes(attempt: AsyncAttempt, input: SizesInput) -> TaskResult[int]:
+async def sum_sizes(attempt: AsyncAttempt, input: SizesInput) -> TaskResult[int, SizeNotKnown]:
     total = 0
     for outcome in input.sizes:
         match outcome:
             case Completed(size):
                 total += size
-            case _:
-                pass  # an out-of-stock item, a skipped node or a failed node adds nothing
+            case OutOfStock():
+                pass  # an out-of-stock item adds nothing
+            case NotCompleted() | NodeNotEnded():
+                return Err(SizeNotKnown())  # a total without this size would look complete
     return Ok(total)
 
 
@@ -148,6 +155,9 @@ Rules of a durable function:
   Options: `queue`, `retention`, `signals`, `published`, `end_hooks`, `run_limit`, `patches`, `max_steps_per_segment` (1,000), `other_targets`.
 - A body returns `Ok(value)`, `Err(declared error)`, a failed outcome of a `ctx` call (`NotCompleted`, `NotSent`, `NotRead`, ...), `EndRunCancelled` or the `NewSegment` that `ctx.new_segment` gives.
   Returning a failed outcome ends the run as failed, with that call as the cause. A declared error of a step is yours to map: say what it means for the run.
+- To end the run with the failure of a step or a child, return `outcome.passed_up()`: `Completed` and `NotCompleted` stay as they are, and a declared error becomes `Err(error)`.
+  Write `match (await ctx.run_step(task, input)).passed_up():` with `case Completed(value): ...` and `case failure: return failure`. The type checker refuses the return when the errors of the run do not include the error of the step.
+  To handle a failure, match the outcome itself. A `case Err(...)` after `passed_up()` is not a look at the outcome, so the run ends with `UNHANDLED_FAILED_OUTCOME` when the body returns something else.
 - A failed outcome that the body never looks at ends the run as failed (`UNHANDLED_FAILED_OUTCOME`). A body looks at an outcome with a class pattern or `isinstance` that matches it, by returning it, or with `horsies.ignore(outcome)`.
   `case _:` and `case other:` do not count. `horsies.ignore(outcome)` is the one deliberate discard.
 - A durable function has no cancel grace. Cleanup time belongs on the tasks that do the work.
@@ -162,10 +172,12 @@ Rules of a durable function:
 | `await ctx.start_steps(task, [StepItem(input, ...), ...])` | Start one step for each item (1 to 10,000). Returns their `Pending` in item order: pass them to `wait_all_list`. A refused item is a failed step; the others start. Above 1,000 steps in a segment, raise `max_steps_per_segment`. |
 | `await ctx.run_inline_step(task, input)` | Run a short task in the seat of the wake-up. No queue, no deadline. It follows the retry policy of the task. `check` refuses a task with a run limit (`INLINE_STEP_OF_LIMITED_TASK`), a task that publishes a value (`INLINE_STEP_TASK_PUBLISHES_VALUE`), a task whose mode the seat of the wake-up cannot run (`INLINE_STEP_ISOLATION_REFUSED`), and a task whose timeout is not below `wake_up_time_limit` (`INLINE_STEP_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT`). |
 | `await ctx.run_database_step(db_task, input)` | Run a `@horsies.database_step_task` inside the step transaction. Its writes commit once, together with the record of the step. It follows the retry policy of the task. A shared group with `database_step_connections=0` runs none; with no setting the group has the connections that it needs. |
-| `await ctx.run_child(workflow, input)` | Start a child workflow (graph or durable) and wait. Nesting depth is at most 32. |
+| `await ctx.run_child(workflow, input)` | Start a child workflow (graph or durable) and wait. Nesting depth is at most 32. `priority=` (1 to 100) sets the priority of the child run, here and in `start_child`; with none it has the priority of its queue. |
 | `await ctx.start_child(workflow, input, when_parent_ends=ChildAtParentEnd.CANCEL)` | Start a child with no wait. Gives a `ChildPending` (a `Pending` with `run`, the child's typed run ref). `KEEP_RUNNING` lets it outlive the parent. A signal to the parent is never routed to the child; forward with `ctx.signal(pending.run, payload)`. |
 | `await ctx.wait(member, until=...)` | One member: a signal, the end request, a pending step or child, or a `ChangeOf`. The answer is the answer of the member itself, or `TimeReached`. |
-| `await ctx.wait_first(m1, m2, ..., until=...)` | The first of 1 to 8 members, or `until`. The answer is `First(x)`, `Second(x)`, ..., or `TimeReached`. The other members go on; with `others=horsies.OtherMembers.STOP` the open steps and children among them are stopped, and the answer comes when they have ended. |
+| `await ctx.wait_first(Named('a', m1), Named('b', m2), until=...)` | The first of 2 to 8 members, or `until`. The answer is `First('a', answer)` or `TimeReached`. Match the name first, then the answer in a second `match`: a type checker does not see a nested pattern as complete. A name is written text, an identifier of ASCII letters, digits and `_` (not `_` alone), and unique in the call (`WAIT_MEMBER_NAME_NOT_LITERAL`, `WAIT_MEMBER_NAME_EMPTY`, `WAIT_MEMBER_NAME_NOT_IDENTIFIER`, `WAIT_MEMBER_NAME_REPEATED`). The record holds positions: do not reorder the members of an open wait without a new version or a patch. |
+| `await ctx.wait_first_list(members, until=...)` | The first of a list of 1 to 10,000 members of one answer type. The answer is `FirstOfList(index, answer)` or `TimeReached`. |
+| `unfinished=horsies.Unfinished.STOP` | An option of these three waits. The open steps and children that have not finished are stopped, and the answer comes when they have ended. The default `LET_RUN` lets them go on. |
 | `await ctx.wait_all(p1, p2, ...)` | Every member (`Pending`, `ChangeOf.end(...)`). Optional `on_signal=` and `until=`. `until=` is required when `on_signal=` is given or a member is a `ChangeOf` member (`WAIT_NEEDS_UNTIL`). Without it the body raises a defect and the run is quarantined. |
 | `await ctx.wait_all_list(pendings)` | A list of 1 to 10,000 members. |
 | `await ctx.sleep(until)` | Suspend with no worker seat. `until` is a `timedelta` or a `datetime`. |
@@ -280,15 +292,17 @@ A step, child or node call that picks its target at run time lists the candidate
 from horsies import AsyncHorsies, Started, Signaled
 
 
-async def start_and_approve(app: AsyncHorsies) -> int | None:
+async def start_and_approve(app: AsyncHorsies) -> int:
     started = await app.start(order_flow, Basket(('aa', 'b')))
     if not isinstance(started, Started):
-        return None
+        raise RuntimeError(f'start did not commit: {started}')
     signaled = await app.signal(started.run, Approval(by='ann'))
     if not isinstance(signaled, Signaled):
-        return None
+        raise RuntimeError(f'signal did not commit: {signaled}')
     done = await app.wait(started.run, max_wait=timedelta(seconds=30))
-    return done.value if isinstance(done, Completed) else None
+    if not isinstance(done, Completed):
+        raise RuntimeError(f'no total: {done}')
+    return done.value
 ```
 
 - `app.start(workflow, input, deadline=, delay=, priority=, retention=)`, `start_keyed`, `start_batch`, `start_batch_keyed`: the same outcomes as `send` (`Started`, `NotStarted`, `MaybeStarted`, `KeyConflict`).

@@ -26,14 +26,15 @@ from horsies._outcome_support import (
 )
 from horsies.core.client_checks import python_language_problems
 from horsies.core.compile import wrap_task_body
-from horsies.core.durable import encode_durable_end, wrap_async_durable_body
+from horsies.core.durable import durable_end_in_pieces, wrap_async_durable_body
+from horsies.core.pieces import at_once
 
 _SUBJECT = ReasonSubject(call=CallName.SEND, target=None)
 
 
 def _maybe_sent(retry: RetryCondition = RetryCondition.ONLY_AS_REPEAT) -> horsies.MaybeSent[Any, Any]:
     # SAFETY: the test's `LostReply` carries the retry condition that its caller passes; the decoder accepts both values of `RetryCondition`
-    reason = horsies.LostReply(retry=cast('Any', retry), subject=_SUBJECT, detail='the reply was lost')
+    reason = horsies.LostReply(retry=cast('Any', retry), why=horsies.ReplyLost(), subject=_SUBJECT, detail='the reply was lost')
     return horsies.MaybeSent(reason, None)
 
 
@@ -115,6 +116,7 @@ def _core_attempt() -> SimpleNamespace:
         root_origin=None,
         retention_class_id=1,
         enter_end_path=lambda: 'ENTERED',
+        end_stop_waits=lambda: None,
     )
 
 
@@ -144,7 +146,7 @@ def test_a_durable_body_that_forgets_a_maybe_ends_with_the_code_unhandled_maybe_
     ledger, token = begin_ledger()
     try:
         _ = track_failed_outcome(_maybe_sent(), 'SEND')
-        assert encode_durable_end(None, ledger, object) == {
+        assert at_once(durable_end_in_pieces(None, ledger, object), None) == {
             'kind': 'UNHANDLED_MAYBE_OUTCOME',
             'call': 'SEND',
             'outcome': 'MaybeSent',
@@ -157,7 +159,7 @@ def test_a_durable_body_that_forgets_a_certain_failure_ends_with_the_code_unhand
     ledger, token = begin_ledger()
     try:
         _ = track_failed_outcome(_not_read(), 'WAIT')
-        assert encode_durable_end(None, ledger, object) == {
+        assert at_once(durable_end_in_pieces(None, ledger, object), None) == {
             'kind': 'UNHANDLED_FAILED_OUTCOME',
             'call': 'WAIT',
             'outcome': 'NotRead',

@@ -20,7 +20,7 @@ use crate::feed::packed::FeedEventKind;
 use crate::web::app::{ActionsDisabledReason, MetaResponse};
 use crate::web::child_exits::{ChildExitGroupView, ChildExitsView};
 use crate::web::commands::CommandView;
-use crate::web::common::{ApiCode, ErrorBody};
+use crate::web::common::{ApiCode, ErrorBody, RefusalFacts, RefusedQueryValue};
 use crate::web::due_history::{DueCountsView, DueHistoryView, DuePointView};
 use crate::web::feed_stream::{kind_text, EventView, GroupView};
 use crate::web::fleet_now::{
@@ -29,7 +29,7 @@ use crate::web::fleet_now::{
     WakeUpCountView, WakeUpsView,
 };
 use crate::web::name_list::NameListView;
-use crate::web::ops_routes::{CheckView, HealthView};
+use crate::web::ops_routes::{CheckView, HealthView, RefusedCallCountView, RefusedHeldCallsView};
 use crate::web::routes::PausedQueueView;
 use crate::web::schema::{SchemaState, SchemaStatus};
 use crate::web::time_text::RunIdView;
@@ -91,13 +91,25 @@ fn health() -> HealthView {
                 detail: "reader audit is 900 positions behind".to_owned(),
             },
         ],
+        refused_held_calls: RefusedHeldCallsView {
+            window_seconds: 86_400.0,
+            by_code: vec![
+                refused_calls("REASON", "RUN_LIMIT_FULL", 12),
+                refused_calls("INVALID_CALL", "INPUT_REFUSED", 4),
+                refused_calls("DEPLOY", "TASK_NOT_REGISTERED", 1),
+            ],
+        },
     }
 }
 
-fn child(pid: i32, mode: ExecutionMode, state: ChildState, drain: ChildDrain) -> ChildFacts {
+fn refused_calls(kind: &'static str, code: &'static str, calls: u64) -> RefusedCallCountView {
+    RefusedCallCountView { kind, code, calls }
+}
+
+fn child(pid: i32, execution: ExecutionMode, state: ChildState, drain: ChildDrain) -> ChildFacts {
     ChildFacts {
         pid,
-        mode,
+        execution,
         state,
         occupants: 1,
         stuck: 0,
@@ -531,6 +543,20 @@ pub(super) fn examples() -> Vec<Example> {
             &ErrorBody {
                 code: ApiCode::RunAlreadyEnded,
                 detail: "the run ended before the command".to_owned(),
+                facts: RefusalFacts::NoMoreFields {},
+            },
+        ),
+        Example::of(
+            "queryValueRefusal",
+            "ErrorBody",
+            &ErrorBody {
+                code: ApiCode::QueryValueNotAccepted,
+                detail: "owner \"LOST\" is not accepted; accepted values: CODE, DATA".to_owned(),
+                facts: RefusalFacts::QueryValue(RefusedQueryValue {
+                    parameter: "owner",
+                    value: "LOST".to_owned(),
+                    accepted: vec!["CODE", "DATA"],
+                }),
             },
         ),
     ]

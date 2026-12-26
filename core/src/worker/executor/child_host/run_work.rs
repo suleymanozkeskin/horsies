@@ -427,6 +427,12 @@ impl EndPathLatch {
     pub fn enter(&self) -> EndPathEntry {
         self.latch.enter(&self.cancel)
     }
+
+    /// The answer of [`end_path_step`] for the run of this latch: adds
+    /// `work` to the count of that run, then reads its stop.
+    pub fn step(&self, work: u64) -> EndPathStep {
+        self.cancel.end_path_step(work)
+    }
 }
 
 /// The latch of the current run, read as [`enter_end_path`] reads the run.
@@ -507,6 +513,15 @@ pub enum RunStopRequest {
     },
     /// The caller is not in a run, as [`RunCancelState::NotInARun`].
     NotInARun,
+}
+
+/// A stop that reached a run: the answer of
+/// [`RunCancelSignal::wait_stop_request`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct RequestedStop {
+    pub cause: CancelCause,
+    /// The time at which the stop reached the run.
+    pub requested_at: DateTime<Utc>,
 }
 
 /// The stop request of the current run, read by its async body, by work that
@@ -789,6 +804,31 @@ impl RunCancelSignal {
                 return;
             }
             woken.await;
+        }
+    }
+
+    /// The stop request of the run, once one reached it; at once when one
+    /// reached it before. A run that no stop reaches never ends this wait,
+    /// also after its body returned: the caller drops the future.
+    pub async fn wait_stop_request(&self) -> RequestedStop {
+        loop {
+            let woken = self.shared.woken.notified();
+            tokio::pin!(woken);
+            // Registered before the read, so a fire between the read and
+            // the wait still wakes it.
+            woken.as_mut().enable();
+            match self.stop_request() {
+                RunStopRequest::Requested {
+                    cause,
+                    requested_at,
+                } => {
+                    return RequestedStop {
+                        cause,
+                        requested_at,
+                    }
+                }
+                RunStopRequest::NotRequested | RunStopRequest::NotInARun => woken.await,
+            }
         }
     }
 
@@ -2623,6 +2663,57 @@ mod tests {
         assert_eq!(other_thread, RunCancelState::NotInARun);
         assert!(run_cancel_signal().is_err());
         assert_eq!(run_cancel_state(), RunCancelState::NotInARun);
+    }
+
+    /// A wait that starts before the stop ends with the cause and the time
+    /// of that stop.
+    #[tokio::test]
+    async fn a_wait_for_a_stop_request_ends_when_the_stop_reaches_the_run() {
+        let signal = RunCancelSignal::new();
+        let waiting = {
+            let signal = signal.clone();
+            tokio::spawn(async move { signal.wait_stop_request().await })
+        };
+        tokio::task::yield_now().await;
+        assert!(!waiting.is_finished());
+        let at = DateTime::<Utc>::from_timestamp_micros(1_700_000_000_000_001).expect("a time");
+        assert_eq!(signal.fire_at(CancelCause::Operator, at), Fire::Won);
+        let stop = tokio::time::timeout(Duration::from_secs(20), waiting)
+            .await
+            .expect("the wait ends within the bound")
+            .expect("the waiting task ends");
+        assert_eq!(
+            stop,
+            RequestedStop {
+                cause: CancelCause::Operator,
+                requested_at: at,
+            }
+        );
+    }
+
+    /// A wait after the stop ends at its first poll. A cancel that replaced
+    /// the notice of a worker drain is the stop that the next wait gives.
+    #[tokio::test]
+    async fn a_wait_after_the_stop_gives_the_stop_in_force_at_once() {
+        let signal = RunCancelSignal::new();
+        assert_eq!(signal.fire(CancelCause::WorkerDraining), Fire::Won);
+        let drain = futures::FutureExt::now_or_never(signal.wait_stop_request());
+        assert_eq!(
+            drain.map(|stop| stop.cause),
+            Some(CancelCause::WorkerDraining)
+        );
+        assert_eq!(signal.fire(CancelCause::Operator), Fire::Won);
+        let cancel = futures::FutureExt::now_or_never(signal.wait_stop_request());
+        assert_eq!(cancel.map(|stop| stop.cause), Some(CancelCause::Operator));
+    }
+
+    /// The return of the body is no stop: a wait goes on after it.
+    #[tokio::test(start_paused = true)]
+    async fn a_wait_for_a_stop_request_does_not_end_at_the_return_of_the_body() {
+        let signal = RunCancelSignal::new();
+        assert_eq!(signal.enter_end_path(), EndPathEntry::Latched);
+        let waited = tokio::time::timeout(Duration::from_secs(60), signal.wait_stop_request());
+        assert!(waited.await.is_err());
     }
 
     /// The handle of a run and its host-held work cross threads.

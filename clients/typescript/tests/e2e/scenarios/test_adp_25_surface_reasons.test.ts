@@ -438,7 +438,7 @@ test("surface_02_feed_and_step_reason_refusals", async () => {
       const aheadPosition = H.FeedPosition.parse(helpersH.must(aheadText.value, JSON.stringify(aheadText)));
 
       mustBe(aheadPosition, "OK");
-      const ahead = await app.feed.read("ahead", { after: aheadPosition.value, maxWait: FEED_WAIT });
+      const ahead = await app.feed.acknowledgeAndRead("ahead", { acknowledgeTo: aheadPosition.value, maxWait: FEED_WAIT });
 
       mustBe(ahead, "NOT_READ");
       mustBe(ahead.reason, "FEED_POSITION_AHEAD_OF_READER", `reason of the read ahead of the feed: `);
@@ -787,7 +787,7 @@ test("surface_02_durable_wait_and_returned_outcomes", async () => {
     await harness.openApp(prog.definitions, url, async (app) => {
       await harness.liveWorkerId(app, worker.pid);
 
-      // First to Eighth: each member of an eight-member waitFirst comes first once.
+      // Each member of an eight-member waitFirst comes first once.
       for (const [index, name] of POSITION_NAMES.entries()) {
         const position = index + 1;
         const label = `rank-${String(position)}`;
@@ -1151,7 +1151,7 @@ test("surface_02_feed_outcomes_replay_test_and_live_check", async () => {
 
       mustBe(again, "READER_ALREADY_REGISTERED");
       assert.equal(again.position.toText(), startPosition.toText(), JSON.stringify(again));
-      const empty = await app.feed.read("feed-outcomes", { after: startPosition, maxWait: FEED_WAIT });
+      const empty = await app.feed.acknowledgeAndRead("feed-outcomes", { acknowledgeTo: startPosition, maxWait: FEED_WAIT });
 
       mustBe(empty, "FEED_EMPTY");
       assert.equal(empty.position.toText(), startPosition.toText(), JSON.stringify(empty));
@@ -1160,7 +1160,7 @@ test("surface_02_feed_outcomes_replay_test_and_live_check", async () => {
 
       mustBe(sent, "SENT");
       assert.deepEqual(await completedValue(app.wait(sent.run, { maxWait: BOUND })), { label: "feed-event" });
-      const window = await app.feed.read("feed-outcomes", { after: startPosition, maxWait: BOUND });
+      const window = await app.feed.acknowledgeAndRead("feed-outcomes", { acknowledgeTo: startPosition, maxWait: BOUND });
 
       mustBe(window, "FEED_WINDOW");
       assert.ok(window.events.length >= 1, JSON.stringify(window));
@@ -1175,7 +1175,7 @@ test("surface_02_feed_outcomes_replay_test_and_live_check", async () => {
       let reachedEnd = false;
 
       for (let page = 0; page < invariants.PAGE_BOUND && !reachedEnd; page += 1) {
-        const next = await app.feed.read("feed-outcomes", { after: position, maxWait: FEED_WAIT });
+        const next = await app.feed.acknowledgeAndRead("feed-outcomes", { acknowledgeTo: position, maxWait: FEED_WAIT });
 
         if (next.kind === "FEED_EMPTY") {
           assert.equal(next.position.toText(), position.toText(), JSON.stringify(next));
@@ -1204,7 +1204,7 @@ test("surface_02_feed_outcomes_replay_test_and_live_check", async () => {
       assert.equal(notRemoved.reason.code, "TEXT_NOT_UTF8", JSON.stringify(notRemoved));
       assert.equal(notRemoved.reason.field, "name", JSON.stringify(notRemoved));
       assert.equal(notRemoved.reason.subject.call, "UNREGISTER_FEED_READER", JSON.stringify(notRemoved));
-      const notReadInvalid = await app.feed.read(badName, { after: startPosition, maxWait: FEED_WAIT });
+      const notReadInvalid = await app.feed.acknowledgeAndRead(badName, { acknowledgeTo: startPosition, maxWait: FEED_WAIT });
 
       mustBe(notReadInvalid, "NOT_READ");
       mustBe(notReadInvalid.reason, "INVALID_CALL");
@@ -1218,7 +1218,7 @@ test("surface_02_feed_outcomes_replay_test_and_live_check", async () => {
       const absent = await app.feed.unregister("feed-outcomes");
 
       mustBe(absent, "READER_ALREADY_ABSENT");
-      const gone = await app.feed.read("feed-outcomes", { after: startPosition, maxWait: FEED_WAIT });
+      const gone = await app.feed.acknowledgeAndRead("feed-outcomes", { acknowledgeTo: startPosition, maxWait: FEED_WAIT });
 
       mustBe(gone, "NOT_READ");
       mustBe(gone.reason, "FEED_READER_NOT_REGISTERED");

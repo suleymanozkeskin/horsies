@@ -65,23 +65,26 @@ def demand_factor(now_epoch: float) -> float:
     return max(0.05, base * ripple)
 
 
-def start_fulfillment(order: Order) -> None:
-    """Start the order graph for one order and print its address."""
+def start_fulfillment(order: Order) -> bool:
+    """Start the order graph for one order and print its address. False after it printed why not."""
     run_id = start(order_fulfillment, order)
-    if run_id is not None:
-        say(
-            f'{order.order_id}  {len(order.lines)} line(s), '
-            f'{order.total_cents / 100:.2f} EUR  ->  {run_url(run_id)}'
-        )
+    if run_id is None:
+        return False
+    say(
+        f'{order.order_id}  {len(order.lines)} line(s), '
+        f'{order.total_cents / 100:.2f} EUR  ->  {run_url(run_id)}'
+    )
+    return True
 
 
-def send_standalone(order: Order) -> None:
-    """Send the two tasks of an order that are not part of the graph."""
-    send(apply_promotions, PromotionsInput(order_id=order.order_id))
-    send(
+def send_standalone(order: Order) -> bool:
+    """Send the two tasks of an order that are not part of the graph. False when one was not sent."""
+    promotions = send(apply_promotions, PromotionsInput(order_id=order.order_id))
+    loyalty = send(
         compute_loyalty_points,
         LoyaltyInput(customer_id=order.customer_id, order_id=order.order_id),
     )
+    return promotions is not None and loyalty is not None
 
 
 def spawn_return(order: Order) -> None:
@@ -124,7 +127,7 @@ def _what_to_watch() -> None:
 def run() -> int:
     """Place orders until interrupted. Returns a process exit code."""
     heading('Acme Clothing: steady')
-    say(f'database: {DATABASE.database_name}  (resolved from {DATABASE.source})')
+    say(f'database: {DATABASE.database_name}')
 
     match load_catalog_or_explain():
         case Err(_):

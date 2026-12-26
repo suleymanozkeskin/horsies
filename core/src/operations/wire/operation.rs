@@ -105,15 +105,38 @@ pub enum BuildCaller<'a> {
     Attempt { origin: CallOrigin },
 }
 
+/// Where a build takes the options of the registry that a call leaves out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DefaultsFrom {
+    /// A read of the registry for this call. The call writes what it read.
+    TheRegistry,
+    /// What the pool remembers, when it does. A registration can change it, so
+    /// the operation compares it with the registry before it writes. When the
+    /// registry gives other options, the operation writes nothing and the call
+    /// builds it again with [`DefaultsFrom::TheRegistry`]: only a host that can
+    /// build again asks for the memory of the pool.
+    TheMemoryOfThePool,
+}
+
 /// What a build of an operation reads: the connection, the facts of the app
 /// and who makes the call.
 pub struct BuildContext<'a> {
     pub connected: &'a Connected,
     pub facts: BuildFacts,
     pub caller: BuildCaller<'a>,
+    /// Where the build takes the options of the registry that the call leaves
+    /// out. The makers of a context give [`DefaultsFrom::TheRegistry`]; only a
+    /// host that can build its operation again asks for the memory of the pool
+    /// ([`BuildContext::taking_defaults_from`]).
+    pub(crate) defaults: DefaultsFrom,
 }
 
 impl<'a> BuildContext<'a> {
+    /// This context for a build that takes the left-out options from `defaults`.
+    pub(crate) fn taking_defaults_from(self, defaults: DefaultsFrom) -> Self {
+        Self { defaults, ..self }
+    }
+
     /// The run that makes the call: the task run of an attempt or an inline
     /// step; none for a call of the app. A run limit keyed by the creating run
     /// counts it.

@@ -25,7 +25,6 @@ from horsies import (
     Completed,
     Err,
     Execution,
-    First,
     NotCompleted,
     Ok,
     Signal,
@@ -38,7 +37,6 @@ from horsies import (
 from .. import tuning
 from ..domain import (
     FraudReviewError,
-    OrderNotFound,
     PaymentRefund,
     RefundDecisionExpired,
     RefundRefused,
@@ -96,10 +94,10 @@ def fraud_review(
             return failure
         case StoreUnavailable():
             ctx.publish(REVIEW_STAGE, ReviewStage.WAITING_FOR_PERSON)
-            match ctx.wait_first(
+            match ctx.wait(
                 RefundDecision.arrival(), until=tuning.HUMAN_DECISION_TIMEOUT,
             ):
-                case First(SignalReceived(payload=RefundDecision(choice=choice))):
+                case SignalReceived(payload=RefundDecision(choice=choice)):
                     ctx.publish(REVIEW_STAGE, ReviewStage.DECIDED)
                     match choice:
                         case RefundChoice.REFUND:
@@ -110,10 +108,8 @@ def fraud_review(
                     return Err(RefundDecisionExpired(order_id=order_id))
 
     payment = PaymentInput(order_id=order_id, amount_cents=params.amount_cents)
-    match ctx.run_step(refund_payment, payment):
+    match ctx.run_step(refund_payment, payment).passed_up():
         case Completed(refund):
             return Ok(refund)
-        case NotCompleted() as failure:
+        case failure:
             return failure
-        case OrderNotFound() | StoreUnavailable() as declared:
-            return Err(declared)

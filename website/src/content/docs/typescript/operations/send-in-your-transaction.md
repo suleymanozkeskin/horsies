@@ -7,6 +7,14 @@ tags: [typescript, transaction, inTransaction, CallerTransaction, OutboxTransact
 
 # Send in Your Transaction
 
+Two questions choose the form:
+
+| Are your tables in the horsies database? | Which call do you make? | Use | What it guarantees |
+|------|------|------|------|
+| Yes | `send`, `start`, `sendBatch`, `startBatch` or `rerun`, with no key | `tx.now` | The run exists if and only if your transaction commits. |
+| Yes | A call with a key, or a signal | `tx.afterCommit` | horsies applies the call after your commit. The apply can refuse it: read the answer of the call. |
+| No, in a separate app database | Any call | `tx.afterCommit`, through the outbox table of that database | The same as in the row above. |
+
 `app.inTransaction(connection, body)` runs your application SQL and horsies calls in one PostgreSQL transaction. The object of the call says when the call takes effect. A new run with no key is written in your transaction; every other call is held. A call of `tx.now` is written: its runs exist if and only if the transaction commits, and a refusal comes before the commit. A call of `tx.afterCommit` is held: it commits one row. horsies applies it after the commit, and the apply can refuse it: `NOT_SENT` with `RUN_LIMIT_FULL`, `ID_RANGE_CLOSED` or `APPLY_REFUSED`, or `KEY_CONFLICT`. Read the result with `app.heldAnswer`. horsies sends `BEGIN` and `COMMIT` for you.
 
 ## The Call
@@ -133,7 +141,7 @@ export const app = created.value;
 |---------|---------|
 | `COMMITTED` | The transaction committed. `value` is what the body returned. Every `..._ON_COMMIT` and `..._HELD` outcome of the body now holds. |
 | `ROLLED_BACK` | A horsies call or a SQL statement of the body failed, so PostgreSQL turned the `COMMIT` into a rollback. Nothing is stored. `value` is what the body returned. |
-| `NOT_COMMITTED` | The `BEGIN` or the `COMMIT` failed. Nothing is stored. The same transaction later can work. |
+| `NOT_COMMITTED` | The `BEGIN` or the `COMMIT` failed for a passing cause of the database. Nothing is stored. The same transaction later can work. Another failure, such as a deferred constraint that the `COMMIT` checks, stores nothing and is thrown as the error of the driver. |
 | `MAYBE_COMMITTED` | The reply of the `COMMIT` was lost, or the server ended the session at the `COMMIT`. The transaction may have committed. Read `reason.runIds`, the runs that the transaction wrote or held, and reconcile. |
 
 An exception that the body throws rolls the transaction back and is thrown again. It is not a horsies failure.
@@ -195,7 +203,8 @@ if (placed.kind === "COMMITTED" && placed.value.kind === "STARTED_ON_COMMIT") {
 | `CALL_NOT_COMMITTED_YET` | No record yet. Your transaction may still be open. Read again later. |
 | `CALL_NOT_YET_APPLIED` | The transaction committed. horsies has not applied the call yet. |
 | `CALL_NOT_COMMITTED` | The transaction rolled back, or a failover lost it before it reached the new primary. The call never applies. |
-| The answer of the verb | For example `SENT` for a keyed send. The apply can refuse the call: `NOT_SENT` with `RUN_LIMIT_FULL`, `ID_RANGE_CLOSED` or `APPLY_REFUSED`, or `KEY_CONFLICT` for a keyed call. |
+| The answer of the verb | For example `SENT` for a keyed send. The apply can refuse the call: `NOT_SENT` with `RUN_LIMIT_FULL`, `ID_RANGE_CLOSED` or `APPLY_REFUSED`, or `KEY_CONFLICT` for a keyed call. `MAYBE_SENT` with `OUTCOME_UNKNOWABLE`: retention removed the record of the call, so reconcile by the run ids. |
+| `NOT_READ` | The read failed. `reason` says why. |
 
 A held call waits in `CALL_NOT_YET_APPLIED` until a worker applies it. The wait can take days, for example when no worker runs, or when the value codec throws for a value of the call. A later apply still makes the run, with the id that the call gave you.
 
@@ -239,7 +248,7 @@ Keep the wait shorter than the retention of the run. After that time retention c
 
 A `switch` on a call needs no type name. To give the outcome to a function of your own, import the type from `horsies/sets`. The entry `horsies` does not export these names.
 
-<!-- check: skip partial -- shows the imports of a larger program -->
+<!-- ts-check: skip partial -- shows the imports of a larger program -->
 ```ts
 import type { HeldKeyedSendAnswer, TxKeyedSendOutcome, TxKeyedSendReason } from "horsies/sets";
 ```

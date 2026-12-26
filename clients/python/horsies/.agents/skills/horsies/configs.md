@@ -106,7 +106,7 @@ FULL_WORKER = Worker(
 - `child_preload` (Linux): `ChildPreload.LIBRARY` (default) forks each child from a process that imported horsies once; each child imports the app itself.
   `APP` shares the imported app too: module code runs once, so make clients, connections and threads in `child_process_start` and not at import. An import that fails or leaves a thread or a socket is refused (`APP_PRELOAD_REFUSED`), and so is a worker that your own program starts.
   `NO_PRELOAD` starts each child as a new process.
-- `WorkflowPolicy`: `wake_up_crash_limit` (required, 1 to 1,000: consecutive attributed wake-up crashes before quarantine; also the wake-ups in a row of a run whose statement the database refuses), `wake_up_time_limit` 60 s,
+- `WorkflowPolicy`: `wake_up_crash_limit` (required, 1 to 1,000: the count of failed wake-ups that quarantines a run. These count: a crash of the child process alone, a blocked event loop, the wake-up time limit in the code of the run, a body that does not stop, a statement that the database refuses for a cause that stays, a stored row or an answer of the database that breaks its contract. A stop, a lost worker and a database failure that can clear do not count. A wake-up that ran well sets the count to 0), `wake_up_time_limit` 60 s,
   `wake_up_time_slice` 10 s, `linger` 2 s. The slice plus the linger must be below the time limit.
   `linger` is how long a wake-up keeps its seat for a task step, a child run or a signal. A due run or task that finds no free seat takes the seat at once.
 - `Definitions(cluster=Cluster(...))` holds the settings of the whole database: `stored_value_limit_bytes` (8 MiB), `repeat_records` 1 day, `worker_snapshots` 7 days,
@@ -167,7 +167,7 @@ async def run_fire_times_example(url: str) -> None:
 
 | Argument | Purpose |
 |---|---|
-| `telemetry=Telemetry(logs=LogFormat.JSON, metrics_port=9464, otlp_trace_endpoint='http://collector:4318/v1/traces')` | Logs, a Prometheus port (bound on localhost), OTLP traces. The default is text logs, no port and no traces. |
+| `telemetry=Telemetry(logs=LogFormat.JSON, metrics=MetricsEndpoint(port=9464), otlp_trace_endpoint='http://collector:4318/v1/traces')` | Logs, the metrics and probe endpoint (on `localhost` unless `host=` names another host), OTLP traces. The default is text logs, no endpoint and no traces. |
 | `value_codec=` | A `ValueCodec` with `encode(data, context)` and `decode(data, context)`. It encrypts or compresses stored values. Every process must use the same codec. `decode` returns `None` when the key was destroyed: the value reads as `ValueErased`. |
 | `app_databases=(AppDatabase('billing', url=..., relay_wake=RelayWake.listen_on_database_url()),)` | A separate application database. A caller transaction on it writes an outbox row, and a worker relays it after the commit. Install the outbox table once with `await app.ops.install_outbox('billing')`; the live check reports `APP_DATABASE_OUTBOX_MISSING` without it. `relay_wake` is required: `listen_on_database_url()`, `listen_on_session_url(url)` or `poll(every)`. |
 | `give_up_after=timedelta(seconds=5)` | How long the app's calls repeat a lost write or retry a passing fault before they give `Not...` or `Maybe...`. |

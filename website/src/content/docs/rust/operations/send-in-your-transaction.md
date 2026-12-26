@@ -7,6 +7,14 @@ tags: [rust, caller transaction, CallerConnection, CallerTransaction, SendHeld, 
 
 # Send in Your Transaction
 
+Two questions choose the form:
+
+| Are your tables in the horsies database? | Which call do you make? | Use | What it guarantees |
+|------|------|------|------|
+| Yes | `send`, `start`, `send_batch`, `start_batch` or `rerun`, with no key | `tx.now()` | The run exists if and only if your transaction commits. |
+| Yes | A call with a key, or a signal | `tx.after_commit()` | horsies applies the call after your commit. The apply can refuse it: read the answer of the call. |
+| No, in a separate app database | Any call | `tx.after_commit()`, through the outbox table of that database | The same as in the row above. |
+
 `Client::transaction(&mut connection)` wraps a driver connection that holds an open transaction on the horsies
 database. A new run with no key is written in that transaction; every other call is held. `tx.now()` writes a send, a start, a
 batch of each or a rerun: the run exists if and only if the caller commits, and a refusal comes before the commit.

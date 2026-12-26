@@ -14,7 +14,7 @@ use horsies::{
     AllOf, Attempt, AttemptStop, Client, Definitions, Execution, Graph, GraphBuilder, GraphEnd,
     GraphSpec, NoError, NodeValue, RunDeadline, StartOutcome, Task, TaskSpec, WaitAnswer,
 };
-use horsies_examples::{config_with, isolated_worker, main_of, DemoFuture};
+use horsies_examples::{DemoFuture, config_with, isolated_worker, main_of};
 use serde::{Deserialize, Serialize};
 
 /// The order that the demo prices.
@@ -123,24 +123,24 @@ impl Graph for OrderSummary {
     }
 
     fn build(g: &mut GraphBuilder, _input: ()) -> GraphEnd<String> {
-        let load = g.task("load_prices", LoadPrices::call(ORDER_ID));
+        let load = g.task("load_prices", LoadPrices::node_call(ORDER_ID));
         let total = g.task_after(
             "sum_prices",
-            SumPrices::call(PricesInput {
+            SumPrices::node_call(PricesInput {
                 prices: load.value(),
             }),
             AllOf::new().completed(&load),
         );
         let count = g.task_after(
             "count_items",
-            CountItems::call(PricesInput {
+            CountItems::node_call(PricesInput {
                 prices: load.value(),
             }),
             AllOf::new().completed(&load),
         );
         let summary = g.task_after(
             "summarize",
-            Summarize::call(SummaryInput {
+            Summarize::node_call(SummaryInput {
                 total: total.value(),
                 count: count.value(),
             }),
@@ -160,7 +160,8 @@ fn definitions() -> Definitions {
 }
 
 fn build_app() -> Result<Client, String> {
-    Client::create(definitions(), config_with(isolated_worker())).map_err(|error| error.to_string())
+    Client::create(definitions(), config_with(isolated_worker())?)
+        .map_err(|error| error.to_string())
 }
 
 fn demo(app: &Client) -> DemoFuture<'_> {
@@ -168,10 +169,10 @@ fn demo(app: &Client) -> DemoFuture<'_> {
         let run = match app.start(OrderSummary::call(())).await {
             StartOutcome::Started(started) => started.run,
             StartOutcome::NotStarted(reason) => {
-                return Err(format!("not started: {reason:?}").into())
+                return Err(format!("not started: {reason:?}").into());
             }
             StartOutcome::MaybeStarted(maybe) => {
-                return Err(format!("maybe started: {maybe:?}").into())
+                return Err(format!("maybe started: {maybe:?}").into());
             }
         };
         println!("started workflow {}", run.id());

@@ -633,6 +633,7 @@ fn key_failure(error: &ValueCodecError, call: CallName) -> Failure {
         ValueCodecError::StoredSizeExceeded { .. }
         | ValueCodecError::RecordedValueTooLarge { .. }
         | ValueCodecError::CodecPanicked { .. }
+        | ValueCodecError::CodecReturnedFailure { .. }
         | ValueCodecError::CodecMissingForEncodedValue { .. }
         | ValueCodecError::MalformedHeader { .. }
         | ValueCodecError::Erased(_) => Failure::refused(

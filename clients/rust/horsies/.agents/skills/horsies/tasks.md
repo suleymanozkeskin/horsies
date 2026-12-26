@@ -74,6 +74,7 @@ Rules of a definition:
   A code that is a built-in code, `WORKFLOW_STOPPED`, an outcome kind, or a reason name or code is refused by `check` and `create` (`ERROR_CODE_RESERVED`). The derive also makes one constant per variant: `ChargeError::CARD_DECLINED`.
   A task with no declared error has `type Error = NoError`.
 - `Err(AttemptStop::Failed(error))` and `Err(error.into())` are the same. `AttemptStop` also holds the failed outcome of a call (`CallFailed`) and a stop (`Stopped`).
+- A returned value belongs to horsies until the end of the run is stored. Other code must not change it. This matters for a value that shares its content, such as an `Arc<Mutex<T>>`: return a copy of the content.
 - Required: `NAME`, the execution word and the timeout (`TaskSpec::new(execution, timeout)`, 1 s to 49.7 days).
   Defaults: `Queue::DEFAULT`, `Retry::none()` (at most one attempt), retention from `Definitions` (7 days), `cancel_grace` 5 s.
   A length is whole microseconds.
@@ -148,13 +149,13 @@ impl Task for RenderReport {
 - Shared async: do not block the runtime thread. A body that blocks it ends with `TASK_BLOCKED_EVENT_LOOP`, and its neighbours may be lost (`NEIGHBOUR_BLOCKED_LOOP`).
   Put blocking work in a `BlockingTask`.
   A cancel, the timeout and a drain first give a stop request (`attempt.stop_request()`), and the body runs on. When it has not ended `cancel_grace` after a cancel or the timeout, the child process drops its future.
-  No call waits for a stop request. A body that sleeps (a `Retry-After`) sleeps in short parts and reads `attempt.stop_request()` between them. At a drain no grace runs: the worker waits for the body up to `shutdown_wait_limit`.
+  An `async fn` body waits for a stop request with `attempt.wait_stop_request().await`, which gives its `StopRequested`. With no stop it does not end: put it in a `tokio::select!` beside the work or the sleep (a `Retry-After`). A blocking body sleeps in short parts and reads `attempt.stop_request()` between them. At a drain no grace runs: the worker waits for the body up to `shutdown_wait_limit`.
 - Shared thread: a blocking body cannot be cancelled in place. A `BlockingTaskSpec` with `Execution::Shared` takes no `cancel_grace` (`CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`).
 - An attempt over its timeout ends with `TASK_TIMEOUT`, or with `TASK_STUCK` when the body does not stop and horsies kills its child process.
 - Isolated: the process is the boundary. `cancel_grace` after a cancel it is killed (`OnStopRequest::KillAfterGrace`, the default),
-  or it is left to the body (`OnStopRequest::LeaveToBody`): the body checks `attempt.stop_request()` in its loop. `check` lists a body that never does (`STOP_REQUEST_NOT_READ`, a finding). Its timeout is a stop request too: a body that goes on is killed after `cancel_grace` (5 s with `LeaveToBody`). A shared task takes no `on_stop_request` (`ON_STOP_REQUEST_ON_SHARED_TASK`).
+  or it is left to the body (`OnStopRequest::LeaveToBody`): the body checks `attempt.stop_request()` in its loop, or waits with `attempt.wait_stop_request()`. `check` lists a body that never does (`STOP_REQUEST_NOT_READ`, a finding). Its timeout is a stop request too: a body that goes on is killed after `cancel_grace` (5 s with `LeaveToBody`). A shared task takes no `on_stop_request` (`ON_STOP_REQUEST_ON_SHARED_TASK`).
 - A shared child that dies with two or more runs in it and no known culprit ends each attempt in it with `AttemptLostWithSharedChildProcess` (a member of `PROCESS_LOSS_CODES`).
-  A run whose retry policy lists that code runs again alone in an isolated child, to find the culprit. After a crash, a retry and the next wake-up of a workflow wait until a worker has an `IsolatedProcesses` group. Give at least one worker such a group.
+  A run whose retry policy lists that code runs again alone in an isolated child, to find the culprit. After a crash, a retry and the next wake-up of a workflow run in an isolated child. A worker with shared groups only starts one isolated child for this work, in the place of one shared seat. An `IsolatedProcesses` group keeps every shared seat for the other runs.
   With the default `Retry::none()` the run ends failed.
 - A task body runs in a child process. A child process is the same binary, started again with child arguments. See `configs.md`, `Worker and execution modes`.
 
@@ -195,7 +196,7 @@ pub fn steady_policy() -> Retry<ChargeError> {
 }
 ```
 
-- `max_attempts` counts every attempt (2 to 32,767). The delay before attempt `n` is `min(base * 2^(n-2), max_delay)`, moved by up to `jitter_pct` percent (0 to 100).
+- `max_attempts` counts every attempt (2 to 32,767). The delay before attempt `n` is `min(base * 2^(n-2), max_delay)`, moved by up to `jitter_pct` percent (0 to 100). The delay never exceeds `max_delay`, with its jitter too.
   A `delay` and a `max_delay` are at least 1 s.
 - `on(Error::CODE)` lists a declared error of this task. `on_built_in(codes)` lists built-in codes. Each call adds to the list.
   A policy cannot list `StoredInputUnreadable`, `TaskRunRecordUnreadable`, `StepInputRefused`, `RunLimitFull`, `ChildDepthLimitReached` or `SignalWaitTimedOut`: `create` refuses it.
@@ -264,6 +265,7 @@ The first argument of a body is the attempt: `horsies::Attempt` for `async fn`, 
 | `attempt.publish(VALUE, value).await` | Publish a named value that readers see (see below). It gives no outcome. |
 | `attempt.read_published(VALUE).await` | Read the latest value that this run published. |
 | `attempt.stop_request()` | `StopRequestAnswer::StopRequested(requested)` or `StopRequestAnswer::NoStopRequest`. |
+| `attempt.wait_stop_request().await` | Waits for a stop request and gives its `StopRequested` (`async fn` only). |
 | `attempt.spawn(name, future)` | Start a future as work of the attempt (`async fn` only): the attempt ends after it, and a cancel stops it. Do not use `tokio::spawn` for work that must not outlive the attempt. |
 
 A body that sees a stop request returns the `StopRequested` that it got: `Err(requested.into())`. A cancel ends the run `Cancelled`.
@@ -412,6 +414,7 @@ pub async fn wait_for_charge(app: &Client, run: &TaskRunRef<ChargeInput, Receipt
 
 - A declared error of the task comes back as itself in `WaitError::Failed`, not wrapped. The compiler checks the match.
 - `wait` reads the end of the run. `Duration::ZERO` reads the current answer once.
+- A `max_wait` can be the time left until a deadline (`deadline.saturating_duration_since(Instant::now())`): the client rounds a part below one microsecond up. A length that horsies stores (a timeout, a delay, a key window) is a whole number of microseconds, else the call is refused with `DURATION_NOT_WHOLE_MICROSECONDS`.
 - `WaitAnswer::StillOpen` means `max_wait` passed. It is not a failure.
 - `?` passes a failure on: `WaitError` implements `std::error::Error`.
 - Do not wait inside a task body. `attempt.app()` has no waits.
@@ -488,6 +491,12 @@ pub async fn cancel_then_rerun(app: &Client, run: &TaskRunRef<ChargeInput, Recei
 
 `app.transaction(&mut connection)` wraps a driver connection that holds an open transaction on the horsies database.
 A new run with no key is written in that transaction; every other call is held. The object of a call says when the call takes effect:
+
+| Are your tables in the horsies database? | Which call do you make? | Use | What it guarantees |
+|------|------|------|------|
+| Yes | `send`, `start`, `send_batch`, `start_batch` or `rerun`, with no key | `tx.now()` | The run exists if and only if your transaction commits. |
+| Yes | A call with a key, or a signal | `tx.after_commit()` | horsies applies the call after your commit. The apply can refuse it: read its answer. |
+| No, in a separate app database | Any call | `tx.after_commit()`, through the outbox table of that database | The same as in the row above. |
 
 - `tx.now()` writes the call in that transaction: `send`, `start`, `send_batch`, `start_batch`, `rerun`. The run exists if and only if the caller commits.
 - `tx.after_commit()` holds the call: `send_keyed`, `send_batch_keyed`, `start_keyed`, `start_batch_keyed`, `signal`, `signal_or_start`, `rerun_keyed`. horsies applies it after the commit, and the apply can refuse it.

@@ -218,6 +218,38 @@ Cap.UNLIMITED = Cap(None)
 
 
 @final
+class OutputLimit:
+    """How much live output one attempt of a task stores: `OutputLimit.at_most(limit)` or `OutputLimit.UNLIMITED`.
+    The limit counts the bytes of each chunk and 112 bytes for its row and index entry. The chunk that would pass it is
+    not stored: the output is cut there, and the body goes on."""
+
+    __slots__ = ('_limit',)
+    _limit: int | None
+    UNLIMITED: ClassVar[OutputLimit]
+    """No limit. The output of an attempt then ends only before chunk number 2,147,483,647."""
+
+    def __init__(self, _limit: int | None) -> None:
+        self._limit = _limit
+
+    @staticmethod
+    def at_most(limit: int) -> OutputLimit:
+        """At most `limit` (1 to 9,223,372,036,854,775,807) stored bytes for each attempt."""
+        return OutputLimit(limit)
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, OutputLimit) and self._limit == other._limit
+
+    def __hash__(self) -> int:
+        return hash(('OutputLimit', self._limit))
+
+    def __repr__(self) -> str:
+        return 'OutputLimit.UNLIMITED' if self._limit is None else f'OutputLimit.at_most({self._limit!r})'
+
+
+OutputLimit.UNLIMITED = OutputLimit(None)
+
+
+@final
 class Queue:
     """A queue where runs wait to be claimed. `priority` 1 is the highest (1 to 100)."""
 
@@ -490,7 +522,8 @@ class Retry:
         on: tuple[type[Error] | BuiltInCode, ...],
     ) -> Retry:
         """`max_attempts` 2 to 32,767 counts every attempt; the delay before attempt n is
-        `min(base * 2^(n-2), max_delay)`, moved by up to `jitter_pct` percent (0 to 100; at least 1 s).
+        `min(base * 2^(n-2), max_delay)`, moved by up to `jitter_pct` percent (0 to 100). A delay is at least
+        1 s and never above `max_delay`.
         """
         return Retry(
             kind='EXPONENTIAL',
@@ -843,6 +876,7 @@ class Task[In, T, E](AnyTask):
         '_retry',
         '_retry_is_set',
         '_retention',
+        '_output_limit',
         '_published',
         '_run_limit',
         '_input_type',
@@ -858,6 +892,7 @@ class Task[In, T, E](AnyTask):
     _retry: Retry
     _retry_is_set: bool
     _retention: DeclaredRetention
+    _output_limit: OutputLimit | _NotSetType
     _published: tuple[AnyPublishedValue, ...]
     _run_limit: RunLimit | KeyedRunLimit | None
     _input_type: object
@@ -878,6 +913,7 @@ class Task[In, T, E](AnyTask):
         retry: Retry,
         retry_is_set: bool = True,
         retention: Retention | _NotSetType | None,
+        output_limit: OutputLimit | _NotSetType = _NOT_SET,
         published: tuple[AnyPublishedValue, ...],
         run_limit: RunLimit | KeyedRunLimit | None,
     ) -> None:
@@ -888,6 +924,7 @@ class Task[In, T, E](AnyTask):
         self._retry = retry
         self._retry_is_set = retry_is_set
         self._retention = _declared_retention(retention)
+        self._output_limit = output_limit
         self._published = tuple(published)
         self._run_limit = run_limit
         in_tp, ok_tp, err_tp, is_async = extract_callable_types(body)
@@ -1194,6 +1231,7 @@ class TaskDecorator:
         '_cancel_grace_is_set',
         '_on_stop_request',
         '_on_stop_request_is_set',
+        '_output_limit',
         '_published',
         '_run_limit',
     )
@@ -1209,6 +1247,7 @@ class TaskDecorator:
     _cancel_grace_is_set: bool
     _on_stop_request: OnStopRequest | None
     _on_stop_request_is_set: bool
+    _output_limit: OutputLimit | _NotSetType
     _published: tuple[AnyPublishedValue, ...]
     _run_limit: RunLimit | KeyedRunLimit | None
 
@@ -1227,6 +1266,7 @@ class TaskDecorator:
         cancel_grace_is_set: bool,
         on_stop_request: OnStopRequest | None,
         on_stop_request_is_set: bool,
+        output_limit: OutputLimit | _NotSetType,
         published: tuple[AnyPublishedValue, ...],
         run_limit: RunLimit | KeyedRunLimit | None,
     ) -> None:
@@ -1242,6 +1282,7 @@ class TaskDecorator:
         self._cancel_grace_is_set = cancel_grace_is_set
         self._on_stop_request = on_stop_request
         self._on_stop_request_is_set = on_stop_request_is_set
+        self._output_limit = output_limit
         self._published = tuple(published)
         self._run_limit = run_limit
 
@@ -1272,6 +1313,7 @@ class TaskDecorator:
             retry=self._retry,
             retry_is_set=self._retry_is_set,
             retention=self._retention,
+            output_limit=self._output_limit,
             published=self._published,
             run_limit=self._run_limit,
         )
@@ -1287,12 +1329,14 @@ def task(
     retry: Retry = ...,
     retention: Retention = ...,
     cancel_grace: timedelta = ...,
+    output_limit: OutputLimit = ...,
     published: tuple[AnyPublishedValue, ...] = (),
     run_limit: RunLimit | KeyedRunLimit | None = None,
 ) -> TaskDecorator:
     """Declares a shared task (3 required arguments; `timeout`: 1 s to 49.7 days). `cancel_grace` (5 s by default,
     > 0, no maximum) is the time after a stop request before the child drains; a thread seat cannot be cancelled, so
-    a `def` body takes none (`CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`)."""
+    a `def` body takes none (`CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`). `output_limit` (1 GiB by default) is how much live
+    output one attempt stores."""
 
 
 @overload
@@ -1306,10 +1350,12 @@ def task(
     retention: Retention = ...,
     cancel_grace: timedelta = ...,
     on_stop_request: OnStopRequest = ...,
+    output_limit: OutputLimit = ...,
     published: tuple[AnyPublishedValue, ...] = (),
     run_limit: RunLimit | KeyedRunLimit | None = None,
 ) -> TaskDecorator:
-    """Declares an isolated task. `on_stop_request` (`KILL_AFTER_GRACE` by default) is only for an isolated task."""
+    """Declares an isolated task. `on_stop_request` (`KILL_AFTER_GRACE` by default) is only for an isolated task.
+    `output_limit` (1 GiB by default) is how much live output one attempt stores."""
 
 
 def task(
@@ -1322,14 +1368,17 @@ def task(
     retention: Retention | None | _NotSetType = _NOT_SET,
     cancel_grace: timedelta | None | _NotSetType = _NOT_SET,
     on_stop_request: OnStopRequest | None | _NotSetType = _NOT_SET,
+    output_limit: OutputLimit | _NotSetType = _NOT_SET,
     published: tuple[AnyPublishedValue, ...] = (),
     run_limit: RunLimit | KeyedRunLimit | None = None,
 ) -> TaskDecorator:
     """Declares a shared task (3 required arguments; `timeout`: 1 s to 49.7 days). `cancel_grace` (5 s by default,
     > 0, no maximum) is the time after a stop request before the child drains; a thread seat cannot be cancelled, so
-    a `def` body takes none (`CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`).
+    a `def` body takes none (`CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`). `output_limit` (1 GiB by default) is how much live
+    output one attempt stores.
 
     Declares an isolated task. `on_stop_request` (`KILL_AFTER_GRACE` by default) is only for an isolated task.
+    `output_limit` (1 GiB by default) is how much live output one attempt stores.
     """
     queue_is_set = queue is not _NOT_SET
     retry_is_set = retry is not _NOT_SET and retry is not None
@@ -1348,6 +1397,7 @@ def task(
         cancel_grace_is_set=cancel_grace_is_set,
         on_stop_request=None if isinstance(on_stop_request, _NotSetType) else on_stop_request,
         on_stop_request_is_set=on_stop_request_is_set,
+        output_limit=output_limit,
         published=published,
         run_limit=run_limit,
     )

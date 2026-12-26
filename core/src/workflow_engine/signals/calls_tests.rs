@@ -152,7 +152,7 @@ async fn set_paused(h: &GraphTestHarness, run: Uuid, paused: bool) {
 
 pub(super) async fn park<F>(h: &GraphTestHarness, body: F)
 where
-    F: for<'a> FnOnce(&'a mut DurableContext) -> BodyFuture<'a>,
+    F: for<'a> FnOnce(&'a mut DurableContext) -> BodyFuture<'a> + Send,
 {
     let parked = turn(h, body).await;
     assert!(
@@ -1054,7 +1054,7 @@ async fn a_held_start_batch_applies_all_or_none_and_a_key_conflict_is_stored_as_
     let report = relay_same_db_commands(&h.pool, StatementLog::Off, None, None, RELAY_BATCH)
         .await
         .expect("relay");
-    assert_eq!((report.applied, report.refused), (1, 1));
+    assert_eq!((report.applied, report.refused.len()), (1, 1));
     let batch_answer = call_answer_horsies(&h.pool, StatementLog::Off, &database, &held.call)
         .await
         .expect("answer");

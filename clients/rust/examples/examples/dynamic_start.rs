@@ -16,7 +16,7 @@ use horsies::{
     GraphSpec, HorsiesError, NoError, NodeValue, RunDeadline, SendOutcome, StartOutcome, Task,
     TaskSpec, WaitAnswer, WorkflowRunId,
 };
-use horsies_examples::{config_with, isolated_worker, main_of, DemoFuture};
+use horsies_examples::{DemoFuture, config_with, isolated_worker, main_of};
 use serde::{Deserialize, Serialize};
 
 /// The codes of `start_report`'s own errors.
@@ -88,10 +88,10 @@ impl Graph for RegionalReport {
     }
 
     fn build(g: &mut GraphBuilder, region: String) -> GraphEnd<String> {
-        let sales = g.task("fetch_sales", FetchSales::call(region));
+        let sales = g.task("fetch_sales", FetchSales::node_call(region));
         let report = g.task(
             "format_report",
-            FormatReport::call(FormatInput {
+            FormatReport::node_call(FormatInput {
                 sales: sales.value(),
             }),
         );
@@ -130,7 +130,8 @@ fn definitions() -> Definitions {
 }
 
 fn build_app() -> Result<Client, String> {
-    Client::create(definitions(), config_with(isolated_worker())).map_err(|error| error.to_string())
+    Client::create(definitions(), config_with(isolated_worker())?)
+        .map_err(|error| error.to_string())
 }
 
 fn demo(app: &Client) -> DemoFuture<'_> {

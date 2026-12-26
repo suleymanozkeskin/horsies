@@ -550,9 +550,10 @@ _MEMBER_SPEC_IDS: Final[Mapping[str, str]] = {
 
 
 def member_kinds_of_spec(call: str) -> frozenset[OutcomeKinds]:
-    """The outcomes that the spec gives to the member of a wait: `ctx.wait_first (reply)` waits for a reply."""
-    member = call.partition(' (')[2].rstrip(')')
-    spec_id = _MEMBER_SPEC_IDS.get(member)
+    """The outcomes that the spec gives to the members of a wait: `ctx.wait_first (reply)` waits for a reply. A
+    `ctx.wait_first` for an arrival waits for the end of a task run too."""
+    name, _, member = call.partition(' (')
+    spec_id = _MEMBER_SPEC_IDS.get(member.rstrip(')'), 'change_of.end.task' if name == 'ctx.wait_first' else None)
     return frozenset() if spec_id is None else _kinds(_spec()[spec_id])
 
 
@@ -571,7 +572,7 @@ _NOT_GIVEN: Final[Mapping[str, str]] = {
     r'workflow_context\.(cancel\S*|pause|resume|unblock|fail|request_end|state\S*|published|record) \w+ INVALID_CALL': (
         IN_ANOTHER_REPLY
     ),
-    r'workflow_context\.new_segment ERR NEW_SEGMENT_WITH_OPEN_STEPS': IN_ANOTHER_REPLY,
+    r'workflow_context\.new_segment ERR (NEW_SEGMENT_WITH_OPEN_STEPS|INVALID_CALL)': IN_ANOTHER_REPLY,
     r'workflow_context\.cancel\.task NOT_APPLIED COMMAND_ON_OWN_RUN': 'the own run of a body is a workflow run',
 }
 """The outcomes of the spec that no answer gives, with the cause. Each pattern names whole outcomes."""

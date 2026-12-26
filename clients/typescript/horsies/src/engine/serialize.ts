@@ -13,9 +13,9 @@ import { walkChildNesting } from "../check/child_nesting.ts";
 import type { ChildStarts, NestedGraphRun } from "../check/child_nesting.ts";
 import { buildGraphBlueprintJson, buildGraphForCheck, GraphBuildMistake } from "./graph.ts";
 import { scanBody } from "../check/body_scan.ts";
-import type { AskedPatch, ParseProgram } from "../check/body_scan.ts";
+import type { AskedPatch, NamedWaitFaultCode, ParseProgram } from "../check/body_scan.ts";
 import { unreadStopRequestProblems } from "../check/stop_request.ts";
-import { problemsOfScan, toHostProblemDtos } from "../check/host_problems.ts";
+import { positionInBody, problemsOfScan, toHostProblemDtos } from "../check/host_problems.ts";
 import type { ReadSource } from "../check/declared_names.ts";
 import {
   dedupe,
@@ -46,6 +46,7 @@ import { getAddon, unwrapSync } from "./bridge.ts";
 import { raiseSite, siteDto, type SourceSite } from "./caller_site.ts";
 import type {
   CapInternal,
+  OutputLimitInternal,
   DatabaseStepTaskDefinitionInternal,
   DefinitionsInternal,
   DurableFunctionDefinitionInternal,
@@ -73,9 +74,19 @@ import type {
   Definitions,
   Duration,
   GraphBody,
+  MatchKey,
   Schema,
   ValueCodec,
 } from "./types.ts";
+
+/** What each fault of the members of a `ctx.waitFirst` says. */
+const NAMED_WAIT_FAULT_TEXT: Readonly<Record<NamedWaitFaultCode, string>> = {
+  WAIT_MEMBER_LIST_NOT_LITERAL: "the members of ctx.waitFirst are not an object literal that the call writes; a list built at run time is ctx.waitFirstList",
+  WAIT_MEMBER_NAME_NOT_LITERAL: "a member name of ctx.waitFirst is computed",
+  WAIT_MEMBER_COUNT_ABOVE_MAXIMUM: "ctx.waitFirst names more than 8 members",
+  WAIT_MEMBER_NAME_EMPTY: "a member of ctx.waitFirst has the empty name",
+  WAIT_MEMBER_NAME_NOT_IDENTIFIER: "a member name of ctx.waitFirst is not an identifier, or is _ or __proto__",
+};
 
 /** The schema of the published value declaration `published`. Pure. */
 function publishedSchema(published: AnyPublishedValue): Schema<unknown> {
@@ -256,6 +267,15 @@ function serializeCap(cap: CapInternal): unknown {
   return cap._limit === null
     ? { kind: "UNLIMITED" }
     : { kind: "AT_MOST", limit: cap._limit, stripes: cap._stripes ?? null };
+}
+
+/** The output limit of a task as declared, or `null` for none: the core applies its default. Pure. */
+function serializeOutputLimit(limit: OutputLimitInternal | undefined): unknown {
+  if (limit === undefined) {
+    return null;
+  }
+
+  return limit._limit === null ? { kind: "UNLIMITED" } : { kind: "AT_MOST", bytes: limit._limit };
 }
 
 /** The cancel grace of a task as declared, in microseconds, or `null` for none. An isolated task whose body decides at
@@ -589,6 +609,8 @@ export function serializeDefinitions(
   definitions: Definitions,
   options?: {
     readonly valueCodec?: ValueCodec | undefined;
+    /** Whether this process runs bodies; absent: it does. */
+    readonly bodies?: "RUN_BY_THIS_PROCESS" | "NOT_RUN_BY_THIS_PROCESS" | undefined;
     /** Parses body source for the scan of durable bodies, graph builders and the task bodies that a stop request is left to;
      * absent: no body is scanned. */
     readonly parseProgram?: ParseProgram | undefined;
@@ -609,8 +631,8 @@ export function serializeDefinitions(
   const tasksDto: unknown[] = [];
 
   /** One workflow of the bundle: the form of its first version, the distinct (name, buffer limit) signals of all its
-   * versions in version order (a name with two limits is two entries, which the check refuses:
-   * `SIGNAL_BUFFER_LIMIT_CONFLICT`), and its published value names (`mergePublishedNames`). */
+   * versions in version order (a name with two limits or two match key rules is two entries, which the check
+   * refuses: `SIGNAL_BUFFER_LIMIT_CONFLICT`, `SIGNAL_MATCH_KEY_RULE_CONFLICT`), and its published value names (`mergePublishedNames`). */
   const workflowsMap = new Map<
     string,
     {
@@ -619,7 +641,12 @@ export function serializeDefinitions(
       readonly site: ReturnType<typeof siteDto>;
       readonly signals: Map<
         string,
-        { readonly name: string; readonly buffer_limit: number; readonly site: ReturnType<typeof siteDto> }
+        {
+          readonly name: string;
+          readonly buffer_limit: number;
+          readonly match_key_rule: MatchKey;
+          readonly site: ReturnType<typeof siteDto>;
+        }
       >;
       readonly published: { readonly name: string; readonly site: ReturnType<typeof siteDto> }[];
     }
@@ -765,6 +792,13 @@ export function serializeDefinitions(
     processSchedule(sched);
   }
 
+  /** Whether the code manifest names the definition of `body`. A process that runs no body names each definition, so the
+   * check asks for no body; a process that runs bodies names only those that have one, and the check refuses the others
+   * (`IMPLEMENTATION_NOT_LISTED`). */
+  function listedAsCode(body: object | undefined): boolean {
+    return body !== undefined || options?.bodies === "NOT_RUN_BY_THIS_PROCESS";
+  }
+
   function processTaskImpl(impl: TaskImplementationInternal): void {
     if (impl._kind === "TASK") {
       // SAFETY: public branded handle was constructed by this package with its internal metadata.
@@ -772,9 +806,11 @@ export function serializeDefinitions(
 
       collectDeclaredRecordUnions(`task ${def.name}`, definitionTypes(def._signature, def._published), recordUnionsDto);
 
-      registeredTaskNames.push(def.name);
+      if (listedAsCode(impl._body)) {
+        registeredTaskNames.push(def.name);
+      }
 
-      if (def._execution._mode === "SHARED_THREAD") {
+      if (def._execution._mode === "SHARED_THREAD" && listedAsCode(impl._body)) {
         registeredBlockingTaskNames.push(def.name);
       }
 
@@ -805,6 +841,7 @@ export function serializeDefinitions(
           run_limit: serializeRunLimitBinding(def._runLimit),
           cancel_grace_micros: cancelGraceMicros,
           on_stop_request: onStopRequest,
+          output_limit: serializeOutputLimit(def._outputLimit),
           retention: def._retention !== undefined ? serializeRetention(def._retention) : null,
         },
         timeout_micros: declaredMicros(def._timeout, "timeout"),
@@ -816,7 +853,10 @@ export function serializeDefinitions(
         site: siteDto(def._site),
       });
 
-      if (options?.parseProgram !== undefined && def._execution._mode === "ISOLATED" && onStopRequest === "LEAVE_TO_BODY") {
+      if (
+        options?.parseProgram !== undefined && impl._body !== undefined &&
+        def._execution._mode === "ISOLATED" && onStopRequest === "LEAVE_TO_BODY"
+      ) {
         const scan = scanBody({ source: impl._body.toString(), bodyKind: "TASK_BODY" }, options.parseProgram);
 
         hostProblemsDto.push(...toHostProblemDtos(unreadStopRequestProblems(scan, { kind: "TASK", name: def.name }, def._site)));
@@ -835,7 +875,9 @@ export function serializeDefinitions(
 
     collectDeclaredRecordUnions(`task ${def.name}`, definitionTypes(def._signature, []), recordUnionsDto);
 
-    registeredDbStepNames.push(def.name);
+    if (listedAsCode(impl._body)) {
+      registeredDbStepNames.push(def.name);
+    }
 
     const errorDefs = def._signature.errors ?? [];
     const declaredErrors = errorDefs.map((e) => e.code);
@@ -871,6 +913,17 @@ export function serializeDefinitions(
     return out;
   }
 
+  /** The count of check inputs of a graph version. The core bounds it (1 to 100) because `check` runs the builder once
+   * for each input, and nothing else reads it. A process that runs no body can list a graph definition with no builder:
+   * no builder runs there, so the count is the smallest that the rule takes. */
+  function checkInputCountOf(impl: WorkflowImplementationInternal): number {
+    if (impl._graphBody !== undefined) {
+      return impl._graphBody.checkInputs.length;
+    }
+
+    return options?.bodies === "NOT_RUN_BY_THIS_PROCESS" ? 1 : 0;
+  }
+
   function processWorkflowImpl(impl: WorkflowImplementationInternal): void {
     const def = impl._definition;
 
@@ -895,12 +948,13 @@ export function serializeDefinitions(
     for (const sig of def._signals) {
       // SAFETY: runtime check and wire contract guarantee this narrowed type.
       const s = sig as unknown as SignalDefinitionInternal<string, unknown, unknown>;
-      const key = declarationKey({ name: s.name, buffer_limit: s._bufferLimit });
+      const key = declarationKey({ name: s.name, buffer_limit: s._bufferLimit, match_key_rule: s.matchKey });
 
       if (!wfAgg.signals.has(key)) {
         wfAgg.signals.set(key, {
           name: s.name,
           buffer_limit: s._bufferLimit,
+          match_key_rule: s.matchKey,
           site: siteDto(s._site),
         });
       }
@@ -927,11 +981,13 @@ export function serializeDefinitions(
 
       addErrorCodes({ kind: "WORKFLOW_VERSION", name: durDef.name, version: durDef.version }, durDef._signature.errors ?? []);
 
-      registeredDurableKeys.push(`${durDef.name}@${durDef.version}`);
-      durableManifestEntries.push({
-        name: durDef.name,
-        version: durDef.version,
-      });
+      if (listedAsCode(impl._durableBody)) {
+        registeredDurableKeys.push(`${durDef.name}@${durDef.version}`);
+        durableManifestEntries.push({
+          name: durDef.name,
+          version: durDef.version,
+        });
+      }
 
       const bodySource = impl._durableBody !== undefined ? impl._durableBody.toString() : "";
 
@@ -953,6 +1009,16 @@ export function serializeDefinitions(
         const subject = { kind: "WORKFLOW_VERSION", name: durDef.name, version: durDef.version } as const;
 
         hostProblemsDto.push(...toHostProblemDtos(problems.map((detail) => ({ code: "PATCH_NOT_DECLARED", subject, detail, site: impl._site }))));
+        hostProblemsDto.push(
+          ...toHostProblemDtos(
+            bodyScan.facts.namedWaitFaults.map(({ code, position }) => ({
+              code,
+              subject,
+              detail: `${NAMED_WAIT_FAULT_TEXT[code]}, at ${positionInBody(position)}`,
+              site: impl._site,
+            })),
+          ),
+        );
       }
 
       const explicitWaits = durDef._otherTargets.map((target) => serializeWaitTarget(target));
@@ -1106,11 +1172,13 @@ export function serializeDefinitions(
         recordUnionsDto,
       );
 
-      registeredGraphKeys.push(`${graphDef.name}@${graphDef.version}`);
-      graphManifestEntries.push({
-        name: graphDef.name,
-        version: graphDef.version,
-      });
+      if (listedAsCode(impl._graphBody)) {
+        registeredGraphKeys.push(`${graphDef.name}@${graphDef.version}`);
+        graphManifestEntries.push({
+          name: graphDef.name,
+          version: graphDef.version,
+        });
+      }
 
       const graphStepTargets = graphDef._otherTargets.map((target) => serializeWaitTarget(target));
       let hasUnlistedNode = false;
@@ -1246,7 +1314,7 @@ export function serializeDefinitions(
         run_limit: serializeRunLimitBinding(graphDef._runLimit),
         retention: graphDef._retention !== undefined ? serializeRetention(graphDef._retention) : null,
         run_deadline_us: graphDef._deadline !== null ? declaredMicros(graphDef._deadline, "deadline") : null,
-        body: { kind: "GRAPH", check_input_count: impl._graphBody?.checkInputs.length ?? 0 },
+        body: { kind: "GRAPH", check_input_count: checkInputCountOf(impl) },
         run_hooks: graphDef._endHooks.map(serializeHookTarget),
         step_definitions: dedupeTargets(graphStepTargets),
         signals: graphDef._signals.map((s) => s.name),
@@ -1328,7 +1396,11 @@ export function serializeDefinitions(
   const workflowsDto = workflowEntries.map((wf) => ({
     name: wf.name,
     form: wf.form,
-    signals: [...wf.signals.values()].map((signal) => ({ name: signal.name, buffer_limit: signal.buffer_limit })),
+    signals: [...wf.signals.values()].map((signal) => ({
+      name: signal.name,
+      buffer_limit: signal.buffer_limit,
+      match_key_rule: signal.match_key_rule,
+    })),
     published_value_names: wf.published.map((entry) => entry.name),
   }));
 

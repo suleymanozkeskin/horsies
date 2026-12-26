@@ -24,6 +24,7 @@ type NotSuccessKind =
   | "SCHEDULE_NAME_TAKEN"
   | "READER_ALREADY_REGISTERED"
   | "FEED_EMPTY"
+  | "OUTPUT_CUT"
   | "OUTPUT_DONE"
   | "ALREADY_FIRED";
 
@@ -42,6 +43,7 @@ const NOT_SUCCESS_KINDS: ReadonlySet<string> = new Set([
   "SCHEDULE_NAME_TAKEN",
   "READER_ALREADY_REGISTERED",
   "FEED_EMPTY",
+  "OUTPUT_CUT",
   "OUTPUT_DONE",
   "ALREADY_FIRED",
 ]);
@@ -66,6 +68,16 @@ export function assertOk<O extends { readonly kind: string }>(outcome: O): Unwra
 
   // SAFETY: the type `Unwrapped` mirrors this branch.
   return (VALUE_KINDS.has(outcome.kind) ? (outcome as unknown as { value: unknown }).value : outcome) as Unwrapped<O>;
+}
+
+/** Asserts that a wait got an answer of its member, not `TIME_REACHED`, and narrows the type to that answer. */
+export function assertCame<O extends object>(answer: O): Exclude<O, { readonly kind: "TIME_REACHED" }> {
+  if ("kind" in answer && answer.kind === "TIME_REACHED") {
+    assert.fail(`the wait reached its time: ${JSON.stringify(answer)}`);
+  }
+
+  // SAFETY: the assertion above refused `TIME_REACHED`.
+  return answer as Exclude<O, { readonly kind: "TIME_REACHED" }>;
 }
 
 /** Asserts the kind of `outcome` and narrows it to that kind. */

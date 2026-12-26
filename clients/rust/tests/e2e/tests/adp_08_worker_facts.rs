@@ -4,10 +4,11 @@ use std::time::Duration;
 
 use horsies::{
     ChildProcessFacts, ChildProcessState, Client, DrainClock, ExecutionKind, HealthCheckName,
-    HealthCheckStatus, RunRef, SendOutcome, TaskRunOpenCode, TaskRunState, WorkerEntry,
+    HealthCheckStatus, RunRef, SendOutcome, TaskRunOpenCode, TaskRunState, WaitAnswer, WorkerEntry,
     WorkerFacts,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
+use horsies_e2e::invariants;
 use horsies_e2e::programs::worker_facts::{self as program, DRAIN_LIMIT, Seconds};
 use horsies_e2e::selection::{Build, Mode, Program, Selection};
 
@@ -122,7 +123,7 @@ async fn adp_08_the_snapshot_counts_the_attempt_that_the_worker_claimed_and_did_
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn adp_08_a_worker_without_the_body_of_a_task_reports_it_in_its_snapshot_and_in_the_health_checks()
+async fn adp_08_a_worker_without_the_body_of_a_task_reports_it_and_the_run_waits_for_a_worker_that_has_the_body()
  {
     let mut scenario = Scenario::start(WORKER, "adp08_body")
         .await
@@ -179,6 +180,15 @@ async fn adp_08_a_worker_without_the_body_of_a_task_reports_it_in_its_snapshot_a
     // The run is released, not failed: it waits for a worker that has the body.
     let state = app.state(&run).await.expect("the run state");
     assert!(matches!(state.state, TaskRunState::Open(_)), "{state:?}");
+    // A worker with the body joins, and the worker without it goes on: the run ends with its first attempt.
+    let _joined = scenario
+        .workers
+        .start(selection(Program::FactsFull), "w3", &[])
+        .expect("the third worker starts");
+    let ended = app.wait(&run, Duration::from_secs(60)).await;
+    assert!(matches!(ended, Ok(WaitAnswer::Completed(_))), "{ended:?}");
+    let attempts = invariants::attempts(&app, &run).await;
+    assert_eq!(attempts.len(), 1, "{attempts:?}");
     app.close().await;
     scenario.finish().expect("the scenario finishes clean");
 }

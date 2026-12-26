@@ -77,7 +77,7 @@ pub mod t05 {
     /// A bare `ctx.run_step(..).await;` drops a step outcome: the refund case of the held-out dispute program
     /// (`unused_must_use` denied).
     pub async fn case(ctx: &WorkflowContext, order: Order) -> &'static str {
-        ctx.run_step(Charge::call(order)).await;
+        ctx.run_step(Charge::step_call(order)).await;
         "REFUND_BUYER"
     }
 }
@@ -86,10 +86,10 @@ pub mod t05 {
 pub mod t06 {
     use crate::fixtures::*;
     use horsies::{RunStop, Task, WorkflowContext};
-    /// `?` on a step whose task declares an error does not compile: `RunStop<E>` converts only from
-    /// `StepError<NoError>`, so a declared error that a task adds later fails the build on that line (E0277).
+    /// `?` on a step with a declared error compiles only in a body that declares the same error type: the author maps
+    /// another one, so a declared error that a task adds later fails the build on that line (E0277).
     pub async fn case(ctx: &WorkflowContext, order: Order) -> Result<Receipt, RunStop<OrderError>> {
-        let receipt = ctx.run_step(Charge::call(order)).await?;
+        let receipt = ctx.run_step(Charge::step_call(order)).await?;
         Ok(receipt)
     }
 }
@@ -160,7 +160,7 @@ pub mod t11 {
     /// A bound outcome that the code never reads fails the build (`unused_variables` denied by the program
     /// template).
     pub async fn case(ctx: &WorkflowContext, order: Order) {
-        let refunded = ctx.run_step(Charge::call(order)).await;
+        let refunded = ctx.run_step(Charge::step_call(order)).await;
     }
 }
 
@@ -289,7 +289,7 @@ pub mod t21 {
 #[cfg(feature = "t22_held_answer_of_another_verb")]
 pub mod t22 {
     use crate::fixtures::*;
-    use horsies::{HeldAnswer, Client, HeldSend, KeyedSendOutcome, TaskRunRef};
+    use horsies::{Client, HeldAnswer, HeldSend, KeyedSendOutcome, TaskRunRef};
     /// `held_answer` gives the outcome of its own verb: an unkeyed held send never answers `KeyConflict` (E0308).
     pub async fn case(app: &Client, call: HeldSend<TaskRunRef<Order, Receipt, ChargeError>>) {
         if let Ok(HeldAnswer::Resolved(KeyedSendOutcome::KeyConflict(_))) =
@@ -300,7 +300,7 @@ pub mod t22 {
 
 #[cfg(feature = "t23_parsed_held_call_without_its_verb")]
 pub mod t23 {
-    use horsies::{Client, AnyHeldCall};
+    use horsies::{AnyHeldCall, Client};
     /// A parsed held call is the closed union of the held verbs: `held_answer` takes the verb's own type, never
     /// the union (E0277).
     pub async fn case(app: &Client, text: &str) {
@@ -387,8 +387,8 @@ pub mod t28 {
 #[cfg(feature = "t29_transient_error_in_a_caller_transaction")]
 pub mod t29 {
     use crate::fixtures::*;
-    use horsies::{CallerTransaction, Task};
     use horsies::sets::TxSendReason;
+    use horsies::{CallerTransaction, Task};
     /// A fault of a statement on the caller connection aborts the caller's transaction: a call there answers
     /// `CallerTransactionFailed` with that code as its cause, never `TransientError` (E0599).
     pub async fn case(tx: &mut CallerTransaction<'_, TestConnection>, order: Order) -> bool {
@@ -682,17 +682,112 @@ pub mod sealed_id {
 #[cfg(feature = "wait_first_of_nine_members")]
 pub mod wait_first_of_nine_members {
     use crate::fixtures::*;
+    use horsies::{WorkflowContext, wait_first};
+    use std::time::Duration;
+    fn read<T>(_answer: T) {}
+    /// `wait_first!` takes at most 8 members: the message says "this one has 9".
+    pub async fn case(ctx: WorkflowContext) {
+        wait_first!(ctx, until = Duration::from_secs(1), {
+            m0 = NUDGE.arrival() => read(m0),
+            m1 = NUDGE.arrival() => read(m1),
+            m2 = NUDGE.arrival() => read(m2),
+            m3 = NUDGE.arrival() => read(m3),
+            m4 = NUDGE.arrival() => read(m4),
+            m5 = NUDGE.arrival() => read(m5),
+            m6 = NUDGE.arrival() => read(m6),
+            m7 = NUDGE.arrival() => read(m7),
+            m8 = NUDGE.arrival() => read(m8),
+            timeout => {},
+        });
+    }
+}
+
+#[cfg(feature = "wait_first_of_one_member")]
+pub mod wait_first_of_one_member {
+    use crate::fixtures::*;
+    use horsies::{WorkflowContext, wait_first};
+    use std::time::Duration;
+    fn read<T>(_answer: T) {}
+    /// `wait_first!` takes 2 members or more: the message says "this one has 1".
+    pub async fn case(ctx: WorkflowContext) {
+        wait_first!(ctx, until = Duration::from_secs(1), {
+            m0 = NUDGE.arrival() => read(m0),
+            timeout => {},
+        });
+    }
+}
+
+#[cfg(feature = "wait_first_with_a_repeated_name")]
+pub mod wait_first_with_a_repeated_name {
+    use crate::fixtures::*;
+    use horsies::{WorkflowContext, wait_first};
+    use std::time::Duration;
+    fn read<T>(_answer: T) {}
+    /// Each member of a `wait_first!` has its own name: the message says "two members have the name `nudge`".
+    pub async fn case(ctx: WorkflowContext) {
+        wait_first!(ctx, until = Duration::from_secs(1), {
+            nudge = NUDGE.arrival() => read(nudge),
+            nudge = NUDGE.arrival() => read(nudge),
+            timeout => {},
+        });
+    }
+}
+
+#[cfg(feature = "wait_first_with_the_name_underscore")]
+pub mod wait_first_with_the_name_underscore {
+    use crate::fixtures::*;
+    use horsies::{WorkflowContext, wait_first};
+    use std::time::Duration;
+    fn read<T>(_answer: T) {}
+    /// `_` is no name of a member of `wait_first!`: the message says "`_` names no member".
+    pub async fn case(ctx: WorkflowContext) {
+        wait_first!(ctx, until = Duration::from_secs(1), {
+            _ = NUDGE.arrival() => {},
+            nudge = NUDGE.arrival() => read(nudge),
+            timeout => {},
+        });
+    }
+}
+
+#[cfg(feature = "wait_first_with_a_name_outside_ascii")]
+pub mod wait_first_with_a_name_outside_ascii {
+    use crate::fixtures::*;
+    use horsies::{WorkflowContext, wait_first};
+    use std::time::Duration;
+    fn read<T>(_answer: T) {}
+    /// A name of a member of `wait_first!` is an ASCII identifier: the message says "has a character outside".
+    pub async fn case(ctx: WorkflowContext) {
+        wait_first!(ctx, until = Duration::from_secs(1), {
+            größe = NUDGE.arrival() => read(größe),
+            nudge = NUDGE.arrival() => read(nudge),
+            timeout => {},
+        });
+    }
+}
+
+#[cfg(feature = "wait_first_without_a_timeout_arm")]
+pub mod wait_first_without_a_timeout_arm {
+    use crate::fixtures::*;
+    use horsies::{WorkflowContext, wait_first};
+    use std::time::Duration;
+    fn read<T>(_answer: T) {}
+    /// A `wait_first!` says what happens when its time bound passes: the message says "the last arm is missing".
+    pub async fn case(ctx: WorkflowContext) {
+        wait_first!(ctx, until = Duration::from_secs(1), {
+            nudge = NUDGE.arrival() => read(nudge),
+            other = NUDGE.arrival() => read(other),
+        });
+    }
+}
+
+#[cfg(feature = "wait_first_list_and_stop_others_is_gone")]
+pub mod wait_first_list_and_stop_others_is_gone {
+    use crate::fixtures::*;
     use horsies::WorkflowContext;
     use std::time::Duration;
-    /// `wait_first` takes at most 8 members (E0277).
+    /// The option of a list wait is `ctx.unfinished(Unfinished::Stop).wait_first_list(..)`; no method of its own has it (E0599).
     pub async fn case(ctx: WorkflowContext) {
-        let a = || NUDGE.arrival();
-        let _ = ctx
-            .wait_first(
-                (a(), a(), a(), a(), a(), a(), a(), a(), a()),
-                Duration::from_secs(1),
-            )
-            .await;
+        let _ = ctx.wait_first_list_and_stop_others(vec![NUDGE.arrival()], Duration::from_secs(1)).await;
     }
 }
 
@@ -703,9 +798,7 @@ pub mod task_call_as_wait_member {
     use std::time::Duration;
     /// A wait member is an arrival, a `ChangeOf` or a pending step, not a call (E0277).
     pub async fn case(ctx: WorkflowContext, order: Order) {
-        let _ = ctx
-            .wait_first((Charge::call(order),), Duration::from_secs(1))
-            .await;
+        let _ = ctx.wait(Charge::call(order), Duration::from_secs(1)).await;
     }
 }
 
@@ -995,7 +1088,7 @@ pub mod step_end_hook_input_mismatch {
     pub async fn case(ctx: WorkflowContext, order: Order) {
         let hook = EndHook::task(FulfillEnded::definition(), Some(Duration::from_secs(60)));
         let _ = ctx
-            .run_step_with_end_hooks(Charge::call(order), [hook])
+            .run_step_with_end_hooks(Charge::step_call(order), [hook])
             .await;
     }
 }
@@ -1060,7 +1153,7 @@ pub mod wait_all_of_nine {
     use horsies::{Task, WorkflowContext};
     /// `wait_all` takes at most 8 members; `wait_all_list` takes more (E0277).
     pub async fn case(ctx: WorkflowContext, order: Order) {
-        let p = ctx.start_step(Charge::call(order)).await;
+        let p = ctx.start_step(Charge::step_call(order)).await;
         let _ = ctx
             .wait_all((
                 p.clone(),
@@ -1138,7 +1231,7 @@ pub mod graph_child_node_reasons {
     /// A graph child node can end `EndJoinNotMet`: its node reasons are `GraphNodeEndReason`, not the default
     /// `NodeEndReason` (E0308).
     pub fn case(g: &mut GraphBuilder, orders: Vec<Order>) -> WorkNode<Receipt, NoError> {
-        g.child("child", Batch::call(orders))
+        g.child("child", Batch::child_call(orders))
     }
 }
 
@@ -1157,7 +1250,7 @@ pub mod publish_as_of_another_type {
     use horsies::{GraphBuilder, Task};
     /// A node publishes its value under a published value of its value type (E0308).
     pub fn case(g: &mut GraphBuilder, order: Order) {
-        let node = g.task("charge", Charge::call(order));
+        let node = g.task("charge", Charge::node_call(order));
         g.publish_as(&node, PROGRESS);
     }
 }
@@ -1396,7 +1489,7 @@ pub mod untyped_lost_call_as_typed {
     pub fn case(
         text: &str,
     ) -> Result<MaybeSent<TaskRunRef<Order, Receipt, ChargeError>>, InvalidCall> {
-        horsies::parse_lost_call(text)
+        text.parse::<horsies::LostCall>()
     }
 }
 
@@ -1628,6 +1721,189 @@ pub mod change_wait_never_answers_token_of_another_run {
     }
 }
 
+#[cfg(feature = "step_call_has_no_delay")]
+pub mod step_call_has_no_delay {
+    use crate::fixtures::*;
+    use horsies::Task;
+    use std::time::Duration;
+    /// A step call has no `delay` method (E0599).
+    pub fn case(order: Order) {
+        let _ = Charge::step_call(order).delay(Duration::from_secs(60));
+    }
+}
+
+#[cfg(feature = "step_call_has_no_queue")]
+pub mod step_call_has_no_queue {
+    use crate::fixtures::*;
+    use horsies::{Queue, Task};
+    /// A step call has no `queue` method (E0599).
+    pub fn case(order: Order) {
+        let _ = Charge::step_call(order).queue(Queue::new("fast", 10));
+    }
+}
+
+#[cfg(feature = "step_call_has_no_retention")]
+pub mod step_call_has_no_retention {
+    use crate::fixtures::*;
+    use horsies::{Retention, Task};
+    /// A step call has no `retention` method (E0599).
+    pub fn case(order: Order) {
+        let _ = Charge::step_call(order).retention(Retention::days(1));
+    }
+}
+
+#[cfg(feature = "task_call_as_step")]
+pub mod task_call_as_step {
+    use crate::fixtures::*;
+    use horsies::{Task, WorkflowContext};
+    /// A step takes a step call, not the call of a send (E0308).
+    pub async fn case(ctx: WorkflowContext, order: Order) {
+        let _ = ctx.run_step(Charge::call(order)).await;
+    }
+}
+
+#[cfg(feature = "lost_call_has_no_display")]
+pub mod lost_call_has_no_display {
+    use crate::fixtures::*;
+    use horsies::{LostReply, MaybeSent, TaskRunRef};
+    /// The text of a lost call holds the input of the request, so a lost call has no `Display` (E0277).
+    pub fn case(maybe: &MaybeSent<TaskRunRef<Order, Receipt, ChargeError>, LostReply>) -> String {
+        format!("{maybe}")
+    }
+}
+
+#[cfg(feature = "node_call_has_no_delay")]
+pub mod node_call_has_no_delay {
+    use crate::fixtures::*;
+    use horsies::Task;
+    use std::time::Duration;
+    /// A node call has no `delay` method (E0599).
+    pub fn case(order: Order) {
+        let _ = Charge::node_call(order).delay(Duration::from_secs(60));
+    }
+}
+
+#[cfg(feature = "child_call_has_no_delay")]
+pub mod child_call_has_no_delay {
+    use crate::fixtures::*;
+    use horsies::DurableFunction;
+    use std::time::Duration;
+    /// A child call has no `delay` method (E0599).
+    pub fn case(input: Order) {
+        let _ = Fulfill::child_call(input).delay(Duration::from_secs(60));
+    }
+}
+
+#[cfg(feature = "node_call_has_no_retention")]
+pub mod node_call_has_no_retention {
+    use crate::fixtures::*;
+    use horsies::Retention;
+    use horsies::Task;
+    /// A node call has no `retention` method (E0599).
+    pub fn case(order: Order) {
+        let _ = Charge::node_call(order).retention(Retention::days(1));
+    }
+}
+
+#[cfg(feature = "child_call_has_no_retention")]
+pub mod child_call_has_no_retention {
+    use crate::fixtures::*;
+    use horsies::DurableFunction;
+    use horsies::Retention;
+    /// A child call has no `retention` method (E0599).
+    pub fn case(input: Order) {
+        let _ = Fulfill::child_call(input).retention(Retention::days(1));
+    }
+}
+
+#[cfg(feature = "task_call_as_node")]
+pub mod task_call_as_node {
+    use crate::fixtures::*;
+    use horsies::{GraphBuilder, Task};
+    /// A node takes a node call, not the call of a send (E0308).
+    pub fn case(g: &mut GraphBuilder, order: Order) {
+        let _ = g.task("charge", Charge::call(order));
+    }
+}
+
+#[cfg(feature = "start_call_as_child")]
+pub mod start_call_as_child {
+    use crate::fixtures::*;
+    use horsies::{DurableFunction, WorkflowContext};
+    /// A child takes a child call, not the call of a start (E0277).
+    pub async fn case(ctx: WorkflowContext, input: Order) {
+        let _ = ctx.run_child(Fulfill::call(input)).await;
+    }
+}
+
+#[cfg(feature = "task_call_has_no_among")]
+pub mod task_call_has_no_among {
+    use crate::fixtures::*;
+    use horsies::Task;
+    /// The call of a send names one definition, so it has no `among` method (E0599).
+    pub fn case(order: Order) {
+        let _ = Charge::call(order).among([Charge::definition()]);
+    }
+}
+
+#[cfg(feature = "start_call_has_no_among")]
+pub mod start_call_has_no_among {
+    use crate::fixtures::*;
+    use horsies::DurableFunction;
+    /// The call of a start names one definition, so it has no `among` method (E0599).
+    pub fn case(input: Order) {
+        let _ = Fulfill::call(input).among([Fulfill::definition()]);
+    }
+}
+
+#[cfg(feature = "graph_child_call_has_no_delay")]
+pub mod graph_child_call_has_no_delay {
+    use crate::fixtures::*;
+    use horsies::Graph;
+    use std::time::Duration;
+    /// A graph child call has no `delay` method (E0599).
+    pub fn case(orders: Vec<Order>) {
+        let _ = Batch::child_call(orders).delay(Duration::from_secs(60));
+    }
+}
+
+#[cfg(feature = "graph_child_call_has_no_retention")]
+pub mod graph_child_call_has_no_retention {
+    use crate::fixtures::*;
+    use horsies::{Graph, Retention};
+    /// A graph child call has no `retention` method (E0599).
+    pub fn case(orders: Vec<Order>) {
+        let _ = Batch::child_call(orders).retention(Retention::days(1));
+    }
+}
+
+#[cfg(feature = "graph_start_call_has_no_among")]
+pub mod graph_start_call_has_no_among {
+    use crate::fixtures::*;
+    use horsies::Graph;
+    /// The call of a graph start names one definition, so it has no `among` method (E0599).
+    pub fn case(orders: Vec<Order>) {
+        let _ = Batch::call(orders).among([Batch::definition()]);
+    }
+}
+
+#[cfg(feature = "held_call_has_no_parse")]
+pub mod held_call_has_no_parse {
+    use horsies::AnyHeldCall;
+    /// A held call is read back with `text.parse::<AnyHeldCall>()` only (E0599).
+    pub fn case(text: &str) {
+        let _ = AnyHeldCall::parse(text);
+    }
+}
+
+#[cfg(feature = "parse_lost_call_is_gone")]
+pub mod parse_lost_call_is_gone {
+    /// A lost call is read back with `text.parse::<LostCall>()` only (E0425).
+    pub fn case(text: &str) {
+        let _ = horsies::parse_lost_call(text);
+    }
+}
+
 #[cfg(feature = "inline_step_call_has_no_start_by")]
 pub mod inline_step_call_has_no_start_by {
     use crate::fixtures::*;
@@ -1635,8 +1911,7 @@ pub mod inline_step_call_has_no_start_by {
     use std::time::Duration;
     /// An inline step call has no `start_by` method (E0599).
     pub fn case(order: Order) {
-        let _ = Charge::inline_call(order)
-            .start_by(StartBy::FirstAttempt(Duration::from_secs(60)));
+        let _ = Charge::inline_call(order).start_by(StartBy::FirstAttempt(Duration::from_secs(60)));
     }
 }
 

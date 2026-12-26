@@ -36,7 +36,7 @@ AsyncHorsies.create(
 | `worker` | no | The `Worker` that `app.serve()` and `horsies worker` run. An app without it sends, reads and operates, and it cannot serve. See [Worker Architecture](/horsies/workers/worker-architecture/), which lists the other settings of the `Worker` and the `WorkflowPolicy`. |
 | `scheduler` | no | `Scheduler(check_interval=...)` runs the scheduler inside the worker: it fires the schedules of the code and of the database. With no `Scheduler` the worker fires none; when the definitions list a schedule, `horsies check` gives the finding `WORKER_HAS_NO_SCHEDULER`. `check_interval` is whole seconds, 1 to 60, default 1 s. A value outside that bound reports `VALUE_OUT_OF_BOUND` with the subject `scheduler`. A part of a second reports `DURATION_NOT_WHOLE_SECONDS`. |
 | `app_databases` | no | Up to 64 `AppDatabase` values: separate application databases that hold an outbox. See [Send in Your Transaction](/horsies/operations/send-in-your-transaction/). |
-| `telemetry` | no | `Telemetry(logs=, metrics_port=, otlp_trace_endpoint=)`. The default is text logs, no metrics and no traces. `logs=LogFormat.JSON` writes one JSON object per line. |
+| `telemetry` | no | `Telemetry(logs=, metrics=, otlp_trace_endpoint=)`. The default is text logs, no metrics and no traces. `metrics=MetricsEndpoint(port=9464)` serves the metrics and the health probes of the worker on `localhost`; `host="0.0.0.0"` serves them on every IPv4 address. `logs=LogFormat.JSON` writes one JSON object per line. |
 | `value_codec` | no | A `ValueCodec` that encodes and decodes stored values (encryption, compression). Every process of the app must use the same codec. |
 | `refuse_sends_and_starts` | no | `True` refuses every call that makes a run with `SENDS_AND_STARTS_TURNED_OFF`. It is for a rolling deploy. The default is `False`. |
 | `give_up_after` | no | How long the library repeats a lost or failed write inside one call before it answers `Not...` or `Maybe...`. 0 or more: zero is one try. The default is 5 s. |
@@ -79,11 +79,13 @@ horsies check app:app --live
 | Exit code | Meaning |
 |-----------|---------|
 | 0 | No problem and no finding. |
-| 1 | Findings only. |
-| 2 | At least one problem, or the database refused the live check. |
-| 3 | A transient error. The same command may succeed later. |
-| 5 | Importing the app raised. |
+| 3 | The deployment refused the live check, for example a database with no schema. |
+| 4 | A transient error. The same command may succeed later. |
+| 6 | Importing the app failed. |
+| 7 | Findings only. |
+| 8 | At least one problem. |
 | 64 | The command line is wrong. |
+| 70 | A defect ended the check. |
 
 A finding does not stop `create` or a worker. A static problem (a result of `horsies check` without `--live`) refuses `create`. A live problem is a result of `check --live`: it does not stop a worker, and it needs a decision.
 

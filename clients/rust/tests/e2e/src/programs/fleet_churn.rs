@@ -4,10 +4,11 @@
 use std::time::Duration;
 
 use horsies::{
-    Attempt, AttemptStop, Cap, Definitions, DurableFunction, DurableFunctionCall,
-    DurableFunctionSpec, DurableRunRef, Execution, FirstOf1, IsolatedProcesses, MatchKeyRequired,
-    NoError, Queue, Retry, RunStop, SharedAsyncProcesses, SharedProcessSpec, SharedThreadProcesses,
-    Signal, Task, TaskRunRef, TaskSpec, Worker, WorkflowContext, WorkflowPolicy,
+    Attempt, AttemptStop, BoundedWaitAnswer, Cap, Definitions, DurableFunction,
+    DurableFunctionCall, DurableFunctionSpec, DurableRunRef, Execution, IsolatedProcesses,
+    MatchKeyRequired, NoError, Queue, Retry, RunStop, SharedAsyncProcesses, SharedProcessSpec,
+    SharedThreadProcesses, Signal, Task, TaskRunRef, TaskSpec, Worker, WorkflowContext,
+    WorkflowPolicy,
 };
 use serde::{Deserialize, Serialize};
 
@@ -126,7 +127,7 @@ impl DurableFunction for FleetChurn {
         let mut pending = Vec::new();
         for number in 1..=STEPS_PER_RUN {
             pending.push(
-                ctx.start_step(FleetStep::call(StepIn {
+                ctx.start_step(FleetStep::step_call(StepIn {
                     label: value.label.clone(),
                     number,
                 }))
@@ -136,11 +137,11 @@ impl DurableFunction for FleetChurn {
         let mut signal_total = 0;
         for _ in 0..SIGNALS_PER_RUN {
             match ctx
-                .wait_first((FLEET_SIGNAL.arrival_matching(&value.label),), WAIT_WINDOW)
+                .wait(FLEET_SIGNAL.arrival_matching(&value.label), WAIT_WINDOW)
                 .await
             {
-                FirstOf1::First(received) => signal_total += received.payload.amount,
-                FirstOf1::TimeReached(_) => {
+                BoundedWaitAnswer::Member(received) => signal_total += received.payload.amount,
+                BoundedWaitAnswer::TimeReached(_) => {
                     panic!("{}: no fleet signal within the wait window", value.label)
                 }
             }

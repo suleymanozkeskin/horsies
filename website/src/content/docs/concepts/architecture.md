@@ -50,7 +50,7 @@ A worker describes its child processes with `SharedAsyncProcesses`, `SharedThrea
 
 ## Wake-up and Claim
 
-- A write that makes a run claimable owes a notice on the doorbell of its claim route: a send, a retry, a workflow start, an armed wake-up, a queue resume. The notice is `NOTIFY` on `horsies_route_<route id>`. After the commit, the notice reaches the workers that serve the route.
+- A write that makes a run claimable owes a notice on the doorbell of its claim route: a send, a retry, a workflow start, an armed wake-up, a queue resume. The notice is `NOTIFY` on `horsies_route_<route id>`. After the commit, the notice reaches the workers that serve the route. On a direct or session-mode connection a send of one task rings the doorbell itself, right after its commit.
 - A worker keeps one listener for all its routes. A notice that arrives wakes one claim turn. A burst of notices wakes the loop once.
 - A lost notice does not lose a run. The claim loop also claims on a safety poll every 5 seconds, and after a reconnect of the listener.
 - A doorbell pre-empts a lingering wake-up only when a due attempt or a due wake-up of its budget is still unclaimed and no seat is free. A doorbell that arrives after the claim that already seated the work does not suspend the wake-up that waits for it; the claim check excludes the runs that the worker holds.
@@ -69,7 +69,7 @@ A graph and a durable function are workflow runs. One engine runs both.
 
 - A workflow run advances in **wake-ups**. A wake-up runs in a child process, records what it did, and ends. A wake-up of a durable function replays its recorded calls, then goes on past the last one.
 - A step of a workflow run is a task run or a child workflow run. A task run that is a step has the state `WAITS_FOR_WORKFLOW_RUN` while its workflow run is paused.
-- A wake-up that crashes is retried up to `wake_up_crash_limit` (the `WorkflowPolicy` of the worker). Past it, the run goes to quarantine with `WAKE_UP_CRASH_LIMIT_REACHED`. A quarantined run waits for an operator command.
+- A run whose wake-up crashes, meets a refused statement or meets a stored row that breaks its contract tries again, until its count of such wake-ups reaches `wake_up_crash_limit` (the `WorkflowPolicy` of the worker). Then the run goes to quarantine. A crash gives the reason `WAKE_UP_CRASH_LIMIT_REACHED`; the other two give `DATABASE_STATEMENT_REFUSED` and `RECORD_UNREADABLE`. A quarantined run waits for an operator command. See [What Counts Toward the Crash Limit](/horsies/workers/worker-architecture/#what-counts-toward-the-crash-limit).
 - A wake-up that finds a recorded call that its code no longer makes quarantines the run with `JOURNAL_MISMATCH`. See [Workflow Semantics](/horsies/concepts/workflows/workflow-semantics/).
 
 ## Schedules
@@ -91,7 +91,7 @@ A relay pass ends after 64 answered commands. A relay wake (a notice, a safety p
 ## Events and Telemetry
 
 - Each change of a run writes an event to the feed in the same transaction. A sequencer orders the events. A reader that registers by name reads them in order and resumes from a saved position. See [Queues, Run Limits and the Event Feed](/horsies/monitoring/broker-methods/).
-- A worker serves its own metrics on `Telemetry(metrics_port=...)`. The web UI mount serves the fleet gauges of the cluster at `/metrics`. Traces go to an OTLP endpoint. See [Observability](/horsies/observability/overview/).
+- A worker serves its own metrics on `Telemetry(metrics=MetricsEndpoint(port=...))`. The web UI mount serves the fleet gauges of the cluster at `/metrics`. Traces go to an OTLP endpoint. See [Observability](/horsies/observability/overview/).
 
 ## Concurrency Limits
 

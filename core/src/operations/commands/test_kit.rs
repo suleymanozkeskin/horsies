@@ -117,6 +117,15 @@ impl LostReplyHooks {
             .unwrap_or_else(PoisonError::into_inner)
             .push(call);
     }
+
+    /// The calls whose next reply is still armed as lost ([`Self::arm`]): no reply of
+    /// them was lost yet. A test asserts with it that its loss took place.
+    pub(crate) fn still_armed(&self) -> Vec<CallName> {
+        self.armed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
 }
 
 impl sealed::Sealed for LostReplyHooks {}

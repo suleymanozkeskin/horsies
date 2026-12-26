@@ -149,7 +149,7 @@ const DEFINITIONS = Definitions({
   ],
   workflows: [
     implement(RECEIVER, async (ctx, input) => {
-      ignore(await ctx.waitFirst([GO.arrival()], { until: Duration.hours(12) }));
+      ignore(await ctx.wait(GO.arrival(),{ until: Duration.hours(12) }));
 
       return ok(input);
     }),

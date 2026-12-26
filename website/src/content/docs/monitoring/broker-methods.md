@@ -10,7 +10,7 @@ tags: [monitoring, queues, run limits, feed, operator commands]
 
 Three parts of the app serve operators and monitors: `app.queues`, `app.limits` and `app.feed`. The program of [Health Reads](/horsies/monitoring/health-reads/) (`tasks.py` and `app.py`) declares the queue `reports` and the run limit `exports` that this page uses.
 
-A command takes a `reason` of up to 1,024 bytes. A reason with the character U+0000 is refused with `TEXT_FORM_MALFORMED`. A command whose reply was lost gives a `Maybe...` outcome with `retry` set to `SAME_CALL_READS_THE_STATE`: the same command again is safe, and its answer says which state it found. `app.repeat` does not take it. For example, a second `pause` answers `AlreadyInTargetState`. See [The Same Call Again](/horsies/tasks/errors/#the-same-call-again).
+A command takes a `reason` of 1 to 1,024 bytes. An empty or a longer reason is refused with `TEXT_SIZE_OUT_OF_RANGE`, and a reason with the character U+0000 with `TEXT_HAS_NUL`. A command whose reply was lost gives a `Maybe...` outcome with `retry` set to `SAME_CALL_READS_THE_STATE`: the same command again is safe, and its answer says which state it found. `app.repeat` does not take it. For example, a second `pause` answers `AlreadyInTargetState`. See [The Same Call Again](/horsies/tasks/errors/#the-same-call-again).
 
 ## Queues
 
@@ -138,12 +138,12 @@ A reader is a name that the feed keeps a place for.
 
 | Call | Does | Outcomes |
 |------|------|----------|
-| `app.feed.register(name, start=..., max_lag=...)` | Registers a reader. `start` is `FeedStart.NOW`, `FeedStart.OLDEST` or a `FeedPosition` (exclusive, as `after=` of `read`). `max_lag` is at least 1 minute. No maximum. | `ReaderRegistered(position)`, `ReaderAlreadyRegistered`, `ReaderNotRegistered`, `MaybeReaderRegistered` |
-| `app.feed.read(name, after=..., max_wait=...)` | Returns at most 1,000 events after `after`, waits up to `max_wait` for one. `after` acknowledges the events up to it. | `FeedWindow(events, last_position)`, `FeedEmpty(position)`, `NotRead` (`FeedGap`, `FeedReaderNotRegistered`, `FeedPositionAheadOfReader`, ...), `MaybeAcknowledged` |
+| `app.feed.register(name, start=..., max_lag=...)` | Registers a reader. `start` is `FeedStart.NOW`, `FeedStart.OLDEST` or a `FeedPosition` (exclusive: the reader gets the events after it). `max_lag` is at least 1 minute. No maximum. | `ReaderRegistered(position)`, `ReaderAlreadyRegistered`, `ReaderNotRegistered`, `MaybeReaderRegistered` |
+| `app.feed.acknowledge_and_read(name, acknowledge_to=..., max_wait=...)` | Acknowledges the events up to `acknowledge_to`, then returns at most 1,000 events after it. Waits up to `max_wait` for one. Retention may drop every event up to `acknowledge_to`: pass only the position of the last event that you processed. | `FeedWindow(events, last_position)`, `FeedEmpty(position)`, `NotRead` (`FeedGap`, `FeedReaderNotRegistered`, `FeedPositionAheadOfReader`, ...), `MaybeAcknowledged` |
 | `app.feed.unregister(name)` | Removes the reader. | `ReaderRemoved`, `ReaderAlreadyAbsent`, `ReaderNotRemoved`, `MaybeReaderRemoved` |
 | `app.feed.current_position()` | The position of the end of the feed. | `Found(FeedPosition)` |
 
-- Each event has its own `position` (`EventAtPosition.position`). A reader that saves the position of the last event that it handled, and crashes, resumes with `after=` that position and gets the next event.
+- Each event has its own `position` (`EventAtPosition.position`). A reader that saves the position of the last event that it handled, and crashes, resumes with `acknowledge_to=` that position and gets the next event.
 - The feed keeps the unread events of a reader for `max_lag`. After that, retention may drop them. A read then gives `NotRead(FeedGap)`. `gap.lowest_position` is the oldest position that is still there. The health check `FEED_READER_LAG` fails at 80 percent of `max_lag`.
 - `app.ops.on_notice(handler)` is a best-effort callback for the events of the worker process. It is not durable. Use the feed for durable delivery.
 
@@ -199,7 +199,7 @@ async def main() -> None:
 
         ended = 0
         while ended == 0:
-            match await app.feed.read(READER, after=after, max_wait=timedelta(seconds=5)):
+            match await app.feed.acknowledge_and_read(READER, acknowledge_to=after, max_wait=timedelta(seconds=5)):
                 case FeedWindow(events, last_position):
                     for item in events:
                         if isinstance(item.event, TaskRunEndedEvent):

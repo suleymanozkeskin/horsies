@@ -44,7 +44,7 @@ use crate::broker::core_rows::{
     RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
-use crate::broker::owed_notices::NoticePump;
+use crate::broker::owed_notices::{NoticePump, PumpPool};
 use crate::broker::pools::OpenPools;
 use crate::broker::run_limits::{
     arrive_due_entries_of_keys, arrive_new_runs, move_promoted_entries_in, ArrivedWaiting, NewRun,
@@ -52,7 +52,7 @@ use crate::broker::run_limits::{
 };
 use crate::catalog::{DeployCode, InvalidCallCode, RunEndKind, TransientCode};
 use crate::core::defaults::{
-    BATCH_ITEM_MAXIMUM, LOCK_NS_LIMIT_KEY, MAX_CLIENT_CLOCK_SKEW_SECS,
+    BATCH_ITEM_MAXIMUM, LOCK_NS_CALL, LOCK_NS_LIMIT_KEY, MAX_CLIENT_CLOCK_SKEW_SECS,
     RUN_TO_ARRIVE_NOTICE_PAYLOAD, STORED_VALUE_MAXIMUM, WAITING_RUNS_NOTICE_CHANNEL,
 };
 use crate::core::history::enqueue::resolve::{
@@ -77,15 +77,23 @@ use crate::db::{
 use crate::worker::doorbells::route_doorbell_channel;
 use crate::workflow_engine::limit_keying::{RegisteredLimitColumns, RegisteredRunLimit};
 
+/// Takes the call lock of `$2` ([`CallLock`]), for which it waits, and then reads the clock and the
+/// settings: a delay counts from the end of the wait. It takes no lock when `$2` is NULL.
 pub(crate) static READ_CLOCK_AND_SETTINGS: TypedStatement = TypedStatement::new(
     "enqueue_read_clock_and_settings",
-    "SELECT \
+    "WITH call AS MATERIALIZED ( \
+         SELECT CASE WHEN $2::uuid IS NULL THEN false \
+              ELSE pg_advisory_xact_lock($1::integer, hashtext($2::uuid::text)) IS NOT NULL \
+         END AS is_locked \
+     ) \
+     SELECT \
          horsies.horsies_now() AS db_now, \
          horsies.horsies_clock_timestamp() AS called_at, \
-         cs.stored_value_limit \
-     FROM (SELECT 1) AS _probe \
+         cs.stored_value_limit, \
+         call.is_locked \
+     FROM call \
      LEFT JOIN horsies.horsies_cluster_settings cs ON true",
-    &[],
+    &[ParameterType::Int4, ParameterType::Uuid],
 );
 
 /// Reads the classes `$1` with the count of the partitions that a forever class
@@ -518,6 +526,24 @@ pub enum SendMode {
     Repeat,
 }
 
+/// Whether a send takes the lock of its call ([`LOCK_NS_CALL`]) for the rest of its transaction.
+///
+/// A copy of a call holds it until its commit has ended, also while the commit waits for a
+/// standby. So a refused repeat sees whether another copy can still commit.
+///
+/// The first statement of the transaction waits for it, before the copy locks or writes a row. So
+/// a copy writes only while it holds the lock, two copies cannot wait for each other, and a repeat
+/// that waited reads the end of the copy before it. A repeat beside a copy that hangs holds one
+/// connection, for at most the bound of its call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CallLock {
+    /// The transaction is that of the send alone; the id is the first one of the call.
+    Asked(Uuid),
+    /// The transaction belongs to a caller, a relay, an attempt or a schedule: no client
+    /// repeats the send by itself.
+    NotAsked,
+}
+
 /// Provenance attached when an enqueued task run is a rerun (`origin = 3`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RerunLineage {
@@ -725,7 +751,7 @@ pub enum SendTaskError {
         due_at: DateTime<Utc>,
         max_due_at: DateTime<Utc>,
     },
-    #[error("item {item_index} deadline {deadline} must be strictly after due_at {due_at}")]
+    #[error("item {item_index} start_by {deadline} must be strictly after due_at {due_at}")]
     DeadlineNotAfterDueTime {
         item_index: usize,
         due_at: DateTime<Utc>,
@@ -781,6 +807,12 @@ pub enum SendTaskError {
         item_index: usize,
         task_name: String,
     },
+    /// A repeat found that the registry has other options than the remembered ones of its call.
+    /// It wrote nothing. `task_name` is the task of the first item.
+    #[error(
+        "the definition of task {task_name} has other options now than when the call was made"
+    )]
+    OptionsOfDefinitionDiffer { task_name: String },
     #[error(
         "item {item_index} idempotency key {key_digest} conflicts with existing task run \
          {existing_task_run_id}"
@@ -830,7 +862,9 @@ impl From<ContractBreach> for SendTaskError {
 pub enum NoticeDrain<'a> {
     /// The send pokes the notice pump of these open pools after its commit,
     /// and the pump sends the owed notices at once. Every send of the core
-    /// outside its tests drains.
+    /// that owes a notice drains, outside its tests. A send of one item by
+    /// its statement on a pool that keeps its sessions owes none
+    /// ([`Self::told_by_the_write`]).
     Pump(&'a Arc<OpenPools>),
     /// The send leaves the owed notices in the outbox: a test that sends
     /// with no open pools. The doorbells ring when the test drains the
@@ -844,6 +878,16 @@ impl<'a> NoticeDrain<'a> {
     pub(crate) fn after_commit(self) {
         match self {
             Self::Pump(open_pools) => NoticePump::poke(open_pools),
+            #[cfg(test)]
+            Self::LeaveInOutbox => {}
+        }
+    }
+
+    /// Notes a committed write that owes no notice, because its process told it itself. No drain
+    /// starts; the feed sequencer of the worker still looks for the events of the write.
+    pub(crate) fn told_by_the_write(self) {
+        match self {
+            Self::Pump(open_pools) => open_pools.pump().note_write_elsewhere(),
             #[cfg(test)]
             Self::LeaveInOutbox => {}
         }
@@ -1278,14 +1322,12 @@ async fn send_items_in_tx_with_lineage(
     let deadline = pool.caller_work_deadline();
     let mut conn = checkout_batch(pool, &READ_CLOCK_AND_SETTINGS, deadline).await?;
     let mut tx = conn
-        .begin(IsolationLevel::ReadCommitted, deadline)
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
         .await
         .map_err(BrokerError::from)?;
 
     let applied =
-        match apply_send_items_with_lineage_on_tx(&mut tx, log, items, lineages, mode, deadline)
-            .await
-        {
+        match apply_send_items_of_own_tx(&mut tx, log, items, lineages, mode, deadline).await {
             Ok(applied) => applied,
             Err(err) => {
                 let needs_replication_wait = matches!(err, SendTaskError::KeyConflict { .. });
@@ -1306,6 +1348,22 @@ async fn send_items_in_tx_with_lineage(
     Ok(applied.answer)
 }
 
+/// Applies `items` in the transaction of the send alone, which holds the call lock from its first
+/// statement ([`CallLock`]).
+async fn apply_send_items_of_own_tx(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    items: &[PreparedTaskSend],
+    lineages: Option<&[Option<SendTaskLineage>]>,
+    mode: SendMode,
+    deadline: WorkDeadline,
+) -> Result<AppliedSendBatch, SendTaskError> {
+    let call_lock = items.first().map_or(CallLock::NotAsked, |first| {
+        CallLock::Asked(first.task_run_id)
+    });
+    apply_send_items_with_lineage_on_tx(tx, log, items, lineages, mode, call_lock, deadline).await
+}
+
 /// Applies `items` inside an already-open `READ COMMITTED` transaction `tx`
 /// without committing or rolling back `tx`.
 ///
@@ -1317,7 +1375,8 @@ pub(crate) async fn apply_send_items_on_tx(
     mode: SendMode,
     deadline: WorkDeadline,
 ) -> Result<AppliedSendBatch, SendTaskError> {
-    apply_send_items_with_lineage_on_tx(tx, log, items, None, mode, deadline).await
+    apply_send_items_with_lineage_on_tx(tx, log, items, None, mode, CallLock::NotAsked, deadline)
+        .await
 }
 
 /// Applies one task rerun (`origin = 3`) inside an already-open `READ COMMITTED`
@@ -1339,6 +1398,7 @@ pub(crate) async fn apply_rerun_item_on_tx(
         std::slice::from_ref(item),
         Some(&lineages),
         mode,
+        CallLock::NotAsked,
         deadline,
     )
     .await
@@ -1365,6 +1425,7 @@ pub(crate) async fn apply_schedule_fire_item_on_tx(
         std::slice::from_ref(item),
         Some(&lineages),
         SendMode::Repeat,
+        CallLock::NotAsked,
         deadline,
     )
     .await
@@ -1494,6 +1555,7 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
     items: &[PreparedTaskSend],
     lineages: Option<&[Option<SendTaskLineage>]>,
     mode: SendMode,
+    call_lock: CallLock,
     deadline: WorkDeadline,
 ) -> Result<AppliedSendBatch, SendTaskError> {
     if items.is_empty() {
@@ -1525,7 +1587,16 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
     }
 
     // 1. Read database clock + cluster stored_value_limit.
-    let clock_rows = query_in(tx, log, &READ_CLOCK_AND_SETTINGS.bind().finish(), deadline)
+    let first_id = match call_lock {
+        CallLock::Asked(first_id) => Some(first_id),
+        CallLock::NotAsked => None,
+    };
+    let bound = READ_CLOCK_AND_SETTINGS
+        .bind()
+        .value(&LOCK_NS_CALL)
+        .value(&first_id)
+        .finish();
+    let clock_rows = query_in(tx, log, &bound, deadline)
         .await
         .map_err(BrokerError::from)?;
     let clock_row = one_row(clock_rows, &READ_CLOCK_AND_SETTINGS).map_err(BrokerError::from)?;

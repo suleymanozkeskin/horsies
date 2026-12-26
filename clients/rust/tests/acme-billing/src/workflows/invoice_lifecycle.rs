@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use horsies::{
     DurableFunction, DurableFunctionSpec, EndHook, EndRequest, Execution, FirstOf2, Retention,
-    RunStop, StepError, Task, WorkflowContext,
+    RunStop, StepError, Task, WorkflowContext, wait_first,
 };
 
 use crate::shared::{
@@ -65,7 +65,7 @@ impl DurableFunction for InvoiceLifecycle {
 
         // No charge without a notice. A failed notice ends the run as failed, and its cause names
         // this step. `?` compiles here only because the email task declares no error.
-        ctx.run_step(SendInvoiceEmail::call(charge_notice(&input)))
+        ctx.run_step(SendInvoiceEmail::step_call(charge_notice(&input)))
             .await?;
         ctx.publish(INVOICE_STAGE, InvoiceStage::ChargeNoticeSent)
             .await;
@@ -77,7 +77,7 @@ impl DurableFunction for InvoiceLifecycle {
             customer_id: input.customer_id.clone(),
             amount_cents: input.amount_cents,
         };
-        let receipt = match ctx.run_step(ChargeCard::call(charge)).await {
+        let receipt = match ctx.run_step(ChargeCard::step_call(charge)).await {
             Ok(receipt) => receipt,
             Err(StepError::Failed(ChargeError::CardDeclined { decline_code })) => {
                 ctx.publish(INVOICE_STAGE, InvoiceStage::Declined).await;
@@ -97,7 +97,7 @@ impl DurableFunction for InvoiceLifecycle {
             charge_id: receipt.charge_id.clone(),
             amount_cents: receipt.amount_cents,
         };
-        match ctx.run_step(PostPayment::call(posting)).await {
+        match ctx.run_step(PostPayment::step_call(posting)).await {
             Ok(_entry) => {}
             Err(StepError::Failed(LedgerPostError::LedgerRejected { reason })) => {
                 return Err(refund_unposted_charge(&ctx, &receipt, reason).await);
@@ -131,13 +131,8 @@ async fn finance_approval(
     ctx.publish(INVOICE_STAGE, InvoiceStage::AwaitingFinanceApproval)
         .await;
     let approval = FINANCE_APPROVAL.arrival_matching(&input.invoice_id);
-    // language rule: Rust has no union of the member types, so the first of two members comes as
-    // FirstOf2, with one variant per member in order.
-    match ctx
-        .wait_first((approval, EndRequest::arrival()), APPROVAL_WINDOW)
-        .await
-    {
-        FirstOf2::First(approval) => {
+    wait_first!(ctx, until = APPROVAL_WINDOW, {
+        approval = approval => {
             let ack = ApprovalAck {
                 accepted: true,
                 recorded_by: "invoice_lifecycle".to_string(),
@@ -150,17 +145,17 @@ async fn finance_approval(
             let by = approval.payload.reviewer;
             Err(InvoiceError::ApprovalDenied { by }.into())
         }
-        FirstOf2::Second(request) => {
+        request = EndRequest::arrival() => {
             ctx.publish(INVOICE_STAGE, InvoiceStage::Cancelled).await;
             // end_run_cancelled() gives the RunStop of a cancelled end.
             Err(request.end_run_cancelled())
         }
-        FirstOf2::TimeReached(_) => {
+        timeout => {
             ctx.publish(INVOICE_STAGE, InvoiceStage::ApprovalExpired)
                 .await;
             Err(InvoiceError::ApprovalExpired.into())
         }
-    }
+    })
 }
 
 /// The ledger refused the payment, so the charge goes back to the customer. The run ends here in
@@ -174,7 +169,7 @@ async fn refund_unposted_charge(
         charge_id: receipt.charge_id.clone(),
         reason: format!("the ledger refused the payment: {ledger_reason}"),
     };
-    match ctx.run_step(RefundCharge::call(refund)).await {
+    match ctx.run_step(RefundCharge::step_call(refund)).await {
         Ok(_refund) => {
             ctx.publish(INVOICE_STAGE, InvoiceStage::Refunded).await;
             InvoiceError::PaymentReversed {

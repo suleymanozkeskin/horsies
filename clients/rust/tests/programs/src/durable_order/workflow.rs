@@ -6,8 +6,8 @@
 use std::time::Duration;
 
 use horsies::{
-    DurableFunction, DurableFunctionSpec, Execution, FirstOf1, Retention, RunStop, StepError, Task,
-    WorkflowContext,
+    BoundedWaitAnswer, DurableFunction, DurableFunctionSpec, Execution, Retention, RunStop,
+    StepError, Task, WorkflowContext,
 };
 
 use crate::durable_order::domain::{
@@ -41,7 +41,7 @@ impl DurableFunction for ProcessOrder {
         input: OrderInput,
     ) -> Result<ShipmentRecord, RunStop<OrderError>> {
         // Step 1: reserve stock.
-        let reserve_call = ReserveStock::call(ReserveStockInput {
+        let reserve_call = ReserveStock::step_call(ReserveStockInput {
             order_id: input.order_id.clone(),
             sku: input.sku.clone(),
             quantity: input.quantity,
@@ -56,10 +56,10 @@ impl DurableFunction for ProcessOrder {
 
         // Step 2: wait for the payment confirmation, at most 3 days.
         let payment_id = match ctx
-            .wait_first((PAYMENT_CONFIRMED.arrival(),), Duration::from_secs(3 * DAY))
+            .wait(PAYMENT_CONFIRMED.arrival(), Duration::from_secs(3 * DAY))
             .await
         {
-            FirstOf1::First(received) => {
+            BoundedWaitAnswer::Member(received) => {
                 let recorded_at = ctx.now().await;
                 ctx.reply(
                     &received,
@@ -71,8 +71,8 @@ impl DurableFunction for ProcessOrder {
                 .await;
                 received.payload.payment_id
             }
-            FirstOf1::TimeReached(_) => {
-                let release_call = ReleaseStock::call(ReleaseStockInput {
+            BoundedWaitAnswer::TimeReached(_) => {
+                let release_call = ReleaseStock::step_call(ReleaseStockInput {
                     reservation_id: reservation.reservation_id,
                     reason: "payment expired".to_string(),
                 });
@@ -89,7 +89,7 @@ impl DurableFunction for ProcessOrder {
         ctx.sleep(Duration::from_secs(HOUR)).await;
 
         // Step 4: ship the order, with compensation when the carrier rejects it.
-        let ship_call = ShipOrder::call(ShipOrderInput {
+        let ship_call = ShipOrder::step_call(ShipOrderInput {
             order_id: input.order_id.clone(),
             reservation_id: reservation.reservation_id.clone(),
             destination: input.destination,
@@ -97,12 +97,12 @@ impl DurableFunction for ProcessOrder {
         match ctx.run_step(ship_call).await {
             Ok(shipment) => Ok(shipment),
             Err(StepError::Failed(ShipOrderError::CarrierRejected { reason })) => {
-                let release_call = ReleaseStock::call(ReleaseStockInput {
+                let release_call = ReleaseStock::step_call(ReleaseStockInput {
                     reservation_id: reservation.reservation_id,
                     reason: format!("carrier rejected: {reason}"),
                 });
                 ctx.run_step(release_call).await?;
-                let refund_call = RefundPayment::call(RefundPaymentInput {
+                let refund_call = RefundPayment::step_call(RefundPaymentInput {
                     payment_id,
                     order_id: input.order_id,
                     reason: format!("carrier rejected: {reason}"),

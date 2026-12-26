@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -13,32 +14,19 @@ from tests.e2e.generated.palette_types import GenAsk, GenError, GenNote, GenTigh
 JsonEntry = dict[str, object]
 
 
-class TasksBehindALookup:
-    """The palette tasks behind an attribute that is found at run time: the scan of `horsies check` runs no code of the
-    program, so it cannot name a task that this object gives."""
+class FunctionBehindAnObject[**P, R]:
+    """A function that an object calls: the scan of `horsies check` follows functions, not objects, so it does not see the
+    calls that the function makes on the builder. Only `other_targets` can list their targets."""
 
-    def __init__(self, tasks: object) -> None:  # SAFETY: the lookup forwards each attribute of any task set
-        self._tasks = tasks
+    def __init__(self, function: Callable[P, R]) -> None:
+        self._function = function
 
-    def __getattr__(self, name: str) -> object:  # SAFETY: the value is a task of the palette; the caller reads this object as the task set
-        # kein-slop: ignore[no-dynamic-getattr] -- the dynamic read is the subject: a target that no static read can name
-        return getattr(self._tasks, name)
+    def __call__(self, *args: P.args, **kwargs: P.kwargs) -> R:
+        return self._function(*args, **kwargs)
 
 
 class BodyRaised(Exception):
     """The scripted raise of a body that ends with `BodyRaises`: the run blocks."""
-
-WAIT_ANSWERS = (
-    horsies.First,
-    horsies.Second,
-    horsies.Third,
-    horsies.Fourth,
-    horsies.Fifth,
-    horsies.Sixth,
-    horsies.Seventh,
-    horsies.Eighth,
-)
-"""The answer classes of `wait_first`, in member order. `MAX_WAIT_MEMBERS` of the generator is below their count."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -177,16 +165,6 @@ def payload_text(payload: object) -> str:  # SAFETY: the value is the payload or
             return question
         case _:
             raise AssertionError(f'unknown signal payload {payload!r}')
-
-
-def wait_answer(answer: object) -> tuple[int, object] | None:  # SAFETY: the value is the payload or the answer of an app call, of any type; the function checks its type before it reads it
-    """The member index and the value of a `wait_first` answer, or `None` for `TimeReached`."""
-    if isinstance(answer, horsies.TimeReached):
-        return None
-    for index, answer_class in enumerate(WAIT_ANSWERS):
-        if isinstance(answer, answer_class):
-            return index, answer.value
-    raise AssertionError(f'unknown wait answer {answer!r}')
 
 
 def trail_of(state: RunState) -> tuple[str, ...]:

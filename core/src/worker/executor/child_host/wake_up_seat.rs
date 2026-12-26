@@ -544,20 +544,27 @@ fn route_frame(
     FrameRoute::Routed
 }
 
-/// Gives `signal` to the host of wake-up `key`. A full queue drops it with
+/// Gives `signal` to the host of wake-up `key`. A host that ends its wake-up
+/// reads no signal more, so the signal is not needed. A full queue drops it with
 /// a warning: the host's own time limit still ends the wake-up.
 pub(super) fn give_signal(
     signals: &mpsc::Sender<WakeUpControlSignal>,
     signal: WakeUpControlSignal,
     key: WakeUpKey,
 ) {
-    if let Err(refused) = signals.try_send(signal) {
-        tracing::warn!(
+    match signals.try_send(signal) {
+        Ok(()) => {}
+        Err(mpsc::error::TrySendError::Closed(signal)) => tracing::debug!(
             workflow_run_id = %key.workflow_run_id,
             wake_up_generation = key.claim_generation,
-            "the control signal {signal:?} of the running wake-up was dropped ({refused}); its \
-             time limit ends it"
-        );
+            "the control signal {signal:?} came to a wake-up that ends already; it is not needed"
+        ),
+        Err(mpsc::error::TrySendError::Full(signal)) => tracing::warn!(
+            workflow_run_id = %key.workflow_run_id,
+            wake_up_generation = key.claim_generation,
+            "the control signal {signal:?} of the running wake-up was dropped: \
+             {WAKE_UP_CONTROL_SIGNALS} signals before it are not read yet; its time limit ends it"
+        ),
     }
 }
 
@@ -915,7 +922,10 @@ async fn decision_of_failure(
         end_failed_wake_up(&failed, &stopped.error).await
     };
     let decision = match end {
-        FailedWakeUpEnd::DueAgain => WakeUpBodyDecision::TransientDbFailure { steps_recorded },
+        FailedWakeUpEnd::DueAgain(cause) => WakeUpBodyDecision::EngineStopped {
+            cause,
+            steps_recorded,
+        },
         FailedWakeUpEnd::Settled => {
             let quarantined = WakeUpBodyDecision::QuarantinedWorkflowRun { steps_recorded };
             turn.last.committed_by_engine(&quarantined);
@@ -1410,7 +1420,6 @@ mod tests {
             next_due_at: None,
             next_route_id: None,
             crash_limit: 3,
-            is_transient_db_error: true,
         });
         assert_eq!(
             last.state(),

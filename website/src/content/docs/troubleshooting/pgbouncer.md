@@ -31,6 +31,7 @@ database = Database(
 - `pooler_session_url` (TypeScript: `poolerSessionUrl`) is the direct or session-mode URL of the same database. The work that needs a session uses it: `LISTEN`, the installation of the schema and the maintenance of partitions.
 - The server does not tell horsies that `url` is pooled. A deployment behind a transaction pooler must set `pooler_session_url`. Do not infer pooling from a port number.
 - With `pooler_session_url`, horsies uses no named prepared statement on `url`. Without it, horsies prepares named statements, and a transaction pooler can fail them.
+- With `pooler_session_url`, horsies sends one statement in one network write on `url`. A send of one task then owes its notice in the outbox, as every other write does. Without a pooler it sends a second statement in the same write, which sends the `NOTIFY` after the commit.
 
 Managed services, such as PlanetScale Postgres, may show a pooled and a direct connection string. Check the current ports and hostnames in the dashboard of the service before you copy them.
 
@@ -50,7 +51,7 @@ The connections to `pooler_session_url` reach the server directly. Count them in
 | Code | Cause | Fix |
 |------|-------|-----|
 | `POOLER_SESSION_URL_EQUALS_DATABASE_URL` | `pooler_session_url` is the same as `url`. `AsyncHorsies.create` refuses it: the detail says that `LISTEN` and the maintenance of partitions need session affinity. | Give a direct or session-mode URL. |
-| `SESSION_URL_KEEPS_NO_SESSION_STATE` | The worker found that `pooler_session_url` does not keep session state. The worker refuses to start. | Point the URL at the database or at a pooler in session mode. |
+| `SESSION_URL_KEEPS_NO_SESSION_STATE` | The worker found that `pooler_session_url` does not keep session state. The worker refuses to start, and it has written nothing. | Point the URL at the database or at a pooler in session mode. |
 | `APP_DATABASE_RELAY_LISTEN_NOT_DELIVERED` | The relay of an app database could not receive `NOTIFY` through its URL. | Use `RelayWake.listen_on_session_url(url)` or `RelayWake.poll(every)`. |
 | `LISTENER_SUBSCRIPTION_LIMIT_REACHED` | The listener connection of the worker reached its limit of subscriptions. | The detail of the refusal names the limit. |
 

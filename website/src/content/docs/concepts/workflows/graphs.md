@@ -345,34 +345,42 @@ check passed: 9 definitions, 3 builders
 [DEFAULT] retry (task measure): none (at most one attempt)
 [DEFAULT] retention (task measure): 7 days
 [DEFAULT] cancel_grace (task measure): 5 s
+[DEFAULT] output_limit (task measure): 1 GiB
 [DEFAULT] queue (task summarize): default (priority 50)
 [DEFAULT] retry (task summarize): none (at most one attempt)
 [DEFAULT] retention (task summarize): 7 days
 [DEFAULT] cancel_grace (task summarize): 5 s
+[DEFAULT] output_limit (task summarize): 1 GiB
 [DEFAULT] queue (task archive): default (priority 50)
 [DEFAULT] retry (task archive): none (at most one attempt)
 [DEFAULT] retention (task archive): 7 days
 [DEFAULT] cancel_grace (task archive): 5 s
+[DEFAULT] output_limit (task archive): 1 GiB
 [DEFAULT] queue (task strict_total): default (priority 50)
 [DEFAULT] retry (task strict_total): none (at most one attempt)
 [DEFAULT] retention (task strict_total): 7 days
 [DEFAULT] cancel_grace (task strict_total): 5 s
+[DEFAULT] output_limit (task strict_total): 1 GiB
 [DEFAULT] queue (task check): default (priority 50)
 [DEFAULT] retry (task check): none (at most one attempt)
 [DEFAULT] retention (task check): 7 days
 [DEFAULT] cancel_grace (task check): 5 s
+[DEFAULT] output_limit (task check): 1 GiB
 [DEFAULT] queue (task release): default (priority 50)
 [DEFAULT] retry (task release): none (at most one attempt)
 [DEFAULT] retention (task release): 7 days
 [DEFAULT] cancel_grace (task release): 5 s
+[DEFAULT] output_limit (task release): 1 GiB
 [DEFAULT] queue (task announce): default (priority 50)
 [DEFAULT] retry (task announce): none (at most one attempt)
 [DEFAULT] retention (task announce): 7 days
 [DEFAULT] cancel_grace (task announce): 5 s
+[DEFAULT] output_limit (task announce): 1 GiB
 [DEFAULT] queue (workflow batch_report version 1): default (priority 50)
 [DEFAULT] retention (workflow batch_report version 1): 7 days
 [DEFAULT] queue (workflow release_gate version 1): default (priority 50)
 [DEFAULT] retention (workflow release_gate version 1): 7 days
+[WORKER] a lost worker is declared dead after 185 s (self_stop_after 120 s + beat_interval 30 s + kill of the children 5 s + liveness_margin 30 s); its running work is recovered within 310 s (+ beat_interval 30 s + kill of the children 5 s + 3 recovery turns of 30 s)
 batch: archived 2 files
   measure_0: COMPLETED
   measure_1: FAILED
@@ -419,7 +427,7 @@ A graph has up to 10,000 nodes. A node id is unique in the graph and has 1 to 25
 
 | Method | Node |
 |--------|------|
-| `g.task(id, task, input, waits_for=, deadline=, publish_as=, end_hooks=)` | Runs a task. With no `waits_for` the node is ready at once. |
+| `g.task(id, task, input, waits_for=, start_by=, publish_as=, end_hooks=)` | Runs a task. With no `waits_for` the node is ready at once. |
 | `g.child(id, workflow, input, waits_for=, deadline=, end_hooks=)` | Runs a durable function or a graph as a child run. See [Child Workflows](/horsies/concepts/workflows/subworkflows/). |
 | `g.signal_wait(id, SignalClass, until=, match_key=, waits_for=)` | Waits for a signal. If `until` passes first, the node fails with `SIGNAL_WAIT_TIMED_OUT`. |
 | `g.sleep(id, until, waits_for=)` | Waits for a length of time from the moment it is ready, or for a time. A sleep that becomes ready while the run is paused starts at the resume, so its length counts from the resume. |
@@ -437,7 +445,7 @@ A join is a rule over nodes. It is the value of `waits_for` and of `completes_wh
 | `AnyOf(a, b, ...)` | At least one member holds. |
 | `QuorumOf(n, a, b, ...)` | At least `n` members hold. `n` above the number of members is refused with `QUORUM_ABOVE_DEPENDENCY_COUNT`. |
 
-A member is a node, or `node.ended()`. A node as a member holds when the node **completed**. `node.ended()` holds when the node ended with any outcome: completed, a declared error, a failure, a cancel or a skip. Use `ended()` for a node that must run after a failure, such as a summary of mixed outcomes.
+A member is a node, `node.ended()`, or another join, such as `AllOf(a, AnyOf(b, c))` (at most 16 levels and 16,384 items). A node as a member holds when the node **completed**. `node.ended()` holds when the node ended with any outcome: completed, a declared error, a failure, a cancel or a skip. Use `ended()` for a node that must run after a failure, such as a summary of mixed outcomes.
 
 A join that can no longer hold **skips** the nodes that wait for it. A skipped node never runs and has the outcome `NotCompleted(NodeSkipped)`. In the example, the node `strict_total` waits for every `measure` node. One measure failed, so `strict_total` is skipped.
 
@@ -446,10 +454,10 @@ A join that can no longer hold **skips** the nodes that wait for it. A skipped n
 The input of a node can hold the result of an earlier node. The builder writes that result as a stand-in.
 
 - `node.value()` stands for the output of a node. It has the output type of the task, so the type checker holds the wiring: `ArchiveInput(summary=summary.value())`. A node that reads `value()` must have a `waits_for` that requires the source to complete, such as an `AllOf` with the source. Otherwise the graph is refused with `NODE_VALUE_NOT_REQUIRED_BY_WAITS_FOR`: read `outcome()` instead.
-- `node.outcome()` stands for the outcome of a node: `Completed(value)`, the declared error as itself, `NotCompleted(...)`, including `NotCompleted(NodeSkipped)`, or `NodeNotEnded(node)` when the source is a member of an `AnyOf` join that has not ended. Each kind of node has it. The outcome of a sleep or a join that completes is `Completed(None)`.
+- `node.outcome()` stands for the outcome of a node: `Completed(value)`, the declared error as itself, `NotCompleted(...)`, including `NotCompleted(NodeSkipped)`, or `NodeNotEnded(node)` when the join held before this member ended (`AnyOf`, `QuorumOf`). Each kind of node has it. The outcome of a sleep or a join that completes is `Completed(None)`.
 - `values_of(nodes)` and `outcomes_of(nodes)` stand for the values or the outcomes of a list of nodes, in order. `outcomes_of` is the way to fan in a list whose members can fail.
 
-A node that reads the value or the outcome of another node must wait for it: the source is a member of its `waits_for`, or of a join that holds only if the source ended. A binding to a node that is not a dependency is refused with `NODE_INPUT_NOT_A_DEPENDENCY`. In the example, `release` reads the signal `go`, so `go` is in its `waits_for`.
+A node that reads the value or the outcome of another node must wait for it. To read an outcome, the source must be a member of the `waits_for` of the node itself. To read a value, the source can also be behind a `g.join` node, and the joins must need it to complete. A binding to a node that is not a dependency is refused with `NODE_INPUT_NOT_A_DEPENDENCY`. In the example, `release` reads the signal `go`, so `go` is in its `waits_for`.
 
 `horsies check` and `AsyncHorsies.create` hold each static node input to the declared input type of its task or child workflow. A value that does not fit is the problem `NODE_INPUT_TYPE_MISMATCH`. A stand-in is held to the same type when the node starts.
 
@@ -457,7 +465,8 @@ A node that reads the value or the outcome of another node must wait for it: the
 
 `g.end(output=node, completes_when=join)` names two things: the node whose output is the output of the run, and the join that says the run is complete. The output is a node with a value: a task, a child workflow or a signal wait. A sleep and a join have no value, and the type checker refuses them.
 
-- When `completes_when` holds, the run ends `COMPLETED` with the output of `output`.
+- The run ends when every node has ended. If `completes_when` holds then, it ends `COMPLETED` with the output of `output`. A join that holds early does not end the run: with `AnyOf(fast, slow)` the run waits for `slow` too.
+- `completes_when` must need `output` to complete. Otherwise the graph is refused with `OUTPUT_NODE_NOT_REQUIRED_BY_END_JOIN`.
 - When `completes_when` can no longer hold, the run enters its ending and then ends `NotCompleted(EndJoinNotMet)`. No new node starts. Each running attempt finishes and keeps its result. horsies cancels each waiting step and each open child workflow, and skips every node that has not started. The reason lists up to 100 of the needed nodes that did not complete, and the total count. In the example the failing checks `unit` and `lint` leave the quorum short. The nodes after it are skipped, and the run ends `END_JOIN_NOT_MET`.
 - Every sink node (a node that no other node waits for) must be in `completes_when`. A graph that leaves a sink out is refused with `SINK_NODE_NOT_IN_END_JOIN`. Use `node.ended()` for a sink whose failure the run tolerates, as the example does for `strict_total` and `announce`.
 

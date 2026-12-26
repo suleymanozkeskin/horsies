@@ -271,9 +271,9 @@ CREATE FUNCTION ddl_entry_sql(p_kind int, p_state int, p_lease text, p_parked te
                               p_origin text DEFAULT NULL, p_run boolean DEFAULT false, p_claimed_at text DEFAULT NULL,
                               p_claims text DEFAULT NULL, p_begun_at text DEFAULT NULL) RETURNS text
 LANGUAGE sql AS $$
-SELECT CASE WHEN p_kind = 1 THEN format($f$INSERT INTO horsies_attempt_queue (task_run_id, workflow_run_id, limit_key_digest, due_at, lease_until, claimed_at, parked_at, claim_generation, limit_wait_seq, begun_at, stop_requested_at, deadline, route_id, worker_id, task_name_id, run_limit_id, priority, state, attempt, claims, origin, suspect_count, stop_cause, retention_class_id, queue_stripe, cluster_stripe)
-    VALUES (uuidv7(), %s, NULL, now(), %s, %s, %s, %s, NULL, %s, NULL, NULL, 1, %s, %s, NULL, 50, %s, %s, %s, %s, %s, NULL, 1, %s, NULL)$f$, CASE WHEN p_run THEN 'uuidv7()' ELSE 'NULL' END, p_lease, coalesce(p_claimed_at, CASE WHEN p_state IN (2, 3) THEN 'now()' ELSE 'NULL' END), p_parked, CASE WHEN p_state IN (2, 3) THEN '7' ELSE 'NULL' END, coalesce(p_begun_at, CASE WHEN p_state = 3 THEN 'now()' ELSE 'NULL' END), CASE WHEN p_state IN (2, 3) THEN '1' ELSE 'NULL' END, CASE WHEN p_kind = 1 THEN '1' ELSE 'NULL' END, p_state, CASE WHEN p_kind = 1 THEN '1' ELSE 'NULL' END, coalesce(p_claims, CASE WHEN p_kind = 1 THEN CASE WHEN p_state IN (2, 3) THEN '1' ELSE '0' END
-                    ELSE 'NULL' END), coalesce(p_origin, CASE WHEN p_kind = 1 THEN '1' ELSE 'NULL' END), CASE WHEN p_kind = 1 THEN '0' ELSE 'NULL' END, p_stripe)
+SELECT CASE WHEN p_kind = 1 THEN format($f$INSERT INTO horsies_attempt_queue (task_run_id, workflow_run_id, limit_key_digest, due_at, lease_until, claimed_at, parked_at, claim_generation, limit_wait_seq, begun_at, stop_requested_at, deadline, route_id, worker_id, task_name_id, run_limit_id, priority, state, attempt, claims, origin, suspect_count, stop_cause, retention_class_id, queue_stripe, cluster_stripe, step_seq)
+    VALUES (uuidv7(), %s, NULL, now(), %s, %s, %s, %s, NULL, %s, NULL, NULL, 1, %s, %s, NULL, 50, %s, %s, %s, %s, %s, NULL, 1, %s, NULL, %s)$f$, CASE WHEN p_run THEN 'uuidv7()' ELSE 'NULL' END, p_lease, coalesce(p_claimed_at, CASE WHEN p_state IN (2, 3) THEN 'now()' ELSE 'NULL' END), p_parked, CASE WHEN p_state IN (2, 3) THEN '7' ELSE 'NULL' END, coalesce(p_begun_at, CASE WHEN p_state = 3 THEN 'now()' ELSE 'NULL' END), CASE WHEN p_state IN (2, 3) THEN '1' ELSE 'NULL' END, CASE WHEN p_kind = 1 THEN '1' ELSE 'NULL' END, p_state, CASE WHEN p_kind = 1 THEN '1' ELSE 'NULL' END, coalesce(p_claims, CASE WHEN p_kind = 1 THEN CASE WHEN p_state IN (2, 3) THEN '1' ELSE '0' END
+                    ELSE 'NULL' END), coalesce(p_origin, CASE WHEN p_kind = 1 THEN '1' ELSE 'NULL' END), CASE WHEN p_kind = 1 THEN '0' ELSE 'NULL' END, p_stripe, CASE WHEN p_origin = '4' THEN '1' ELSE 'NULL' END)
     ELSE (SELECT format($f$INSERT INTO horsies_wake_up_queue (workflow_run_id, limit_key_digest, due_at, claimed_at, parked_at, claim_generation, limit_wait_seq, deadline, route_id, worker_id, run_limit_id, priority, state, retention_class_id, queue_stripe, cluster_stripe%s)
     VALUES (uuidv7(), NULL, now(), %s, %s, %s, NULL, NULL, 1, %s, NULL, 50, %s, 1, %s, NULL%s)$f$, (z.x)[1], coalesce(p_claimed_at, CASE WHEN p_state IN (2, 3) THEN 'now()' ELSE 'NULL' END), p_parked, CASE WHEN p_state IN (2, 3) THEN '7' ELSE 'NULL' END, CASE WHEN p_state IN (2, 3) THEN '1' ELSE 'NULL' END, p_state, p_stripe, (z.x)[2])
      FROM (SELECT ddl_wake_extra(ARRAY['owner_workflow_run_id', 'lease_until', 'begun_at', 'stop_requested_at', 'task_name_id', 'attempt', 'claims', 'origin', 'suspect_count', 'stop_cause']::text[], ARRAY[format('%s', CASE WHEN p_run THEN 'uuidv7()' ELSE 'NULL' END), format('%s', p_lease), format('%s', coalesce(p_begun_at, CASE WHEN p_state = 3 THEN 'now()' ELSE 'NULL' END)), format('NULL'), format('%s', CASE WHEN p_kind = 1 THEN '1' ELSE 'NULL' END), format('%s', CASE WHEN p_kind = 1 THEN '1' ELSE 'NULL' END), format('%s', coalesce(p_claims, CASE WHEN p_kind = 1 THEN CASE WHEN p_state IN (2, 3) THEN '1' ELSE '0' END
@@ -552,7 +552,7 @@ SELECT ddl_case('D', 'wake-up route: a second route of the version with the same
 SELECT ddl_case('D', 'wake-up route without a workflow version', 'REFUSE horsies_claim_routes_shape_by_kind',
     $q$INSERT INTO horsies_claim_routes VALUES (104, NULL, 1, 2, 2)$q$);
 
--- Wake-up records: ended_how 1-18, 21 and 24-26
+-- Wake-up records: ended_how 1-18, 21, 24-26, 28 and 29
 SELECT ddl_case('D', 'wake-up: lost with its shared child (11, not counted)', 'ACCEPT',
     $q$INSERT INTO horsies_workflow_run_wake_ups VALUES (uuidv7(), 9, now(), now(), 1, 0, 9, 11, 1, 3, horsies_mint_span_id())$q$);
 SELECT ddl_case('D', 'wake-up: end not recorded, reported as a defect (15)', 'ACCEPT',
@@ -619,7 +619,7 @@ SELECT ddl_case('E', 'run: suspect count 2 on the ISOLATED route (placement 2)',
     ddl_run2_sql(1, 'NULL', 'NULL', 'NULL', '2', '2', '0'));
 SELECT ddl_case('E', 'run: suspect count 2 on the declared route (placement 1)', 'REFUSE horsies_workflow_runs_placement',
     ddl_run2_sql(1, 'NULL', 'NULL', 'NULL', '2', '1', '0'));
-SELECT ddl_case('E', 'run: a counted crash on the declared route (placement 1)', 'REFUSE horsies_workflow_runs_placement',
+SELECT ddl_case('E', 'run: a counted wake-up end that blames nobody (28, 29) on the declared route (placement 1)', 'ACCEPT',
     ddl_run2_sql(1, 'NULL', 'NULL', 'NULL', '0', '1', '1'));
 SELECT ddl_case('E', 'run: quarantined at the crash limit on the declared route', 'REFUSE horsies_workflow_runs_placement',
     ddl_run2_sql(3, 'NULL', '4', '17', '0', '1', '0'));
@@ -668,7 +668,7 @@ SELECT ddl_case('E', 'end: an attempt killed as a neighbour of a blocked event l
     $q$INSERT INTO horsies_task_run_ends VALUES (uuidv7(), 1, now(), now(), now(), 7, 1, 2, 9, 1, 1, 1, 12, 1, 2, 1, 1, 1, NULL, NULL, NULL)$q$);
 SELECT ddl_case('E', 'end: an attempt killed as a neighbour at the drain bound (21, NEIGHBOUR_KILLED)', 'ACCEPT',
     $q$INSERT INTO horsies_task_run_ends VALUES (uuidv7(), 1, now(), now(), now(), 7, 1, 2, 9, 1, 1, 1, 21, 1, 2, 1, 1, 1, NULL, NULL, NULL)$q$);
-SELECT ddl_case('E', 'end: an unknown seat end code (28)', 'REFUSE horsies_task_run_ends_ended_how_known',
+SELECT ddl_case('E', 'end: a wake-up code (28)', 'REFUSE horsies_task_run_ends_ended_how_known',
     $q$INSERT INTO horsies_task_run_ends VALUES (uuidv7(), 1, now(), now(), now(), 7, 1, 2, NULL, 1, 1, 1, 28, NULL, 2, 1, 1, 1, NULL, NULL, NULL)$q$);
 SELECT ddl_case('E', 'end: a stop request ended the task run while its attempt ran (20, cancelled)', 'ACCEPT',
     $q$INSERT INTO horsies_task_run_ends VALUES (uuidv7(), 1, now(), now(), now(), 7, 1, 1, NULL, 1, 1, 1, 20, NULL, 3, 4, 1, 1, NULL, NULL, NULL)$q$);
@@ -701,8 +701,12 @@ SELECT ddl_case('E', 'wake-up: an inline step code (22) on a wake-up record', 'R
     $q$INSERT INTO horsies_workflow_run_wake_ups VALUES (uuidv7(), 9, now(), now(), 1, 0, NULL, 22, NULL, 3, horsies_mint_span_id())$q$);
 SELECT ddl_case('E', 'wake-up: an inline step code (27) on a wake-up record', 'REFUSE horsies_workflow_run_wake_ups_how_known',
     $q$INSERT INTO horsies_workflow_run_wake_ups VALUES (uuidv7(), 9, now(), now(), 1, 0, NULL, 27, NULL, 3, horsies_mint_span_id())$q$);
-SELECT ddl_case('E', 'wake-up: an unknown seat end code (28)', 'REFUSE horsies_workflow_run_wake_ups_how_known',
+SELECT ddl_case('E', 'wake-up: a refused statement (28)', 'ACCEPT',
     $q$INSERT INTO horsies_workflow_run_wake_ups VALUES (uuidv7(), 9, now(), now(), 1, 0, NULL, 28, NULL, 3, horsies_mint_span_id())$q$);
+SELECT ddl_case('E', 'wake-up: an unreadable record (29)', 'ACCEPT',
+    $q$INSERT INTO horsies_workflow_run_wake_ups VALUES (uuidv7(), 9, now(), now(), 1, 0, NULL, 29, NULL, 3, horsies_mint_span_id())$q$);
+SELECT ddl_case('E', 'wake-up: an unknown seat end code (30)', 'REFUSE horsies_workflow_run_wake_ups_how_known',
+    $q$INSERT INTO horsies_workflow_run_wake_ups VALUES (uuidv7(), 9, now(), now(), 1, 0, NULL, 30, NULL, 3, horsies_mint_span_id())$q$);
 
 -- Inline and database steps record their attempts like a queued attempt: the attempt
 -- group holds the facts of the wake-up that ran the attempt; seat end code 22 (an inline step stopped by its wake-up's
@@ -720,7 +724,7 @@ SELECT ddl_case('E', 'superseded attempt: an inline attempt stopped by its wake-
     $q$INSERT INTO horsies_task_run_superseded_attempts VALUES (uuidv7(), now(), now(), now(), now(), 7, 1, 2, NULL, 1, 1, 22, NULL, 2, 1, NULL, NULL)$q$);
 SELECT ddl_case('E', 'superseded attempt: an inline attempt whose end a failed database call left unwritten (27), retried because auto_retry_for names its code', 'ACCEPT',
     $q$INSERT INTO horsies_task_run_superseded_attempts VALUES (uuidv7(), now(), now(), now(), now(), 7, 1, 2, NULL, 1, 1, 27, NULL, 2, 1, NULL, NULL)$q$);
-SELECT ddl_case('E', 'superseded attempt: an unknown seat end code (28)', 'REFUSE horsies_task_run_superseded_attempts_ended_how_known',
+SELECT ddl_case('E', 'superseded attempt: a wake-up code (28)', 'REFUSE horsies_task_run_superseded_attempts_ended_how_known',
     $q$INSERT INTO horsies_task_run_superseded_attempts VALUES (uuidv7(), now(), now(), now(), now(), 7, 1, 2, NULL, 1, 1, 28, NULL, 1, 1, NULL, NULL)$q$);
 
 -- Steps: the live facts of an inline attempt (inline_attempt_claimed_at, inline_attempt_began_at,
@@ -805,8 +809,8 @@ CREATE FUNCTION ddl_stop_entry_sql(p_kind int, p_state int, p_cause text, p_stop
                                    p_lease text DEFAULT $x$now() + interval '60 seconds'$x$,
                                    p_stripe text DEFAULT 'NULL') RETURNS text
 LANGUAGE sql AS $$
-SELECT CASE WHEN p_kind = 1 THEN format($f$INSERT INTO horsies_attempt_queue (task_run_id, workflow_run_id, due_at, lease_until, claimed_at, parked_at, claim_generation, begun_at, stop_requested_at, deadline, route_id, worker_id, task_name_id, priority, state, attempt, claims, origin, suspect_count, stop_cause, retention_class_id, queue_stripe, cluster_stripe, limit_key_digest, limit_wait_seq, run_limit_id)
-    VALUES (uuidv7(), %s, now() - interval '1 minute', %s, now() - interval '1 second', NULL, 7, %s, %s, NULL, 1, %s, %s, 50, %s, %s, %s, %s, %s, %s, 1, %s, NULL, NULL, NULL, NULL)$f$, CASE WHEN p_kind = 1 AND p_origin IN (4, 5, 6) THEN 'uuidv7()' ELSE 'NULL' END, CASE WHEN p_kind = 1 THEN p_lease ELSE 'NULL' END, p_begun_at, p_stop_at, p_worker, CASE WHEN p_kind = 1 THEN '1' ELSE 'NULL' END, p_state, CASE WHEN p_kind = 1 THEN '1' ELSE 'NULL' END, CASE WHEN p_kind = 1 THEN '1' ELSE 'NULL' END, CASE WHEN p_kind = 1 THEN p_origin::text ELSE 'NULL' END, CASE WHEN p_kind = 1 THEN '0' ELSE 'NULL' END, p_cause, p_stripe)
+SELECT CASE WHEN p_kind = 1 THEN format($f$INSERT INTO horsies_attempt_queue (task_run_id, workflow_run_id, due_at, lease_until, claimed_at, parked_at, claim_generation, begun_at, stop_requested_at, deadline, route_id, worker_id, task_name_id, priority, state, attempt, claims, origin, suspect_count, stop_cause, retention_class_id, queue_stripe, cluster_stripe, limit_key_digest, limit_wait_seq, run_limit_id, step_seq)
+    VALUES (uuidv7(), %s, now() - interval '1 minute', %s, now() - interval '1 second', NULL, 7, %s, %s, NULL, 1, %s, %s, 50, %s, %s, %s, %s, %s, %s, 1, %s, NULL, NULL, NULL, NULL, %s)$f$, CASE WHEN p_kind = 1 AND p_origin IN (4, 5, 6) THEN 'uuidv7()' ELSE 'NULL' END, CASE WHEN p_kind = 1 THEN p_lease ELSE 'NULL' END, p_begun_at, p_stop_at, p_worker, CASE WHEN p_kind = 1 THEN '1' ELSE 'NULL' END, p_state, CASE WHEN p_kind = 1 THEN '1' ELSE 'NULL' END, CASE WHEN p_kind = 1 THEN '1' ELSE 'NULL' END, CASE WHEN p_kind = 1 THEN p_origin::text ELSE 'NULL' END, CASE WHEN p_kind = 1 THEN '0' ELSE 'NULL' END, p_cause, p_stripe, CASE WHEN p_origin = 4 THEN '1' ELSE 'NULL' END)
     ELSE (SELECT format($f$INSERT INTO horsies_wake_up_queue (workflow_run_id, due_at, claimed_at, parked_at, claim_generation, deadline, route_id, worker_id, priority, state, retention_class_id, queue_stripe, cluster_stripe, limit_key_digest, limit_wait_seq, run_limit_id%s)
     VALUES (uuidv7(), now() - interval '1 minute', now() - interval '1 second', NULL, 7, NULL, 1, %s, 50, %s, 1, %s, NULL, NULL, NULL, NULL%s)$f$, (z.x)[1], p_worker, p_state, p_stripe, (z.x)[2])
      FROM (SELECT ddl_wake_extra(ARRAY['owner_workflow_run_id', 'lease_until', 'begun_at', 'stop_requested_at', 'task_name_id', 'attempt', 'claims', 'origin', 'suspect_count', 'stop_cause']::text[], ARRAY[format('%s', CASE WHEN p_kind = 1 AND p_origin IN (4, 5, 6) THEN 'uuidv7()' ELSE 'NULL' END), format('%s', CASE WHEN p_kind = 1 THEN p_lease ELSE 'NULL' END), format('%s', p_begun_at), format('%s', p_stop_at), format('%s', CASE WHEN p_kind = 1 THEN '1' ELSE 'NULL' END), format('%s', CASE WHEN p_kind = 1 THEN '1' ELSE 'NULL' END), format('%s', CASE WHEN p_kind = 1 THEN '1' ELSE 'NULL' END), format('%s', CASE WHEN p_kind = 1 THEN p_origin::text ELSE 'NULL' END), format('%s', CASE WHEN p_kind = 1 THEN '0' ELSE 'NULL' END), format('%s', p_cause)]::text[]) AS x) z) END
@@ -1820,8 +1824,8 @@ CREATE FUNCTION ddl_entry54_sql(p_kind int, p_state int, p_limit text DEFAULT 'N
                                 p_owner text DEFAULT 'NULL', p_worker text DEFAULT 'NULL',
                                 p_stripe text DEFAULT 'NULL', p_claims text DEFAULT NULL) RETURNS text
 LANGUAGE sql AS $$
-SELECT CASE WHEN p_kind = 1 THEN format($f$INSERT INTO horsies_attempt_queue (task_run_id, workflow_run_id, limit_key_digest, due_at, lease_until, claimed_at, parked_at, claim_generation, limit_wait_seq, begun_at, stop_requested_at, deadline, route_id, worker_id, task_name_id, run_limit_id, priority, state, attempt, claims, origin, suspect_count, stop_cause, retention_class_id, queue_stripe, cluster_stripe)
-    VALUES (uuidv7(), %s, %s, now(), NULL, NULL, %s, NULL, %s, NULL, NULL, %s, 1, %s, %s, %s, 50, %s, %s, %s, %s, %s, NULL, 1, %s, NULL)$f$, p_owner, p_limit_key, p_parked, p_wait_seq, p_deadline, p_worker, CASE WHEN p_kind = 1 THEN '1' ELSE 'NULL' END, p_limit, p_state, CASE WHEN p_kind = 1 THEN '1' ELSE 'NULL' END, coalesce(p_claims, CASE WHEN p_kind = 1 THEN '0' ELSE 'NULL' END), coalesce(p_origin, CASE WHEN p_kind = 1 THEN '1' ELSE 'NULL' END), CASE WHEN p_kind = 1 THEN '0' ELSE 'NULL' END, p_stripe)
+SELECT CASE WHEN p_kind = 1 THEN format($f$INSERT INTO horsies_attempt_queue (task_run_id, workflow_run_id, limit_key_digest, due_at, lease_until, claimed_at, parked_at, claim_generation, limit_wait_seq, begun_at, stop_requested_at, deadline, route_id, worker_id, task_name_id, run_limit_id, priority, state, attempt, claims, origin, suspect_count, stop_cause, retention_class_id, queue_stripe, cluster_stripe, step_seq)
+    VALUES (uuidv7(), %s, %s, now(), NULL, NULL, %s, NULL, %s, NULL, NULL, %s, 1, %s, %s, %s, 50, %s, %s, %s, %s, %s, NULL, 1, %s, NULL, %s)$f$, p_owner, p_limit_key, p_parked, p_wait_seq, p_deadline, p_worker, CASE WHEN p_kind = 1 THEN '1' ELSE 'NULL' END, p_limit, p_state, CASE WHEN p_kind = 1 THEN '1' ELSE 'NULL' END, coalesce(p_claims, CASE WHEN p_kind = 1 THEN '0' ELSE 'NULL' END), coalesce(p_origin, CASE WHEN p_kind = 1 THEN '1' ELSE 'NULL' END), CASE WHEN p_kind = 1 THEN '0' ELSE 'NULL' END, p_stripe, CASE WHEN p_origin = '4' THEN '1' ELSE 'NULL' END)
     ELSE (SELECT format($f$INSERT INTO horsies_wake_up_queue (workflow_run_id, limit_key_digest, due_at, claimed_at, parked_at, claim_generation, limit_wait_seq, deadline, route_id, worker_id, run_limit_id, priority, state, retention_class_id, queue_stripe, cluster_stripe%s)
     VALUES (uuidv7(), %s, now(), NULL, %s, NULL, %s, %s, 1, %s, %s, 50, %s, 1, %s, NULL%s)$f$, (z.x)[1], p_limit_key, p_parked, p_wait_seq, p_deadline, p_worker, p_limit, p_state, p_stripe, (z.x)[2])
      FROM (SELECT ddl_wake_extra(ARRAY['owner_workflow_run_id', 'lease_until', 'begun_at', 'stop_requested_at', 'task_name_id', 'attempt', 'claims', 'origin', 'suspect_count', 'stop_cause']::text[], ARRAY[format('%s', p_owner), format('NULL'), format('NULL'), format('NULL'), format('%s', CASE WHEN p_kind = 1 THEN '1' ELSE 'NULL' END), format('%s', CASE WHEN p_kind = 1 THEN '1' ELSE 'NULL' END), format('%s', coalesce(p_claims, CASE WHEN p_kind = 1 THEN '0' ELSE 'NULL' END)), format('%s', coalesce(p_origin, CASE WHEN p_kind = 1 THEN '1' ELSE 'NULL' END)), format('%s', CASE WHEN p_kind = 1 THEN '0' ELSE 'NULL' END), format('NULL')]::text[]) AS x) z) END
@@ -2969,7 +2973,7 @@ SELECT ddl_case('K', 'run: cancelled after an ending, no end window', 'ACCEPT', 
 SELECT ddl_case('K', 'run: the column end_request_event_seq is gone', 'REFUSE undefined_column:end_request_event_seq',
     $q$INSERT INTO horsies_workflow_runs (end_request_event_seq) VALUES (1)$q$);
 SELECT ddl_case('K', 'signal name: the reserved name of the end request, buffer 1', 'ACCEPT',
-    $q$INSERT INTO horsies_signal_names VALUES (901, 2, 1, 'horsies.end_request')$q$);
+    $q$INSERT INTO horsies_signal_names VALUES (901, 2, 1, 1, 'horsies.end_request')$q$);
 
 -- (11): a pause, a cancel and the stop of a running task run by a run
 SELECT ddl_case('K', 'run: paused by a run (pause reason 4)', 'ACCEPT', k_run(2, p_pause => '2'));
@@ -3160,9 +3164,9 @@ SELECT ddl_case('L', 'L4 FK route priority: unknown route', 'REFUSE horsies_rout
     $q$INSERT INTO horsies_route_priorities VALUES (9999, 50)$q$);
 SELECT ddl_case('L', 'L4 route priority of route 9001', 'ACCEPT', $q$INSERT INTO horsies_route_priorities VALUES (9001, 50)$q$);
 SELECT ddl_case('L', 'L4 FK signal name: unknown workflow', 'REFUSE horsies_signal_names_workflow_fkey',
-    $q$INSERT INTO horsies_signal_names VALUES (9001, 9999, 1, 'l.signal')$q$);
+    $q$INSERT INTO horsies_signal_names VALUES (9001, 9999, 1, 1, 'l.signal')$q$);
 SELECT ddl_case('L', 'L4 signal name: the reserved name of a durable function workflow', 'ACCEPT',
-    $q$INSERT INTO horsies_signal_names VALUES (9001, 9001, 1, 'horsies.end_request')$q$);
+    $q$INSERT INTO horsies_signal_names VALUES (9001, 9001, 1, 1, 'horsies.end_request')$q$);
 SELECT ddl_case('L', 'L4 FK schedule definition: unknown schedule name', 'REFUSE horsies_schedule_definitions_name_fkey',
     $q$INSERT INTO horsies_schedule_definitions VALUES (9999, NULL, uuidv7(), now(), NULL, 9001, NULL, NULL, 1, NULL, 9001, 1, 1, '\x00', '0 * * * *', 'UTC', 'set')$q$);
 SELECT ddl_case('L', 'L4 FK schedule definition: unknown task', 'REFUSE horsies_schedule_definitions_task_fkey',
@@ -3522,9 +3526,11 @@ SELECT ddl_case('L', 'range: state 1 (open) with purged_at set', 'REFUSE horsies
 SELECT ddl_case('L', 'range: state 2 (closed) keeping purged_at from earlier pin', 'ACCEPT',
     $q$INSERT INTO horsies_partition_ranges VALUES ('13000000-0000-0000-0000-000000000000', '14000000-0000-0000-0000-000000000000', now(), now(), NULL, 9008, 9001, 2)$q$);
 SELECT ddl_case('L', 'signal name: buffer_limit 10000 accepted', 'ACCEPT',
-    $q$INSERT INTO horsies_signal_names VALUES (9098, 9001, 10000, 'bg0.sig.max')$q$);
+    $q$INSERT INTO horsies_signal_names VALUES (9098, 9001, 10000, 1, 'bg0.sig.max')$q$);
 SELECT ddl_case('L', 'signal name: buffer_limit 10001 refused', 'REFUSE horsies_signal_names_buffer_range',
-    $q$INSERT INTO horsies_signal_names VALUES (9099, 9001, 10001, 'bg0.sig.over')$q$);
+    $q$INSERT INTO horsies_signal_names VALUES (9099, 9001, 10001, 1, 'bg0.sig.over')$q$);
+SELECT ddl_case('L', 'signal name: match_key_rule 3 refused', 'REFUSE horsies_signal_names_match_key_rule_known',
+    $q$INSERT INTO horsies_signal_names VALUES (9099, 9001, 1, 3, 'bg0.sig.rule')$q$);
 SELECT ddl_case('L', 'V7 quarantine_detail: 65,536 bytes accepted', 'ACCEPT',
     $q$INSERT INTO horsies_workflow_runs (id, root_workflow_run_id, request_digest, started_at, due_at, workflow_version_id, open_steps, failed_steps, next_ended_rank, segment, segment_first_seq, state, quarantine_reason, quarantine_detail, quarantine_event_seq, quarantined_at, form, depth, wake_up_state, wake_up_crash_count, wake_up_suspect_count, wake_up_placement, origin, retention_class_id, input, state_change_seq, run_trace_id, run_span_id) SELECT u, u, u, now(), now(), 2, 0, 0, 1, 1, 0, 3, 1, decode(repeat('ab', 65536), 'hex'), 99001, now(), 2, 0, 1, 0, 0, 1, 1, 3, '\x00'::bytea, 1, horsies_mint_trace_id(), horsies_mint_span_id() FROM (SELECT uuidv7() AS u) s$q$);
 SELECT ddl_case('L', 'V7 quarantine_detail: 65,537 bytes refused', 'REFUSE horsies_workflow_runs_quarantine_detail_length',
@@ -3713,6 +3719,18 @@ SELECT ddl_case('L', 'L20 attempt_queue: attempt 0 refused', 'REFUSE horsies_att
 SELECT ddl_case('L', 'attempt_queue: a negative count of failed begins', 'REFUSE horsies_attempt_queue_failed_begins_range',
     $q$INSERT INTO horsies_attempt_queue (task_run_id, due_at, route_id, task_name_id, priority, state, attempt, claims, origin, suspect_count, failed_begins, retention_class_id)
        VALUES (uuidv7(), now(), 1, 1, 50, 1, 1, 0, 1, 0, -1, 1)$q$);
+SELECT ddl_case('L', 'attempt_queue: the entry of a step names its step', 'ACCEPT',
+    $q$INSERT INTO horsies_attempt_queue (task_run_id, workflow_run_id, due_at, route_id, task_name_id, priority, state, attempt, claims, origin, suspect_count, retention_class_id, step_seq)
+       VALUES (uuidv7(), uuidv7(), now(), 1, 1, 50, 1, 1, 0, 4, 0, 1, 7)$q$);
+SELECT ddl_case('L', 'attempt_queue: the entry of a step with no step number', 'REFUSE horsies_attempt_queue_step_by_origin',
+    $q$INSERT INTO horsies_attempt_queue (task_run_id, workflow_run_id, due_at, route_id, task_name_id, priority, state, attempt, claims, origin, suspect_count, retention_class_id, step_seq)
+       VALUES (uuidv7(), uuidv7(), now(), 1, 1, 50, 1, 1, 0, 4, 0, 1, NULL)$q$);
+SELECT ddl_case('L', 'attempt_queue: the entry of a send with a step number', 'REFUSE horsies_attempt_queue_step_by_origin',
+    $q$INSERT INTO horsies_attempt_queue (task_run_id, workflow_run_id, due_at, route_id, task_name_id, priority, state, attempt, claims, origin, suspect_count, retention_class_id, step_seq)
+       VALUES (uuidv7(), NULL, now(), 1, 1, 50, 1, 1, 0, 1, 0, 1, 7)$q$);
+SELECT ddl_case('L', 'attempt_queue: the entry of a step hook with a step number', 'REFUSE horsies_attempt_queue_step_by_origin',
+    $q$INSERT INTO horsies_attempt_queue (task_run_id, workflow_run_id, due_at, route_id, task_name_id, priority, state, attempt, claims, origin, suspect_count, retention_class_id, step_seq)
+       VALUES (uuidv7(), uuidv7(), now(), 1, 1, 50, 1, 1, 0, 5, 0, 1, 7)$q$);
 SELECT ddl_case('L', 'L20 task_runs: max_attempts 32,767', 'ACCEPT',
     $q$INSERT INTO horsies_task_runs (id, request_digest, sent_at, due_at, task_name_id, route_id, options_id, priority, max_attempts, retention_class_id, origin, invocation, input)
        VALUES (uuidv7(), uuidv7(), now(), now(), 1, 1, 1, 50, 32767, 1, 1, 1, '\x00')$q$);

@@ -146,7 +146,7 @@ export function program(): Program {
   });
 
   const cartSessionBody = implement(cartSession, async (ctx, value) => {
-    const waited = await ctx.waitFirst([GoSignal.arrival({ matchKey: value.cartId })], {
+    const waited = await ctx.wait(GoSignal.arrival({ matchKey: value.cartId }), {
       until: SESSION_WINDOW,
     });
 
@@ -154,11 +154,11 @@ export function program(): Program {
       throw new Error(`${value.cartId}: no GoSignal within the bound`);
     }
 
-    if (waited.kind !== "FIRST" || waited.value.kind !== "SIGNAL_RECEIVED") {
+    if (waited.kind !== "SIGNAL_RECEIVED") {
       throw new Error(`${value.cartId}: unexpected GoSignal wait ${JSON.stringify(waited)}`);
     }
 
-    return ok(waited.value.payload.note);
+    return ok(waited.payload.note);
   });
 
   cached = {

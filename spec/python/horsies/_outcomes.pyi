@@ -8,7 +8,7 @@
 # - A call that can only work or fail gives `Ok(value)` or `Err(reason)`.
 
 from datetime import datetime
-from typing import Never, final
+from typing import LiteralString, Never, Self, final
 from uuid import UUID
 
 from ._app import ConfigProblem, ReplayQuarantineGroup, ReplayReport, ShortSample
@@ -73,7 +73,7 @@ from ._reasons import (
 from ._runs import (
     AnyRunRef, AnyTaskRunRef, AnyWorkflowRunRef, AttemptFacts, DurableRunRef, EncodedError, EncodedTaskRunRef,
     EncodedValue, EncodedWorkflowRunRef, GraphRunRef, EndHooksStarted, EventAtPosition, FeedEvent,
-    FeedPosition, Fire, HealthReport, KeyedRun, OutputChunk, Page, QueueState, RegisteredWorkflow, RunEndKind,
+    FeedPosition, Fire, HealthReport, KeyedRun, OutputChunk, OutputPosition, Page, QueueState, RegisteredWorkflow, RunEndKind,
     RunLimitState, RunPage, ScheduleState, SignalSent, StepFacts, StopCause, TaskRunStateCode,
     WorkflowRunEvent, WorkflowRunFacts, WorkflowRunStateCode, ChangeToken, ReplyNotComingCause,
 )
@@ -703,7 +703,7 @@ class FeedEmpty:
 
 @final
 class MaybeAcknowledged:
-    """`feed.read` acknowledges `after`; its reply was lost, so the acknowledgment may have happened and no events
+    """`feed.acknowledge_and_read` acknowledges `acknowledge_to`; its reply was lost, so the acknowledgment may have happened and no events
     came back. The same call again is safe."""
     __match_args__ = ("reason",)
     @property
@@ -717,6 +717,8 @@ class Completed[T = object]:
     __match_args__ = ("value",)
     @property
     def value(self) -> T: ...
+    def passed_up(self) -> Self:
+        """This outcome itself. See `NotCompleted.passed_up`."""
 
 @final
 class NotCompleted[R: RunEndReason = RunEndReason]:
@@ -725,6 +727,12 @@ class NotCompleted[R: RunEndReason = RunEndReason]:
     __match_args__ = ("reason",)
     @property
     def reason(self) -> R: ...
+    def passed_up(self) -> Self:
+        """This outcome itself, for the body to return. Each member of the outcome of a step or a child has `passed_up`:
+        `Completed` and `NotCompleted` stay as they are, and a declared error `error` becomes `Err(error)`. So a durable
+        body passes every failure up with one `case failure: return failure`. The call is not a look at the outcome, and
+        neither is a `case Err(...)` on what it gives: handle a failure on the outcome itself. A failure that the body does
+        not return and never looks at ends the run with `UNHANDLED_FAILED_OUTCOME`."""
 
 @final
 class NodeNotEnded:
@@ -827,15 +835,20 @@ class NoNewValueYet[S = TaskRunStateCode | WorkflowRunStateCode]:
 
 @final
 class OutputRead:
-    """Output chunks of attempt `attempt` after the position (at most 1,000 chunks and 4 MiB). `end_marker` is the
-    last chunk number when the output hit its bound."""
+    """Output chunks of attempt `attempt` after the position (at most 1,000 chunks and 4 MiB)."""
     __match_args__ = ("attempt", "chunks")
     @property
     def attempt(self) -> int: ...
     @property
     def chunks(self) -> tuple[OutputChunk, ...]: ...
+
+@final
+class OutputCut:
+    """The output of the attempt of `position` reached the output limit of its task, and every stored chunk was read.
+    Nothing more of this attempt comes. A read after `position` waits for the next attempt or the end of the run."""
+    __match_args__ = ("position",)
     @property
-    def end_marker(self) -> int | None: ...
+    def position(self) -> OutputPosition: ...
 
 @final
 class OutputDone:
@@ -940,63 +953,26 @@ class OutboxNotInstalled[R: Reason = Reason]:
     @property
     def reason(self) -> R: ...
 
-# --- ctx.wait_first: each answer names its member by position
+# --- ctx.wait_first: the answer names its member
 
 @final
-class First[A]:
-    """Member 1 of the wait came first; `value` is its answer."""
-    __match_args__ = ("value",)
+class First[K: LiteralString, A]:
+    """The member `member` of the wait came first; `answer` is its answer. Match the member first, and then its answer: a
+    type checker does not see a pattern of the answer inside the pattern of the member as complete."""
+    __match_args__ = ("member", "answer")
     @property
-    def value(self) -> A: ...
+    def member(self) -> K: ...
+    @property
+    def answer(self) -> A: ...
 
 @final
-class Second[A]:
-    """Member 2 of the wait came first; `value` is its answer."""
-    __match_args__ = ("value",)
+class FirstOfList[A]:
+    """The member at `index` of the list of `wait_first_list` came first (0 is the first member); `answer` is its answer."""
+    __match_args__ = ("index", "answer")
     @property
-    def value(self) -> A: ...
-
-@final
-class Third[A]:
-    """Member 3 of the wait came first; `value` is its answer."""
-    __match_args__ = ("value",)
+    def index(self) -> int: ...
     @property
-    def value(self) -> A: ...
-
-@final
-class Fourth[A]:
-    """Member 4 of the wait came first; `value` is its answer."""
-    __match_args__ = ("value",)
-    @property
-    def value(self) -> A: ...
-
-@final
-class Fifth[A]:
-    """Member 5 of the wait came first; `value` is its answer."""
-    __match_args__ = ("value",)
-    @property
-    def value(self) -> A: ...
-
-@final
-class Sixth[A]:
-    """Member 6 of the wait came first; `value` is its answer."""
-    __match_args__ = ("value",)
-    @property
-    def value(self) -> A: ...
-
-@final
-class Seventh[A]:
-    """Member 7 of the wait came first; `value` is its answer."""
-    __match_args__ = ("value",)
-    @property
-    def value(self) -> A: ...
-
-@final
-class Eighth[A]:
-    """Member 8 of the wait came first; `value` is its answer."""
-    __match_args__ = ("value",)
-    @property
-    def value(self) -> A: ...
+    def answer(self) -> A: ...
 
 # --- attempt.stop_request()
 
@@ -1302,7 +1278,7 @@ type TokenPublishedWaitOutcome[V, S] = (
     | NotRead[TransientError[TokenPublishedWaitTransient]]
 )
 type OutputWaitOutcome = (
-    OutputRead | OutputDone | NoOutputYet | _ReadTarget | NotRead[ValueErased] | NotRead[InvalidCall[OutputWaitInvalid]]
+    OutputRead | OutputCut | OutputDone | NoOutputYet | _ReadTarget | NotRead[ValueErased] | NotRead[InvalidCall[OutputWaitInvalid]]
     | NotRead[DeployError[OutputWaitDeploy]] | NotRead[TransientError[OutputWaitTransient]]
 )
 
@@ -1568,11 +1544,10 @@ type AnyOutcome = (
     | AlreadyFired | NotFired | MaybeFired | ReaderRegistered | ReaderAlreadyRegistered | ReaderNotRegistered | MaybeReaderRegistered
     | ReaderRemoved | ReaderAlreadyAbsent | ReaderNotRemoved | MaybeReaderRemoved | FeedWindow | FeedEmpty | MaybeAcknowledged | Completed
     | NotCompleted | StillOpen | NotRead | Replied | ReplyNotComing | Found | Published | NotPublishedYet | NoRunForKey
-    | SubjectNotEnded | Seen | NoChangeYet | NoMoreValues | NoNewValueYet | OutputRead | OutputDone | NoOutputYet
+    | SubjectNotEnded | Seen | NoChangeYet | NoMoreValues | NoNewValueYet | OutputRead | OutputCut | OutputDone | NoOutputYet
     | RunEndedValueTooLarge | ReplayClean | ReplayFoundProblems | ReplayIncomplete | NotTested | LiveCheckPassed
     | LiveCheckReport | NotChecked | OutboxInstalled | OutboxAlreadyCurrent | OutboxNotInstalled
-    | First[object] | Second[object] | Third[object] | Fourth[object]
-    | Fifth[object] | Sixth[object] | Seventh[object] | Eighth[object]
+    | First[LiteralString, object] | FirstOfList[object]
 )
 """Every outcome of a call (no base class joins them)."""
 

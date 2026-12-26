@@ -14,9 +14,9 @@ use std::sync::Arc;
 
 use horsies_core::client::{AttemptHandle, ClientFamily, HeldFence};
 use horsies_core::host::{
-    enter_end_path, run_cancel_signal, AttemptOrigin, AttemptPlace, CancelCause, EndPathEntry,
-    EndPathRefused, FencingToken, RootOrigin, RunCancelSignal, RunStopRequest, TaskAttempt,
-    TestRunPlace,
+    end_path_step, enter_end_path, run_cancel_signal, AttemptOrigin, AttemptPlace, CancelCause,
+    EndPathEntry, EndPathRefused, FencingToken, RootOrigin, RunCancelSignal, RunStopRequest,
+    TaskAttempt, TestRunPlace,
 };
 use horsies_core::operations::wire::{WireCall, WireReply};
 use horsies_core::operations::CallOrigin;
@@ -31,6 +31,7 @@ use crate::bridge::CallKind;
 use crate::errors::refusal_error;
 use crate::process_core::core_for_call;
 use crate::run_tasks::RunTasks;
+use crate::stop_waits::{StopWaits, WaitTaken};
 
 /// Wire reply returned across PyO3: `(answered: bool, meta: bytes, values: bytes)`.
 pub struct PyWireReply(pub WireReply);
@@ -86,6 +87,20 @@ fn required_i32(value: u64, what: &str) -> i32 {
     }
 }
 
+/// Cancel the asyncio future `wait`, on the thread of its own loop: at once
+/// when that loop runs here, else at the next turn of that loop.
+fn cancel_wait(py: Python<'_>, wait: &Bound<'_, PyAny>) -> PyResult<()> {
+    let own_loop = wait.call_method0("get_loop")?;
+    let running = py
+        .import("asyncio.events")?
+        .call_method0("_get_running_loop")?;
+    let _cancelled = match own_loop.is(&running) {
+        true => wait.call_method0("cancel")?,
+        false => own_loop.call_method1("call_soon_threadsafe", (wait.getattr("cancel")?,))?,
+    };
+    Ok(())
+}
+
 /// Attempt metadata and handle passed to a Python task body or stand-in.
 #[pyclass(module = "horsies._core", frozen)]
 pub struct CoreAttempt {
@@ -98,6 +113,7 @@ pub struct CoreAttempt {
     /// the body of a thread, which is in its run on its own thread, and for a
     /// stand-in body.
     async_run: Option<Arc<RunTasks>>,
+    stop_waits: StopWaits,
 }
 
 impl CoreAttempt {
@@ -154,6 +170,7 @@ impl CoreAttempt {
             meta,
             cancel_signal,
             async_run,
+            stop_waits: StopWaits::of_running_body(),
         }
     }
 
@@ -180,6 +197,7 @@ impl CoreAttempt {
             },
             cancel_signal: run_cancel_signal().ok(),
             async_run: None,
+            stop_waits: StopWaits::of_running_body(),
         }
     }
 }
@@ -325,6 +343,48 @@ impl CoreAttempt {
         }
     }
 
+    /// An asyncio future of the stop request, as [`Self::stop_request`] gives
+    /// it, once one reaches the attempt; at once when one reached it before.
+    /// The attempt of a stand-in that no stop reaches never settles it. A
+    /// cancel of the future drops the wait, and [`Self::end_stop_waits`]
+    /// cancels one that is open when the body ends.
+    fn wait_stop_request_async<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let core = core_for_call(py).map_err(refusal_error)?;
+        let signal = self.cancel_signal.clone();
+        let wait = call_async(
+            py,
+            core,
+            "CoreAttempt.wait_stop_request_async",
+            CallKind::Read,
+            async move {
+                let stop = match signal {
+                    Some(signal) => signal.wait_stop_request().await,
+                    None => std::future::pending().await,
+                };
+                (
+                    cancel_cause_name(stop.cause),
+                    stop.requested_at.timestamp_micros(),
+                )
+            },
+        )?;
+        match self.stop_waits.keep(py, &wait) {
+            WaitTaken::Kept => {}
+            WaitTaken::BodyEnded => cancel_wait(py, &wait)?,
+        }
+        Ok(wait)
+    }
+
+    /// The async body returned or raised: cancel its open waits for a stop
+    /// request. Call it on the loop of the body, before its coroutine ends: a
+    /// task that only waits then ends before the tasks that the body left are
+    /// counted, and it costs no cancel grace.
+    fn end_stop_waits(&self, py: Python<'_>) -> PyResult<()> {
+        self.stop_waits
+            .end()
+            .iter()
+            .try_for_each(|wait| cancel_wait(py, wait.bind(py)))
+    }
+
     /// The body returned a value or an error: ask the core whether the end
     /// path of the run, the encode of the result, may run. Call it before the
     /// encode, for a blocking body on its own thread.
@@ -346,6 +406,19 @@ impl CoreAttempt {
             Ok(EndPathEntry::Latched) | Err(EndPathRefused::NotInARun) => "ENTERED",
             Ok(EndPathEntry::AlreadyStopped { cause: _ }) => "ALREADY_STOPPED",
         }
+    }
+
+    /// Count one piece of the end path, the encode of the result, which
+    /// `enter_end_path` let run. The parent sees the count grow, so a run
+    /// whose encode takes long keeps its seat. A stop of the run changes nothing
+    /// here: the core drops what the encode gives. A stand-in of a queued task
+    /// has no run, and nothing is counted.
+    fn end_path_step(&self) {
+        const ONE_PIECE: u64 = 1;
+        let _stop_or_no_run = match &self.async_run {
+            Some(run) => Ok(run.end_path_step(ONE_PIECE)),
+            None => end_path_step(ONE_PIECE),
+        };
     }
 
     fn run_wire_async<'py>(

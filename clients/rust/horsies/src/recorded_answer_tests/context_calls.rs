@@ -1,6 +1,7 @@
 //! Each public call of a durable body that reads an answer of the core, by the operation and by the name of the record.
 //! The table of Python (`clients/python/tests/context_answer_calls.py`) made the record.
 
+use std::fmt;
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -35,6 +36,30 @@ impl AnswerText {
         RecordedAnswer::Context(
             answer_of(self.operation, &self.answer, &self.values).expect("an answer with a value"),
         )
+    }
+}
+
+/// The answer of a wait for the first of two named members. Its `Debug` text has the name of the member that came, as an
+/// arm of `wait_first!` gives it.
+struct NamedFirst<A, B> {
+    names: [&'static str; 2],
+    answer: FirstOf2<A, B>,
+}
+
+impl<A: fmt::Debug, B: fmt::Debug> fmt::Debug for NamedFirst<A, B> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let [first, second] = self.names;
+        let (member, answer): (&str, &dyn fmt::Debug) = match &self.answer {
+            FirstOf2::First(answer) => (first, answer),
+            FirstOf2::Second(answer) => (second, answer),
+            FirstOf2::TimeReached(reached) => {
+                return f.debug_tuple("TimeReached").field(reached).finish();
+            }
+        };
+        f.debug_struct("First")
+            .field("member", &member)
+            .field("answer", answer)
+            .finish()
     }
 }
 
@@ -73,7 +98,9 @@ macro_rules! waits_for {
         $(body_calls! { $calls;
             "wait_first": concat!("ctx.wait_first (", $name, ")"), $before => |$ctx| {
                 let member = $member;
-                $ctx.wait_first((SIGNAL.arrival(), member), WAIT).await
+                let members = (SIGNAL.arrival(), member);
+                let answer = $ctx.first_of_named_members(members, WAIT, Unfinished::LetRun).await;
+                NamedFirst { names: ["signal", "waited"], answer }
             },
             "wait_all": concat!("ctx.wait_all (", $name, ")"), $before => |$ctx| {
                 let member = $member;
@@ -149,10 +176,10 @@ pub(super) fn context_calls(accepted_signal: AnswerText) -> Vec<ContextCall> {
 
 fn steps(calls: &mut Vec<ContextCall>, before: &Before) {
     body_calls! { calls;
-        "run_step": "ctx.run_step", NOTHING => |ctx| ctx.run_step(SampleTask::call(1)).await,
-        "start_step": "ctx.start_step", NOTHING => |ctx| ctx.start_step(SampleTask::call(1)).await,
+        "run_step": "ctx.run_step", NOTHING => |ctx| ctx.run_step(SampleTask::step_call(1)).await,
+        "start_step": "ctx.start_step", NOTHING => |ctx| ctx.start_step(SampleTask::step_call(1)).await,
         "start_steps": "ctx.start_steps", NOTHING => |ctx| {
-            ctx.start_steps(vec![SampleTask::call(1), SampleTask::call(2)]).await
+            ctx.start_steps(vec![SampleTask::step_call(1), SampleTask::step_call(2)]).await
         },
         "run_inline_step": "ctx.run_inline_step", NOTHING => |ctx| {
             ctx.run_inline_step(SampleTask::inline_call(1)).await
@@ -160,16 +187,16 @@ fn steps(calls: &mut Vec<ContextCall>, before: &Before) {
         "run_database_step": "ctx.run_database_step", NOTHING => |ctx| {
             ctx.run_database_step(SampleDatabaseStep::call(1)).await
         },
-        "run_child": "ctx.run_child (durable)", NOTHING => |ctx| ctx.run_child(SampleFlow::call(1)).await,
-        "run_child": "ctx.run_child (graph)", NOTHING => |ctx| ctx.run_child(SampleGraph::call(1)).await,
+        "run_child": "ctx.run_child (durable)", NOTHING => |ctx| ctx.run_child(SampleFlow::child_call(1)).await,
+        "run_child": "ctx.run_child (graph)", NOTHING => |ctx| ctx.run_child(SampleGraph::child_call(1)).await,
         "start_child": "ctx.start_child (durable)", NOTHING => |ctx| {
-            ctx.start_child(SampleFlow::call(1), ChildAtParentEnd::Cancel).await.run
+            ctx.start_child(SampleFlow::child_call(1), ChildAtParentEnd::Cancel).await.run
         },
         "start_child": "ctx.start_child (graph)", NOTHING => |ctx| {
-            ctx.start_child(SampleGraph::call(1), ChildAtParentEnd::Cancel).await.run
+            ctx.start_child(SampleGraph::child_call(1), ChildAtParentEnd::Cancel).await.run
         },
         "stop_steps": "ctx.stop_steps", before.task_step => |ctx| {
-            let started = ctx.start_step(SampleTask::call(1)).await;
+            let started = ctx.start_step(SampleTask::step_call(1)).await;
             ctx.stop_steps((started,)).await;
         },
     }
@@ -285,26 +312,36 @@ fn waits(calls: &mut Vec<ContextCall>, before: &Before) {
             ctx.wait(EndRequest::arrival(), WAIT).await
         },
         "wait_first": "ctx.wait_first (signal)", NOTHING => |ctx| {
-            ctx.wait_first((SIGNAL.arrival(),), WAIT).await
+            let members = (SIGNAL.arrival(), ChangeOf::end(&task_run()));
+            let answer = ctx.first_of_named_members(members, WAIT, Unfinished::LetRun).await;
+            NamedFirst { names: ["waited", "task_end"], answer }
         },
         "wait_first": "ctx.wait_first (question)", NOTHING => |ctx| {
-            ctx.wait_first((QUESTION.arrival(),), WAIT).await
+            let members = (QUESTION.arrival(), ChangeOf::end(&task_run()));
+            let answer = ctx.first_of_named_members(members, WAIT, Unfinished::LetRun).await;
+            NamedFirst { names: ["waited", "task_end"], answer }
         },
         "wait_first": "ctx.wait_first (end request)", NOTHING => |ctx| {
-            ctx.wait_first((EndRequest::arrival(),), WAIT).await
+            let members = (EndRequest::arrival(), ChangeOf::end(&task_run()));
+            let answer = ctx.first_of_named_members(members, WAIT, Unfinished::LetRun).await;
+            NamedFirst { names: ["waited", "task_end"], answer }
+        },
+        "wait_first": "ctx.wait_first_list (task step)", before.task_step => |ctx| {
+            let started = ctx.start_step(SampleTask::step_call(1)).await;
+            ctx.wait_first_list(vec![started], WAIT).await
         },
         "wait_all": "ctx.wait_all_list (task step)", before.task_step => |ctx| {
-            let started = ctx.start_step(SampleTask::call(1)).await;
+            let started = ctx.start_step(SampleTask::step_call(1)).await;
             ctx.wait_all_list_or_signal(vec![started], SIGNAL.arrival(), WAIT).await
         },
     }
     waits_for! { calls;
-        "task step", before.task_step => |ctx| ctx.start_step(SampleTask::call(1)).await,
+        "task step", before.task_step => |ctx| ctx.start_step(SampleTask::step_call(1)).await,
         "durable child", before.child_step => |ctx| {
-            ctx.start_child(SampleFlow::call(1), ChildAtParentEnd::Cancel).await
+            ctx.start_child(SampleFlow::child_call(1), ChildAtParentEnd::Cancel).await
         },
         "graph child", before.child_step => |ctx| {
-            ctx.start_child(SampleGraph::call(1), ChildAtParentEnd::Cancel).await
+            ctx.start_child(SampleGraph::child_call(1), ChildAtParentEnd::Cancel).await
         },
         "end of a task run", NOTHING => |ctx| ChangeOf::end(&task_run()),
         "end of a durable run", NOTHING => |ctx| ChangeOf::end(&flow_run()),

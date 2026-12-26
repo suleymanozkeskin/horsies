@@ -1,4 +1,4 @@
-//! The health report: the facts of the workers and eight checks.
+//! The health report: the facts of the workers and the checks.
 //!
 //! Each check is a pure decision over a fact type of this module
 //! (`decide_*`); a decision names no clock and reads nothing. The reads that
@@ -25,6 +25,7 @@ use std::time::Duration;
 
 use super::child_exits::{read_child_exits, ChildExitsError, WorkerChildExits};
 use super::health_facts::{read_health_inputs, FeedSequencerWatch, HealthInputsError};
+use super::refused_calls::{read_refused_calls, RefusedCallsError, RefusedHeldCalls};
 use super::worker_facts::{read_worker_facts, WorkerFactsError, WorkerFactsRead, WorkerStateOfRow};
 use crate::broker::class_coverage::{StreamCoverage, StreamCoverageState};
 use crate::broker::class_coverage_reads::read_class_coverage;
@@ -81,9 +82,24 @@ pub const OPEN_RUN_SCAN_MAXIMUM: usize = 100_000;
 /// The most names one check detail lists (the rest are counted).
 pub const DETAIL_NAMES_MAXIMUM: usize = 5;
 
-/// The check names, in the order of the report.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum HealthCheckName {
+/// Writes the check names and the list of all of them from one list, so that a
+/// new check is in both.
+macro_rules! health_check_names {
+    ($($name:ident),+ $(,)?) => {
+        /// The check names, in the order of the report.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        pub enum HealthCheckName {
+            $($name),+
+        }
+
+        impl HealthCheckName {
+            /// Every check, in the order of the report.
+            pub const ALL: &'static [Self] = &[$(Self::$name),+];
+        }
+    };
+}
+
+health_check_names! {
     Schema,
     FutureIdRanges,
     FeedReaderLag,
@@ -111,13 +127,16 @@ pub struct HealthCheck {
 }
 
 /// The health report: the worker facts, how the child processes of the
-/// workers ended, and the eight checks.
+/// workers ended, the refused held calls, and the checks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HealthReport {
     pub workers: WorkerFactsRead,
     /// The stored child process incidents of the workers, by worker and
     /// exit kind.
     pub child_exits: Vec<WorkerChildExits>,
+    /// The held calls that were refused at their apply. A fact, never a check:
+    /// a refusal is a result of the call.
+    pub refused_held_calls: RefusedHeldCalls,
     /// Every [`HealthCheckName`] once, in its order.
     pub checks: Vec<HealthCheck>,
 }
@@ -519,6 +538,7 @@ pub struct HealthFacts {
     pub schema: SchemaFacts,
     pub workers: WorkerFactsRead,
     pub child_exits: Vec<WorkerChildExits>,
+    pub refused_held_calls: RefusedHeldCalls,
     pub ending: EndingRunFacts,
     /// The coverage of each route with due work.
     pub routes: Vec<StreamCoverage>,
@@ -541,6 +561,7 @@ pub fn build_health_report(facts: HealthFacts) -> HealthReport {
     HealthReport {
         workers: facts.workers,
         child_exits: facts.child_exits,
+        refused_held_calls: facts.refused_held_calls,
         checks,
     }
 }
@@ -585,6 +606,8 @@ pub enum HealthReadError {
     #[error(transparent)]
     ChildExits(#[from] ChildExitsError),
     #[error(transparent)]
+    RefusedCalls(#[from] RefusedCallsError),
+    #[error(transparent)]
     Inputs(#[from] HealthInputsError),
     #[error(transparent)]
     Broker(#[from] BrokerError),
@@ -603,8 +626,8 @@ pub struct HealthReadSettings<'watch> {
 }
 
 /// Reads the facts of the schema, the workers, the child process exits, the
-/// ending runs, the due work, the event feed and the retention ranges, and decides the
-/// eight checks. Writes nothing.
+/// refused held calls, the ending runs, the due work, the event feed and the retention ranges, and decides the
+/// checks. Writes nothing.
 ///
 /// A first read of a `sequencer_watch` sees a pending group for the first
 /// time, so its waiting time is 0: the sequencer check fails only after a
@@ -619,6 +642,7 @@ pub async fn read_health(
     let schema = read_schema_facts(pool, log).await?;
     let workers = read_worker_facts(pool, log).await?;
     let child_exits = read_child_exits(pool, log).await?;
+    let refused_held_calls = read_refused_calls(pool, log).await?;
     let ending = read_ending_facts(pool, log).await?;
     let coverage = read_class_coverage(pool, log, ReadUnit::Caller).await?;
     let inputs = read_health_inputs(pool, log, &settings).await?;
@@ -626,6 +650,7 @@ pub async fn read_health(
         schema,
         workers,
         child_exits,
+        refused_held_calls,
         ending,
         routes: coverage.streams,
         inputs,

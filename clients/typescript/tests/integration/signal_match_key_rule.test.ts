@@ -56,7 +56,7 @@ const sender = defineDurableFunction({
   otherTargets: [target],
 });
 
-const WAITS = ["waitFirst keyed", "waitFirst plain", "waitAll keyed", "waitAll plain"] as const;
+const WAITS = ["wait keyed", "wait plain", "waitAll keyed", "waitAll plain"] as const;
 
 const waiter = defineDurableFunction({
   name: "rule_waiter",
@@ -112,10 +112,12 @@ const DEFINITIONS = Definitions({
   tasks: [workBody],
   workflows: [
     implement(target, async (ctx, key) => {
-      const keyed = await ctx.waitFirst([Keyed.arrival({ matchKey: key })], { until: HALF_HOUR });
-      const plain = await ctx.waitFirst([Plain.arrival()], { until: HALF_HOUR });
+      const keyed = await ctx.wait(Keyed.arrival({ matchKey: key }), { until: HALF_HOUR });
+      const plain = await ctx.wait(Plain.arrival(), { until: HALF_HOUR });
 
-      return ok(keyed.kind === "FIRST" && plain.kind === "FIRST" ? `${keyed.value.payload.n} ${plain.value.payload.n}` : "no signal");
+      return ok(
+        keyed.kind === "SIGNAL_RECEIVED" && plain.kind === "SIGNAL_RECEIVED" ? `${keyed.payload.n} ${plain.payload.n}` : "no signal",
+      );
     }),
     implement(sender, async (ctx, input) => {
       const parsed = WorkflowRunId.parse(input.run);
@@ -143,8 +145,11 @@ const DEFINITIONS = Definitions({
     implement(waiter, async (ctx, call) => {
       const arrival = call.endsWith("keyed") ? arrivalOf(Keyed) : arrivalOf(Plain, { matchKey: "o-1" });
 
-      if (call.startsWith("waitFirst")) {
-        return ok((await ctx.waitFirst([arrival], { until: HALF_HOUR })).kind);
+      if (call.startsWith("wait ")) {
+        // The member is typed as unknown, so the answer is read as an object with a kind.
+        const answer = (await ctx.wait(arrival, { until: HALF_HOUR })) as { readonly kind: string };
+
+        return ok(answer.kind);
       }
 
       const step = await ctx.startStep(work, 1);
@@ -252,8 +257,8 @@ describe("a signal whose match key does not have the declared form", () => {
   }
 
   for (const [call, code] of [
-    ["waitFirst keyed", "SIGNAL_MATCH_KEY_MISSING"],
-    ["waitFirst plain", "SIGNAL_MATCH_KEY_NOT_TAKEN"],
+    ["wait keyed", "SIGNAL_MATCH_KEY_MISSING"],
+    ["wait plain", "SIGNAL_MATCH_KEY_NOT_TAKEN"],
     ["waitAll keyed", "SIGNAL_MATCH_KEY_MISSING"],
     ["waitAll plain", "SIGNAL_MATCH_KEY_NOT_TAKEN"],
   ] as const) {
@@ -273,6 +278,9 @@ describe("a signal whose match key does not have the declared form", () => {
   for (const [signal, options, codes] of [
     [Keyed, {}, ["SIGNAL_MATCH_KEY_MISSING"]],
     [Plain, { matchKey: "o-1" }, ["SIGNAL_MATCH_KEY_NOT_TAKEN"]],
+    [Keyed, { matchKey: "" }, ["SIGNAL_MATCH_KEY_SIZE_OUT_OF_RANGE"]],
+    [Keyed, { matchKey: "k".repeat(256) }, ["SIGNAL_MATCH_KEY_SIZE_OUT_OF_RANGE"]],
+    [Keyed, { matchKey: "k".repeat(255) }, []],
     [Keyed, { matchKey: "o-1" }, []],
     [Plain, {}, []],
   ] as const) {

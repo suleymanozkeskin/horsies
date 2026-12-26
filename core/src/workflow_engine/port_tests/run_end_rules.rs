@@ -207,6 +207,35 @@ async fn a_step_that_fails_in_the_ending_of_its_run_gets_no_retry() {
     h.teardown().await;
 }
 
+/// The entry that a failed step leaves for its next attempt names the step, as the entry of its first
+/// attempt did.
+#[tokio::test]
+async fn the_entry_of_a_retry_names_the_step_of_its_task_run() {
+    let (h, _run) = run_with_one_retrying_step().await;
+    let running = h.claim_and_begin_one_task().await.expect("the step runs");
+    let failure = TaskHandlerOutcome::fail_retry("TEMP_ERR", "no", Duration::from_secs(3_600));
+    h.finish_running_attempt(&running, failure, None).await;
+
+    let entry =
+        h.db.client()
+            .query_one(
+                "SELECT q.attempt, q.step_seq, t.step_seq \
+             FROM horsies.horsies_attempt_queue q \
+             JOIN horsies.horsies_task_runs t ON t.id = q.task_run_id \
+             WHERE q.task_run_id = $1",
+                &[&running.claimed.task_run_id],
+            )
+            .await
+            .expect("the entry of the retry");
+    let attempt: i16 = entry.get(0);
+    let of_the_entry: Option<i32> = entry.get(1);
+    let of_the_task_run: Option<i32> = entry.get(2);
+    assert_eq!(attempt, 2);
+    assert_eq!(of_the_entry, Some(1));
+    assert_eq!(of_the_entry, of_the_task_run);
+    h.teardown().await;
+}
+
 /// The end statement of a cancelled step that the server refuses as the loser
 /// of a deadlock ends the wake-up with that cause: an error that may clear,
 /// after which the wake-up runs again.
@@ -606,7 +635,7 @@ fn approval_wait(seconds: u64) -> GraphSignalWaitNodeSpec {
     GraphSignalWaitNodeSpec {
         signal_name: "approval".to_owned(),
         match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
-        match_key_digest: None,
+        match_key: crate::workflow_engine::signals::WaitMatchKey::NotGiven,
         until: GraphTimerTarget::after_duration(Duration::from_secs(seconds)),
         publish_as: None,
     }

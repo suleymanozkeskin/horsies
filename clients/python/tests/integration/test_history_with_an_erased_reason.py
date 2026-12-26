@@ -17,7 +17,7 @@ import pytest
     deadline=None,
 )
 async def _waits(ctx: horsies.AsyncWorkflowContext, tag: str) -> horsies.WorkflowResult[str]:
-    await ctx.wait_first(horsies.EndRequest.arrival(), until=timedelta(days=1))
+    await ctx.wait(horsies.EndRequest.arrival(), until=timedelta(days=1))
     return horsies.Ok(tag)
 
 

@@ -13,10 +13,12 @@
 //!   commit of the call is fenced, and no statement of a call names the claim.
 //! - A task with no claim (a call of the app, the worker, an engine
 //!   transaction) pays one task-local read at each checkout, and no statement.
-//! - The claim is the last lock of its transaction, and the lock is tried: a
-//!   call that holds other locks never waits for its claim, so it closes no
-//!   circle of waiters. When another transaction holds the claim, the call
-//!   rolls back first and waits with no lock held.
+//! - The claim is the last lock before the commit command of its transaction,
+//!   and the lock is tried: a call that holds other locks never waits for its
+//!   claim, so it closes no circle of waiters. When another transaction holds the
+//!   claim, the call rolls back first and waits with no lock held. The commit
+//!   command can wait for a permit stripe ([`super::Transaction::commit`]); the
+//!   holder of a stripe waits for no claim.
 
 #![deny(
     clippy::too_many_lines,

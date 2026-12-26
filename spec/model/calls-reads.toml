@@ -343,7 +343,7 @@ family = "wait"
 targets = ["task"]
 blocking = true
 inputs = [{ name = "run", type = "TaskRunRef" }, { name = "after", type = "OutputPosition", default = "none (chunk 1 of the newest attempt)" }, { name = "max_wait", type = "duration", bound = ">= 0, no maximum; 0 reads the current answer once (zero is a length, not a sentinel)" }]
-outcomes = ["OutputRead", "OutputDone", "NoOutputYet", { name = "NotRead", reasons = ["@READ", "ValueErased", "InvalidCall", "DeployError", "TransientError"] }]
+outcomes = ["OutputRead", "OutputCut", "OutputDone", "NoOutputYet", { name = "NotRead", reasons = ["@READ", "ValueErased", "InvalidCall", "DeployError", "TransientError"] }]
 codes = ["output_wait"]
 
 [[call]]

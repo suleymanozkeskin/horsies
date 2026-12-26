@@ -62,7 +62,8 @@ bounded_count!(
     ) as "SHUTDOWN_WAIT_LIMIT_MICROS"
 );
 bounded_count!(
-    /// Consecutive blamed wake-up crashes before a workflow run is quarantined.
+    /// The crash count at which a workflow run is quarantined: blamed wake-ups,
+    /// refused statements and unreadable records since the last wake-up that ran well.
     WakeUpCrashLimit(BoundedU32<WAKE_UP_CRASH_LIMIT_MIN, WAKE_UP_CRASH_LIMIT_MAX>)
         as "WAKE_UP_CRASH_LIMIT"
 );
@@ -157,13 +158,13 @@ impl ManifestValue for PayloadBytes {
     });
 }
 
-/// Consecutive blamed wake-up crashes before a workflow run is quarantined.
+/// The crash count at which a workflow run is quarantined.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
 )]
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
 pub enum WakeUpCrashLimitChoice {
-    /// Quarantine after `limit` consecutive blamed wake-up crashes.
+    /// Quarantine when the crash count of the run reaches `limit`.
     Limit { limit: WakeUpCrashLimit },
     /// Not set (valid when no workflows are declared).
     #[serde(deserialize_with = "no_member_after_the_tag")]
@@ -198,6 +199,7 @@ pub enum QueueRetention {
     /// `days` whole days.
     Days { days: RetentionPeriodDays },
     /// For ever.
+    #[serde(deserialize_with = "no_member_after_the_tag")]
     Forever,
 }
 
@@ -229,6 +231,7 @@ pub enum PayloadLimit {
     /// A threshold of `bytes` bytes of UTF-8 text.
     Bytes { bytes: PayloadBytes },
     /// No threshold.
+    #[serde(deserialize_with = "no_member_after_the_tag")]
     NoLimit,
 }
 

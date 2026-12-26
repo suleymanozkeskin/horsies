@@ -10,6 +10,7 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::client_shared::ClientShared;
 use crate::link::Link;
 use crate::registry::{CallSpecs, Registry};
 
@@ -236,7 +237,10 @@ impl Cluster {
 }
 
 /// The settings of a worker of an app with workflows. `wake_up_crash_limit` (1 to 1,000) has no built-in value: the
-/// wake-up crashes in a row that quarantine a run, and the wake-ups in a row whose statement the database refuses.
+/// count of failed wake-ups that quarantines a run. These count: a crash of the child process alone, a blocked event
+/// loop, the wake-up time limit in the code of the run, a body that does not stop, a statement that the database refuses
+/// for a cause that stays, and a stored row or an answer of the database that breaks its contract. A stop, a lost worker
+/// and a database failure that can clear do not count. A wake-up that ran well starts the count again.
 /// Defaults: `wake_up_time_limit` 60 s; `wake_up_time_slice` 10 s; `linger` 2 s.
 /// `linger` is how long a wake-up keeps its seat for a task step, a child run or a signal. A due run or task that
 /// finds no free seat takes the seat at once.
@@ -379,17 +383,33 @@ impl IsolatedProcesses {
     }
 }
 
-/// A function that runs once in each new child process before any work, within `max_duration` (a panic or a
-/// timeout keeps the child from taking work: `DeployError` `ChildStartHookFailed`).
+/// Why the start function of a child process did not make the child ready. The `ChildStartHookFailed` of the child holds
+/// `message`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChildStartFailure {
+    pub message: String,
+}
+
+impl std::fmt::Display for ChildStartFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for ChildStartFailure {}
+
+/// A function that runs once in each new child process before any work, within `max_duration`. A
+/// [`ChildStartFailure`], a timeout or a panic (a defect of the function) keeps the child from taking work:
+/// `DeployError` `ChildStartHookFailed`.
 #[derive(Clone)]
 pub struct ChildProcessStart {
-    pub(crate) function: std::sync::Arc<dyn Fn() + Send + Sync>,
+    pub(crate) function: std::sync::Arc<dyn Fn() -> Result<(), ChildStartFailure> + Send + Sync>,
     pub(crate) max_duration: Duration,
 }
 
 impl ChildProcessStart {
     pub fn new(
-        function: impl Fn() + Send + Sync + 'static,
+        function: impl Fn() -> Result<(), ChildStartFailure> + Send + Sync + 'static,
         max_duration: Duration,
     ) -> ChildProcessStart {
         ChildProcessStart {
@@ -532,11 +552,35 @@ pub enum LogFormat {
     Json,
 }
 
+/// Where a worker serves its Prometheus metrics and its health probes (`/metrics`, `/livez`, `/readyz`): a TCP port, 1
+/// to 65535, and the host that it listens on. The host is `localhost` when none is given: only the same machine or
+/// container reaches it. `0.0.0.0` listens on every IPv4 address, for a Prometheus or a Kubernetes probe that comes
+/// from outside. The endpoint has no authentication.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MetricsEndpoint {
+    pub(crate) port: u16,
+    pub(crate) host: String,
+}
+
+impl MetricsEndpoint {
+    pub fn new(port: u16) -> MetricsEndpoint {
+        MetricsEndpoint {
+            port,
+            host: "localhost".to_owned(),
+        }
+    }
+    /// A host name or an IP address, 1 to 253 bytes; an IPv6 address without brackets.
+    pub fn host(mut self, host: impl Into<String>) -> MetricsEndpoint {
+        self.host = host.into();
+        self
+    }
+}
+
 /// Logs, metrics and traces. Defaults: text logs, no metrics endpoint, no trace export.
 #[derive(Debug, Clone)]
 pub struct Telemetry {
     pub(crate) logs: LogFormat,
-    pub(crate) metrics_port: Option<u16>,
+    pub(crate) metrics: Option<MetricsEndpoint>,
     pub(crate) otlp_trace_endpoint: Option<String>,
 }
 
@@ -544,7 +588,7 @@ impl Telemetry {
     pub fn new() -> Telemetry {
         Telemetry {
             logs: LogFormat::Text,
-            metrics_port: None,
+            metrics: None,
             otlp_trace_endpoint: None,
         }
     }
@@ -552,8 +596,9 @@ impl Telemetry {
         self.logs = format;
         self
     }
-    pub fn metrics_port(mut self, port: u16) -> Telemetry {
-        self.metrics_port = Some(port);
+    /// The worker serves its metrics and its health probes at `endpoint`.
+    pub fn metrics(mut self, endpoint: MetricsEndpoint) -> Telemetry {
+        self.metrics = Some(endpoint);
         self
     }
     pub fn otlp_trace_endpoint(mut self, endpoint: impl Into<String>) -> Telemetry {
@@ -622,12 +667,28 @@ pub enum Decoded {
     KeyDestroyed,
 }
 
-/// A value codec (encryption, compression). A codec failure or panic refuses with `DeployError`
-/// (`ValueCodecRefused`). Every process of the app declares the same codec.
-// `decode` answers `Decoded::KeyDestroyed` (v9: `None`), a named fact.
+/// Why a value codec did not encode or decode a value (a key service that is away, an authentication tag that does not
+/// match). The refusal of the call holds `message`, and a log can hold it too: write no part of the value into it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodecFailure {
+    pub message: String,
+}
+
+impl std::fmt::Display for CodecFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for CodecFailure {}
+
+/// A value codec (encryption, compression). A [`CodecFailure`] refuses the call with `DeployError`
+/// (`ValueCodecRefused`), whose detail holds the message. A panic is a defect of the codec: it refuses with the same
+/// code, and the detail says only that the codec panicked. Every process of the app declares the same codec.
+// `decode` answers `Decoded::KeyDestroyed`, a named fact (not `None`).
 pub trait ValueCodec: Send + Sync + 'static {
-    fn encode(&self, data: &[u8], context: &CodecContext) -> Vec<u8>;
-    fn decode(&self, data: &[u8], context: &CodecContext) -> Decoded;
+    fn encode(&self, data: &[u8], context: &CodecContext) -> Result<Vec<u8>, CodecFailure>;
+    fn decode(&self, data: &[u8], context: &CodecContext) -> Result<Decoded, CodecFailure>;
 }
 
 /// The configuration of a client: the database, and what `serve` runs (no worker: a sender-only process). Defaults:
@@ -727,6 +788,7 @@ pub enum CheckProblemCode {
     LimitedWorkflowWithoutDeadline,
     SignalNameReserved,
     GraphSignalWaitOfEndRequest,
+    SignalMatchKeySizeOutOfRange,
     ErrorCodeTextInvalid,
     ErrorCodeReserved,
     RetryCodeNotDeclaredByTask,
@@ -751,6 +813,7 @@ pub enum CheckProblemCode {
     QueueNameRepeated,
     SignalNameRepeated,
     SignalBufferLimitConflict,
+    SignalMatchKeyRuleConflict,
     PublishedValueNameRepeated,
     RunLimitNameRepeated,
     ScheduleNameRepeated,
@@ -762,6 +825,7 @@ pub enum CheckProblemCode {
     SleepLongerThanDeadline,
     NodeDefinitionNotInDefinitions,
     NodeDefinitionNotInCandidates,
+    NodeQueueNotInDefinitions,
     GraphNestsItselfWithoutWaitsFor,
     ChildNestingCannotEnd,
     RunLimitKeyIsNodeReference,
@@ -792,6 +856,7 @@ pub enum CheckProblemCode {
     IdleTransactionTimeoutNotBelowWakeUpTimeLimit,
     StoredOutcomeTypeChanged,
     AwaitedSignalRemoved,
+    SignalMatchKeyRuleChanged,
     ReferencedTaskRemoved,
     BuilderWithPendingChildChanged,
     AppDatabaseOutboxMissing,
@@ -883,6 +948,8 @@ pub enum CheckProblemCode {
     /// A task leaves a stop request to its body (`OnStopRequest::LeaveToBody`), and the check finds no `stop_request`
     /// call in the body: a finding, because such a body runs to its end after a cancel.
     StopRequestNotRead,
+    /// Held calls were refused at their apply in the last 24 hours: a finding of the live check with the count of each code.
+    HeldCallsRefused,
 }
 
 impl CheckProblemCode {
@@ -975,16 +1042,19 @@ pub enum DefaultedOption {
     Retry,
     Retention,
     CancelGrace,
+    OutputLimit,
 }
 
 impl DefaultedOption {
-    /// The text of the option as `check` prints it: `queue`, `retry`, `retention`, `cancel_grace`.
+    /// The text of the option as `check` prints it: `queue`, `retry`, `retention`, `cancel_grace`,
+    /// `output_limit`.
     pub fn text(self) -> &'static str {
         match self {
             DefaultedOption::Queue => "queue",
             DefaultedOption::Retry => "retry",
             DefaultedOption::Retention => "retention",
             DefaultedOption::CancelGrace => "cancel_grace",
+            DefaultedOption::OutputLimit => "output_limit",
         }
     }
 }
@@ -1956,7 +2026,7 @@ pub struct Feed {
 
 impl Feed {
     /// Registers a feed reader. A `FeedStart::After` position is exclusive. Retention keeps unread events up to
-    /// `max_lag` (1 minute or more, no maximum); after that `read` can answer `FeedGap`.
+    /// `max_lag` (1 minute or more, no maximum); after that `acknowledge_and_read` can answer `FeedGap`.
     pub async fn register(
         &self,
         name: &str,
@@ -1968,17 +2038,18 @@ impl Feed {
     pub async fn unregister(&self, name: &str) -> FeedUnregisterOutcome {
         crate::surfaces::feed_unregister(&self.shared, name).await
     }
-    /// Reads at most 1,000 events after `after`, in feed order, and moves the reader's acknowledged position to
-    /// `after`. Every event has its own position: a reader that saves the position of an event and crashes passes it
-    /// as `after` and goes on at the next event, with no event lost or repeated.
+    /// Acknowledges the events up to `acknowledge_to`, then reads at most 1,000 events after it, in feed order.
+    /// Retention may drop every event up to `acknowledge_to`: pass only the position of the last event that you
+    /// processed. Every event has its own position: a reader that saves the position of an event and crashes passes it as `acknowledge_to` and goes
+    /// on at the next event, with no event lost or repeated.
     /// `max_wait`: above 0, no maximum.
-    pub async fn read(
+    pub async fn acknowledge_and_read(
         &self,
         name: &str,
-        after: &FeedPosition,
+        acknowledge_to: &FeedPosition,
         max_wait: Duration,
     ) -> FeedReadOutcome {
-        crate::surfaces::feed_read(&self.shared, name, after, max_wait).await
+        crate::surfaces::feed_read(&self.shared, name, acknowledge_to, max_wait).await
     }
     pub async fn current_position(&self) -> Result<FeedPosition, OpsReadReason> {
         crate::surfaces::feed_current_position(&self.shared).await
@@ -2165,25 +2236,8 @@ pub struct Client {
     ops: Ops,
 }
 
-/// What a client and its sub-surfaces share: the link to the core, the definitions and the host state.
-pub struct ClientShared {
-    pub(crate) link: Link,
-    pub(crate) registry: Arc<Registry>,
-    pub(crate) specs: Arc<CallSpecs>,
-    pub(crate) host: Arc<HostState>,
-    /// The log format of the client's telemetry settings. The worker
-    /// installs the core log subscriber with this format when it serves.
-    pub(crate) logs: LogFormat,
-}
-
-impl std::fmt::Debug for ClientShared {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("ClientShared")
-    }
-}
-
 /// The state of the host that all clients made by `with_give_up_after` share.
-pub struct HostState {
+pub(crate) struct HostState {
     pub(crate) notice_counter: std::sync::atomic::AtomicUsize,
     notice_handlers: std::sync::Mutex<horsies_core::host::EventHandlerSet>,
     pending_child: std::sync::Mutex<Option<crate::child::PendingChild>>,
@@ -2248,8 +2302,9 @@ impl Client {
             crate::compile::PanicStrategy::of_this_build(),
         )
     }
-    /// Closes the connections of the client. A call after it, or in flight, is a defect. There is no close on drop (a
-    /// drop cannot wait for I/O).
+    /// Closes the connections of the client. It waits up to 5 seconds for the calls in flight that write. A call after
+    /// it is a defect, and a call that is still in flight then can be one. There is no close on drop (a drop cannot wait
+    /// for I/O).
     /// A worker of the client that still drains has connections of its own: the calls of its running attempts go on.
     pub async fn close(self) {
         let _ = crate::link::with_defects(self.shared.link.core().close()).await;

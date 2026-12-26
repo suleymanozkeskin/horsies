@@ -27,7 +27,9 @@ import type {
   BuiltInCode,
   RetryableBuiltInCode,
   Cap as CapType,
+  OutputLimit as OutputLimitType,
   CapApi,
+  OutputLimitApi,
   PlaceReuseDelay as PlaceReuseDelayType,
   PlaceReuseDelayApi,
   defineDatabaseStepTaskApi,
@@ -98,6 +100,11 @@ import type {
 import { Instant, exactMicros, isTime, timeToMicros } from "./value_kinds.ts";
 
 // ---- Internal runtime metadata shapes ----
+
+export interface OutputLimitInternal extends OutputLimitType {
+  /** The most stored bytes of one attempt; `null`: no limit. */
+  readonly _limit: number | null;
+}
 
 export interface CapInternal extends CapType {
   readonly _limit: number | null;
@@ -202,6 +209,7 @@ export interface TaskDefinitionInternal<I, O, E> extends TaskDefinition<I, O, E>
   readonly _retry: RetryInternal<AnyErrorDefinition>;
   readonly _retryIsSet?: boolean | undefined;
   readonly _retention: RetentionInternal | undefined;
+  readonly _outputLimit: OutputLimitInternal | undefined;
   readonly _published: readonly AnyPublishedValue[];
   readonly _runLimit?: RunLimitInternal | undefined;
   readonly _runLimitKeyField?: string | undefined;
@@ -261,7 +269,8 @@ export interface TaskImplementationInternal extends TaskImplementation {
   readonly _definition:
     | TaskDefinitionInternal<unknown, unknown, unknown>
     | DatabaseStepTaskDefinitionInternal<unknown, unknown, unknown>;
-  readonly _body: (handle: unknown, input: unknown) => Promise<TaskResult<unknown, unknown>>;
+  /** Absent: a definition with no body, of a process that runs none. */
+  readonly _body?: ((handle: unknown, input: unknown) => Promise<TaskResult<unknown, unknown>>) | undefined;
 }
 
 export interface WorkflowImplementationInternal extends WorkflowImplementation {
@@ -330,6 +339,17 @@ export const Cap: CapApi = Object.freeze({
     const cap: CapInternal = { [brand]: "Cap", _limit: limit };
 
     return Object.freeze(cap);
+  },
+});
+
+const UNLIMITED_OUTPUT: OutputLimitInternal = Object.freeze({ [brand]: "OutputLimit" as const, _limit: null });
+
+export const OutputLimit: OutputLimitApi = Object.freeze({
+  UNLIMITED: UNLIMITED_OUTPUT,
+  atMost(limit: number): OutputLimitType {
+    const atMost: OutputLimitInternal = { [brand]: "OutputLimit", _limit: limit };
+
+    return Object.freeze(atMost);
   },
 });
 
@@ -1034,6 +1054,7 @@ function defineTaskImpl<I, O, X extends AnyErrorDefinition>(declaration: {
   readonly execution: ExecutionKind;
   readonly cancelGrace?: Duration | undefined;
   readonly onStopRequest?: OnStopRequest | undefined;
+  readonly outputLimit?: OutputLimitType | undefined;
 }): TaskDefinition<I, O, ErrorOf<X>> {
   // SAFETY: a retry is made by `Retry`, which builds a `RetryInternal`; absent means no retry.
   const retry = (declaration.retry ?? Retry.none()) as unknown as RetryInternal<AnyErrorDefinition>;
@@ -1056,6 +1077,8 @@ function defineTaskImpl<I, O, X extends AnyErrorDefinition>(declaration: {
     _retryIsSet: declaration.retry !== undefined,
     // SAFETY: a retention is made by `Retention`, which builds a `RetentionInternal`; absent: the default of `Definitions`.
     _retention: declaration.retention as unknown as RetentionInternal | undefined,
+    // SAFETY: an output limit is made by `OutputLimit`, which builds an `OutputLimitInternal`.
+    _outputLimit: declaration.outputLimit as unknown as OutputLimitInternal | undefined,
     _published: [...(declaration.published ?? [])],
     _runLimit: limit,
     _runLimitKeyField: limit?._keyField,
@@ -1480,9 +1503,32 @@ export function ScheduleSet(declaration: {
   return Object.freeze(set);
 }
 
+/**
+ * The entry of a registry for one item of `tasks` or `workflows`. A definition with no body becomes an implementation
+ * whose body member is absent, at the site of the definition. A process that runs bodies (a worker, a test runtime)
+ * refuses it with `IMPLEMENTATION_NOT_LISTED`.
+ */
+function registryEntry<I extends TaskImplementation | WorkflowImplementation>(
+  entry: I | AnyTaskDefinition | DatabaseStepTaskDefinition<unknown, unknown, unknown> | AnyWorkflowDefinition,
+): I {
+  if (!("kind" in entry)) {
+    return entry;
+  }
+
+  // SAFETY: a definition of a list gives an implementation of the kind of that list; the public type of `Definitions`
+  // takes task definitions in `tasks` and workflow definitions in `workflows` only.
+  const definition = entry as Parameters<typeof implementImpl>[0];
+  const bare = implementImpl(definition, undefined);
+  // SAFETY: public branded handle was constructed by this package with its internal metadata.
+  const site = (definition as unknown as { readonly _site: SourceSite })._site;
+
+  // SAFETY: `bare` is the implementation of a definition of the list of `entry`, so it is of the kind `I`.
+  return Object.freeze({ ...bare, _site: site }) as unknown as I;
+}
+
 export function Definitions(bundle: {
-  readonly tasks?: readonly TaskImplementation[] | undefined;
-  readonly workflows?: readonly WorkflowImplementation[] | undefined;
+  readonly tasks?: readonly (TaskImplementation | AnyTaskDefinition | DatabaseStepTaskDefinition<unknown, unknown, unknown>)[] | undefined;
+  readonly workflows?: readonly (WorkflowImplementation | AnyWorkflowDefinition)[] | undefined;
   readonly schedules?: ScheduleSetType | undefined;
   readonly defaultRetention?: RetentionType | undefined;
   readonly cluster?: Cluster | undefined;
@@ -1492,8 +1538,10 @@ export function Definitions(bundle: {
     // SAFETY: a retention is made by `Retention`, which builds a `RetentionInternal`.
     _defaultRetention: (bundle.defaultRetention ?? Retention.days(DEFAULT_RETENTION_DAYS)) as unknown as RetentionInternal,
     _defaultRetentionIsSet: bundle.defaultRetention !== undefined,
-    _tasks: [...(/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ (bundle.tasks ?? []) as unknown as TaskImplementationInternal[])],
-    _workflows: [...(/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ (bundle.workflows ?? []) as unknown as WorkflowImplementationInternal[])],
+    // SAFETY: each entry is an implementation that `implement` made, with its internal metadata.
+    _tasks: (bundle.tasks ?? []).map((entry) => registryEntry<TaskImplementation>(entry)) as unknown as TaskImplementationInternal[],
+    // SAFETY: each entry is an implementation that `implement` made, with its internal metadata.
+    _workflows: (bundle.workflows ?? []).map((entry) => registryEntry<WorkflowImplementation>(entry)) as unknown as WorkflowImplementationInternal[],
     // SAFETY: a schedule set is made by `ScheduleSet`, which builds a `ScheduleSetInternal`.
     _scheduleSet: bundle.schedules as unknown as ScheduleSetInternal | undefined,
     _cluster: bundle.cluster,
@@ -1508,6 +1556,7 @@ export type _RefHelpers<I, O, E> = RunEndHookInput<I, O, E> | StepEndHookInput<I
 
 export type Cap = CapType;
 
+export type OutputLimit = OutputLimitType;
 
 export type Definitions = DefinitionsType;
 

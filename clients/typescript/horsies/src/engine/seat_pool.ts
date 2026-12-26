@@ -169,6 +169,8 @@ interface ActiveJob {
   readonly inv: NativeTaskInvocation;
   readonly resolve: (answer: NativeTaskAnswer) => void;
   timer: ReturnType<typeof setInterval> | undefined;
+  /** True once the seat was told that a stop request is in its cell. */
+  isStopTold: boolean;
   finished: boolean;
 }
 
@@ -276,7 +278,7 @@ class SeatPool {
 
     this.#nextJobId += 1;
 
-    return { id, inv, resolve, timer: undefined, finished: false };
+    return { id, inv, resolve, timer: undefined, isStopTold: false, finished: false };
   }
 
   #spawnSlot(setup: SeatSetup): SeatSlot {
@@ -324,6 +326,8 @@ class SeatPool {
 
   #dispatch(slot: SeatSlot, job: ActiveJob): void {
     clearSeatStopCell(slot.stopCell);
+    // A stop from before the run is in the cell when the body starts. The seat drops its message, which names no job that
+    // it knows yet, and reads the cell.
     this.#pollStop(slot, job);
     job.timer = setInterval(() => {
       this.#pollStop(slot, job);
@@ -391,6 +395,11 @@ class SeatPool {
 
         reportStopRequested(slot.stopCell, cause, requestedAtUs);
 
+        if (!job.isStopTold) {
+          job.isStopTold = true;
+          this.#post(slot, { kind: "stopRequested", protocol: SEAT_PROTOCOL_VERSION, jobId: job.id });
+        }
+
         return;
       }
 
@@ -421,6 +430,17 @@ class SeatPool {
         // The run of an ended job has its end already: its seat was lost, or the host ended.
         if (job !== undefined && job.id === message.jobId) {
           void this.#answerReturn(slot, job);
+        }
+
+        return;
+      }
+
+      case "endPathStep": {
+        const job = slot.current;
+
+        if (job !== undefined && job.id === message.jobId) {
+          // A count that fails changes no result: the run only shows less progress. So its answer is not used.
+          void job.inv.attempt.endPathStep();
         }
 
         return;

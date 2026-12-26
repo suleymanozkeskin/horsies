@@ -7,13 +7,13 @@
 use std::time::Duration;
 
 use horsies::{
-    AllOf, AttemptStop, ChangeOf, Definitions, DurableFunction, DurableFunctionSpec, EndHook,
-    EndHooksReadAnswer, Execution, FirstOf1, Graph, GraphBuilder, GraphEnd, GraphSpec,
-    HorsiesError, NoError, NodeOutcome, NodeOutcomeValue, NodeValue, PublishedReadAnswer,
-    PublishedValue, PublishedWaitAnswer, ReplyAnswer, ReplyWaitAnswer, RunDeadline, RunEndAnswer,
-    RunEndHookInput, RunId, RunStop, SendOutcome, Signal, SignalOutcome, StartOutcome, StepError,
-    Task, TaskSpec, TestRuntime, TestRuntimeReason, TestSettings, WaitAnswer, WaitError,
-    WorkflowContext,
+    AllOf, AttemptStop, BoundedWaitAnswer, ChangeOf, Definitions, DurableFunction,
+    DurableFunctionSpec, EndHook, EndHooksReadAnswer, Execution, Graph, GraphBuilder, GraphEnd,
+    GraphSpec, HorsiesError, NoError, NodeOutcome, NodeOutcomeValue, NodeValue,
+    PublishedReadAnswer, PublishedValue, PublishedWaitAnswer, ReplyAnswer, ReplyWaitAnswer,
+    RunDeadline, RunEndAnswer, RunEndHookInput, RunId, RunStop, SendOutcome, Signal, SignalOutcome,
+    StartOutcome, StepError, Task, TaskSpec, TestRuntime, TestRuntimeReason, TestSettings,
+    WaitAnswer, WaitError, WorkflowContext,
 };
 use horsies_test_support::database::TestDatabase;
 use serde::{Deserialize, Serialize};
@@ -181,13 +181,13 @@ impl DurableFunction for Turns {
     }
 
     async fn run(ctx: WorkflowContext, _input: i64) -> Result<Nested, RunStop<NoError>> {
-        match ctx.wait_first((TURN.arrival(),), DAY).await {
-            FirstOf1::First(received) => {
+        match ctx.wait(TURN.arrival(), DAY).await {
+            BoundedWaitAnswer::Member(received) => {
                 ctx.reply(&received, received.payload.clone()).await;
                 ctx.publish(PAGE, received.payload.clone()).await;
                 Ok(received.payload)
             }
-            FirstOf1::TimeReached(_) => panic!("no page came"),
+            BoundedWaitAnswer::TimeReached(_) => panic!("no page came"),
         }
     }
 }
@@ -211,19 +211,22 @@ impl DurableFunction for PassesItOn {
     async fn run(ctx: WorkflowContext, input: i64) -> Result<Self::Output, RunStop<NoError>> {
         let mut found = Vec::new();
         let mut note = |call: &str, page: &Nested| found.push((call.to_owned(), levels_of(page)));
-        let queued = ctx.run_step(Echoes::call(nested(MOST))).await?;
+        let queued = ctx.run_step(Echoes::step_call(nested(MOST))).await?;
         note("a queued step", &queued);
         let inline = ctx
             .run_inline_step(Echoes::inline_call(nested(MOST)))
             .await?;
         note("an inline step", &inline);
-        match ctx.run_step(Rejects::call(nested(MOST_IN_AN_ERROR))).await {
+        match ctx
+            .run_step(Rejects::step_call(nested(MOST_IN_AN_ERROR)))
+            .await
+        {
             Err(StepError::Failed(Rejected::Rejected { page })) => note("a declared error", &page),
             other => panic!("the step fails with its error: {other:?}"),
         }
         let recorded = ctx.record(|| nested(MOST)).await?;
         note("a recorded value", &recorded);
-        let child = ctx.run_child(GivesAPage::call(input)).await?;
+        let child = ctx.run_child(GivesAPage::child_call(input)).await?;
         note("a child", &child);
 
         let turning = ctx.start(Turns::call(input)).await?.run;
@@ -231,19 +234,18 @@ impl DurableFunction for PassesItOn {
             .signal(&turning, TURN.with(nested(MOST)))
             .await
             .expect("the signal is sent");
-        match ctx.wait_first((ChangeOf::reply(&signaled),), DAY).await {
-            FirstOf1::First(Ok(ReplyAnswer::Replied(page))) => note("a reply", &page),
+        match ctx.wait(ChangeOf::reply(&signaled), DAY).await {
+            BoundedWaitAnswer::Member(Ok(ReplyAnswer::Replied(page))) => note("a reply", &page),
             other => panic!("the run replies: {other:?}"),
         }
-        match ctx.wait_first((ChangeOf::end(&turning),), DAY).await {
-            FirstOf1::First(Ok(RunEndAnswer::Ended(Ok(page)))) => note("a watched end", &page),
+        match ctx.wait(ChangeOf::end(&turning), DAY).await {
+            BoundedWaitAnswer::Member(Ok(RunEndAnswer::Ended(Ok(page)))) => {
+                note("a watched end", &page);
+            }
             other => panic!("the run completes: {other:?}"),
         }
-        match ctx
-            .wait_first((ChangeOf::published(&turning, PAGE),), DAY)
-            .await
-        {
-            FirstOf1::First(Ok(seen)) => note("a watched published value", &seen.value),
+        match ctx.wait(ChangeOf::published(&turning, PAGE), DAY).await {
+            BoundedWaitAnswer::Member(Ok(seen)) => note("a watched published value", &seen.value),
             other => panic!("the run published: {other:?}"),
         }
         match ctx.published(&turning, PAGE).await {
@@ -306,11 +308,11 @@ impl Graph for CollectsPages {
     }
 
     fn build(g: &mut GraphBuilder, _input: i64) -> GraphEnd<Vec<usize>> {
-        let echoed = g.task("echoed", Echoes::call(nested(MOST)));
-        let rejected = g.task("rejected", Rejects::call(nested(MOST_IN_AN_ERROR)));
+        let echoed = g.task("echoed", Echoes::node_call(nested(MOST)));
+        let rejected = g.task("rejected", Rejects::node_call(nested(MOST_IN_AN_ERROR)));
         let measured = g.task_after(
             "measured",
-            Measures::call(Collected {
+            Measures::node_call(Collected {
                 page: echoed.value(),
                 outcome: echoed.outcome(),
                 rejected: rejected.outcome(),
@@ -355,7 +357,7 @@ impl Graph for EchoesItsInput {
     }
 
     fn build(g: &mut GraphBuilder, input: Nested) -> GraphEnd<Nested> {
-        let echoed = g.task("echoed", Echoes::call(input));
+        let echoed = g.task("echoed", Echoes::node_call(input));
         g.end(&echoed, AllOf::new().completed(&echoed))
     }
 }

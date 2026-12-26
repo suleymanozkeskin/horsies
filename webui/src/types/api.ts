@@ -17,6 +17,7 @@ import type {
   FeedEventKind,
   GraphBuildStage,
   HookNotStartedCause,
+  ApiCode,
   LimitPlace,
   LoadWindow,
   PauseReason,
@@ -254,7 +255,8 @@ export interface TaskEntry {
   max_attempts: number;
   sent_at: Instant;
   due_at: Instant;
-  deadline: Instant | null;
+  /** The latest time at which an attempt of the run may begin. */
+  start_by: Instant | null;
   state: TaskRunState;
   end_outcome: RunEndKind | null;
   ended_at: Instant | null;
@@ -325,7 +327,8 @@ export interface TaskRun {
   trace_id: string | null;
   sent_at: Instant;
   due_at: Instant;
-  deadline: Instant | null;
+  /** The latest time at which an attempt of the run may begin. */
+  start_by: Instant | null;
   lifecycle: LiveAttempt | EndedRun;
 }
 
@@ -372,9 +375,23 @@ export interface PublishedValue {
   value: ShownValue;
 }
 
+/** The live output of one attempt that was cut. */
+export interface CutOutput {
+  attempt: number;
+  /** The number of the last stored chunk; 0 when no chunk was stored. */
+  last_chunk: number;
+}
+
+/** What the database holds of the live output of a task run. */
+export type TaskOutput =
+  | { kind: 'stored'; cuts: CutOutput[] }
+  /** The partition of the output does not exist; nothing says why. */
+  | { kind: 'gone'; partition: string };
+
 export interface TaskDetail {
   run: TaskRun;
   attempts: Attempt[];
+  output: TaskOutput;
   published_values: PublishedValue[];
 }
 
@@ -836,7 +853,7 @@ export type ChildDrain =
 
 export interface ChildFacts {
   pid: number;
-  mode: ExecutionMode;
+  execution: ExecutionMode;
   state: ChildState;
   occupants: number;
   stuck: number;
@@ -957,11 +974,18 @@ export interface WorkerConfiguration extends WorkerStart {
   queues: { queue: string; priority: number }[];
 }
 
-/** The body of every refusal of the web routes. */
-export interface ErrorBody {
-  code: string;
+/** A query parameter takes one value of a closed set, and the text is none of them. */
+export interface QueryValueRefusal {
+  code: 'QUERY_VALUE_NOT_ACCEPTED';
   detail: string;
+  parameter: string;
+  /** The refused text: of several values, the first refused one of the request. */
+  value: string;
+  accepted: string[];
 }
+
+/** The body of every refusal of the web routes. */
+export type ErrorBody = QueryValueRefusal | { code: Exclude<ApiCode, 'QUERY_VALUE_NOT_ACCEPTED'>; detail: string };
 
 /** The answer of an operator command. */
 export interface CommandAnswer {
@@ -988,8 +1012,27 @@ export interface HealthCheck {
   detail: string;
 }
 
+/** What a refusal of a held call is about: the state of the runs, the deploy, or a wrong call. */
+export type RefusedCallKind = 'REASON' | 'DEPLOY' | 'INVALID_CALL';
+
+export interface RefusedCallCode {
+  kind: RefusedCallKind;
+  code: string;
+  calls: number;
+}
+
+/** The held calls that were refused after the commit of their transaction. */
+export interface RefusedHeldCalls {
+  /** How far back the counts go. */
+  window_seconds: number;
+  /** Each code that refused a call, the most frequent first. */
+  by_code: RefusedCallCode[];
+}
+
 export interface Health {
   checks: HealthCheck[];
+  /** A fact, never a check: a refusal is a result of the call. */
+  refused_held_calls: RefusedHeldCalls;
 }
 
 /** The lists that need no run: the run list page chooses among them. */

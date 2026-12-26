@@ -4,10 +4,10 @@ use std::convert::Infallible;
 use std::time::Duration;
 
 use horsies::{
-    Attempt, AttemptStop, CommandApplied, Definitions, DurableFunction, DurableFunctionCall,
-    DurableFunctionSpec, DurableRunRef, EndRequestAnswer, Execution, FirstOf1, HorsiesError,
-    NoError, PublishedReadAnswer, PublishedValue, Retry, RunStop, Signal, StopRequestAnswer, Task,
-    TaskRunRef, TaskSpec, Worker, WorkflowContext,
+    Attempt, AttemptStop, BoundedWaitAnswer, CommandApplied, Definitions, DurableFunction,
+    DurableFunctionCall, DurableFunctionSpec, DurableRunRef, EndRequestAnswer, Execution,
+    HorsiesError, NoError, PublishedReadAnswer, PublishedValue, Retry, RunStop, Signal,
+    StopRequestAnswer, Task, TaskRunRef, TaskSpec, Worker, WorkflowContext,
 };
 use serde::{Deserialize, Serialize};
 
@@ -153,7 +153,7 @@ macro_rules! fleet_program {
         fleet_program!(@program $module, $execution, $supervisor_signals, true, run_inline_step, inline_call);
     };
     ($module:ident, $execution:expr, $supervisor_signals:tt, false) => {
-        fleet_program!(@program $module, $execution, $supervisor_signals, false, run_step, call);
+        fleet_program!(@program $module, $execution, $supervisor_signals, false, run_step, step_call);
     };
     (
         @program $module:ident, $execution:expr, $supervisor_signals:tt, $inline_checkpoint:tt,
@@ -243,7 +243,7 @@ macro_rules! fleet_program {
 
                 async fn run(ctx: WorkflowContext, value: Label) -> Result<Done, RunStop<NoError>> {
                     ctx.sleep(SWEEPER_SLEEP).await;
-                    match ctx.run_step(Tidy::call(value)).await {
+                    match ctx.run_step(Tidy::step_call(value)).await {
                         Ok(done) => Ok(done),
                         Err(failure) => Err(failure.into()),
                     }
@@ -268,14 +268,14 @@ macro_rules! fleet_program {
 
                 async fn run(ctx: WorkflowContext, value: Label) -> Result<Done, RunStop<NoError>> {
                     ctx.publish(STATUS, "waiting".to_owned()).await;
-                    match ctx.wait_first((WAKE.arrival(),), WAKE_WINDOW).await {
-                        FirstOf1::First(_) => {}
-                        FirstOf1::TimeReached(_) => {
+                    match ctx.wait(WAKE.arrival(), WAKE_WINDOW).await {
+                        BoundedWaitAnswer::Member(_) => {}
+                        BoundedWaitAnswer::TimeReached(_) => {
                             panic!("{}: no Wake within the bound", value.label)
                         }
                     }
                     ctx.publish(STATUS, "woken".to_owned()).await;
-                    match ctx.run_step(Hold::call(value)).await {
+                    match ctx.run_step(Hold::step_call(value)).await {
                         Ok(done) => Ok(done),
                         Err(failure) => Err(failure.into()),
                     }

@@ -12,9 +12,9 @@ use chrono::{DateTime, Utc};
 use horsies::blocking;
 use horsies::{
     Attempt, AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec, BlockingTask,
-    BlockingTaskSpec, Definitions, DurableFunction, DurableFunctionCall, DurableFunctionSpec,
-    DurableRunRef, Execution, FirstOf1, HorsiesError, MatchKeyRequired, NoError, Retry, RunStop,
-    Signal, StepError, Task, TaskRunRef, TaskSpec, Worker, WorkflowContext,
+    BlockingTaskSpec, BoundedWaitAnswer, Definitions, DurableFunction, DurableFunctionCall,
+    DurableFunctionSpec, DurableRunRef, Execution, HorsiesError, MatchKeyRequired, NoError, Retry,
+    RunStop, Signal, StepError, Task, TaskRunRef, TaskSpec, Worker, WorkflowContext,
 };
 use serde::{Deserialize, Serialize};
 
@@ -254,7 +254,7 @@ macro_rules! async_program {
                         order_id: input.order_id.clone(),
                     };
                     match ctx
-                        .run_step(ReserveStock::call(ReserveIn {
+                        .run_step(ReserveStock::step_call(ReserveIn {
                             order_id: input.order_id.clone(),
                             busy_once: input.inventory_busy_once,
                         }))
@@ -267,18 +267,18 @@ macro_rules! async_program {
                         Err(StepError::NotCompleted(failure)) => return Err(failure.into()),
                     }
                     match ctx
-                        .wait_first(
-                            (PAYMENT_CONFIRMED.arrival_matching(&input.order_id),),
+                        .wait(
+                            PAYMENT_CONFIRMED.arrival_matching(&input.order_id),
                             input.payment_window,
                         )
                         .await
                     {
-                        FirstOf1::First(received) => {
+                        BoundedWaitAnswer::Member(received) => {
                             let recorded_at = ctx.now().await;
                             ctx.reply(&received, PaymentAck { recorded_at }).await;
                         }
-                        FirstOf1::TimeReached(_reached) => {
-                            ctx.run_step(ReleaseStock::call(order)).await?;
+                        BoundedWaitAnswer::TimeReached(_reached) => {
+                            ctx.run_step(ReleaseStock::step_call(order)).await?;
                             return Err(OrderError::PaymentExpired {
                                 order_id: input.order_id,
                             }
@@ -287,7 +287,7 @@ macro_rules! async_program {
                     }
                     ctx.sleep(COOL_OFF).await;
                     let stop = match ctx
-                        .run_step(ShipOrder::call(ShipIn {
+                        .run_step(ShipOrder::step_call(ShipIn {
                             order_id: input.order_id.clone(),
                             carrier_rejects: input.carrier_rejects,
                         }))
@@ -301,8 +301,8 @@ macro_rules! async_program {
                         }
                         Err(StepError::NotCompleted(lost)) => RunStop::from(lost),
                     };
-                    ctx.run_step(ReleaseStock::call(order.clone())).await?;
-                    ctx.run_step(RefundPayment::call(order)).await?;
+                    ctx.run_step(ReleaseStock::step_call(order.clone())).await?;
+                    ctx.run_step(RefundPayment::step_call(order)).await?;
                     Err(stop)
                 }
             }
@@ -386,19 +386,19 @@ macro_rules! async_program {
                     ctx: WorkflowContext,
                     input: OrderKey,
                 ) -> Result<Shipment, RunStop<OrderError>> {
-                    let _pending = ctx.start_step(OpenStep::call(input.clone())).await;
+                    let _pending = ctx.start_step(OpenStep::step_call(input.clone())).await;
                     match ctx
-                        .wait_first(
-                            (PAYMENT_CONFIRMED.arrival_matching(&input.order_id),),
+                        .wait(
+                            PAYMENT_CONFIRMED.arrival_matching(&input.order_id),
                             PAID_ORDER_WINDOW,
                         )
                         .await
                     {
-                        FirstOf1::First(_received) => Err(OrderError::ShippingFailed {
+                        BoundedWaitAnswer::Member(_received) => Err(OrderError::ShippingFailed {
                             order_id: input.order_id,
                         }
                         .into()),
-                        FirstOf1::TimeReached(_reached) => {
+                        BoundedWaitAnswer::TimeReached(_reached) => {
                             panic!("err_after_start {}: signal never arrived", input.order_id)
                         }
                     }
@@ -550,7 +550,7 @@ pub mod shared_thread {
             let order = OrderKey {
                 order_id: input.order_id.clone(),
             };
-            match ctx.run_step(ReserveStock::call(ReserveIn {
+            match ctx.run_step(ReserveStock::step_call(ReserveIn {
                 order_id: input.order_id.clone(),
                 busy_once: input.inventory_busy_once,
             })) {
@@ -560,16 +560,16 @@ pub mod shared_thread {
                 }
                 Err(StepError::NotCompleted(failure)) => return Err(failure.into()),
             }
-            match ctx.wait_first(
-                (PAYMENT_CONFIRMED.arrival_matching(&input.order_id),),
+            match ctx.wait(
+                PAYMENT_CONFIRMED.arrival_matching(&input.order_id),
                 input.payment_window,
             ) {
-                FirstOf1::First(received) => {
+                BoundedWaitAnswer::Member(received) => {
                     let recorded_at = ctx.now();
                     ctx.reply(&received, PaymentAck { recorded_at });
                 }
-                FirstOf1::TimeReached(_reached) => {
-                    ctx.run_step(ReleaseStock::call(order))?;
+                BoundedWaitAnswer::TimeReached(_reached) => {
+                    ctx.run_step(ReleaseStock::step_call(order))?;
                     return Err(OrderError::PaymentExpired {
                         order_id: input.order_id,
                     }
@@ -577,7 +577,7 @@ pub mod shared_thread {
                 }
             }
             ctx.sleep(COOL_OFF);
-            let stop = match ctx.run_step(ShipOrder::call(ShipIn {
+            let stop = match ctx.run_step(ShipOrder::step_call(ShipIn {
                 order_id: input.order_id.clone(),
                 carrier_rejects: input.carrier_rejects,
             })) {
@@ -589,8 +589,8 @@ pub mod shared_thread {
                 }
                 Err(StepError::NotCompleted(lost)) => RunStop::from(lost),
             };
-            ctx.run_step(ReleaseStock::call(order.clone()))?;
-            ctx.run_step(RefundPayment::call(order))?;
+            ctx.run_step(ReleaseStock::step_call(order.clone()))?;
+            ctx.run_step(RefundPayment::step_call(order))?;
             Err(stop)
         }
     }

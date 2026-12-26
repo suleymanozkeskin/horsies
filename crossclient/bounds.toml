@@ -276,7 +276,9 @@ status = "reasoned"
 reason = "The most that the core stores for `give_up_after`: whole microseconds that fit 64 bits."
 reason_source = "core/src/client/give_up.rs (`GiveUpAfter::from_micros`)"
 uses = [
-  { language = "python", file = "clients/python/horsies/core/compile.py", name = "GIVE_UP_AFTER_MAXIMUM_MICROSECONDS", expr = "18_446_744_073_709_551_615" },
+  { language = "python-generated", file = "clients/python/horsies/_catalog/defaults.py", name = "GIVE_UP_AFTER_MAXIMUM_MICROSECONDS", expr = "18446744073709551615" },
+  { language = "typescript-generated", file = "clients/typescript/horsies/src/_catalog/defaults.ts", name = "GIVE_UP_AFTER_MAXIMUM_MICROSECONDS", expr = "18_446_744_073_709_551_615n" },
+  { language = "core", file = "core/src/core/defaults.rs", name = "GIVE_UP_AFTER_MAXIMUM_MICROSECONDS", expr = "u64::MAX" },
   { language = "core", file = "core/src/client/give_up.rs", name = "microseconds", expr = "u64" },
 ]
 
@@ -919,6 +921,20 @@ uses = [
 ]
 
 [[bound]]
+name = "METRICS_HOST_MAXIMUM_BYTES"
+value = 253
+unit = "bytes"
+kind = "PROTOCOL"
+status = "reasoned"
+reason = "The longest DNS name without its final dot. The host of the metrics endpoint is a name or an IP address, and an address is shorter."
+reason_source = "RFC 1035 section 2.3.4 (a name has at most 255 octets on the wire, so 253 characters in text); core/src/telemetry/listen.rs `MAX_LISTEN_HOST_BYTES`"
+uses = [
+  { language = "core", file = "core/src/telemetry/listen.rs", name = "MAX_LISTEN_HOST_BYTES", expr = "253" },
+  { language = "python", file = "clients/python/horsies/core/client_checks/bounds.py", name = "METRICS_HOST_MAXIMUM_BYTES", expr = "253" },
+  { language = "typescript", file = "clients/typescript/horsies/src/engine/app.ts", name = "METRICS_HOST_MAXIMUM_BYTES", expr = "253" },
+]
+
+[[bound]]
 name = "OTLP_ENDPOINT_MAXIMUM_BYTES"
 value = 2048
 unit = "bytes"
@@ -1082,9 +1098,99 @@ uses = [
   { language = "python", file = "clients/python/horsies/core/run_limit_key.py", name = "_KEY_INTEGER_MAXIMUM", expr = "2**63 - 1" },
 ]
 
+[[bound]]
+name = "WALK_PAUSES_AFTER"
+value = 5
+unit = "milliseconds"
+kind = "ENGINE_TUNING"
+status = "reasoned"
+reason = "The time after which the walk over a value pauses at its next look at the clock. A body on an event loop lets the loop turn at each pause, so it holds the loop for about this time. A smaller value gives more pauses, and the value of the walk is the same."
+reason_source = "clients/python/horsies/core/codec.py and clients/typescript/horsies/src/engine/pieces.ts (the comments of the constants)"
+uses = [
+  { language = "python", file = "clients/python/horsies/core/codec.py", name = "WALK_PAUSES_AFTER", expr = "0.005", unit = "seconds" },
+  { language = "typescript", file = "clients/typescript/horsies/src/engine/pieces.ts", name = "WALK_PAUSES_AFTER_MS", expr = "5" },
+]
+
+[[bound]]
+name = "WALK_LOOKS_EVERY"
+value = 16
+unit = "count"
+kind = "ENGINE_TUNING"
+status = "reasoned"
+reason = "The parts of a value between two looks at the clock. The read of the clock costs about as much as one part. A larger value makes a piece of parts that take long run past WALK_PAUSES_AFTER; the value of the walk is the same."
+reason_source = "clients/python/horsies/core/codec.py and clients/typescript/horsies/src/engine/pieces.ts (the comments of the constants)"
+uses = [
+  { language = "python", file = "clients/python/horsies/core/codec.py", name = "WALK_LOOKS_EVERY", expr = "16" },
+  { language = "typescript", file = "clients/typescript/horsies/src/engine/pieces.ts", name = "WALK_LOOKS_EVERY", expr = "16" },
+]
+
+[[bound]]
+name = "OUTPUT_COUNTED_BYTES"
+value = 65536
+unit = "bytes"
+kind = "ENGINE_TUNING"
+status = "reasoned"
+reason = "The bytes of the JSON text of a returned value between two counts of its progress in the Rust client. A smaller value counts more often, and the text is the same."
+reason_source = "clients/rust/horsies/src/json_values.rs (the comment of the constant)"
+uses = [
+  { language = "rust", file = "clients/rust/horsies/src/json_values.rs", name = "COUNTED_BYTES", expr = "64 * 1024" },
+]
+
 # ---------------------------------------------------------------------------------------------------------------------
 # Structural numbers of the Python library code (not bounds)
 # ---------------------------------------------------------------------------------------------------------------------
+
+[[bound]]
+name = "WAIT_MEMBERS_MINIMUM"
+value = 2
+unit = "count"
+kind = "PROTOCOL"
+status = "reasoned"
+reason = "The members of a wait for the first of several: with one member there is no first one, and `ctx.wait` takes it."
+reason_source = "clients/python/horsies/core/wait_member_names.py (the comment of the constants)"
+uses = [
+  { language = "python", file = "clients/python/horsies/core/wait_member_names.py", name = "WAIT_MEMBERS_MINIMUM", expr = "2" },
+  { language = "rust", file = "clients/rust/macros/src/wait_first.rs", name = "MEMBERS_MINIMUM", expr = "2" },
+  { language = "typescript", file = "clients/typescript/horsies/src/check/member_names.ts", name = "NAMED_MEMBER_MINIMUM", expr = "2" },
+]
+
+[[bound]]
+name = "WAIT_MEMBERS_MAXIMUM"
+value = 8
+unit = "count"
+kind = "PROTOCOL"
+status = "reasoned"
+reason = "The named members that one call of `ctx.wait_first` takes: the public signature has one overload for each count, so that each member keeps its own type. `ctx.wait_first_list` takes more members, of one type."
+reason_source = "clients/python/horsies/core/wait_member_names.py (the comment of the constants)"
+uses = [
+  { language = "python", file = "clients/python/horsies/core/wait_member_names.py", name = "WAIT_MEMBERS_MAXIMUM", expr = "8" },
+  { language = "typescript", file = "clients/typescript/horsies/src/check/member_names.ts", name = "NAMED_MEMBER_MAXIMUM", expr = "8" },
+  { language = "rust", file = "clients/rust/macros/src/wait_first.rs", name = "MEMBERS_MAXIMUM", expr = "8" },
+]
+
+[[bound]]
+name = "REFUSED_HELD_CALLS_WINDOW"
+value = 86400
+unit = "seconds"
+kind = "ENGINE_TUNING"
+status = "reasoned"
+reason = "How far back the health read counts refused held calls. A longer window shows an older refusal; a shorter one forgets a refusal of the last deploy sooner. No decision of the engine reads it."
+reason_source = "core/src/broker/ops/refused_calls.rs (the comment of the constant)"
+uses = [
+  { language = "core", file = "core/src/broker/ops/refused_calls.rs", name = "REFUSED_CALLS_WINDOW", expr = "Duration::from_secs(24 * 60 * 60)" },
+]
+
+[[bound]]
+name = "REFUSED_HELD_CALLS_READ_MAXIMUM"
+value = 10000
+unit = "count"
+kind = "ENGINE_TUNING"
+status = "reasoned"
+reason = "The most refused held calls of one health read, newest first: about 100 bytes for each row, so a read stays near 1 MB. A higher bound covers the whole window at a higher rate of refusals; a lower one makes the read cheaper. The counts stay correct: the report names the shorter window that they cover."
+reason_source = "core/src/broker/ops/refused_calls.rs (the comment of the constant)"
+uses = [
+  { language = "core", file = "core/src/broker/ops/refused_calls.rs", name = "REFUSED_CALLS_MAXIMUM", expr = "10_000" },
+]
 
 [[structural]]
 language = "python"
@@ -1103,7 +1209,7 @@ reason = "Unit factor: microseconds per second."
 [[structural]]
 language = "python"
 file = "clients/python/horsies/_context_calls.py"
-scopes = ["_parse_stop_request", "_td_us_ctx"]
+scopes = ["_stop_requested_of", "_td_us_ctx"]
 values = [86400, 1000000]
 reason = "Unit factors: seconds per day, microseconds per second."
 
@@ -1173,7 +1279,7 @@ reason = "The count of the type arguments of a generic type that the decoder rea
 [[structural]]
 language = "python"
 file = "clients/python/horsies/core/codec.py"
-scopes = ["to_json_native", "_epoch_micros", "_decode_returned_outcome_envelope"]
+scopes = ["_native_leaf", "_epoch_micros", "_decode_returned_outcome_envelope"]
 values = [86400, 1000000]
 reason = "Unit factors: seconds per day, microseconds per second."
 
@@ -1643,3 +1749,24 @@ file = "clients/python/horsies/_sites.py"
 scopes = ["source_site_of"]
 values = [3]
 reason = "The arity of a `SourceSite` tuple: file path, line number and column number."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/horsies/src/engine/json_text.ts"
+scopes = ["utf8Length"]
+values = [2, 127, 2047, 55296, 57343]
+reason = "UTF-8 (RFC 3629 section 3): a code point up to U+007F has 1 byte, up to U+07FF 2 bytes, and up to U+FFFF 3 bytes, so 2 more than its one UTF-16 unit; U+D800 to U+DFFF are the surrogates, and a pair has 4 bytes."
+
+[[structural]]
+language = "python"
+file = "clients/python/horsies/core/codec.py"
+scopes = ["_least_size", "_members_in_pieces"]
+values = [2, 3]
+reason = "JSON text (RFC 8259): a text adds 2 quotation marks and 1 separator, a member name 2 quotation marks and 1 colon, and every other value has at least 1 byte and 1 separator."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/horsies/src/engine/schema.ts"
+scopes = ["countedPart"]
+values = [2, 3]
+reason = "JSON text (RFC 8259): a text adds 2 quotation marks and 1 separator, a member name 2 quotation marks and 1 colon, and every other value has at least 1 byte and 1 separator."

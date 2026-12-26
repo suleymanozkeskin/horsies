@@ -54,9 +54,10 @@ use crate::worker::executor::protocol::{
 use crate::workflow_engine::durable::{LingerWait, LingerWindow, NextDue};
 use crate::workflow_engine::wake_up::{
     end_of_waiting_wake_up, rearm_wake_up, reconcile_lost_wake_up_reply,
-    record_wake_up_crash_or_quarantine, suspend_wake_up, yield_wake_up, LostReplyResolution,
-    RearmWakeUpRequest, StepsRecorded, SuspendWakeUpRequest, WakeUpCrashRecordRequest,
-    WakeUpFailureKind, WakeUpPolicy, WakeUpReleaseOutcome, YieldWakeUpRequest,
+    record_wake_up_crash_or_quarantine, suspend_wake_up, yield_wake_up, EngineStopCause,
+    LostReplyResolution, RearmWakeUpRequest, StepsRecorded, SuspendWakeUpRequest,
+    WakeUpCrashRecordRequest, WakeUpFailureKind, WakeUpPolicy, WakeUpReleaseOutcome,
+    YieldWakeUpRequest,
 };
 
 mod body_hosting;
@@ -225,9 +226,13 @@ pub enum WakeUpBodyDecision {
     QuarantinedWorkflowRun { steps_recorded: i32 },
     /// Durable workflow moved to a new segment (`ended_how = 6`).
     NewSegment { steps_recorded: i32 },
-    /// The body met a database failure that can clear (`ended_how = 26`; never
-    /// blamed). The release of the wake-up gives the delay before the next one.
-    TransientDbFailure { steps_recorded: i32 },
+    /// The engine of the body stopped with an error for `cause`, and the run is
+    /// due again (`ended_how` 26, 28 or 29; never blamed). The release of the
+    /// wake-up gives the delay before the next one.
+    EngineStopped {
+        cause: EngineStopCause,
+        steps_recorded: i32,
+    },
 }
 
 impl WakeUpBodyDecision {
@@ -240,7 +245,7 @@ impl WakeUpBodyDecision {
             Self::WorkflowRunEnded { .. } => SeatEndCode::WorkflowRunEnded,
             Self::QuarantinedWorkflowRun { .. } => SeatEndCode::QuarantinedWorkflowRun,
             Self::NewSegment { .. } => SeatEndCode::NewSegment,
-            Self::TransientDbFailure { .. } => SeatEndCode::DatabaseCallFailed,
+            Self::EngineStopped { cause, .. } => cause.seat_end(),
         }
     }
 }
@@ -283,14 +288,13 @@ pub struct WakeUpCommitRequest {
     pub claim_generation: i64,
     pub ended_how: SeatEndCode,
     /// The steps that the runs of the engine reported, also a run that the host
-    /// stopped. The record of a failure (a time limit, a transient database
-    /// error) does not take it: a run that failed at a database call reports
-    /// none, so the server counts the steps ([`StepsRecorded::at_end`]).
+    /// stopped. The record of a failure (a time limit, an engine that stopped)
+    /// does not take it: a run that failed at a database call reports none, so the
+    /// server counts the steps ([`StepsRecorded::at_end`]).
     pub steps_recorded: i32,
     pub next_due_at: Option<DateTime<Utc>>,
     pub next_route_id: Option<i32>,
     pub crash_limit: i16,
-    pub is_transient_db_error: bool,
 }
 
 /// Result of one final wake-up commit attempt.
@@ -336,6 +340,28 @@ pub struct PostgresWakeUpCommitter {
 impl PostgresWakeUpCommitter {
     pub fn new(pool: Arc<CorePool>, log: StatementLog) -> Self {
         Self { pool, log }
+    }
+
+    /// Releases the wake-up of `request`, whose engine stopped for `cause`: the
+    /// run is due again after the delay that the release gives.
+    async fn release_after_a_stop(
+        &self,
+        request: &WakeUpCommitRequest,
+        cause: EngineStopCause,
+    ) -> Result<WakeUpReleaseOutcome, BrokerError> {
+        let steps_recorded = StepsRecorded::at_end(request.ended_how, request.steps_recorded);
+        let release = WakeUpCrashRecordRequest {
+            workflow_run_id: request.workflow_run_id,
+            retention_class_id: request.retention_class_id,
+            worker_id: request.worker_id,
+            claim_generation: request.claim_generation,
+            crash_limit: request.crash_limit,
+            failure: WakeUpFailureKind::EngineStopped {
+                cause,
+                steps_recorded,
+            },
+        };
+        record_wake_up_crash_or_quarantine(&self.pool, self.log, &release).await
     }
 }
 
@@ -385,154 +411,137 @@ impl WakeUpCommitter for PostgresWakeUpCommitter {
                 return Ok(WakeUpCommitOutcome::AlreadyCommittedByBody);
             }
 
-            let res = if request.is_transient_db_error {
-                record_wake_up_crash_or_quarantine(
-                    &self.pool,
-                    self.log,
-                    &WakeUpCrashRecordRequest {
-                        workflow_run_id: request.workflow_run_id,
-                        retention_class_id: request.retention_class_id,
-                        worker_id: request.worker_id,
-                        claim_generation: request.claim_generation,
-                        crash_limit: request.crash_limit,
-                        failure: WakeUpFailureKind::TransientDatabaseError {
-                            steps_recorded: StepsRecorded::at_end(
-                                request.ended_how,
-                                request.steps_recorded,
-                            ),
+            let res = match request.ended_how {
+                SeatEndCode::DatabaseCallFailed => {
+                    self.release_after_a_stop(request, EngineStopCause::DatabaseCallFailed)
+                        .await
+                }
+                SeatEndCode::DatabaseStatementRefused => {
+                    self.release_after_a_stop(request, EngineStopCause::DatabaseStatementRefused)
+                        .await
+                }
+                SeatEndCode::RecordUnreadable => {
+                    self.release_after_a_stop(request, EngineStopCause::RecordUnreadable)
+                        .await
+                }
+                SeatEndCode::Suspended => {
+                    suspend_wake_up(
+                        &self.pool,
+                        self.log,
+                        &SuspendWakeUpRequest {
+                            workflow_run_id: request.workflow_run_id,
+                            retention_class_id: request.retention_class_id,
+                            worker_id: request.worker_id,
+                            claim_generation: request.claim_generation,
+                            steps_recorded: request.steps_recorded,
+                            next_due_at: request.next_due_at,
+                            next_route_id: request.next_route_id,
                         },
-                    },
-                )
-                .await
-            } else {
-                match request.ended_how {
-                    SeatEndCode::Suspended => {
-                        suspend_wake_up(
-                            &self.pool,
-                            self.log,
-                            &SuspendWakeUpRequest {
-                                workflow_run_id: request.workflow_run_id,
-                                retention_class_id: request.retention_class_id,
-                                worker_id: request.worker_id,
-                                claim_generation: request.claim_generation,
-                                steps_recorded: request.steps_recorded,
+                    )
+                    .await
+                }
+                SeatEndCode::ReArmed => {
+                    rearm_wake_up(
+                        &self.pool,
+                        self.log,
+                        &RearmWakeUpRequest {
+                            workflow_run_id: request.workflow_run_id,
+                            retention_class_id: request.retention_class_id,
+                            worker_id: request.worker_id,
+                            claim_generation: request.claim_generation,
+                            steps_recorded: request.steps_recorded,
+                            // The turn gives every re-arm its due time
+                            // (`WakeUpBodyDecision::ReArm`).
+                            next_due_at: request.next_due_at.unwrap_or_else(|| {
+                                panic!(
+                                    "the re-arm commit of workflow run {} generation {} has \
+                                         no due time",
+                                    request.workflow_run_id, request.claim_generation
+                                )
+                            }),
+                            owed_work: crate::workflow_engine::wake_up::OwedWork::MakesTheRunDueNow,
+                            next_route_id: request.next_route_id,
+                        },
+                    )
+                    .await
+                }
+                SeatEndCode::Yielded => {
+                    yield_wake_up(
+                        &self.pool,
+                        self.log,
+                        &YieldWakeUpRequest {
+                            workflow_run_id: request.workflow_run_id,
+                            retention_class_id: request.retention_class_id,
+                            worker_id: request.worker_id,
+                            claim_generation: request.claim_generation,
+                            steps_recorded: request.steps_recorded,
+                            next_route_id: request.next_route_id,
+                        },
+                    )
+                    .await
+                }
+                code @ (SeatEndCode::CrashedAloneInFreshChildProcess
+                | SeatEndCode::TimeLimitAloneInOwnCode
+                | SeatEndCode::BlockedSharedEventLoop
+                | SeatEndCode::StuckChildKilled) => {
+                    record_wake_up_crash_or_quarantine(
+                        &self.pool,
+                        self.log,
+                        &WakeUpCrashRecordRequest {
+                            workflow_run_id: request.workflow_run_id,
+                            retention_class_id: request.retention_class_id,
+                            worker_id: request.worker_id,
+                            claim_generation: request.claim_generation,
+                            crash_limit: request.crash_limit,
+                            failure: WakeUpFailureKind::BlamedCrash {
+                                ended_how: code,
+                                exit: None,
+                                steps_recorded: StepsRecorded::at_end(code, request.steps_recorded),
                                 next_due_at: request.next_due_at,
                                 next_route_id: request.next_route_id,
                             },
-                        )
-                        .await
-                    }
-                    SeatEndCode::ReArmed => {
-                        rearm_wake_up(
-                            &self.pool,
-                            self.log,
-                            &RearmWakeUpRequest {
-                                workflow_run_id: request.workflow_run_id,
-                                retention_class_id: request.retention_class_id,
-                                worker_id: request.worker_id,
-                                claim_generation: request.claim_generation,
-                                steps_recorded: request.steps_recorded,
-                                // The turn gives every re-arm its due time
-                                // (`WakeUpBodyDecision::ReArm`).
-                                next_due_at: request.next_due_at.unwrap_or_else(|| {
-                                    panic!(
-                                        "the re-arm commit of workflow run {} generation {} has \
-                                         no due time",
-                                        request.workflow_run_id, request.claim_generation
-                                    )
-                                }),
-                                owed_work:
-                                    crate::workflow_engine::wake_up::OwedWork::MakesTheRunDueNow,
+                        },
+                    )
+                    .await
+                }
+                code @ (SeatEndCode::WorkflowRunEnded
+                | SeatEndCode::QuarantinedWorkflowRun
+                | SeatEndCode::NewSegment
+                | SeatEndCode::WorkerShutdownDrainBound
+                | SeatEndCode::WorkerLost
+                | SeatEndCode::LostWithSharedChildProcess
+                | SeatEndCode::KilledAsNeighbourOfBlockedLoop
+                | SeatEndCode::EndNotRecorded
+                | SeatEndCode::LostInReusedChildProcess
+                | SeatEndCode::TimeLimitOnSharedSeat
+                | SeatEndCode::TimeLimitInDatabaseCall
+                | SeatEndCode::BodyEnded
+                | SeatEndCode::StoppedAtStopRequest
+                | SeatEndCode::KilledAsNeighbourOfStuckOccupant
+                | SeatEndCode::InlineStepStoppedByWakeUpTimeLimit
+                | SeatEndCode::StoredInputUnreadable
+                | SeatEndCode::SeatOccupantLeaseExpired
+                | SeatEndCode::SeatDefect
+                | SeatEndCode::InlineStepStoppedByDatabaseFailure) => {
+                    record_wake_up_crash_or_quarantine(
+                        &self.pool,
+                        self.log,
+                        &WakeUpCrashRecordRequest {
+                            workflow_run_id: request.workflow_run_id,
+                            retention_class_id: request.retention_class_id,
+                            worker_id: request.worker_id,
+                            claim_generation: request.claim_generation,
+                            crash_limit: request.crash_limit,
+                            failure: WakeUpFailureKind::UnblamedSeatEnd {
+                                ended_how: code,
+                                exit: None,
+                                steps_recorded: StepsRecorded::at_end(code, request.steps_recorded),
+                                next_due_at: request.next_due_at,
                                 next_route_id: request.next_route_id,
                             },
-                        )
-                        .await
-                    }
-                    SeatEndCode::Yielded => {
-                        yield_wake_up(
-                            &self.pool,
-                            self.log,
-                            &YieldWakeUpRequest {
-                                workflow_run_id: request.workflow_run_id,
-                                retention_class_id: request.retention_class_id,
-                                worker_id: request.worker_id,
-                                claim_generation: request.claim_generation,
-                                steps_recorded: request.steps_recorded,
-                                next_route_id: request.next_route_id,
-                            },
-                        )
-                        .await
-                    }
-                    code @ (SeatEndCode::CrashedAloneInFreshChildProcess
-                    | SeatEndCode::TimeLimitAloneInOwnCode
-                    | SeatEndCode::BlockedSharedEventLoop
-                    | SeatEndCode::StuckChildKilled) => {
-                        record_wake_up_crash_or_quarantine(
-                            &self.pool,
-                            self.log,
-                            &WakeUpCrashRecordRequest {
-                                workflow_run_id: request.workflow_run_id,
-                                retention_class_id: request.retention_class_id,
-                                worker_id: request.worker_id,
-                                claim_generation: request.claim_generation,
-                                crash_limit: request.crash_limit,
-                                failure: WakeUpFailureKind::BlamedCrash {
-                                    ended_how: code,
-                                    exit: None,
-                                    steps_recorded: StepsRecorded::at_end(
-                                        code,
-                                        request.steps_recorded,
-                                    ),
-                                    next_due_at: request.next_due_at,
-                                    next_route_id: request.next_route_id,
-                                },
-                            },
-                        )
-                        .await
-                    }
-                    code @ (SeatEndCode::WorkflowRunEnded
-                    | SeatEndCode::QuarantinedWorkflowRun
-                    | SeatEndCode::NewSegment
-                    | SeatEndCode::WorkerShutdownDrainBound
-                    | SeatEndCode::WorkerLost
-                    | SeatEndCode::LostWithSharedChildProcess
-                    | SeatEndCode::KilledAsNeighbourOfBlockedLoop
-                    | SeatEndCode::EndNotRecorded
-                    | SeatEndCode::LostInReusedChildProcess
-                    | SeatEndCode::TimeLimitOnSharedSeat
-                    | SeatEndCode::TimeLimitInDatabaseCall
-                    | SeatEndCode::BodyEnded
-                    | SeatEndCode::StoppedAtStopRequest
-                    | SeatEndCode::KilledAsNeighbourOfStuckOccupant
-                    | SeatEndCode::InlineStepStoppedByWakeUpTimeLimit
-                    | SeatEndCode::StoredInputUnreadable
-                    | SeatEndCode::SeatOccupantLeaseExpired
-                    | SeatEndCode::SeatDefect
-                    | SeatEndCode::DatabaseCallFailed
-                    | SeatEndCode::InlineStepStoppedByDatabaseFailure) => {
-                        record_wake_up_crash_or_quarantine(
-                            &self.pool,
-                            self.log,
-                            &WakeUpCrashRecordRequest {
-                                workflow_run_id: request.workflow_run_id,
-                                retention_class_id: request.retention_class_id,
-                                worker_id: request.worker_id,
-                                claim_generation: request.claim_generation,
-                                crash_limit: request.crash_limit,
-                                failure: WakeUpFailureKind::UnblamedSeatEnd {
-                                    ended_how: code,
-                                    exit: None,
-                                    steps_recorded: StepsRecorded::at_end(
-                                        code,
-                                        request.steps_recorded,
-                                    ),
-                                    next_due_at: request.next_due_at,
-                                    next_route_id: request.next_route_id,
-                                },
-                            },
-                        )
-                        .await
-                    }
+                        },
+                    )
+                    .await
                 }
             };
 
@@ -1402,7 +1411,14 @@ mod tests {
     #[tokio::test]
     async fn a_stopped_wake_up_ends_by_how_its_body_stopped() {
         let yields = || WakeUpBodyDecision::Yield { steps_recorded: 4 };
-        let fails = || WakeUpBodyDecision::TransientDbFailure { steps_recorded: 4 };
+        let fails = || WakeUpBodyDecision::EngineStopped {
+            cause: EngineStopCause::DatabaseCallFailed,
+            steps_recorded: 4,
+        };
+        let is_refused = || WakeUpBodyDecision::EngineStopped {
+            cause: EngineStopCause::DatabaseStatementRefused,
+            steps_recorded: 4,
+        };
         let cases = [
             StoppedCase {
                 by: StoppedBy::Worker,
@@ -1413,6 +1429,11 @@ mod tests {
                 by: StoppedBy::Worker,
                 end: fails,
                 seat_end: DATABASE_FAILURE,
+            },
+            StoppedCase {
+                by: StoppedBy::Worker,
+                end: is_refused,
+                seat_end: SeatEndCode::DatabaseStatementRefused,
             },
             StoppedCase {
                 by: StoppedBy::TimeLimit,
@@ -1474,6 +1495,57 @@ mod tests {
         })
         .await
         .expect("the turn has an outcome")
+    }
+
+    /// A host that stops its body, at a cancel of the worker or at the time limit,
+    /// takes no control signal more: a signal that comes in the cancel grace finds the
+    /// channel closed, and no queue that fills up.
+    #[tokio::test]
+    async fn a_wake_up_that_stops_its_body_takes_no_signal_more() {
+        for by in [StoppedBy::Worker, StoppedBy::TimeLimit] {
+            let time_limit_ms = match by {
+                StoppedBy::Worker => 30_000,
+                StoppedBy::TimeLimit => 40,
+            };
+            let hosted = test_hosted(WakeUpSeatKind::Alone, time_limit_ms, 0, 5_000);
+            let body_dropped = Arc::new(AtomicBool::new(false));
+            let committer = MockCommitter {
+                body_dropped_flag: Arc::clone(&body_dropped),
+                observed_body_dropped_at_commit: Arc::new(AtomicBool::new(false)),
+                commit_calls: Arc::new(AtomicUsize::new(0)),
+                reconcile_calls: Arc::new(AtomicUsize::new(0)),
+                fail_first_with_outcome_unknown: false,
+                reconcile_resolution: LostReplyResolution::RunAbsent,
+            };
+            let (worker, mut control) = mpsc::channel(1);
+            let (seen, mut after_the_stop) = mpsc::unbounded_channel();
+            let _outcome = WakeUpHost::run_turn(&hosted, &committer, &mut control, move |ctx| {
+                let recorder = DropRecorder(Arc::clone(&body_dropped));
+                let (worker, seen) = (worker.clone(), seen.clone());
+                async move {
+                    let _recorder = recorder;
+                    if let StoppedBy::Worker = by {
+                        worker
+                            .send(WakeUpControlSignal::Cancel(WakeUpCancelCause::WorkerStop))
+                            .await
+                            .expect("the host reads its control channel");
+                    }
+                    ctx.cancel.cancelled().await;
+                    seen.send(worker.try_send(WakeUpControlSignal::SuspendLingerNow))
+                        .expect("the test reads");
+                    WakeUpBodyDecision::Yield { steps_recorded: 0 }
+                }
+            })
+            .await
+            .expect("the turn has an outcome");
+            assert!(
+                matches!(
+                    after_the_stop.try_recv(),
+                    Ok(Err(mpsc::error::TrySendError::Closed(_)))
+                ),
+                "a signal in the cancel grace"
+            );
+        }
     }
 
     /// A body goes on for longer than its cancel grace after the cancel of a

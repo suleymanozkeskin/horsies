@@ -31,7 +31,7 @@ const CLIENT_PROJECTS: readonly string[] = [
 
 /**
  * The boundary parsers of the client. Each one switches on a value of a set that the client does not own (a JSON
- * value, a `typeof` result, the platform and CPU of the host, the definition type of a zod schema, a TypeScript syntax
+ * value, a `typeof` result, the platform and CPU of the host, a TypeScript syntax
  * kind), names the members that it reads, and takes the others in `default`: a refusal, or the next reader, which gets
  * the narrowed rest. In these files a `default` makes a switch exhaustive. `oxlint.config.ts` has overrides for some
  * of the same files, for the same reason.
@@ -52,6 +52,16 @@ const MADE_UP_FACT_MODULES: readonly string[] = Object.keys(MADE_UP_FACT_ALLOWED
  * that no result can carry.
  */
 const THROW_BOUNDARIES: readonly ThrowBoundary[] = [
+  {
+    file: "engine/app.ts",
+    function: "undeclaredErrorData",
+    reason: "throws again what is not the `RangeError` of a text past the longest string or of a value nested too deep.",
+  },
+  {
+    file: "engine/json_text.ts",
+    function: "scalarTextWithin",
+    reason: "throws again what is not the `RangeError` of a text past the longest string of the runtime.",
+  },
   {
     file: "native/call/addon.ts",
     function: "addonOrThrow",
@@ -110,71 +120,71 @@ const THROW_BOUNDARIES: readonly ThrowBoundary[] = [
     file: "engine/json_text.ts",
     function: "numberOfLiteral",
     reason:
-      "throws the private `JsonRefused` of the JSON reader: the reader has no recursion and no callback, so the refusal leaves its loop by a throw, and `parseJsonText` is the only caller that answers it as a result.",
+      "throws the private `JsonRefused` of the JSON reader: the reader has no recursion and no callback, so the refusal leaves its loop by a throw, and `parseJsonTextInPieces` is the only caller that answers it as a result.",
   },
   {
     file: "engine/json_text.ts",
     function: "expect",
     reason:
-      "throws the private `JsonRefused` of the JSON reader: the reader has no recursion and no callback, so the refusal leaves its loop by a throw, and `parseJsonText` is the only caller that answers it as a result.",
+      "throws the private `JsonRefused` of the JSON reader: the reader has no recursion and no callback, so the refusal leaves its loop by a throw, and `parseJsonTextInPieces` is the only caller that answers it as a result.",
   },
   {
     file: "engine/json_text.ts",
     function: "number",
     reason:
-      "throws the private `JsonRefused` of the JSON reader: the reader has no recursion and no callback, so the refusal leaves its loop by a throw, and `parseJsonText` is the only caller that answers it as a result.",
+      "throws the private `JsonRefused` of the JSON reader: the reader has no recursion and no callback, so the refusal leaves its loop by a throw, and `parseJsonTextInPieces` is the only caller that answers it as a result.",
   },
   {
     file: "engine/json_text.ts",
     function: "hex4",
     reason:
-      "throws the private `JsonRefused` of the JSON reader: the reader has no recursion and no callback, so the refusal leaves its loop by a throw, and `parseJsonText` is the only caller that answers it as a result.",
+      "throws the private `JsonRefused` of the JSON reader: the reader has no recursion and no callback, so the refusal leaves its loop by a throw, and `parseJsonTextInPieces` is the only caller that answers it as a result.",
   },
   {
     file: "engine/json_text.ts",
     function: "skipEscape",
     reason:
-      "throws the private `JsonRefused` of the JSON reader: the reader has no recursion and no callback, so the refusal leaves its loop by a throw, and `parseJsonText` is the only caller that answers it as a result.",
+      "throws the private `JsonRefused` of the JSON reader: the reader has no recursion and no callback, so the refusal leaves its loop by a throw, and `parseJsonTextInPieces` is the only caller that answers it as a result.",
   },
   {
     file: "engine/json_text.ts",
     function: "skipString",
     reason:
-      "throws the private `JsonRefused` of the JSON reader: the reader has no recursion and no callback, so the refusal leaves its loop by a throw, and `parseJsonText` is the only caller that answers it as a result.",
+      "throws the private `JsonRefused` of the JSON reader: the reader has no recursion and no callback, so the refusal leaves its loop by a throw, and `parseJsonTextInPieces` is the only caller that answers it as a result.",
   },
   {
     file: "engine/json_text.ts",
     function: "readMemberKey",
     reason:
-      "throws the private `JsonRefused` of the JSON reader: the reader has no recursion and no callback, so the refusal leaves its loop by a throw, and `parseJsonText` is the only caller that answers it as a result.",
+      "throws the private `JsonRefused` of the JSON reader: the reader has no recursion and no callback, so the refusal leaves its loop by a throw, and `parseJsonTextInPieces` is the only caller that answers it as a result.",
   },
   {
     file: "engine/json_text.ts",
     function: "addValue",
     reason:
-      "throws the private `JsonRefused` of the JSON reader: the reader has no recursion and no callback, so the refusal leaves its loop by a throw, and `parseJsonText` is the only caller that answers it as a result.",
+      "throws the private `JsonRefused` of the JSON reader: the reader has no recursion and no callback, so the refusal leaves its loop by a throw, and `parseJsonTextInPieces` is the only caller that answers it as a result.",
   },
   {
     file: "engine/json_text.ts",
     function: "closesAfterValue",
     reason:
-      "throws the private `JsonRefused` of the JSON reader: the reader has no recursion and no callback, so the refusal leaves its loop by a throw, and `parseJsonText` is the only caller that answers it as a result.",
+      "throws the private `JsonRefused` of the JSON reader: the reader has no recursion and no callback, so the refusal leaves its loop by a throw, and `parseJsonTextInPieces` is the only caller that answers it as a result.",
   },
   {
     file: "engine/json_text.ts",
     function: "readDocument",
     reason:
-      "throws the private `JsonRefused` of the JSON reader: the reader has no recursion and no callback, so the refusal leaves its loop by a throw, and `parseJsonText` is the only caller that answers it as a result.",
+      "throws the private `JsonRefused` of the JSON reader: the reader has no recursion and no callback, so the refusal leaves its loop by a throw, and `parseJsonTextInPieces` is the only caller that answers it as a result.",
   },
   {
     file: "engine/json_text.ts",
-    function: "parseJsonText",
+    function: "parseJsonTextInPieces",
     reason:
       "rethrows an error of the reader that is not a `JsonRefused`; it can only be a defect.",
   },
   {
     file: "engine/schema.ts",
-    function: "parseStoredJson",
+    function: "parseStoredJsonInPieces",
     reason:
       "rethrows an error of the text decoder that does not say that the bytes are no UTF-8 text; it can only be a defect.",
   },

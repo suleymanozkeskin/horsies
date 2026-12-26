@@ -1,6 +1,6 @@
 """Scenario OBS-01: programs on a worker with a metrics endpoint on `HORSIES_METRICS_PORT`.
 
-The shared_async plan of the CMP-01 programme runs on one worker with `Telemetry(metrics_port=...)`, and the test
+The shared_async plan of the CMP-01 programme runs on one worker with `Telemetry(metrics=...)`, and the test
 scrapes its `/metrics` endpoint and compares the series with the database history.
 
 The durable function `obs01_receiver` takes the letter with the match key of its input and ends. A letter with another
@@ -77,8 +77,8 @@ def receiver_program() -> ReceiverProgram:
         end_hooks=(horsies.EndHook.task(receiver_ended),),
     )
     async def receiver(ctx: horsies.AsyncWorkflowContext, value: ReceiverIn) -> horsies.WorkflowResult[ReceiverOut]:
-        match await ctx.wait_first(Letter.arrival(match_key=value.awaited), until=LETTER_WINDOW):
-            case horsies.First(horsies.SignalReceived(payload=Letter(text=text))):
+        match await ctx.wait(Letter.arrival(match_key=value.awaited), until=LETTER_WINDOW):
+            case horsies.SignalReceived(payload=Letter(text=text)):
                 return horsies.Ok(ReceiverOut(text=text))
             case other:
                 raise RuntimeError(f'obs01_receiver: the wait for {value.awaited} gave {other}')
@@ -94,7 +94,7 @@ def _app(definitions: horsies.Definitions, worker: horsies.Worker) -> horsies.As
         definitions,
         database=horsies.Database(url=environment.required_variable(ledger.DATABASE_URL_VARIABLE)),
         worker=worker,
-        telemetry=horsies.Telemetry(metrics_port=None if port_text is None else int(port_text)),
+        telemetry=horsies.Telemetry(metrics=None if port_text is None else horsies.MetricsEndpoint(port=int(port_text))),
     )
     assert isinstance(created, horsies.Ok), created
     return created.value

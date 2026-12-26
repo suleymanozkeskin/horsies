@@ -22,9 +22,9 @@ use crate::web::schedule_fires::{FiredByView, FiredRunView, ScheduleFireView};
 use crate::web::started_by::StartedByView;
 use crate::web::time_text::{task_run_text, workflow_run_text, RunIdView};
 use crate::web::view::{
-    AttemptStatusView, AttemptView, EndedRunView, LifecycleView, LiveAttemptView, PageView,
-    PlaceReuseView, RunLimitView, ScheduleView, TaskDetailView, TaskEntryView, TaskRunView,
-    ValueView,
+    AttemptStatusView, AttemptView, CutOutputView, EndedRunView, LifecycleView, LiveAttemptView,
+    PageView, PlaceReuseView, RunLimitView, ScheduleView, TaskDetailView, TaskEntryView,
+    TaskOutputView, TaskRunView, ValueView,
 };
 
 fn page<T>(entries: Vec<T>) -> PageView<T> {
@@ -51,7 +51,7 @@ fn waiting_entry() -> TaskEntryView {
         max_attempts: 3,
         sent_at: at_second(0),
         due_at: at_second(0),
-        deadline: Some(at_second(3_600)),
+        start_by: Some(at_second(3_600)),
         state: TaskRunStateCode::Waiting,
         end_outcome: None,
         ended_at: None,
@@ -68,7 +68,7 @@ fn failed_rerun_entry() -> TaskEntryView {
         began_at: Some(at_second(81)),
         error_code: Some("CARD_DECLINED".to_owned()),
         origin: TaskRunOrigin::Rerun,
-        deadline: None,
+        start_by: None,
         state: TaskRunStateCode::Ended,
         end_outcome: Some(RunEndKind::Failed),
         ended_at: Some(at_second(90)),
@@ -223,7 +223,7 @@ fn step_task_run(lifecycle: LifecycleView) -> TaskRunView {
         trace_id: Some(run_id(90)),
         sent_at: at_second(0),
         due_at: at_second(0),
-        deadline: Some(at_second(3_600)),
+        start_by: Some(at_second(3_600)),
         lifecycle,
     }
 }
@@ -239,16 +239,21 @@ fn plain_task_run(lifecycle: LifecycleView) -> TaskRunView {
         rerun_of_task_run_id: Some(run_id(2)),
         rerun_root_task_run_id: Some(run_id(2)),
         trace_id: None,
-        deadline: None,
+        start_by: None,
         ..step_task_run(lifecycle)
     }
 }
 
 /// A run whose second attempt was released at a drain and runs again.
+fn stored_output(cuts: Vec<CutOutputView>) -> TaskOutputView {
+    TaskOutputView::Stored { cuts }
+}
+
 fn running_task() -> TaskDetailView {
     TaskDetailView {
         run: step_task_run(running_lifecycle()),
         attempts: vec![retried_attempt(), released_attempt(), live_attempt()],
+        output: stored_output(Vec::new()),
         published_values: Vec::new(),
     }
 }
@@ -257,6 +262,10 @@ fn failed_task() -> TaskDetailView {
     TaskDetailView {
         run: plain_task_run(failed_lifecycle()),
         attempts: vec![retried_attempt(), crashed_attempt()],
+        output: stored_output(vec![CutOutputView {
+            attempt: 1,
+            last_chunk: 8_412,
+        }]),
         published_values: Vec::new(),
     }
 }
@@ -270,6 +279,9 @@ fn completed_task() -> TaskDetailView {
                 outcome: RunEndKind::Completed,
             },
         )],
+        output: TaskOutputView::Gone {
+            partition: "horsies_task_run_output_c1_20261223".to_owned(),
+        },
         published_values: published_values(),
     }
 }

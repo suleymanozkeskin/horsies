@@ -14,17 +14,18 @@ import typing
 import uuid
 from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta, timezone
-from typing import TYPE_CHECKING, Any, Final, Literal, Never, assert_never, cast, final, overload
+from typing import TYPE_CHECKING, Any, Final, Literal, LiteralString, Never, assert_never, cast, final, overload
 from uuid import UUID
 
 import horsies._core as _core
 from horsies._catalog import wire_context as wc
 from horsies._outcome_support import track_if_failed
 from horsies._outcomes import Err, NotApplied, NotRead, NotSent, NotSignaled, NotSignaledOrStarted, NotStarted, Ok
-from horsies._other_members import OtherMembers
+from horsies._unfinished import Unfinished
 from horsies._reasons import CallName, HorsiesDefect, InvalidCall
 from horsies._outcomes import NoStopRequest, StopRequested
 from horsies._runs import CancelScope, RunningSteps, StopCause, TaskRunId, TaskRunRef, WorkerId, RanOnTestRuntime, WorkflowRunId, workflow_form_of
+from horsies.core.codec_failures import AboveStoredMaximum
 from horsies.core.declared_members import encode_as_declared
 from horsies.core.durable import (
     LENGTH_MICROSECONDS_MAXIMUM,
@@ -36,6 +37,7 @@ from horsies.core.durable import (
     encode_reply_value,
     encode_wait_all_early,
     encode_wait_all_member,
+    checked_named_members,
     encode_wait_first_member,
     encoded_or_defect,
     forget_refused_start,
@@ -88,7 +90,11 @@ def _parse_stop_request(core_attempt: _core.CoreAttempt) -> StopRequested | NoSt
     request = core_attempt.stop_request()
     if request is None:
         return NoStopRequest()
-    raw_cause, micros = request
+    return _stop_requested_of(*request)
+
+
+def _stop_requested_of(raw_cause: str, micros: int) -> StopRequested:
+    """The stop request that the core names with its cause and its time in microseconds."""
     match raw_cause:
         case 'DEADLINE':
             cause = StopCause.TIMEOUT_PASSED
@@ -127,14 +133,14 @@ def _encode_until_first(until: timedelta | datetime) -> wc.CtxWaitFirstReqUntil:
     return wc.CtxWaitFirstReqUntilBound(target=wc.CtxWaitFirstReqUntilBoundTargetUntil(instant=_instant_ctx(until)))
 
 
-def _encode_others(others: OtherMembers) -> Literal['LET_RUN', 'STOP']:
-    match others:
-        case OtherMembers.LET_RUN:
+def _encode_unfinished(unfinished: Unfinished) -> Literal['LET_RUN', 'STOP']:
+    match unfinished:
+        case Unfinished.LET_RUN:
             return 'LET_RUN'
-        case OtherMembers.STOP:
+        case Unfinished.STOP:
             return 'STOP'
         case _:
-            assert_never(others)
+            assert_never(unfinished)
 
 
 def _encode_until_all(until: timedelta | datetime | None) -> wc.CtxWaitAllReqUntil:
@@ -262,6 +268,7 @@ if TYPE_CHECKING:
     from horsies._context import (
         ChildAtParentEnd,
         ChildPending,
+        Named,
         NewSegment,
         Pending,
         SignalArrival,
@@ -288,11 +295,9 @@ if TYPE_CHECKING:
     from horsies._outcomes import (
         AttemptPublishedReadOutcome,
         ChildOutcome,
-        Eighth,
         Err,
-        Fifth,
         First,
-        Fourth,
+        FirstOfList,
         GraphChildOutcome,
         Ok,
         RecordedKeyedSendOutcome,
@@ -308,11 +313,7 @@ if TYPE_CHECKING:
         RecordedUnblockOutcome,
         RecordedVersionMoveOutcome,
         RecordedWorkflowCommandOutcome,
-        Second,
-        Seventh,
-        Sixth,
         StepOutcome,
-        Third,
     )
     from horsies._reasons import (
         InvalidCall,
@@ -459,6 +460,12 @@ class AsyncAttempt:
         """A stop request that reached this attempt; a `LEAVE_TO_BODY` task checks it."""
         return _parse_stop_request(self._core)
 
+    async def wait_stop_request(self) -> StopRequested:
+        """Waits until a stop request reaches this attempt, and gives it; at once when one reached it before. Run it as
+                an asyncio task beside the work. With no stop request the wait ends with the body: horsies cancels a wait that is
+                open when the body returns."""
+        return _stop_requested_of(*await self._core.wait_stop_request_async())
+
     async def publish[V](self, published: PublishedValue[V], value: V) -> None:
         """No outcome: horsies records a failure, and the attempt goes on. Fenced by the claim of the attempt."""
         retention_class = _attempt_retention_class(self._core, 'attempt.publish')
@@ -555,7 +562,7 @@ class AsyncWorkflowContext:
 
     async def start_steps[In, T, E](self, task: Task[In, T, E], items: Sequence[StepItem[In]], *, among: Sequence[Task[In, T, E]] | None=None) -> tuple[Pending[StepOutcome[T, E]], ...]:
         """Starts one queued step of `task` for each item (1 to 10,000) with no wait, and gives their `Pending` in item
-                order: pass them to `wait_all_list`. An item that a full run limit or a passed deadline refuses is a step that
+                order: pass them to `wait_all_list`. An item that a full run limit or a passed start bound refuses is a step that
                 failed; the other items start.
 
                 `among`: the tasks that this call can start, for a `task` that the code picks at run time. A pick outside
@@ -619,7 +626,7 @@ class AsyncWorkflowContext:
         )
 
     @overload
-    async def run_child[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta | None=None, end_hooks: Sequence[EndHook]=(), among: Sequence[DurableFunction[In, T, E]] | None=None) -> ChildOutcome[T, E]:
+    async def run_child[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta | None=None, priority: int | None=None, end_hooks: Sequence[EndHook]=(), among: Sequence[DurableFunction[In, T, E]] | None=None) -> ChildOutcome[T, E]:
         """Starts a child run and waits for its end (nesting depth at most 32).
 
         `among`: the workflows that this call can start, for a `workflow` that the code picks at run time. A pick outside
@@ -627,7 +634,7 @@ class AsyncWorkflowContext:
         """
 
     @overload
-    async def run_child[In, T](self, workflow: Graph[In, T], input: In, *, deadline: timedelta | None=None, end_hooks: Sequence[EndHook]=(), among: Sequence[Graph[In, T]] | None=None) -> GraphChildOutcome[T]: ...
+    async def run_child[In, T](self, workflow: Graph[In, T], input: In, *, deadline: timedelta | None=None, priority: int | None=None, end_hooks: Sequence[EndHook]=(), among: Sequence[Graph[In, T]] | None=None) -> GraphChildOutcome[T]: ...
 
     async def run_child(
         self,
@@ -635,6 +642,7 @@ class AsyncWorkflowContext:
         input: Any,
         *,
         deadline: timedelta | None = None,
+        priority: int | None = None,
         end_hooks: Sequence[EndHook] = (),
         among: Sequence[DurableFunction[Any, Any, Any] | Graph[Any, Any]] | None = None,
     ) -> Any:
@@ -643,7 +651,7 @@ class AsyncWorkflowContext:
         `among`: the workflows that this call can start, for a `workflow` that the code picks at run time. A pick outside
         the list quarantines the run with `STEP_NOT_IN_DEFINITIONS`.
         """
-        meta, values = self._eng.encode_run_child(workflow, input, deadline, end_hooks, among)
+        meta, values = self._eng.encode_run_child(workflow, input, deadline, priority, end_hooks, among)
         return await self._eng._call_async(
             meta,
             values,
@@ -655,10 +663,10 @@ class AsyncWorkflowContext:
         )
 
     @overload
-    async def start_child[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, when_parent_ends: ChildAtParentEnd, deadline: timedelta | None=None, end_hooks: Sequence[EndHook]=(), among: Sequence[DurableFunction[In, T, E]] | None=None) -> ChildPending[ChildOutcome[T, E], DurableRunRef[In, T, E]]: ...
+    async def start_child[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, when_parent_ends: ChildAtParentEnd, deadline: timedelta | None=None, priority: int | None=None, end_hooks: Sequence[EndHook]=(), among: Sequence[DurableFunction[In, T, E]] | None=None) -> ChildPending[ChildOutcome[T, E], DurableRunRef[In, T, E]]: ...
 
     @overload
-    async def start_child[In, T](self, workflow: Graph[In, T], input: In, *, when_parent_ends: ChildAtParentEnd, deadline: timedelta | None=None, end_hooks: Sequence[EndHook]=(), among: Sequence[Graph[In, T]] | None=None) -> ChildPending[GraphChildOutcome[T], GraphRunRef[In, T]]: ...
+    async def start_child[In, T](self, workflow: Graph[In, T], input: In, *, when_parent_ends: ChildAtParentEnd, deadline: timedelta | None=None, priority: int | None=None, end_hooks: Sequence[EndHook]=(), among: Sequence[Graph[In, T]] | None=None) -> ChildPending[GraphChildOutcome[T], GraphRunRef[In, T]]: ...
 
     async def start_child(
         self,
@@ -667,12 +675,13 @@ class AsyncWorkflowContext:
         *,
         when_parent_ends: ChildAtParentEnd,
         deadline: timedelta | None = None,
+        priority: int | None = None,
         end_hooks: Sequence[EndHook] = (),
         among: Sequence[DurableFunction[Any, Any, Any] | Graph[Any, Any]] | None = None,
     ) -> Any:
         from horsies._context import ChildPending
 
-        meta, values = self._eng.encode_start_child(workflow, input, when_parent_ends, deadline, end_hooks, among)
+        meta, values = self._eng.encode_start_child(workflow, input, when_parent_ends, deadline, priority, end_hooks, among)
 
         def decode(m: bytes, v: bytes) -> ChildPending[Any, Any]:
             ans = wc.decode_ctx_start_child_answer(m, v)
@@ -896,78 +905,99 @@ class AsyncWorkflowContext:
         )
         await self._eng._call_async(meta, values, decode_reply_answer, call=CallName.REPLY)
 
-    async def wait[A](self, member: WaitMember[A], /, *, until: timedelta | datetime) -> A | TimeReached:
-        """Waits for one member, or `until` (> 0, no maximum), and gives the answer of the member itself. It stops no
-                work. For more than one member: `wait_first` or `wait_all`."""
+    async def wait[A](self, member: WaitMember[A], /, *, until: timedelta | datetime, unfinished: Unfinished=Unfinished.LET_RUN) -> A | TimeReached:
+        """Waits for one member, or `until` (> 0, no maximum), and gives the answer of the member itself. `unfinished` says
+                what happens to a step or a child that has not ended at `until`. For more than one member: `wait_first` or
+                `wait_all`."""
         meta, values = wc.encode_ctx_wait_first(
             wc.CtxWaitFirstReq(
                 members=[encode_wait_first_member(member)],
                 until=_encode_until_first(until),
-                others=_encode_others(OtherMembers.LET_RUN),
+                others=_encode_unfinished(unfinished),
             )
-        )
-        # SAFETY: the answer decoded with the types of `member`.
-        return cast(
-            'A | TimeReached',
-            await self._eng._call_async(
-                meta,
-                values,
-                lambda m, v: self._eng.decode_wait_answer(wc.decode_ctx_wait_first_answer(m, v), member),
-                call=CallName.WAIT,
-            ),
-        )
-
-    @overload
-    async def wait_first[A](self, a: WaitMember[A], /, *, until: timedelta | datetime, others: OtherMembers=OtherMembers.LET_RUN) -> First[A] | TimeReached:
-        """Waits for the first of 1 to 8 members, or `until` (> 0, no maximum). The answer names the member that came
-        first (`First(value)`, `Second(value)`, ...). `others` says what happens to the other members: they go on, or
-        they are stopped before the answer.
-        """
-
-    @overload
-    async def wait_first[A, B](self, a: WaitMember[A], b: WaitMember[B], /, *, until: timedelta | datetime, others: OtherMembers=OtherMembers.LET_RUN) -> First[A] | Second[B] | TimeReached: ...
-
-    @overload
-    async def wait_first[A, B, C](self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], /, *, until: timedelta | datetime, others: OtherMembers=OtherMembers.LET_RUN) -> First[A] | Second[B] | Third[C] | TimeReached: ...
-
-    @overload
-    async def wait_first[A, B, C, D](self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], d: WaitMember[D], /, *, until: timedelta | datetime, others: OtherMembers=OtherMembers.LET_RUN) -> First[A] | Second[B] | Third[C] | Fourth[D] | TimeReached: ...
-
-    @overload
-    async def wait_first[A, B, C, D, E](self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], d: WaitMember[D], e: WaitMember[E], /, *, until: timedelta | datetime, others: OtherMembers=OtherMembers.LET_RUN) -> First[A] | Second[B] | Third[C] | Fourth[D] | Fifth[E] | TimeReached: ...
-
-    @overload
-    async def wait_first[A, B, C, D, E, F](self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], d: WaitMember[D], e: WaitMember[E], f: WaitMember[F], /, *, until: timedelta | datetime, others: OtherMembers=OtherMembers.LET_RUN) -> First[A] | Second[B] | Third[C] | Fourth[D] | Fifth[E] | Sixth[F] | TimeReached: ...
-
-    @overload
-    async def wait_first[A, B, C, D, E, F, G](self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], d: WaitMember[D], e: WaitMember[E], f: WaitMember[F], g: WaitMember[G], /, *, until: timedelta | datetime, others: OtherMembers=OtherMembers.LET_RUN) -> First[A] | Second[B] | Third[C] | Fourth[D] | Fifth[E] | Sixth[F] | Seventh[G] | TimeReached: ...
-
-    @overload
-    async def wait_first[A, B, C, D, E, F, G, H](self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], d: WaitMember[D], e: WaitMember[E], f: WaitMember[F], g: WaitMember[G], h: WaitMember[H], /, *, until: timedelta | datetime, others: OtherMembers=OtherMembers.LET_RUN) -> First[A] | Second[B] | Third[C] | Fourth[D] | Fifth[E] | Sixth[F] | Seventh[G] | Eighth[H] | TimeReached: ...
-
-    async def wait_first(
-        self,
-        *members: WaitMember[Any],
-        until: timedelta | datetime,
-        others: OtherMembers = OtherMembers.LET_RUN,
-    ) -> Any:
-        """Waits for the first of 1 to 8 members, or `until` (> 0, no maximum). The answer names the member that came
-        first (`First(value)`, `Second(value)`, ...). `others` says what happens to the other members: they go on, or
-        they are stopped before the answer.
-        """
-        wire_members = [encode_wait_first_member(m) for m in members]
-        meta, values = wc.encode_ctx_wait_first(
-            wc.CtxWaitFirstReq(members=wire_members, until=_encode_until_first(until), others=_encode_others(others))
         )
         answer = await self._eng._call_async(
             meta,
             values,
-            lambda m, v: self._eng.decode_wait_first_answer(wc.decode_ctx_wait_first_answer(m, v), members),
+            lambda m, v: self._eng.decode_wait_answer(wc.decode_ctx_wait_first_answer(m, v), member),
             call=CallName.WAIT,
         )
-        if others is OtherMembers.STOP:
-            forget_refused_starts(members)
+        if unfinished is Unfinished.STOP:
+            forget_refused_starts((member,))
+        # SAFETY: the answer decoded with the types of `member`.
+        return cast('A | TimeReached', answer)
+
+    @overload
+    async def wait_first[KA: LiteralString, A, KB: LiteralString, B](self, a: Named[KA, A], b: Named[KB, B], /, *, until: timedelta | datetime, unfinished: Unfinished=Unfinished.LET_RUN) -> First[KA, A] | First[KB, B] | TimeReached:
+        """Waits for the first of 2 to 8 members, or `until` (> 0, no maximum). Each member has a name, a fixed text that no
+        other member of the call has. The answer is `First(member, answer)` with the name of the member that came first.
+        `unfinished` says what happens to the members that have not finished: they go on, or they are stopped before the
+        answer.
+        """
+
+    @overload
+    async def wait_first[KA: LiteralString, A, KB: LiteralString, B, KC: LiteralString, C](self, a: Named[KA, A], b: Named[KB, B], c: Named[KC, C], /, *, until: timedelta | datetime, unfinished: Unfinished=Unfinished.LET_RUN) -> First[KA, A] | First[KB, B] | First[KC, C] | TimeReached: ...
+
+    @overload
+    async def wait_first[KA: LiteralString, A, KB: LiteralString, B, KC: LiteralString, C, KD: LiteralString, D](self, a: Named[KA, A], b: Named[KB, B], c: Named[KC, C], d: Named[KD, D], /, *, until: timedelta | datetime, unfinished: Unfinished=Unfinished.LET_RUN) -> First[KA, A] | First[KB, B] | First[KC, C] | First[KD, D] | TimeReached: ...
+
+    @overload
+    async def wait_first[KA: LiteralString, A, KB: LiteralString, B, KC: LiteralString, C, KD: LiteralString, D, KE: LiteralString, E](self, a: Named[KA, A], b: Named[KB, B], c: Named[KC, C], d: Named[KD, D], e: Named[KE, E], /, *, until: timedelta | datetime, unfinished: Unfinished=Unfinished.LET_RUN) -> First[KA, A] | First[KB, B] | First[KC, C] | First[KD, D] | First[KE, E] | TimeReached: ...
+
+    @overload
+    async def wait_first[KA: LiteralString, A, KB: LiteralString, B, KC: LiteralString, C, KD: LiteralString, D, KE: LiteralString, E, KF: LiteralString, F](self, a: Named[KA, A], b: Named[KB, B], c: Named[KC, C], d: Named[KD, D], e: Named[KE, E], f: Named[KF, F], /, *, until: timedelta | datetime, unfinished: Unfinished=Unfinished.LET_RUN) -> First[KA, A] | First[KB, B] | First[KC, C] | First[KD, D] | First[KE, E] | First[KF, F] | TimeReached: ...
+
+    @overload
+    async def wait_first[KA: LiteralString, A, KB: LiteralString, B, KC: LiteralString, C, KD: LiteralString, D, KE: LiteralString, E, KF: LiteralString, F, KG: LiteralString, G](self, a: Named[KA, A], b: Named[KB, B], c: Named[KC, C], d: Named[KD, D], e: Named[KE, E], f: Named[KF, F], g: Named[KG, G], /, *, until: timedelta | datetime, unfinished: Unfinished=Unfinished.LET_RUN) -> First[KA, A] | First[KB, B] | First[KC, C] | First[KD, D] | First[KE, E] | First[KF, F] | First[KG, G] | TimeReached: ...
+
+    @overload
+    async def wait_first[KA: LiteralString, A, KB: LiteralString, B, KC: LiteralString, C, KD: LiteralString, D, KE: LiteralString, E, KF: LiteralString, F, KG: LiteralString, G, KH: LiteralString, H](self, a: Named[KA, A], b: Named[KB, B], c: Named[KC, C], d: Named[KD, D], e: Named[KE, E], f: Named[KF, F], g: Named[KG, G], h: Named[KH, H], /, *, until: timedelta | datetime, unfinished: Unfinished=Unfinished.LET_RUN) -> First[KA, A] | First[KB, B] | First[KC, C] | First[KD, D] | First[KE, E] | First[KF, F] | First[KG, G] | First[KH, H] | TimeReached: ...
+
+    async def wait_first(
+        self,
+        *members: Named[Any, Any],
+        until: timedelta | datetime,
+        unfinished: Unfinished = Unfinished.LET_RUN,
+    ) -> Any:
+        """Waits for the first of 2 to 8 members, or `until` (> 0, no maximum). Each member has a name, a fixed text that no
+        other member of the call has. The answer is `First(member, answer)` with the name of the member that came first.
+        `unfinished` says what happens to the members that have not finished: they go on, or they are stopped before the
+        answer.
+        """
+        checked = checked_named_members(members)
+        wire_members = [encode_wait_first_member(m._member) for m in checked]
+        meta, values = wc.encode_ctx_wait_first(
+            wc.CtxWaitFirstReq(members=wire_members, until=_encode_until_first(until), others=_encode_unfinished(unfinished))
+        )
+        answer = await self._eng._call_async(
+            meta,
+            values,
+            lambda m, v: self._eng.decode_wait_first_answer(wc.decode_ctx_wait_first_answer(m, v), checked),
+            call=CallName.WAIT,
+        )
+        if unfinished is Unfinished.STOP:
+            forget_refused_starts([m._member for m in checked])
         return answer
+
+    async def wait_first_list[A](self, members: Sequence[WaitMember[A]], *, until: timedelta | datetime, unfinished: Unfinished=Unfinished.LET_RUN) -> FirstOfList[A] | TimeReached:
+        """Waits for the first member of one list (1 to 10,000), or `until` (> 0, no maximum): the list form of
+                `wait_first`, for members that the run makes. The answer is `FirstOfList(index, answer)` with the index in
+                `members`. `unfinished`: as in `wait_first`."""
+        listed = tuple(members)
+        wire_members = [encode_wait_first_member(member) for member in listed]
+        meta, values = wc.encode_ctx_wait_first(
+            wc.CtxWaitFirstReq(members=wire_members, until=_encode_until_first(until), others=_encode_unfinished(unfinished))
+        )
+        answer = await self._eng._call_async(
+            meta,
+            values,
+            lambda m, v: self._eng.decode_wait_first_list_answer(wc.decode_ctx_wait_first_answer(m, v), listed),
+            call=CallName.WAIT,
+        )
+        if unfinished is Unfinished.STOP:
+            forget_refused_starts(listed)
+        # SAFETY: the answer decoded with the types of the member that came first; the members have one answer type.
+        return cast('FirstOfList[A] | TimeReached', answer)
 
     @overload
     async def wait_all[A](self, a: Pending[A], /) -> tuple[A]:
@@ -1111,7 +1141,7 @@ class AsyncWorkflowContext:
             )
             raise
         encoded = encode_as_declared(val, ret_tp)
-        if isinstance(encoded, Err):
+        if isinstance(encoded, Err) and not isinstance(encoded.error, AboveStoredMaximum):
             f_meta, f_values = wc.encode_ctx_record_finish(
                 wc.CtxRecordFinishReq(
                     slot=slot,
@@ -1122,9 +1152,13 @@ class AsyncWorkflowContext:
                 f_meta, f_values, wc.decode_ctx_record_finish_answer, call=CallName.START, invalid_as=Err
             )
             raise HorsiesDefect('ctx.record', f'the computed value cannot be encoded: {encoded.error.message}')
-        raw = encoded.value
         f_meta, f_values = wc.encode_ctx_record_finish(
-            wc.CtxRecordFinishReq(slot=slot, computed=wc.CtxRecordFinishReqComputedValue(value=raw))
+            wc.CtxRecordFinishReq(
+                slot=slot,
+                computed=wc.CtxRecordFinishReqComputedAboveStoredMaximum()
+                if isinstance(encoded, Err)
+                else wc.CtxRecordFinishReqComputedValue(value=encoded.value),
+            )
         )
         fin = cast(
             'wc.CtxRecordFinishAns | Err[InvalidCall[RecordedValueInvalid]]',
@@ -1157,9 +1191,11 @@ class AsyncWorkflowContext:
         """The steps left in this segment before `SEGMENT_FULL`."""
         return self._eng.segment_steps_left()
 
-    def new_segment[In](self, workflow: DurableFunction[In, object, object], input: In) -> Ok[NewSegment] | Err[NewSegmentWithOpenSteps]:
+    def new_segment[In](self, workflow: DurableFunction[In, object, object], input: In) -> Ok[NewSegment] | Err[NewSegmentWithOpenSteps] | Err[InvalidCall[RecordedValueInvalid]]:
         """A `NewSegment` to return: the run goes on with a fresh record and the same run id (`workflow` of the same
-                name, this or another registered version)."""
+                name, this or another registered version). An input over the stored value limit gives `VALUE_TOO_LARGE`; return the
+                segment right after this call: with another `ctx` call between them, such an input holds the run
+                (`WORKFLOW_CODE_RAISED`)."""
         return self._eng.new_segment(workflow, input)
 
     def origin(self) -> Origin:
@@ -1532,7 +1568,7 @@ class WorkflowContext:
 
     def start_steps[In, T, E](self, task: Task[In, T, E], items: Sequence[StepItem[In]], *, among: Sequence[Task[In, T, E]] | None=None) -> tuple[Pending[StepOutcome[T, E]], ...]:
         """Starts one queued step of `task` for each item (1 to 10,000) with no wait, and gives their `Pending` in item
-                order: pass them to `wait_all_list`. An item that a full run limit or a passed deadline refuses is a step that
+                order: pass them to `wait_all_list`. An item that a full run limit or a passed start bound refuses is a step that
                 failed; the other items start.
 
                 `among`: the tasks that this call can start, for a `task` that the code picks at run time. A pick outside
@@ -1596,7 +1632,7 @@ class WorkflowContext:
         )
 
     @overload
-    def run_child[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta | None=None, end_hooks: Sequence[EndHook]=(), among: Sequence[DurableFunction[In, T, E]] | None=None) -> ChildOutcome[T, E]:
+    def run_child[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta | None=None, priority: int | None=None, end_hooks: Sequence[EndHook]=(), among: Sequence[DurableFunction[In, T, E]] | None=None) -> ChildOutcome[T, E]:
         """Starts a child run and waits for its end (nesting depth at most 32).
 
         `among`: the workflows that this call can start, for a `workflow` that the code picks at run time. A pick outside
@@ -1604,7 +1640,7 @@ class WorkflowContext:
         """
 
     @overload
-    def run_child[In, T](self, workflow: Graph[In, T], input: In, *, deadline: timedelta | None=None, end_hooks: Sequence[EndHook]=(), among: Sequence[Graph[In, T]] | None=None) -> GraphChildOutcome[T]: ...
+    def run_child[In, T](self, workflow: Graph[In, T], input: In, *, deadline: timedelta | None=None, priority: int | None=None, end_hooks: Sequence[EndHook]=(), among: Sequence[Graph[In, T]] | None=None) -> GraphChildOutcome[T]: ...
 
     def run_child(
         self,
@@ -1612,6 +1648,7 @@ class WorkflowContext:
         input: Any,
         *,
         deadline: timedelta | None = None,
+        priority: int | None = None,
         end_hooks: Sequence[EndHook] = (),
         among: Sequence[DurableFunction[Any, Any, Any] | Graph[Any, Any]] | None = None,
     ) -> Any:
@@ -1620,7 +1657,7 @@ class WorkflowContext:
         `among`: the workflows that this call can start, for a `workflow` that the code picks at run time. A pick outside
         the list quarantines the run with `STEP_NOT_IN_DEFINITIONS`.
         """
-        meta, values = self._eng.encode_run_child(workflow, input, deadline, end_hooks, among)
+        meta, values = self._eng.encode_run_child(workflow, input, deadline, priority, end_hooks, among)
         return self._eng._call_blocking(
             meta,
             values,
@@ -1632,10 +1669,10 @@ class WorkflowContext:
         )
 
     @overload
-    def start_child[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, when_parent_ends: ChildAtParentEnd, deadline: timedelta | None=None, end_hooks: Sequence[EndHook]=(), among: Sequence[DurableFunction[In, T, E]] | None=None) -> ChildPending[ChildOutcome[T, E], DurableRunRef[In, T, E]]: ...
+    def start_child[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, when_parent_ends: ChildAtParentEnd, deadline: timedelta | None=None, priority: int | None=None, end_hooks: Sequence[EndHook]=(), among: Sequence[DurableFunction[In, T, E]] | None=None) -> ChildPending[ChildOutcome[T, E], DurableRunRef[In, T, E]]: ...
 
     @overload
-    def start_child[In, T](self, workflow: Graph[In, T], input: In, *, when_parent_ends: ChildAtParentEnd, deadline: timedelta | None=None, end_hooks: Sequence[EndHook]=(), among: Sequence[Graph[In, T]] | None=None) -> ChildPending[GraphChildOutcome[T], GraphRunRef[In, T]]: ...
+    def start_child[In, T](self, workflow: Graph[In, T], input: In, *, when_parent_ends: ChildAtParentEnd, deadline: timedelta | None=None, priority: int | None=None, end_hooks: Sequence[EndHook]=(), among: Sequence[Graph[In, T]] | None=None) -> ChildPending[GraphChildOutcome[T], GraphRunRef[In, T]]: ...
 
     def start_child(
         self,
@@ -1644,12 +1681,13 @@ class WorkflowContext:
         *,
         when_parent_ends: ChildAtParentEnd,
         deadline: timedelta | None = None,
+        priority: int | None = None,
         end_hooks: Sequence[EndHook] = (),
         among: Sequence[DurableFunction[Any, Any, Any] | Graph[Any, Any]] | None = None,
     ) -> Any:
         from horsies._context import ChildPending
 
-        meta, values = self._eng.encode_start_child(workflow, input, when_parent_ends, deadline, end_hooks, among)
+        meta, values = self._eng.encode_start_child(workflow, input, when_parent_ends, deadline, priority, end_hooks, among)
 
         def decode(m: bytes, v: bytes) -> ChildPending[Any, Any]:
             ans = wc.decode_ctx_start_child_answer(m, v)
@@ -1873,78 +1911,99 @@ class WorkflowContext:
         )
         self._eng._call_blocking(meta, values, decode_reply_answer, call=CallName.REPLY)
 
-    def wait[A](self, member: WaitMember[A], /, *, until: timedelta | datetime) -> A | TimeReached:
-        """Waits for one member, or `until` (> 0, no maximum), and gives the answer of the member itself. It stops no
-                work. For more than one member: `wait_first` or `wait_all`."""
+    def wait[A](self, member: WaitMember[A], /, *, until: timedelta | datetime, unfinished: Unfinished=Unfinished.LET_RUN) -> A | TimeReached:
+        """Waits for one member, or `until` (> 0, no maximum), and gives the answer of the member itself. `unfinished` says
+                what happens to a step or a child that has not ended at `until`. For more than one member: `wait_first` or
+                `wait_all`."""
         meta, values = wc.encode_ctx_wait_first(
             wc.CtxWaitFirstReq(
                 members=[encode_wait_first_member(member)],
                 until=_encode_until_first(until),
-                others=_encode_others(OtherMembers.LET_RUN),
+                others=_encode_unfinished(unfinished),
             )
-        )
-        # SAFETY: the answer decoded with the types of `member`.
-        return cast(
-            'A | TimeReached',
-            self._eng._call_blocking(
-                meta,
-                values,
-                lambda m, v: self._eng.decode_wait_answer(wc.decode_ctx_wait_first_answer(m, v), member),
-                call=CallName.WAIT,
-            ),
-        )
-
-    @overload
-    def wait_first[A](self, a: WaitMember[A], /, *, until: timedelta | datetime, others: OtherMembers=OtherMembers.LET_RUN) -> First[A] | TimeReached:
-        """Waits for the first of 1 to 8 members, or `until` (> 0, no maximum). The answer names the member that came
-        first (`First(value)`, `Second(value)`, ...). `others` says what happens to the other members: they go on, or
-        they are stopped before the answer.
-        """
-
-    @overload
-    def wait_first[A, B](self, a: WaitMember[A], b: WaitMember[B], /, *, until: timedelta | datetime, others: OtherMembers=OtherMembers.LET_RUN) -> First[A] | Second[B] | TimeReached: ...
-
-    @overload
-    def wait_first[A, B, C](self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], /, *, until: timedelta | datetime, others: OtherMembers=OtherMembers.LET_RUN) -> First[A] | Second[B] | Third[C] | TimeReached: ...
-
-    @overload
-    def wait_first[A, B, C, D](self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], d: WaitMember[D], /, *, until: timedelta | datetime, others: OtherMembers=OtherMembers.LET_RUN) -> First[A] | Second[B] | Third[C] | Fourth[D] | TimeReached: ...
-
-    @overload
-    def wait_first[A, B, C, D, E](self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], d: WaitMember[D], e: WaitMember[E], /, *, until: timedelta | datetime, others: OtherMembers=OtherMembers.LET_RUN) -> First[A] | Second[B] | Third[C] | Fourth[D] | Fifth[E] | TimeReached: ...
-
-    @overload
-    def wait_first[A, B, C, D, E, F](self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], d: WaitMember[D], e: WaitMember[E], f: WaitMember[F], /, *, until: timedelta | datetime, others: OtherMembers=OtherMembers.LET_RUN) -> First[A] | Second[B] | Third[C] | Fourth[D] | Fifth[E] | Sixth[F] | TimeReached: ...
-
-    @overload
-    def wait_first[A, B, C, D, E, F, G](self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], d: WaitMember[D], e: WaitMember[E], f: WaitMember[F], g: WaitMember[G], /, *, until: timedelta | datetime, others: OtherMembers=OtherMembers.LET_RUN) -> First[A] | Second[B] | Third[C] | Fourth[D] | Fifth[E] | Sixth[F] | Seventh[G] | TimeReached: ...
-
-    @overload
-    def wait_first[A, B, C, D, E, F, G, H](self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], d: WaitMember[D], e: WaitMember[E], f: WaitMember[F], g: WaitMember[G], h: WaitMember[H], /, *, until: timedelta | datetime, others: OtherMembers=OtherMembers.LET_RUN) -> First[A] | Second[B] | Third[C] | Fourth[D] | Fifth[E] | Sixth[F] | Seventh[G] | Eighth[H] | TimeReached: ...
-
-    def wait_first(
-        self,
-        *members: WaitMember[Any],
-        until: timedelta | datetime,
-        others: OtherMembers = OtherMembers.LET_RUN,
-    ) -> Any:
-        """Waits for the first of 1 to 8 members, or `until` (> 0, no maximum). The answer names the member that came
-        first (`First(value)`, `Second(value)`, ...). `others` says what happens to the other members: they go on, or
-        they are stopped before the answer.
-        """
-        wire_members = [encode_wait_first_member(m) for m in members]
-        meta, values = wc.encode_ctx_wait_first(
-            wc.CtxWaitFirstReq(members=wire_members, until=_encode_until_first(until), others=_encode_others(others))
         )
         answer = self._eng._call_blocking(
             meta,
             values,
-            lambda m, v: self._eng.decode_wait_first_answer(wc.decode_ctx_wait_first_answer(m, v), members),
+            lambda m, v: self._eng.decode_wait_answer(wc.decode_ctx_wait_first_answer(m, v), member),
             call=CallName.WAIT,
         )
-        if others is OtherMembers.STOP:
-            forget_refused_starts(members)
+        if unfinished is Unfinished.STOP:
+            forget_refused_starts((member,))
+        # SAFETY: the answer decoded with the types of `member`.
+        return cast('A | TimeReached', answer)
+
+    @overload
+    def wait_first[KA: LiteralString, A, KB: LiteralString, B](self, a: Named[KA, A], b: Named[KB, B], /, *, until: timedelta | datetime, unfinished: Unfinished=Unfinished.LET_RUN) -> First[KA, A] | First[KB, B] | TimeReached:
+        """Waits for the first of 2 to 8 members, or `until` (> 0, no maximum). Each member has a name, a fixed text that no
+        other member of the call has. The answer is `First(member, answer)` with the name of the member that came first.
+        `unfinished` says what happens to the members that have not finished: they go on, or they are stopped before the
+        answer.
+        """
+
+    @overload
+    def wait_first[KA: LiteralString, A, KB: LiteralString, B, KC: LiteralString, C](self, a: Named[KA, A], b: Named[KB, B], c: Named[KC, C], /, *, until: timedelta | datetime, unfinished: Unfinished=Unfinished.LET_RUN) -> First[KA, A] | First[KB, B] | First[KC, C] | TimeReached: ...
+
+    @overload
+    def wait_first[KA: LiteralString, A, KB: LiteralString, B, KC: LiteralString, C, KD: LiteralString, D](self, a: Named[KA, A], b: Named[KB, B], c: Named[KC, C], d: Named[KD, D], /, *, until: timedelta | datetime, unfinished: Unfinished=Unfinished.LET_RUN) -> First[KA, A] | First[KB, B] | First[KC, C] | First[KD, D] | TimeReached: ...
+
+    @overload
+    def wait_first[KA: LiteralString, A, KB: LiteralString, B, KC: LiteralString, C, KD: LiteralString, D, KE: LiteralString, E](self, a: Named[KA, A], b: Named[KB, B], c: Named[KC, C], d: Named[KD, D], e: Named[KE, E], /, *, until: timedelta | datetime, unfinished: Unfinished=Unfinished.LET_RUN) -> First[KA, A] | First[KB, B] | First[KC, C] | First[KD, D] | First[KE, E] | TimeReached: ...
+
+    @overload
+    def wait_first[KA: LiteralString, A, KB: LiteralString, B, KC: LiteralString, C, KD: LiteralString, D, KE: LiteralString, E, KF: LiteralString, F](self, a: Named[KA, A], b: Named[KB, B], c: Named[KC, C], d: Named[KD, D], e: Named[KE, E], f: Named[KF, F], /, *, until: timedelta | datetime, unfinished: Unfinished=Unfinished.LET_RUN) -> First[KA, A] | First[KB, B] | First[KC, C] | First[KD, D] | First[KE, E] | First[KF, F] | TimeReached: ...
+
+    @overload
+    def wait_first[KA: LiteralString, A, KB: LiteralString, B, KC: LiteralString, C, KD: LiteralString, D, KE: LiteralString, E, KF: LiteralString, F, KG: LiteralString, G](self, a: Named[KA, A], b: Named[KB, B], c: Named[KC, C], d: Named[KD, D], e: Named[KE, E], f: Named[KF, F], g: Named[KG, G], /, *, until: timedelta | datetime, unfinished: Unfinished=Unfinished.LET_RUN) -> First[KA, A] | First[KB, B] | First[KC, C] | First[KD, D] | First[KE, E] | First[KF, F] | First[KG, G] | TimeReached: ...
+
+    @overload
+    def wait_first[KA: LiteralString, A, KB: LiteralString, B, KC: LiteralString, C, KD: LiteralString, D, KE: LiteralString, E, KF: LiteralString, F, KG: LiteralString, G, KH: LiteralString, H](self, a: Named[KA, A], b: Named[KB, B], c: Named[KC, C], d: Named[KD, D], e: Named[KE, E], f: Named[KF, F], g: Named[KG, G], h: Named[KH, H], /, *, until: timedelta | datetime, unfinished: Unfinished=Unfinished.LET_RUN) -> First[KA, A] | First[KB, B] | First[KC, C] | First[KD, D] | First[KE, E] | First[KF, F] | First[KG, G] | First[KH, H] | TimeReached: ...
+
+    def wait_first(
+        self,
+        *members: Named[Any, Any],
+        until: timedelta | datetime,
+        unfinished: Unfinished = Unfinished.LET_RUN,
+    ) -> Any:
+        """Waits for the first of 2 to 8 members, or `until` (> 0, no maximum). Each member has a name, a fixed text that no
+        other member of the call has. The answer is `First(member, answer)` with the name of the member that came first.
+        `unfinished` says what happens to the members that have not finished: they go on, or they are stopped before the
+        answer.
+        """
+        checked = checked_named_members(members)
+        wire_members = [encode_wait_first_member(m._member) for m in checked]
+        meta, values = wc.encode_ctx_wait_first(
+            wc.CtxWaitFirstReq(members=wire_members, until=_encode_until_first(until), others=_encode_unfinished(unfinished))
+        )
+        answer = self._eng._call_blocking(
+            meta,
+            values,
+            lambda m, v: self._eng.decode_wait_first_answer(wc.decode_ctx_wait_first_answer(m, v), checked),
+            call=CallName.WAIT,
+        )
+        if unfinished is Unfinished.STOP:
+            forget_refused_starts([m._member for m in checked])
         return answer
+
+    def wait_first_list[A](self, members: Sequence[WaitMember[A]], *, until: timedelta | datetime, unfinished: Unfinished=Unfinished.LET_RUN) -> FirstOfList[A] | TimeReached:
+        """Waits for the first member of one list (1 to 10,000), or `until` (> 0, no maximum): the list form of
+                `wait_first`, for members that the run makes. The answer is `FirstOfList(index, answer)` with the index in
+                `members`. `unfinished`: as in `wait_first`."""
+        listed = tuple(members)
+        wire_members = [encode_wait_first_member(member) for member in listed]
+        meta, values = wc.encode_ctx_wait_first(
+            wc.CtxWaitFirstReq(members=wire_members, until=_encode_until_first(until), others=_encode_unfinished(unfinished))
+        )
+        answer = self._eng._call_blocking(
+            meta,
+            values,
+            lambda m, v: self._eng.decode_wait_first_list_answer(wc.decode_ctx_wait_first_answer(m, v), listed),
+            call=CallName.WAIT,
+        )
+        if unfinished is Unfinished.STOP:
+            forget_refused_starts(listed)
+        # SAFETY: the answer decoded with the types of the member that came first; the members have one answer type.
+        return cast('FirstOfList[A] | TimeReached', answer)
 
     @overload
     def wait_all[A](self, a: Pending[A], /) -> tuple[A]:
@@ -2088,7 +2147,7 @@ class WorkflowContext:
             )
             raise
         encoded = encode_as_declared(val, ret_tp)
-        if isinstance(encoded, Err):
+        if isinstance(encoded, Err) and not isinstance(encoded.error, AboveStoredMaximum):
             f_meta, f_values = wc.encode_ctx_record_finish(
                 wc.CtxRecordFinishReq(
                     slot=slot,
@@ -2099,9 +2158,13 @@ class WorkflowContext:
                 f_meta, f_values, wc.decode_ctx_record_finish_answer, call=CallName.START, invalid_as=Err
             )
             raise HorsiesDefect('ctx.record', f'the computed value cannot be encoded: {encoded.error.message}')
-        raw = encoded.value
         f_meta, f_values = wc.encode_ctx_record_finish(
-            wc.CtxRecordFinishReq(slot=slot, computed=wc.CtxRecordFinishReqComputedValue(value=raw))
+            wc.CtxRecordFinishReq(
+                slot=slot,
+                computed=wc.CtxRecordFinishReqComputedAboveStoredMaximum()
+                if isinstance(encoded, Err)
+                else wc.CtxRecordFinishReqComputedValue(value=encoded.value),
+            )
         )
         fin = cast(
             'wc.CtxRecordFinishAns | Err[InvalidCall[RecordedValueInvalid]]',
@@ -2134,9 +2197,11 @@ class WorkflowContext:
         """The steps left in this segment before `SEGMENT_FULL`."""
         return self._eng.segment_steps_left()
 
-    def new_segment[In](self, workflow: DurableFunction[In, object, object], input: In) -> Ok[NewSegment] | Err[NewSegmentWithOpenSteps]:
+    def new_segment[In](self, workflow: DurableFunction[In, object, object], input: In) -> Ok[NewSegment] | Err[NewSegmentWithOpenSteps] | Err[InvalidCall[RecordedValueInvalid]]:
         """A `NewSegment` to return: the run goes on with a fresh record and the same run id (`workflow` of the same
-                name, this or another registered version)."""
+                name, this or another registered version). An input over the stored value limit gives `VALUE_TOO_LARGE`; return the
+                segment right after this call: with another `ctx` call between them, such an input holds the run
+                (`WORKFLOW_CODE_RAISED`)."""
         return self._eng.new_segment(workflow, input)
 
     def origin(self) -> Origin:

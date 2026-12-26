@@ -233,16 +233,25 @@ _MEMBERS: Final[Mapping[str, _SampleMember]] = {
 def _wait_first_of(member: _SampleMember) -> ContextCall:
     async def body(ctx: horsies.AsyncWorkflowContext) -> object:
         waited = await member.make(ctx)
-        return await ctx.wait_first(SampleSignal.arrival(), waited, until=_WAIT)
+        return await ctx.wait_first(horsies.Named('signal', SampleSignal.arrival()), horsies.Named('waited', waited), until=_WAIT)
 
     return ContextCall(body, member.before, members=('SIGNAL', member.kind))
 
 
 def _wait_first_arrival(kind: MemberKind, arrival: horsies.SignalArrival[Any]) -> ContextCall:
     async def body(ctx: horsies.AsyncWorkflowContext) -> object:
-        return await ctx.wait_first(arrival, until=_WAIT)
+        task_end = horsies.ChangeOf.end(TASK_RUN)
+        return await ctx.wait_first(horsies.Named('waited', arrival), horsies.Named('task_end', task_end), until=_WAIT)
 
-    return ContextCall(body, members=(kind,))
+    return ContextCall(body, members=(kind, 'TASK_END'))
+
+
+def _wait_first_list_of(member: _SampleMember) -> ContextCall:
+    async def body(ctx: horsies.AsyncWorkflowContext) -> object:
+        waited = await member.make(ctx)
+        return await ctx.wait_first_list([waited], until=_WAIT)
+
+    return ContextCall(body, member.before, members=(member.kind,))
 
 
 def _wait_arrival(kind: MemberKind, arrival: horsies.SignalArrival[Any]) -> ContextCall:
@@ -269,9 +278,9 @@ def _wait_all_list_of(member: _SampleMember) -> ContextCall:
 
 
 async def _reply(ctx: horsies.AsyncWorkflowContext) -> object:
-    received = await ctx.wait_first(SampleQuestion.arrival(), until=_WAIT)
-    assert isinstance(received, horsies.First), received
-    return await ctx.reply(received.value, 1)
+    received = await ctx.wait(SampleQuestion.arrival(), until=_WAIT)
+    assert isinstance(received, horsies.SignalReceived), received
+    return await ctx.reply(received, 1)
 
 
 async def _stop_steps(ctx: horsies.AsyncWorkflowContext) -> object:
@@ -375,6 +384,7 @@ CONTEXT_CALLS: Final[Mapping[str, Mapping[str, ContextCall]]] = {
         'ctx.wait_first (question)': _wait_first_arrival('SIGNAL', SampleQuestion.arrival()),
         'ctx.wait_first (end request)': _wait_first_arrival('END_REQUEST', horsies.EndRequest.arrival()),
         **{f'ctx.wait_first ({name})': _wait_first_of(member) for name, member in _MEMBERS.items()},
+        'ctx.wait_first_list (task step)': _wait_first_list_of(_MEMBERS['task step']),
     },
     'wait_all': {
         **{f'ctx.wait_all ({name})': _wait_all_of(member) for name, member in _MEMBERS.items()},

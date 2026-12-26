@@ -34,10 +34,13 @@ pub use attempt::{
 pub use client_core::ClientCore;
 pub use config::{
     ClientConfig, ClientConfigData, ConnectInputs, ConnectInputsRefused, DatabaseDurationField,
-    DatabaseSettings, DurationSettingRefused, LogFormat, MetricsPort, OtlpEndpoint,
-    OtlpEndpointRefused, OtlpEndpointText, SendsAndStarts, SessionConnection, TelemetrySettings,
-    WorkerChoice, OTLP_ENDPOINT_MAXIMUM_BYTES,
+    DatabaseSettings, DurationSettingRefused, LogFormat, OtlpEndpoint, OtlpEndpointRefused,
+    OtlpEndpointText, SendsAndStarts, SessionConnection, TelemetrySettings, WorkerChoice,
+    OTLP_ENDPOINT_MAXIMUM_BYTES,
 };
+// The metrics endpoint of the telemetry settings: the worker manifest holds the
+// same value.
+pub use crate::worker_manifest::MetricsEndpoint;
 // The v9 `Worker` of a client, with the queues it serves and how its child
 // processes start: the check builds the worker manifest of it.
 pub use worker_settings::{
@@ -124,5 +127,7 @@ pub enum CloseOutcome {
     },
 }
 
+#[cfg(test)]
+mod close_tests;
 #[cfg(test)]
 mod tests;

@@ -20,7 +20,8 @@ use horsies_core::operations::reads::{
 use serde::de::DeserializeOwned;
 
 use crate::calls::reason_of_invalid;
-use crate::client::{ClientShared, PageRequest};
+use crate::client::PageRequest;
+use crate::client_shared::ClientShared;
 use crate::code_sets::*;
 use crate::definitions::{DefinitionRef, NoError, PublishedValue, Value};
 use crate::error_codec::EndReasonWire;
@@ -824,10 +825,7 @@ pub(crate) async fn wait_output(
         .await
     {
         Ok(CoreAnswer::Chunks {
-            attempt,
-            chunks,
-            end_marker,
-            ..
+            attempt, chunks, ..
         }) => {
             let mut read = Vec::with_capacity(chunks.len());
             for row in chunks {
@@ -847,9 +845,14 @@ pub(crate) async fn wait_output(
             Ok(OutputWaitAnswer::OutputRead {
                 attempt: crate::link::narrowed::<_, u32>("wait_output", attempt),
                 chunks: read,
-                end_marker: end_marker.and_then(|marker| u32::try_from(marker).ok()),
             })
         }
+        Ok(CoreAnswer::Cut { attempt, seq }) => Ok(OutputWaitAnswer::OutputCut {
+            position: OutputPosition {
+                attempt: crate::link::narrowed::<_, u32>("wait_output", attempt),
+                number: crate::link::narrowed::<_, u32>("wait_output", seq),
+            },
+        }),
         Ok(CoreAnswer::Done(end)) => Ok(OutputWaitAnswer::OutputDone {
             end: crate::mirror::run_end_kind_of_core(end.outcome),
         }),

@@ -46,8 +46,8 @@ use crate::operations::prepare::refusal_at_prepare;
 use crate::operations::wire::families::caller;
 use crate::operations::wire::families::caller::database::resolve_database;
 use crate::operations::wire::operation::{
-    BuildContext, BuildFailure, ReachedFrom, WireAnswer, WireCallKind, WireCallerOperation,
-    WireOperation,
+    BuildContext, BuildFailure, DefaultsFrom, ReachedFrom, WireAnswer, WireCallKind,
+    WireCallerOperation, WireOperation,
 };
 use crate::operations::wire::read::{
     ReadFailure, ReadWire, Reader, ShapeCause, ShapeRefused, ValueArea, ValueRefused,
@@ -295,6 +295,10 @@ pub(crate) async fn run_one<O: WireOperation>(
 /// turned-off sends and starts of `facts`, the build on the connection of the
 /// attempt, and one try.
 ///
+/// The build reads the options that the call leaves out from the registry. An
+/// attempt makes one try and cannot build again, and the one statement that
+/// compares remembered options does not serve a send that has a sender run.
+///
 /// Errors: the refusal of the step that ended the call. A defect panics with a
 /// [`HorsiesDefect`] payload.
 async fn run_as_attempt<O: WireOperation>(
@@ -305,24 +309,27 @@ async fn run_as_attempt<O: WireOperation>(
     let target = O::target_of(&request);
     facts.admitted_subject(O::CALL, target.clone())?;
     let connected = handle.here().connected;
-    let host = WireHost::Attempt { handle, facts };
+    let host = (
+        WireHost::Attempt { handle, facts },
+        DefaultsFrom::TheRegistry,
+    );
     let operation = build_operation::<O>(host, connected, request, target).await?;
     operation.run_in_attempt(handle).await
 }
 
 /// Builds the operation `O` on `connected` from a request that passed the
 /// reader: the registry names, the value codec, the prepare step. It writes
-/// nothing.
+/// nothing. The options that the call leaves out come from `defaults`.
 ///
 /// Errors: the refusal of the build, for the call of `O` on `target`. A defect
 /// panics with a [`HorsiesDefect`] payload.
 async fn build_operation<O: WireOperation>(
-    host: WireHost<'_>,
+    (host, defaults): (WireHost<'_>, DefaultsFrom),
     connected: &Connected,
     request: O::Request,
     target: SubjectTarget,
 ) -> Result<O, Refusal> {
-    let context = host.build_context(connected);
+    let context = host.build_context(connected).taking_defaults_from(defaults);
     O::build(request, &context)
         .await
         .map_err(|failure| refusal_of_build(O::CALL, target, failure, O::REFUSALS))
@@ -412,11 +419,13 @@ impl<O: WireOperation> OperationSource for RequestOfCall<'_, O> {
         &'a mut self,
         core: &'a ClientCore,
         connected: &'a Connected,
+        defaults: DefaultsFrom,
     ) -> OperationOfCall<'a, O> {
         let target = self.target.clone();
         let request = self.take_request();
         Box::pin(async move {
-            build_operation::<O>(WireHost::App(core), connected, request?, target).await
+            let host = (WireHost::App(core), defaults);
+            build_operation::<O>(host, connected, request?, target).await
         })
     }
 }
@@ -808,13 +817,30 @@ impl ClientCore {
     /// Runs one call of the app that the core has read. The reply and the
     /// defects are the ones of [`Self::run_wire`].
     pub async fn run_app_call(&self, call: AppCall, form: CallForm) -> WireReply {
+        self.run_app_call_of(call, form, CallGiveUp::AppDefault)
+            .await
+    }
+
+    /// [`Self::run_app_call`] for a client that has a bound of its own
+    /// (`with_give_up_after`): `of_the_client` is the bound of a call whose
+    /// metadata names none.
+    pub async fn run_app_call_of(
+        &self,
+        call: AppCall,
+        form: CallForm,
+        of_the_client: CallGiveUp,
+    ) -> WireReply {
         let AppCall {
             meta,
             operation,
             kind: _,
             values,
         } = call;
-        let (_, args, give_up) = meta.op_args_and_give_up();
+        let (_, args, of_the_call) = meta.op_args_and_give_up();
+        let give_up = match of_the_call {
+            CallGiveUp::AppDefault => of_the_client,
+            CallGiveUp::Own(_) => of_the_call,
+        };
         let request = WireRequest {
             host: WireHost::App(self),
             args,

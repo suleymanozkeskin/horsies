@@ -95,12 +95,12 @@ from tests.e2e.generated.program_text import (
     work_input,
 )
 from tests.e2e.generated.interpreter_support import (
+    FunctionBehindAnObject,
     JsonEntry,
     ReadLog,
     BodyRaised,
     ReadRecord,
     RunState,
-    TasksBehindALookup,
     SendLog,
     SendRecord,
     StartLog,
@@ -108,7 +108,6 @@ from tests.e2e.generated.interpreter_support import (
     WorkflowSet,
     payload_text,
     trail_of,
-    wait_answer,
 )
 from tests.e2e.generated.tasks import TaskSet
 from tests.e2e.generated.views import view_of_outcome
@@ -362,13 +361,13 @@ def build_workflows(
 
     def wait_first_entry(ctx: horsies.WorkflowContext, state: RunState, stmt: WaitFirst, entry: JsonEntry) -> None:
         members = [member_of(state, member) for member in stmt.members]
-        found = wait_answer(ctx.wait_first(*members, until=units(stmt.until)))
+        found = ctx.wait_first_list(members, until=units(stmt.until))
         entry['s'] = 'wait_first'
-        if found is None:
+        if isinstance(found, horsies.TimeReached):
             entry['winner'] = 'TIME_REACHED'
             return
-        index, inner = found
-        member = stmt.members[index]
+        inner = found.answer
+        member = stmt.members[found.index]
         entry['winner'] = member.label
         match member:
             case PendingMember():
@@ -517,27 +516,27 @@ def build_workflows(
             outcomes=horsies.outcomes_of(outcome_nodes),
         )
 
-    # A task behind a lookup is a target that the scan of the builder cannot name, so only `other_targets` lists it.
-    graph_tasks = cast('TaskSet', TasksBehindALookup(tasks)) if graph_other_targets_without else tasks  # SAFETY: the lookup gives each attribute of `tasks`, and the builder reads only those
-
     def add_task_node(g: horsies.GraphBuilder, node: TaskNode, nodes: dict[str, Any]) -> horsies.Node:  # SAFETY: `nodes` maps a node name to the node that the graph builder returned: task, child and signal nodes of different types
         step_in = task_node_input(node, nodes)
         waits_for = waits_for_of(node.waits_for, nodes)
         match node.work.palette_task:
             case 'gen_task_none':
-                return g.task(node.id, graph_tasks.gen_task_none, step_in, waits_for=waits_for, end_hooks=hooks_of(node.work))
+                return g.task(node.id, tasks.gen_task_none, step_in, waits_for=waits_for, end_hooks=hooks_of(node.work))
             case 'gen_task_declared':
-                return g.task(node.id, graph_tasks.gen_task_declared, step_in, waits_for=waits_for, end_hooks=hooks_of(node.work))
+                return g.task(node.id, tasks.gen_task_declared, step_in, waits_for=waits_for, end_hooks=hooks_of(node.work))
             case 'gen_task_loss':
-                return g.task(node.id, graph_tasks.gen_task_loss, step_in, waits_for=waits_for, end_hooks=hooks_of(node.work))
+                return g.task(node.id, tasks.gen_task_loss, step_in, waits_for=waits_for, end_hooks=hooks_of(node.work))
             case 'gen_task_exponential':
-                return g.task(node.id, graph_tasks.gen_task_exponential, step_in, waits_for=waits_for, end_hooks=hooks_of(node.work))
+                return g.task(node.id, tasks.gen_task_exponential, step_in, waits_for=waits_for, end_hooks=hooks_of(node.work))
             case 'gen_task_slow':
-                return g.task(node.id, graph_tasks.gen_task_slow, step_in, waits_for=waits_for, end_hooks=hooks_of(node.work))
+                return g.task(node.id, tasks.gen_task_slow, step_in, waits_for=waits_for, end_hooks=hooks_of(node.work))
             case 'gen_task_fanout':
-                return g.task(node.id, graph_tasks.gen_task_fanout, step_in, waits_for=waits_for, end_hooks=hooks_of(node.work))
+                return g.task(node.id, tasks.gen_task_fanout, step_in, waits_for=waits_for, end_hooks=hooks_of(node.work))
             case _:
                 raise AssertionError(f'{node.id}: {node.work.palette_task} is no queued task')
+
+    # With a task left out of `other_targets`, the scan must not see the calls either, else it names each target itself.
+    place_task_node = FunctionBehindAnObject(add_task_node) if graph_other_targets_without else add_task_node
 
     def add_child_node(g: horsies.GraphBuilder, node: ChildNode, nodes: dict[str, Any]) -> horsies.Node:  # SAFETY: `nodes` maps a node name to the node that the graph builder returned: task, child and signal nodes of different types
         waits_for = waits_for_of(node.waits_for, nodes)
@@ -562,7 +561,7 @@ def build_workflows(
     def add_node(g: horsies.GraphBuilder, node: Node, nodes: dict[str, Any]) -> horsies.Node:  # SAFETY: `nodes` maps a node name to the node that the graph builder returned: task, child and signal nodes of different types
         match node:
             case TaskNode():
-                return add_task_node(g, node, nodes)
+                return place_task_node(g, node, nodes)
             case ChildNode():
                 return add_child_node(g, node, nodes)
             case SignalWaitNode():

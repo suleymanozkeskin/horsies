@@ -390,8 +390,18 @@ def _settle_problems(answer: JsonObject) -> bool:
     return bool(problems)
 
 
+_REFUSAL_CODE_OF_KIND: Final[Mapping[str, str]] = {
+    'REASON': 'RUN_LIMIT_FULL',
+    'DEPLOY': 'TASK_NOT_REGISTERED',
+    'INVALID_CALL': 'INPUT_REFUSED',
+}
+"""A code of each kind of refusal of a held call: the shape states the code as a text of any kind."""
+
+
 def _settle_health(answer: JsonObject) -> bool:
-    """The busy seats of a worker are its running attempts and wake-ups."""
+    """The busy seats of a worker are its running attempts and wake-ups, and the code of a refused call is one of its kind."""
+    for refused in objects_of(object_of(answer['refused_held_calls'])['by_code']):
+        refused['code'] = _REFUSAL_CODE_OF_KIND[text_of(refused['kind'])]
     for part in (part for part in objects_in(answer) if 'seats_busy' in part):
         part['seats_busy'] = whole_number_of(part['attempts_running']) + whole_number_of(part['wake_ups_running'])
     return True
@@ -568,11 +578,16 @@ def _refusal_fixture() -> JsonObject:
 
 
 def refusal_records() -> list[JsonObject]:
-    """Each refusal record of the core, with the texts of the Python client: `field` holds a text for each client family."""
+    """Each refusal record of the core, with the texts of the Python client: `field`, also the one inside a cause, holds a
+    text for each client family."""
+
+    def with_own_field(refused: JsonObject) -> JsonObject:
+        field = refused.get('field')
+        return {**refused, 'field': field['PYTHON']} if isinstance(field, dict) else refused
 
     def in_python(record: JsonObject) -> JsonObject:
-        field = record.get('field')
-        return {**record, 'field': field['PYTHON']} if isinstance(field, dict) else record
+        cause = record.get('cause')
+        return with_own_field({**record, 'cause': with_own_field(cause)} if isinstance(cause, dict) else record)
 
     return [in_python(record) for record in objects_of(_refusal_fixture()['records'])]
 

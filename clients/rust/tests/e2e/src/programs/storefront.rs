@@ -13,10 +13,11 @@ use std::convert::Infallible;
 use std::time::Duration;
 
 use horsies::{
-    AppDatabase, Attempt, AttemptStop, Client, Config, Database, Definitions, DurableFunction,
-    DurableFunctionCall, DurableFunctionSpec, DurableRunRef, Execution, FirstOf1, InvalidConfig,
-    MatchKeyRequired, NoError, RelayWake, RunStop, SharedAsyncProcesses, SharedProcessSpec, Signal,
-    StepError, Task, TaskCall, TaskRunRef, TaskSpec, Worker, WorkflowContext, WorkflowPolicy,
+    AppDatabase, Attempt, AttemptStop, BoundedWaitAnswer, Client, Config, Database, Definitions,
+    DurableFunction, DurableFunctionCall, DurableFunctionSpec, DurableRunRef, Execution,
+    InvalidConfig, MatchKeyRequired, NoError, RelayWake, RunStop, SharedAsyncProcesses,
+    SharedProcessSpec, Signal, StepError, Task, TaskCall, TaskRunRef, TaskSpec, Worker,
+    WorkflowContext, WorkflowPolicy,
 };
 use serde::{Deserialize, Serialize};
 
@@ -112,7 +113,7 @@ impl DurableFunction for Checkout {
     }
 
     async fn run(ctx: WorkflowContext, input: CartRef) -> Result<Done, RunStop<NoError>> {
-        match ctx.run_step(CheckoutStep::call(input)).await {
+        match ctx.run_step(CheckoutStep::step_call(input)).await {
             Ok(done) => Ok(done),
             Err(StepError::Failed(never)) => match never {},
             Err(StepError::NotCompleted(failure)) => Err(failure.into()),
@@ -135,14 +136,11 @@ impl DurableFunction for CartSession {
 
     async fn run(ctx: WorkflowContext, input: CartRef) -> Result<String, RunStop<NoError>> {
         match ctx
-            .wait_first(
-                (GO_SIGNAL.arrival_matching(&input.cart_id),),
-                SESSION_WINDOW,
-            )
+            .wait(GO_SIGNAL.arrival_matching(&input.cart_id), SESSION_WINDOW)
             .await
         {
-            FirstOf1::First(received) => Ok(received.payload.note),
-            FirstOf1::TimeReached(_reached) => {
+            BoundedWaitAnswer::Member(received) => Ok(received.payload.note),
+            BoundedWaitAnswer::TimeReached(_reached) => {
                 panic!("{}: no GoSignal within the bound", input.cart_id)
             }
         }

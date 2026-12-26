@@ -19,6 +19,7 @@ use std::time::Duration;
 use futures::FutureExt;
 use uuid::Uuid;
 
+use super::segments::NewSegmentError;
 use super::tests::DurableFixture;
 use super::{
     run_hosted_wake_up, DurableBodyError, DurableBodyResult, DurableHandle, DurableRunOptions,
@@ -27,15 +28,20 @@ use super::{
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
+use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::QuarantineReason;
 use crate::core::value_codec::{
     CodecContext, CodecOperation, CodecRole, NoValueCodec, ValueCodec, CODEC_HEADER_CUSTOM,
 };
+use crate::host::hosted_steps::CodeAccess;
 use crate::host::{
     AppCode, ContextAnswer, ContextCall, ContextReply, DurableBody, DurableBodyFuture,
     DurableContextHandle, DurableSuspendToken, HostedCode,
 };
 use crate::refusal::{BoundedText, DefectCause, HorsiesDefect};
+use crate::workflow_engine::durable::frontier::dry_replay::{
+    dry_replay_hosted, DryReplayEnd, DryReplayInputs,
+};
 use crate::workflow_engine::quarantine::UnreadableRecord;
 use crate::workflow_engine::wake_up::BegunWakeUp;
 
@@ -518,6 +524,65 @@ async fn a_suspend_token_unwind_suspends_and_another_panic_quarantines_as_raised
     assert_eq!(quarantine_of(&fx, second_run).await, (3, Some(raised)));
 }
 
+/// A body whose start panics, before there is a future to run.
+fn start_that_panics(_context: DurableContextHandle) -> DurableBodyFuture {
+    std::panic::resume_unwind(Box::new("the start failed"))
+}
+
+/// The panic of the call that makes the future of a body is a panic of the body: the wake-up
+/// quarantines the run, and the panic does not leave the driver.
+#[tokio::test]
+async fn a_panic_at_the_start_of_a_body_quarantines_as_raised() {
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+
+    let report = run_hosted(&fx, &begin(&fx).await, &start_that_panics).await;
+
+    assert!(
+        matches!(
+            report.outcome,
+            DurableTurnOutcome::Quarantined {
+                reason: QuarantineReason::WorkflowCodeRaised,
+                ..
+            }
+        ),
+        "{:?}",
+        report.outcome
+    );
+    let raised = QuarantineReason::WorkflowCodeRaised.to_db_code();
+    assert_eq!(quarantine_of(&fx, run).await, (3, Some(raised)));
+}
+
+/// The dry replay reports the same panic as a difference of the code, with its text.
+#[tokio::test]
+async fn a_panic_at_the_start_of_a_body_is_a_difference_of_the_dry_replay() {
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+    let options = DurableRunOptions::for_test_url(fx.db.url());
+    let inputs = DryReplayInputs {
+        pool: &fx.pool,
+        log: StatementLog::Off,
+        codec: options.codec,
+        notice_pump: options.notice_pump,
+        max_steps_per_segment: options.max_steps_per_segment,
+        run: WorkflowRunLocation {
+            workflow_run_id: run,
+            retention_class_id: fx.wf_rc_id,
+        },
+        code: CodeAccess::NoCode,
+    };
+
+    let end = dry_replay_hosted(&inputs, &start_that_panics)
+        .await
+        .expect("the dry replay");
+
+    let DryReplayEnd::Differs { reason, text, .. } = end else {
+        panic!("the panic is a difference: {end:?}");
+    };
+    assert_eq!(reason, QuarantineReason::WorkflowCodeRaised);
+    assert!(text.contains("the start failed"), "{text}");
+}
+
 /// The token with no suspend armed is the defect `SuspendTokenWithoutSuspend`:
 /// it raises out of the engine instead of becoming a quarantine.
 #[tokio::test]
@@ -693,17 +758,82 @@ async fn new_segment_calls_no_codec_and_the_commit_encodes_the_carry_once() {
     );
 }
 
-/// A carry over the stored value limit quarantines the run at the commit with
-/// the code raised in the durable body: the existing answer.
+/// The input of a new segment that is one byte over the default limit.
+fn carry_over_the_limit() -> Vec<u8> {
+    let limit = usize::try_from(crate::core::defaults::DEFAULT_STORED_VALUE_LIMIT_BYTES)
+        .expect("the limit fits memory");
+    vec![b'x'; limit + 1]
+}
+
+/// An input over the stored value limit is an answer of `new_segment`. The call
+/// itself runs no codec, so the end of the body finds the size: it records the
+/// refusal at the step of the call, and the run is due again at once. The replay
+/// gives the refusal, also when the limit is higher by then, and the body goes on.
 #[tokio::test]
-async fn an_oversized_carry_quarantines_as_raised_at_the_commit() {
+async fn an_oversized_carry_is_the_answer_of_new_segment_in_the_next_wake_up() {
     let fx = DurableFixture::new().await;
     let run = fx.start_parent(b"{}").await;
-    let too_large = usize::try_from(crate::core::defaults::DEFAULT_STORED_VALUE_LIMIT_BYTES)
-        .expect("the limit fits memory")
-        + 1;
-    let body = move |ctx: DurableContextHandle| -> DurableBodyFuture {
-        Box::pin(async move { ctx.new_segment(vec![b'x'; too_large], None) })
+    let answers = Arc::new(Mutex::new(Vec::new()));
+    let body = {
+        let answers = Arc::clone(&answers);
+        move |ctx: DurableContextHandle| -> DurableBodyFuture {
+            let answers = Arc::clone(&answers);
+            Box::pin(async move {
+                let answer = ctx.new_segment(carry_over_the_limit(), None);
+                let refused = matches!(
+                    &answer,
+                    Err(DurableBodyError::NewSegment(
+                        NewSegmentError::CarryValueTooLarge { stored_bytes, limit_bytes }
+                    )) if stored_bytes > limit_bytes
+                );
+                answers.lock().expect("the lock").push(refused);
+                match answer {
+                    Ok(segment) => Ok(segment),
+                    Err(_) => Ok(DurableBodyResult::Completed(b"\"smaller\"".to_vec())),
+                }
+            })
+        }
+    };
+    let first = run_hosted(&fx, &begin(&fx).await, &body).await;
+    assert!(
+        matches!(
+            first.outcome,
+            DurableTurnOutcome::Yield { steps_recorded: 1 }
+        ),
+        "{:?}",
+        first.outcome
+    );
+    fx.db
+        .client()
+        .batch_execute("UPDATE horsies.horsies_cluster_settings SET stored_value_limit = 16777216")
+        .await
+        .expect("raise the limit");
+    let second = run_hosted(&fx, &begin(&fx).await, &body).await;
+    assert!(
+        matches!(second.outcome, DurableTurnOutcome::Completed { .. }),
+        "{:?}",
+        second.outcome
+    );
+    assert_eq!(*answers.lock().expect("the lock"), [false, true]);
+    assert_eq!(
+        journal(&fx, run).await.len(),
+        1,
+        "the refusal is the one step"
+    );
+}
+
+/// A call after `new_segment` takes the step that the refusal needs, so the record
+/// cannot hold the refusal: the run is held with the code raised in the body.
+#[tokio::test]
+async fn an_oversized_carry_with_a_call_after_new_segment_holds_the_run() {
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+    let body = |ctx: DurableContextHandle| -> DurableBodyFuture {
+        Box::pin(async move {
+            let segment = ctx.new_segment(carry_over_the_limit(), None)?;
+            let _recorded = ctx.record(|| b"1".to_vec()).await?;
+            Ok(segment)
+        })
     };
     let report = run_hosted(&fx, &begin(&fx).await, &body).await;
     assert!(matches!(

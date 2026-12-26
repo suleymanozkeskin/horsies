@@ -7,9 +7,9 @@ use std::convert::Infallible;
 use std::time::Duration;
 
 use horsies::{
-    Attempt, AttemptStop, Definitions, DurableFunction, DurableFunctionCall, DurableFunctionSpec,
-    Execution, FirstOf1, MatchKeyRequired, NoError, RunStop, Signal, Task, TaskSpec, Worker,
-    WorkflowContext,
+    Attempt, AttemptStop, BoundedWaitAnswer, Definitions, DurableFunction, DurableFunctionCall,
+    DurableFunctionSpec, Execution, MatchKeyRequired, NoError, RunStop, Signal, Task, TaskSpec,
+    Worker, WorkflowContext,
 };
 use serde::{Deserialize, Serialize};
 
@@ -73,11 +73,13 @@ async fn after_first_step(
     value: MoveIn,
 ) -> Result<MoveIn, RunStop<NoError>> {
     match ctx
-        .wait_first((MOVE_GO.arrival_matching(&value.label),), SIGNAL_WINDOW)
+        .wait(MOVE_GO.arrival_matching(&value.label), SIGNAL_WINDOW)
         .await
     {
-        FirstOf1::First(_) => Ok(value),
-        FirstOf1::TimeReached(_) => panic!("obs01_refused_move {}: no signal", value.label),
+        BoundedWaitAnswer::Member(_) => Ok(value),
+        BoundedWaitAnswer::TimeReached(_) => {
+            panic!("obs01_refused_move {}: no signal", value.label)
+        }
     }
 }
 
@@ -97,7 +99,7 @@ impl DurableFunction for VersionOne {
     }
 
     async fn run(ctx: WorkflowContext, value: MoveIn) -> Result<MoveIn, RunStop<NoError>> {
-        match ctx.run_step(FirstStep::call(value.clone())).await {
+        match ctx.run_step(FirstStep::step_call(value.clone())).await {
             Ok(_) => after_first_step(&ctx, value).await,
             Err(failure) => Err(failure.into()),
         }
@@ -120,7 +122,7 @@ impl DurableFunction for VersionTwo {
     }
 
     async fn run(ctx: WorkflowContext, value: MoveIn) -> Result<MoveIn, RunStop<NoError>> {
-        match ctx.run_step(OtherStep::call(value.clone())).await {
+        match ctx.run_step(OtherStep::step_call(value.clone())).await {
             Ok(_) => after_first_step(&ctx, value).await,
             Err(failure) => Err(failure.into()),
         }

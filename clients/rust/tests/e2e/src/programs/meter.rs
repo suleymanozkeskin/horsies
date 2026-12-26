@@ -12,8 +12,9 @@ use std::time::Duration;
 use horsies::blocking;
 use horsies::{
     Attempt, AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec, BlockingTask,
-    BlockingTaskSpec, Definitions, DurableFunction, DurableFunctionCall, DurableFunctionSpec,
-    Execution, FirstOf1, NoError, RunStop, Signal, Task, TaskSpec, Worker, WorkflowContext,
+    BlockingTaskSpec, BoundedWaitAnswer, Definitions, DurableFunction, DurableFunctionCall,
+    DurableFunctionSpec, Execution, NoError, RunStop, Signal, Task, TaskSpec, Worker,
+    WorkflowContext,
 };
 use serde::{Deserialize, Serialize};
 
@@ -176,12 +177,12 @@ macro_rules! async_program {
                         Err(refused) => panic!("record refused: {refused:?}"),
                     }
                     while billed < TOTAL_USAGES {
-                        match ctx.wait_first((USAGE.arrival(),), USAGE_WINDOW).await {
-                            FirstOf1::First(received) => {
+                        match ctx.wait(USAGE.arrival(), USAGE_WINDOW).await {
+                            BoundedWaitAnswer::Member(received) => {
                                 let usage_id = received.payload.usage_id.clone();
                                 let amount = received.payload.cents;
                                 let done = ctx
-                                    .run_step(BillUsage::call(BillIn {
+                                    .run_step(BillUsage::step_call(BillIn {
                                         customer: value.customer.clone(),
                                         usage_id,
                                         cents: amount,
@@ -195,7 +196,7 @@ macro_rules! async_program {
                                     Err(failure) => return Err(failure.into()),
                                 }
                             }
-                            FirstOf1::TimeReached(_) => {
+                            BoundedWaitAnswer::TimeReached(_) => {
                                 panic!("no usage came within the window")
                             }
                         }
@@ -280,12 +281,12 @@ macro_rules! async_program {
                                 Err(horsies::StepError::Failed(never)) => match never {},
                             }
                         }
-                        match ctx.wait_first((USAGE.arrival(),), USAGE_WINDOW).await {
-                            FirstOf1::First(received) => {
+                        match ctx.wait(USAGE.arrival(), USAGE_WINDOW).await {
+                            BoundedWaitAnswer::Member(received) => {
                                 let usage_id = received.payload.usage_id.clone();
                                 let amount = received.payload.cents;
                                 let done = ctx
-                                    .run_step(BillUsage::call(BillIn {
+                                    .run_step(BillUsage::step_call(BillIn {
                                         customer: value.customer.clone(),
                                         usage_id,
                                         cents: amount,
@@ -299,7 +300,7 @@ macro_rules! async_program {
                                     Err(failure) => return Err(failure.into()),
                                 }
                             }
-                            FirstOf1::TimeReached(_) => {
+                            BoundedWaitAnswer::TimeReached(_) => {
                                 panic!("no usage came within the window")
                             }
                         }
@@ -515,11 +516,11 @@ pub mod shared_thread {
                 Err(refused) => panic!("record refused: {refused:?}"),
             }
             while billed < TOTAL_USAGES {
-                match ctx.wait_first((USAGE.arrival(),), USAGE_WINDOW) {
-                    FirstOf1::First(received) => {
+                match ctx.wait(USAGE.arrival(), USAGE_WINDOW) {
+                    BoundedWaitAnswer::Member(received) => {
                         let usage_id = received.payload.usage_id.clone();
                         let amount = received.payload.cents;
-                        match ctx.run_step(BillUsage::call(BillIn {
+                        match ctx.run_step(BillUsage::step_call(BillIn {
                             customer: value.customer.clone(),
                             usage_id,
                             cents: amount,
@@ -531,7 +532,7 @@ pub mod shared_thread {
                             Err(failure) => return Err(failure.into()),
                         }
                     }
-                    FirstOf1::TimeReached(_) => panic!("no usage came within the window"),
+                    BoundedWaitAnswer::TimeReached(_) => panic!("no usage came within the window"),
                 }
             }
             Ok(MeterOut {
@@ -607,11 +608,11 @@ pub mod shared_thread {
                         Err(horsies::StepError::Failed(never)) => match never {},
                     }
                 }
-                match ctx.wait_first((USAGE.arrival(),), USAGE_WINDOW) {
-                    FirstOf1::First(received) => {
+                match ctx.wait(USAGE.arrival(), USAGE_WINDOW) {
+                    BoundedWaitAnswer::Member(received) => {
                         let usage_id = received.payload.usage_id.clone();
                         let amount = received.payload.cents;
-                        match ctx.run_step(BillUsage::call(BillIn {
+                        match ctx.run_step(BillUsage::step_call(BillIn {
                             customer: value.customer.clone(),
                             usage_id,
                             cents: amount,
@@ -623,7 +624,7 @@ pub mod shared_thread {
                             Err(failure) => return Err(failure.into()),
                         }
                     }
-                    FirstOf1::TimeReached(_) => panic!("no usage came within the window"),
+                    BoundedWaitAnswer::TimeReached(_) => panic!("no usage came within the window"),
                 }
             }
             Ok(MeterOut {

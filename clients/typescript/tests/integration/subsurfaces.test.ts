@@ -216,7 +216,7 @@ describe("subsurfaces give v10 outcomes", () => {
 
         assert.equal(again.kind, "READER_ALREADY_REGISTERED");
 
-        const empty = await rt.app.feed.read("r1", { after: position.value, maxWait: Duration.milliseconds(50) });
+        const empty = await rt.app.feed.acknowledgeAndRead("r1", { acknowledgeTo: position.value, maxWait: Duration.milliseconds(50) });
 
         assert.equal(empty.kind, "FEED_EMPTY");
 
@@ -226,14 +226,14 @@ describe("subsurfaces give v10 outcomes", () => {
         assert.equal(made.kind, "FIRED");
         assert.equal((await rt.runUntilIdle({ maxItems: 100 })).kind, "OK");
 
-        const window = await rt.app.feed.read("r1", { after: position.value, maxWait: Duration.seconds(2) });
+        const window = await rt.app.feed.acknowledgeAndRead("r1", { acknowledgeTo: position.value, maxWait: Duration.seconds(2) });
 
         assert.equal(window.kind, "FEED_WINDOW");
 
         assert.equal((await rt.app.feed.unregister("r1")).kind, "READER_REMOVED");
         assert.equal((await rt.app.feed.unregister("r1")).kind, "READER_ALREADY_ABSENT");
 
-        const unknown = await rt.app.feed.read("r1", { after: position.value, maxWait: Duration.milliseconds(50) });
+        const unknown = await rt.app.feed.acknowledgeAndRead("r1", { acknowledgeTo: position.value, maxWait: Duration.milliseconds(50) });
 
         assert.equal(unknown.kind, "NOT_READ");
         assert.ok(unknown.kind === "NOT_READ" && unknown.reason.kind === "FEED_READER_NOT_REGISTERED");
@@ -273,6 +273,7 @@ describe("failedOutcome", () => {
       kind: "LOST_REPLY",
       code: "LOST_REPLY",
       retry: "SAME_CALL_READS_THE_STATE",
+      why: { kind: "REPLY_LOST" },
       subject,
       detail: "lost",
     };
@@ -289,7 +290,7 @@ describe("failedOutcome", () => {
   });
 
   test("a lost reply of a call that writes nothing is a defect", () => {
-    const lost: WireRefusal = { kind: "LOST_REPLY", code: "LOST_REPLY", retry: "ONLY_AS_REPEAT", subject, detail: "x" };
+    const lost: WireRefusal = { kind: "LOST_REPLY", code: "LOST_REPLY", retry: "ONLY_AS_REPEAT", why: { kind: "REPLY_LOST" }, subject, detail: "x" };
 
     assert.throws(() => failedOutcome(lost, "NOT_READ", undefined, undefined, "queues.state"), /writes nothing/);
   });

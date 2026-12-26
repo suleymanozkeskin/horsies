@@ -81,7 +81,7 @@ async fn beside_a_held_end<T>(
         .await
         .expect("a connection");
     let mut tx = conn
-        .begin(IsolationLevel::ReadCommitted, deadline)
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
         .await
         .expect("begin");
     let ender = pid_in(&mut tx, deadline).await;
@@ -162,7 +162,7 @@ async fn end_batch(fx: &TaskSendFixture, items: &[EndTaskRunItem]) {
         .await
         .expect("a connection");
     let mut tx = conn
-        .begin(IsolationLevel::ReadCommitted, deadline)
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
         .await
         .expect("begin");
     let options = EndBatchOptions::default();
@@ -337,7 +337,7 @@ async fn a_lease_expiry_pass_returns_a_claimed_holder_to_waiting_without_waiting
         .await
         .expect("a connection");
     let mut tx = conn
-        .begin(IsolationLevel::ReadCommitted, deadline)
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
         .await
         .expect("begin");
     let applied = apply_send_items_on_tx(

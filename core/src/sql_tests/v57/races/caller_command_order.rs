@@ -169,7 +169,7 @@ async fn a_relay_leaves_a_transaction_to_the_relay_that_applies_its_start_and_ta
         [start.workflow_run_id, signal.request_id],
         "the signal stays queued behind the start that the other relay holds: {beside:?}"
     );
-    assert_eq!((beside.applied, beside.refused), (1, 0));
+    assert_eq!((beside.applied, beside.refused.len()), (1, 0));
     assert!(
         beside.waiting_for_start.is_empty(),
         "the pass does not read the signal: {beside:?}"
@@ -177,7 +177,7 @@ async fn a_relay_leaves_a_transaction_to_the_relay_that_applies_its_start_and_ta
 
     first_relay.rollback().await;
     let after = relay_pass(&h).await;
-    assert_eq!((after.applied, after.refused), (2, 0), "{after:?}");
+    assert_eq!((after.applied, after.refused.len()), (2, 0), "{after:?}");
     assert_eq!(arrived_signals(&observer).await, [signal.request_id]);
     h.teardown().await;
 }
@@ -201,7 +201,7 @@ async fn two_signals_of_one_transaction_arrive_in_the_order_of_their_calls_besid
 
     first_relay.rollback().await;
     let after = relay_pass(&h).await;
-    assert_eq!((after.applied, after.refused), (2, 0), "{after:?}");
+    assert_eq!((after.applied, after.refused.len()), (2, 0), "{after:?}");
     assert_eq!(
         arrived_signals(&observer).await,
         [first.request_id, second.request_id]

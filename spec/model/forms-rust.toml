@@ -77,6 +77,12 @@ text = "FromStr on every opaque id and on the trace link: `text.parse::<TaskRunI
 source = "the Rust projection form of this call, as its kind and text state"
 
 [[form]]
+call = "module.parse_lost_call"
+kind = "feature"
+text = "FromStr on LostCall: `text.parse::<LostCall>()`. The text of a lost call holds the input of the request, so a lost call writes it with `to_text()` and has no Display"
+source = "the Rust projection form of this call, as its kind and text state"
+
+[[form]]
 call = "text_form.to_text"
 kind = "feature"
 text = "Display on each text form: `to_string()`"
@@ -291,18 +297,17 @@ source = "the Rust projection form of this call, as its kind and names state"
 
 [[form]]
 call = "workflow_context.wait_first"
-kind = "input_method"
-input = "others"
-names = ["wait_first_and_stop_others"]
-text = "OtherMembers.STOP; wait_first is OtherMembers.LET_RUN"
-source = "the Rust projection form of this call, as its kind and names state"
+kind = "feature"
+text = "`wait_first!(ctx, until = bound, unfinished = option, { name = member => { .. }, timeout(reached) => { .. } })`, and `blocking::wait_first!`: a name is the answer of its member in its arm; a repeated name is a compile error"
+source = "the Rust projection form of this call, as its kind and text state"
 
 [[form]]
 call = "workflow_context.wait_first_list"
 kind = "input_method"
-input = "others"
-names = ["wait_first_list_and_stop_others"]
-text = "OtherMembers.STOP; wait_first_list is OtherMembers.LET_RUN"
+input = "unfinished"
+names = ["wait_first_list", "unfinished"]
+answers = { First = "FirstOfList" }
+text = "ctx.wait_first_list(members, until) is Unfinished.LET_RUN, ctx.unfinished(Unfinished::Stop).wait_first_list(members, until) states the option; both answer the enum FirstOfList: First { index, answer }, or TimeReached"
 source = "the Rust projection form of this call, as its kind and names state"
 
 [[form]]
@@ -380,8 +385,26 @@ source = "the Rust projection form of this call, as its kind and names state"
 [[member]]
 owners = ["Task", "BlockingTask", "DurableFunction", "BlockingDurableFunction", "Graph"]
 names = ["call"]
-text = "Definition::call(input): the call value of a definition and its input, which every write, start and step takes; its optional inputs are builder methods"
+text = "Definition::call(input): the call value of a definition and its input, which every send, start and schedule takes; its optional inputs are builder methods"
 source = "a Rust language member, not a model call (Python and TypeScript pass the definition and the input as two arguments)"
+
+[[member]]
+owners = ["Task", "BlockingTask"]
+names = ["step_call"]
+text = "Task::step_call(input): the call value of a queued step (ctx.run_step, ctx.start_step, ctx.start_steps), which takes no delay, queue or retention"
+source = "a Rust language member, not a model call"
+
+[[member]]
+owners = ["Task", "BlockingTask"]
+names = ["node_call"]
+text = "Task::node_call(input): the call value of a graph node (g.task), which takes no delay or retention"
+source = "a Rust language member, not a model call"
+
+[[member]]
+owners = ["DurableFunction", "BlockingDurableFunction", "Graph"]
+names = ["child_call"]
+text = "Definition::child_call(input): the call value of a child (ctx.run_child, ctx.start_child, g.child), which takes no delay or retention"
+source = "a Rust language member, not a model call"
 
 [[member]]
 owners = ["Task", "BlockingTask"]
@@ -393,6 +416,18 @@ source = "a Rust language member, not a model call"
 owners = ["Task", "BlockingTask", "DurableFunction", "BlockingDurableFunction", "Graph"]
 names = ["definition"]
 text = "Definition::definition(): the definition as a value, for Definitions and EndHook::task / EndHook::workflow"
+source = "a Rust language member, not a model call"
+
+[[member]]
+owners = ["WorkflowContext", "blocking::WorkflowContext"]
+names = ["unfinished"]
+text = "the option `unfinished` of `wait`, in front of the call: ctx.unfinished(Unfinished::Stop).wait(member, until)"
+source = "Rust has no optional argument; both contexts have one form"
+
+[[member]]
+owners = ["WorkflowContext", "blocking::WorkflowContext"]
+names = ["first_of_named_members"]
+text = "the call that `wait_first!` writes; hidden from the documentation"
 source = "a Rust language member, not a model call"
 
 # A record field that Rust carries as the variant of a union.
@@ -570,7 +605,7 @@ source = "a write that can end in a Maybe gives one flat outcome enum"
 
 [[outcome_enum]]
 enum = "FeedReadOutcome"
-calls = ["feed.read"]
+calls = ["feed.acknowledge_and_read"]
 source = "a write that can end in a Maybe gives one flat outcome enum; `FeedReadOutcome` lives in outcomes.rs"
 
 [types]

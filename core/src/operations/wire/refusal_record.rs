@@ -25,6 +25,7 @@ use crate::catalog::CodeEnum;
 use crate::operations::wire::run::raise_unwritable;
 use crate::operations::wire::scalars::*;
 use crate::operations::wire::write::{WireOut, WriteWire};
+use crate::refusal::WhyUnknown;
 use crate::refusal::{
     ApplyRefusedCause, BatchItemCause, CallerStatementCause, CurrentQuarantine, NameKind, Refusal,
     RefusalKind, RunStateCode, RunsToReconcile, SubjectTarget,
@@ -148,33 +149,54 @@ fn caller_cause_json(cause: &CallerStatementCause) -> Value {
     }
 }
 
-fn batch_cause_json(cause: &BatchItemCause) -> Value {
+/// `family`: the client that reads the record, as for [`refusal_record`].
+fn batch_cause_json(cause: &BatchItemCause, family: ClientFamily) -> Value {
     match cause {
         BatchItemCause::InvalidCall { code, field } => json!({
             "class": "InvalidCall",
             "code": code.as_str(),
-            "field": field.text(ClientFamily::Python),
+            "field": field.text(family),
         }),
     }
 }
 
-fn apply_cause_json(cause: &ApplyRefusedCause) -> Value {
+/// `family`: the client that reads the record, as for [`refusal_record`].
+fn apply_cause_json(cause: &ApplyRefusedCause, family: ClientFamily) -> Value {
     match cause {
         ApplyRefusedCause::Deploy(code) => json!({"class": "Deploy", "code": code.as_str()}),
         ApplyRefusedCause::InvalidCall { code, field } => json!({
             "class": "InvalidCall",
             "code": code.as_str(),
-            "field": field.text(ClientFamily::Python),
+            "field": field.text(family),
         }),
     }
 }
 
-/// The payload members of `kind`: the data of its class.
+/// Why an outcome is unknown.
+fn why_json(why: &WhyUnknown) -> Value {
+    match why {
+        WhyUnknown::ReplyLost => json!({"kind": "REPLY_LOST"}),
+        WhyUnknown::RepeatRefusedFirstMayArrive {
+            refusal,
+            final_from,
+        } => json!({
+            "kind": "REPEAT_REFUSED_FIRST_MAY_ARRIVE",
+            "refusal": refusal.wire_value(),
+            "final_from": instant_json(final_from),
+        }),
+        WhyUnknown::RepeatRefusedFirstStillRuns { refusal } => json!({
+            "kind": "REPEAT_REFUSED_FIRST_STILL_RUNS",
+            "refusal": refusal.wire_value(),
+        }),
+    }
+}
+
+/// The payload members of `kind` for a client of `family`: the data of its class.
 #[expect(
     clippy::too_many_lines,
     reason = "one exhaustive match with one arm for each refusal kind; a split would need a wildcard arm"
 )]
-fn payload(kind: &RefusalKind) -> Map<String, Value> {
+fn payload(kind: &RefusalKind, family: ClientFamily) -> Map<String, Value> {
     let members: Vec<(&str, Value)> = match kind {
         RefusalKind::Transient(_)
         | RefusalKind::Deploy(_)
@@ -232,16 +254,19 @@ fn payload(kind: &RefusalKind) -> Map<String, Value> {
             vec![("buffer_limit", json!(buffer_limit))]
         }
         RefusalKind::ItemLimitReached { items } => vec![("items", json!(items))],
-        RefusalKind::ApplyRefused { cause } => vec![("cause", apply_cause_json(cause))],
-        RefusalKind::OutcomeUnknown { lost_call } => vec![(
-            "lost_call",
-            json!({
-                "call": lost_call.call().wire_value(),
-                "new_runs": runs_json(lost_call.new_runs().ids()),
-                "text": lost_call.text().as_str(),
-                "keying": lost_call.keying().as_str(),
-            }),
-        )],
+        RefusalKind::ApplyRefused { cause } => vec![("cause", apply_cause_json(cause, family))],
+        RefusalKind::OutcomeUnknown { lost_call, why } => vec![
+            ("why", why_json(why)),
+            (
+                "lost_call",
+                json!({
+                    "call": lost_call.call().wire_value(),
+                    "new_runs": runs_json(lost_call.new_runs().ids()),
+                    "text": lost_call.text().as_str(),
+                    "keying": lost_call.keying().as_str(),
+                }),
+            ),
+        ],
         RefusalKind::OutcomeUnknowable { run_ids } => vec![(
             "run_ids",
             match run_ids {
@@ -262,7 +287,7 @@ fn payload(kind: &RefusalKind) -> Map<String, Value> {
         RefusalKind::FireTimeTakenByAnotherRun { run } => vec![("run", run_json(run))],
         RefusalKind::BatchItemRefused { item, cause } => vec![
             ("item", json!(item.get())),
-            ("cause", batch_cause_json(cause)),
+            ("cause", batch_cause_json(cause, family)),
         ],
         RefusalKind::BatchItemRunLimitFull { item, limit } => {
             vec![
@@ -336,7 +361,7 @@ fn subject_json(refusal: &Refusal) -> Value {
 }
 
 /// The refusal record of `refusal`, for the family `family` of the client
-/// (the text of the argument of an `InvalidCall` follows the family).
+/// (the text of the argument of an `InvalidCall` follows the family, also inside a cause).
 pub fn refusal_record(refusal: &Refusal, family: ClientFamily) -> Value {
     let kind = &refusal.kind;
     let mut record = Map::new();
@@ -348,6 +373,6 @@ pub fn refusal_record(refusal: &Refusal, family: ClientFamily) -> Value {
     if let RefusalKind::InvalidCall { field, .. } = kind {
         record.insert("field".to_owned(), json!(field.text(family)));
     }
-    record.extend(payload(kind));
+    record.extend(payload(kind, family));
     Value::Object(record)
 }

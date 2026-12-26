@@ -17,7 +17,7 @@ use horsies::{
     Attempt, AttemptStop, ChildProcessStart, Client, Definitions, Execution, HorsiesError, NoError,
     SendOutcome, Task, TaskSpec, WaitAnswer,
 };
-use horsies_examples::{config_with, isolated_worker, main_of, DemoFuture};
+use horsies_examples::{DemoFuture, config_with, isolated_worker, main_of};
 use serde::{Deserialize, Serialize};
 
 /// The state that task bodies read.
@@ -89,10 +89,13 @@ fn build_app() -> Result<Client, String> {
         greeting: "welcome".to_owned(),
     });
     let worker = isolated_worker().child_process_start(ChildProcessStart::new(
-        || eprintln!("worker child {} is ready", std::process::id()),
+        || {
+            eprintln!("worker child {} is ready", std::process::id());
+            Ok(())
+        },
         Duration::from_secs(10),
     ));
-    Client::create(definitions(), config_with(worker)).map_err(|error| error.to_string())
+    Client::create(definitions(), config_with(worker)?).map_err(|error| error.to_string())
 }
 
 fn demo(app: &Client) -> DemoFuture<'_> {

@@ -43,7 +43,7 @@ use crate::operations::caller::failure::lift_refusal;
 use crate::operations::caller::rollback_only::end_failed_call;
 use crate::operations::commands::refusal_sets::SERVICE_CODES;
 use crate::operations::dispatch::refusal_of_failure;
-use crate::operations::wire::operation::{BuildCaller, BuildContext, BuildFacts};
+use crate::operations::wire::operation::{BuildCaller, BuildContext, BuildFacts, DefaultsFrom};
 use crate::operations::{dispatch_caller, CallCopy, CallName, CallerOperation, CoreOperation};
 use crate::refusal::convert::connect::schema_stop_failure;
 use crate::refusal::{
@@ -459,6 +459,7 @@ impl ClientCore {
             connected,
             facts: self.build_facts(),
             caller: BuildCaller::App(&self.shared.checked),
+            defaults: DefaultsFrom::TheRegistry,
         }
     }
 
@@ -610,9 +611,11 @@ impl ClientCore {
 
     /// Closes the client. Steps, in order: the stage becomes `Closed`, so a
     /// later call is a defect; a connect that runs is stopped, and what it
-    /// built is closed; a connected client cancels the waits in flight, ends
-    /// its writes (bound `CLOSE_WRITE_BOUND`), drains the owed notices
-    /// (bound `CLOSE_NOTICE_DRAIN_BOUND`) and closes its pools.
+    /// built is closed; a connected client cancels the waits in flight, waits
+    /// for the calls in flight that write (bound `CLOSE_WRITE_BOUND`), drains
+    /// the owed notices (bound `CLOSE_NOTICE_DRAIN_BOUND`) and closes its
+    /// pools. A call that is still in flight then gets the defect
+    /// `CLIENT_USED_AFTER_CLOSE` at its next checkout of a connection.
     pub async fn close(&self) -> CloseOutcome {
         let outcome = match self.shared.stage.take_for_close() {
             ClientStage::NotConnected => CloseOutcome::NeverConnected,

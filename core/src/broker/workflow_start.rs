@@ -38,8 +38,9 @@ mod tests {
         TEST_DURABLE_SEGMENT_STEPS, TEST_SETTLE_SPAN,
     };
     use crate::broker::repeat::{
-        repeat_workflow_start, repeat_workflow_start_batch, OutcomeUnknownWorkflowStart,
-        OutcomeUnknownWorkflowStartBatch, RemovedRecord, RepeatOutcome,
+        repeat_workflow_start, repeat_workflow_start_batch, LeftOutOptions, NotCommittedCause,
+        OutcomeUnknownWorkflowStart, OutcomeUnknownWorkflowStartBatch, RemovedRecord,
+        RepeatOutcome,
     };
     use crate::broker::run_limits::{read_next_arrival, run_workflow_arrival_pass};
     use crate::broker::workflow_reads::{
@@ -147,6 +148,7 @@ mod tests {
                     signals: vec![SignalDeclaration {
                         name: "approved".to_owned(),
                         buffer_limit: 16,
+                        match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
                     }],
                     published_value_names: vec!["status".to_owned()],
                 },
@@ -1495,6 +1497,7 @@ mod tests {
         let tok = OutcomeUnknownWorkflowStart {
             start: prep.clone(),
             form: crate::broker::registries::WorkflowForm::Graph,
+            class: LeftOutOptions::AsTheCallReadThem,
         };
         let tok_text = tok.to_text().unwrap();
         assert!(tok_text.starts_with("ou_"));
@@ -1607,8 +1610,10 @@ mod tests {
         assert_eq!(
             rep_closed,
             RepeatOutcome::RefusedFirstCallNotCommitted {
-                retention_class_id: fx.period_class_id,
-                range_id: covered.range_id,
+                cause: NotCommittedCause::RangeClosed {
+                    retention_class_id: fx.period_class_id,
+                    range_id: covered.range_id,
+                },
             }
         );
 

@@ -19,6 +19,7 @@
 //!
 //! Does no I/O and logs nothing.
 
+use std::num::NonZeroU64;
 use std::time::Duration;
 
 use rand::RngExt;
@@ -27,6 +28,7 @@ mod stored_policy;
 
 use crate::core::codec::python_loads::{check_python_loads, PythonType};
 use crate::core::task::execution::MILLISECOND_OPTION_KEYS;
+use crate::core::task::{OutputLimit, OUTPUT_LIMIT_MAXIMUM_BYTES, UNLIMITED_OUTPUT_TEXT};
 use stored_policy::{python_value, JsonInt, PolicyRead, PythonValue, RawMembers};
 
 /// The smallest stored `timeout_micros`: one second.
@@ -51,7 +53,7 @@ pub const MAX_RETRY_DURATION_MICROS: u64 = crate::core::task::options::MAX_RETRY
 pub const MAX_JITTER_PERCENT: u8 = crate::core::task::options::MAX_JITTER_PERCENT;
 /// The least wait before a row that went back to its queue is claimed
 /// again. It is the floor of a charged retry's delay (applied after cap and
-/// symmetric jitter), the wait after the release of an unstarted attempt
+/// jitter), the wait after the release of an unstarted attempt
 /// (`crate::worker::unstarted_reclaim`), and the floor of the wait after
 /// the return of an unregistered claim (`crate::broker::claims`): a turn
 /// that charges no attempt never comes back sooner than a charged retry.
@@ -71,8 +73,10 @@ pub enum StoredOptions {
         timeout: StoredTimeout,
         cancel_grace: StoredCancelGrace,
         retry: StoredRetry,
+        output_limit: OutputLimit,
     },
-    /// The text does not parse, or is not a JSON object. The retry policy is
+    /// The text does not parse, is not a JSON object, or holds an output limit that no
+    /// declaration can have. The retry policy is
     /// in the options, so such a task cannot retry.
     Unreadable { reason: String },
 }
@@ -170,12 +174,12 @@ pub enum Backoff {
     Exponential,
 }
 
-/// The upper bound of a retry delay, applied before symmetric jitter and the
-/// 1-second floor.
+/// The upper bound of a retry delay. The delay with its jitter is never above it;
+/// only the 1-second floor is stronger.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DelayCap {
     Uncapped,
-    /// At most this many microseconds, before symmetric jitter.
+    /// At most this many microseconds, with the jitter.
     AtMost(u64),
     /// More than `u64::MAX` microseconds; treated as uncapped because any finite
     /// retry delay below `u64::MAX` microseconds stays below this threshold.
@@ -227,15 +231,21 @@ pub fn read_stored_options(task_options: Option<&str>) -> StoredOptions {
             timeout: StoredTimeout::NoTimeout,
             cancel_grace: StoredCancelGrace::NotStored,
             retry: StoredRetry::NoPolicy,
+            output_limit: OutputLimit::OF_NO_DECLARATION,
         };
     };
-    match options_members(text) {
+    let options = match options_members(text) {
+        Err(reason) => return StoredOptions::Unreadable { reason },
+        Ok(options) => options,
+    };
+    match read_output_limit(options.get("output_limit")) {
         Err(reason) => StoredOptions::Unreadable { reason },
-        Ok(options) => StoredOptions::Readable {
+        Ok(output_limit) => StoredOptions::Readable {
             timeout: read_timeout(options.get("timeout_micros")),
             cancel_grace: read_cancel_grace(options.get("cancel_grace_micros")),
             // The text reads as a JSON object: the precondition of the read.
             retry: stored_retry(stored_policy::read_retry_policy(text)),
+            output_limit,
         },
     }
 }
@@ -353,6 +363,37 @@ fn read_cancel_grace(raw: Option<&str>) -> StoredCancelGrace {
         }
         StoredInt::Int(JsonInt::AboveU64) => StoredCancelGrace::Invalid(GraceRefusal::AboveMaximum),
     }
+}
+
+/// The stored `output_limit`: none is the limit of a task that declares none, a number is a limit
+/// in bytes, and [`UNLIMITED_OUTPUT_TEXT`] is a declared "no limit". Pure.
+///
+/// Errors: the reason, for a value that no declaration stores.
+fn read_output_limit(raw: Option<&str>) -> Result<OutputLimit, String> {
+    let Some(raw) = raw else {
+        return Ok(OutputLimit::OF_NO_DECLARATION);
+    };
+    let bytes = match python_value(raw) {
+        PythonValue::None => return Ok(OutputLimit::OF_NO_DECLARATION),
+        PythonValue::Str(text) if text == UNLIMITED_OUTPUT_TEXT => {
+            return Ok(OutputLimit::Unlimited)
+        }
+        PythonValue::Int(JsonInt::Natural(bytes)) if bytes <= OUTPUT_LIMIT_MAXIMUM_BYTES => {
+            NonZeroU64::new(bytes)
+        }
+        PythonValue::Str(_)
+        | PythonValue::Int(_)
+        | PythonValue::Bool(_)
+        | PythonValue::Float
+        | PythonValue::List(_)
+        | PythonValue::Dict => None,
+    };
+    bytes.map(OutputLimit::AtMost).ok_or_else(|| {
+        format!(
+            "stored output_limit is neither {UNLIMITED_OUTPUT_TEXT} nor a number of bytes from 1 to \
+             {OUTPUT_LIMIT_MAXIMUM_BYTES}"
+        )
+    })
 }
 
 /// The text of a cancel grace refusal, as Python words it.
@@ -493,6 +534,15 @@ impl StoredOptions {
         }
     }
 
+    /// The output limit the options hold. The route refuses unreadable options, so their run
+    /// writes no output.
+    pub fn output_limit(&self) -> OutputLimit {
+        match self {
+            Self::Readable { output_limit, .. } => *output_limit,
+            Self::Unreadable { .. } => OutputLimit::OF_NO_DECLARATION,
+        }
+    }
+
     /// The retry policy the options hold, when one fits its rule.
     pub fn retry(&self) -> &StoredRetry {
         match self {
@@ -583,8 +633,9 @@ impl RetryRule {
     }
 
     /// The delay before retry attempt `retry_attempt` (1-based: `retry_count + 1`,
-    /// i.e. `n - 1` before attempt `n`): `min(base, max_delay)`, then symmetric
-    /// `±jitter_percent%`, then the 1-second floor ([`RECLAIM_FLOOR`]).
+    /// i.e. `n - 1` before attempt `n`): `min(base, max_delay)`, moved by up to
+    /// `jitter_percent` percent and never above `max_delay`, then the 1-second
+    /// floor ([`RECLAIM_FLOOR`]).
     /// The one delay form of every retry (a queued task, recovery, and an inline
     /// or database step of a durable function). Pure but for the jitter.
     pub fn retry_delay(&self, retry_attempt: u32) -> Duration {
@@ -593,8 +644,9 @@ impl RetryRule {
     }
 
     /// Deterministic variant of [`RetryRule::retry_delay`] accepting an explicit
-    /// `jitter_fraction` in `[0.0, 1.0]` (`0.0` = `-jitter_percent%`,
-    /// `0.5` = `0%`, `1.0` = `+jitter_percent%`). Non-finite values act as `0.5`.
+    /// `jitter_fraction` in `[0.0, 1.0]`: the place in the range of the delay, from
+    /// `-jitter_percent%` to the smaller of `+jitter_percent%` and `max_delay`
+    /// ([`jittered_within`]).
     pub fn retry_delay_with_jitter(&self, retry_attempt: u32, jitter_fraction: f64) -> Duration {
         let k = retry_attempt.max(1);
         let ceiling_us = UNBOUNDED_RETRY_DELAY_CEILING.as_micros();
@@ -615,52 +667,29 @@ impl RetryRule {
             }
         };
 
-        // 1. Cap FIRST: min(base * 2^(n-2), max_delay).
-        let (capped_us, clamp_final_to_unbounded_ceiling) = match self.delay_cap {
-            DelayCap::AtMost(cap) => (base_us.min(u128::from(cap)), false),
-            DelayCap::Uncapped | DelayCap::AboveU64Micros => {
-                if overflowed {
-                    (ceiling_us, true)
-                } else {
-                    (base_us, false)
-                }
-            }
+        // The most that the delay may be. The jitter stays below it too.
+        let limit_us = match self.delay_cap {
+            DelayCap::AtMost(cap) => u128::from(cap.min(MAX_RETRY_DURATION_MICROS)),
+            DelayCap::Uncapped | DelayCap::AboveU64Micros if overflowed => ceiling_us,
+            DelayCap::Uncapped | DelayCap::AboveU64Micros => u128::from(MAX_RETRY_DURATION_MICROS),
         };
-
-        // 2. Symmetric jitter SECOND: ±jitter_percent%.
-        let jittered_us: u128 = if self.jitter_percent == 0 {
-            capped_us
-        } else {
-            let frac = if jitter_fraction.is_finite() {
-                jitter_fraction.clamp(0.0, 1.0)
-            } else {
-                0.5
-            };
-            let signed = 2.0 * frac - 1.0;
-            let delta = (capped_us as f64) * (f64::from(self.jitter_percent) / 100.0) * signed;
-            let adjusted = ((capped_us as f64) + delta).round();
-            if adjusted.is_finite() && adjusted > 0.0 {
-                adjusted as u128
-            } else {
-                0
-            }
-        };
-
-        // 3. 1-second floor LAST (plus safety ceiling for overflowed unbounded exponentials
-        //    and PostgreSQL interval width).
-        let floor_us = RECLAIM_FLOOR.as_micros();
-        let bounded_us = if clamp_final_to_unbounded_ceiling {
-            jittered_us.min(ceiling_us)
-        } else {
-            jittered_us.min(u128::from(MAX_RETRY_DURATION_MICROS))
-        };
-        let final_us = bounded_us.max(floor_us);
+        let jittered_us = jittered_within(
+            base_us.min(limit_us),
+            self.jitter_percent,
+            limit_us,
+            jitter_fraction,
+        );
+        let final_us = jittered_us.max(RECLAIM_FLOOR.as_micros());
         Duration::from_micros(u64::try_from(final_us).unwrap_or(MAX_RETRY_DURATION_MICROS))
     }
 
-    /// Whether the policy names the error code `error_code`.
+    /// Whether the policy retries an end with the error code `error_code`: it
+    /// names the code. A stored policy can name `RESULT_TOO_LARGE`, and no policy
+    /// retries it: the same body returns the same size again.
     pub fn names_code(&self, error_code: &str) -> bool {
-        !error_code.is_empty() && self.retry_for.iter().any(|entry| entry == error_code)
+        !error_code.is_empty()
+            && error_code != crate::catalog::BuiltInCode::ResultTooLarge.as_str()
+            && self.retry_for.iter().any(|entry| entry == error_code)
     }
 }
 
@@ -672,6 +701,27 @@ use chrono::{DateTime, Utc};
 
 use crate::catalog::{RetryCondition, SeatEndCode};
 use crate::core::lifecycle::MAX_TASK_ATTEMPTS;
+
+/// The delay `base_us` with its jitter: the value at `fraction` (0.0 to 1.0) of
+/// the range from `base_us - percent%` to `base_us + percent%`, where the range
+/// ends at `limit_us`. So the delay is never above the limit, and the delays at
+/// the limit still spread over the range below it. A fraction that is not finite
+/// acts as 0.5. Pure.
+fn jittered_within(base_us: u128, percent: u8, limit_us: u128, fraction: f64) -> u128 {
+    let delta_us = base_us.saturating_mul(u128::from(percent)) / 100;
+    let lowest_us = base_us.saturating_sub(delta_us);
+    let highest_us = base_us.saturating_add(delta_us).min(limit_us);
+    let fraction = if fraction.is_finite() {
+        fraction.clamp(0.0, 1.0)
+    } else {
+        0.5
+    };
+    let above_lowest_us = ((highest_us.saturating_sub(lowest_us)) as f64 * fraction).round();
+    // The product rounds to a double: the last `min` keeps the end of the range.
+    lowest_us
+        .saturating_add(above_lowest_us as u128)
+        .min(highest_us)
+}
 
 /// Upper safety ceiling on an uncapped exponential retry delay when the
 /// exponent overflows (365 days), guaranteeing microsecond conversion to
@@ -731,7 +781,7 @@ pub fn evaluate_retry(
 }
 
 /// Deterministic variant of [`evaluate_retry`] accepting an explicit
-/// `jitter_fraction` clamped to `[0.0, 1.0]` (`0.5` = 0 jitter).
+/// `jitter_fraction` ([`RetryRule::retry_delay_with_jitter`]).
 #[allow(clippy::too_many_arguments)]
 pub fn evaluate_retry_with_jitter(
     retry: &StoredRetry,
@@ -775,6 +825,8 @@ pub fn evaluate_retry_with_jitter(
         | SeatEndCode::SeatOccupantLeaseExpired
         | SeatEndCode::SeatDefect
         | SeatEndCode::DatabaseCallFailed
+        | SeatEndCode::DatabaseStatementRefused
+        | SeatEndCode::RecordUnreadable
         | SeatEndCode::InlineStepStoppedByDatabaseFailure => {}
     }
 
@@ -851,7 +903,7 @@ mod retry_rule_eval_tests {
         );
         let now = Utc::now();
 
-        // Attempt 32,766 -> retries to 32,767: cap 300s first, then symmetric ±25% jitter.
+        // Attempt 32,766 -> retries to 32,767: the cap of 300 s ends the range of ±25% jitter.
         let at_mid = evaluate_retry_with_jitter(
             &retry,
             MAX_TASK_ATTEMPTS - 1,
@@ -867,7 +919,7 @@ mod retry_rule_eval_tests {
             at_mid,
             RetryDecision::Retry {
                 next_attempt: MAX_TASK_ATTEMPTS,
-                delay: Duration::from_secs(300),
+                delay: Duration::from_micros(262_500_000),
             }
         );
         let at_low = evaluate_retry_with_jitter(
@@ -903,7 +955,7 @@ mod retry_rule_eval_tests {
             at_high,
             RetryDecision::Retry {
                 next_attempt: MAX_TASK_ATTEMPTS,
-                delay: Duration::from_secs(375),
+                delay: Duration::from_secs(300),
             }
         );
 

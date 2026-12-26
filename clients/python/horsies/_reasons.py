@@ -109,6 +109,8 @@ class DeployCode(StrEnum):
     RETENTION_CLASS_NOT_REGISTERED = 'RETENTION_CLASS_NOT_REGISTERED'
     RUN_LIMIT_NOT_REGISTERED = 'RUN_LIMIT_NOT_REGISTERED'
     RUN_LIMIT_OF_DEFINITION_DIFFERS = 'RUN_LIMIT_OF_DEFINITION_DIFFERS'
+    OPTIONS_OF_DEFINITION_DIFFER = 'OPTIONS_OF_DEFINITION_DIFFER'
+    'The call left an option out, and the definition has another value for it now than when the call was made. The\n    repeat wrote nothing.'
     SCHEDULE_NOT_REGISTERED = 'SCHEDULE_NOT_REGISTERED'
     SCHEDULE_TARGET_NOT_REGISTERED = 'SCHEDULE_TARGET_NOT_REGISTERED'
     CLUSTER_SETTINGS_NOT_REGISTERED = 'CLUSTER_SETTINGS_NOT_REGISTERED'
@@ -359,6 +361,7 @@ class QuarantineReason(StrEnum):
     JOURNAL_MISMATCH = 'JOURNAL_MISMATCH'
     STEP_INPUT_CHANGED = 'STEP_INPUT_CHANGED'
     WAKE_UP_CRASH_LIMIT_REACHED = 'WAKE_UP_CRASH_LIMIT_REACHED'
+    'The count of failed wake-ups of the run reached `wake_up_crash_limit` at a crash of the child process alone, a blocked event loop, the wake-up time limit in the code of the run, or a body that did not stop. Or a worker with a lower limit began a wake-up of the run, and the count was at that limit already.'
     STEP_NOT_IN_DEFINITIONS = 'STEP_NOT_IN_DEFINITIONS'
     SENT_RUN_NOT_IN_DEFINITIONS = 'SENT_RUN_NOT_IN_DEFINITIONS'
     OBSERVED_RUN_NOT_IN_DEFINITIONS = 'OBSERVED_RUN_NOT_IN_DEFINITIONS'
@@ -372,7 +375,7 @@ class QuarantineReason(StrEnum):
     DURABLE_SUSPEND_SWALLOWED = 'DURABLE_SUSPEND_SWALLOWED'
     STEP_START_DEPLOYMENT_PROBLEM = 'STEP_START_DEPLOYMENT_PROBLEM'
     DATABASE_STATEMENT_REFUSED = 'DATABASE_STATEMENT_REFUSED'
-    'The database refused a statement of horsies for this run, in `wake_up_crash_limit` wake-ups in a row. The detail names the statement, the SQLSTATE and the text of the server.'
+    'The database refused a statement of horsies for this run, for a cause that stays, in the wake-up that reached `wake_up_crash_limit`. The detail names the statement, the SQLSTATE and the text of the server.'
     NEW_SEGMENT_DROPS_BUFFERED_SIGNAL = 'NEW_SEGMENT_DROPS_BUFFERED_SIGNAL'
     NEW_SEGMENT_CHANGES_RUN_LIMIT = 'NEW_SEGMENT_CHANGES_RUN_LIMIT'
 
@@ -665,14 +668,39 @@ class InvalidCall[C: InvalidCallCode = InvalidCallCode](_RetryAfterCallChange):
 type _LostReplyRetry = Literal[RetryCondition.SAME_CALL_AGAIN, RetryCondition.ONLY_AS_REPEAT, RetryCondition.SAME_CALL_READS_THE_STATE]
 
 @final
+@dataclass(frozen=True)
+class ReplyLost:
+    """The reply of the call, or of its repeat, was lost. Repeat the call now, as `retry` says."""
+
+@final
+@dataclass(frozen=True)
+class RepeatRefusedFirstMayArrive:
+    """The repeat was refused with the code `refusal` and wrote nothing. The first call did not run then, and it can
+    still arrive and write. A repeat at `final_from` or later gives a final answer."""
+    refusal: ReasonCode | TransientCode | DeployCode | InvalidCallCode
+    final_from: datetime
+
+@final
+@dataclass(frozen=True)
+class RepeatRefusedFirstStillRuns:
+    """The repeat was refused with the code `refusal` and wrote nothing, while the first call ran. Repeat it again."""
+    refusal: ReasonCode | TransientCode | DeployCode | InvalidCallCode
+
+type WhyUnknown = ReplyLost | RepeatRefusedFirstMayArrive | RepeatRefusedFirstStillRuns
+
+'Why the outcome of a write is unknown.'
+
+@final
 class LostReply[Y: _LostReplyRetry = _LostReplyRetry](_ReasonWithDetail):
     """The reply of a write was lost after every repeat inside `give_up_after`; the write may have happened.
     `retry` says the repair: `SAME_CALL_AGAIN` for a call with a key, `ONLY_AS_REPEAT` for a send, a start, a signal or
-    a rerun without one, `SAME_CALL_READS_THE_STATE` for a command, a schedule create and a schedule fire."""
+    a rerun without one, `SAME_CALL_READS_THE_STATE` for a command, a schedule create and a schedule fire. `why` says
+    what is unknown: after a refused repeat it holds the refusal, and from when a repeat gives a final answer."""
 
-    __slots__ = ()
-    def __init__(self, *, retry: Y, subject: ReasonSubject, detail: str) -> None:
+    __slots__ = ('_why',)
+    def __init__(self, *, retry: Y, why: WhyUnknown, subject: ReasonSubject, detail: str) -> None:
         super().__init__(code=ReasonCode.LOST_REPLY, retry=retry, subject=subject, detail=detail)
+        self._why = why
 
     @property
     def code(self) -> Literal[ReasonCode.LOST_REPLY]:
@@ -682,6 +710,10 @@ class LostReply[Y: _LostReplyRetry = _LostReplyRetry](_ReasonWithDetail):
     def retry(self) -> Y:
         # SAFETY: the base class stores the `retry` that its subclass declares as `Y`; nothing else writes it.
         return cast('Y', self._retry)
+
+    @property
+    def why(self) -> WhyUnknown:
+        return self._why
 
 type LostReplyOnlyAsRepeat = LostReply[Literal[RetryCondition.ONLY_AS_REPEAT]]
 
@@ -1347,7 +1379,7 @@ class GraphNotBuiltYet(_RetryAfterTargetStateChange):
 
 @final
 class FeedGap(_RetryNever):
-    """`feed.read`: retention dropped unread events; resume from `lowest_position`."""
+    """`feed.acknowledge_and_read`: retention dropped unread events; resume from `lowest_position`."""
 
     __slots__ = ('_lowest_position',)
     def __init__(self, *, lowest_position: FeedPosition, subject: ReasonSubject, detail: str) -> None:
@@ -1376,7 +1408,7 @@ class FeedReaderNotRegistered(_RetryAfterTargetStateChange):
 
 @final
 class FeedPositionAheadOfReader(_RetryAfterCallChange):
-    """`feed.read`: `after` is a position that the feed does not have: past its last event, or past the last event of
+    """`feed.acknowledge_and_read`: `acknowledge_to` is a position that the feed does not have: past its last event, or past the last event of
     its group (a position of another database, or one saved before a restore)."""
 
     __slots__ = ()
@@ -1637,6 +1669,7 @@ class CheckProblemCode(StrEnum):
     GRAPH_SIGNAL_WAIT_OF_END_REQUEST = 'GRAPH_SIGNAL_WAIT_OF_END_REQUEST'
     SIGNAL_MATCH_KEY_MISSING = 'SIGNAL_MATCH_KEY_MISSING'
     SIGNAL_MATCH_KEY_NOT_TAKEN = 'SIGNAL_MATCH_KEY_NOT_TAKEN'
+    SIGNAL_MATCH_KEY_SIZE_OUT_OF_RANGE = 'SIGNAL_MATCH_KEY_SIZE_OUT_OF_RANGE'
     ERROR_CODE_TEXT_INVALID = 'ERROR_CODE_TEXT_INVALID'
     ERROR_CODE_REPEATED = 'ERROR_CODE_REPEATED'
     ERROR_CODE_RESERVED = 'ERROR_CODE_RESERVED'
@@ -1663,6 +1696,7 @@ class CheckProblemCode(StrEnum):
     QUEUE_NAME_REPEATED = 'QUEUE_NAME_REPEATED'
     SIGNAL_NAME_REPEATED = 'SIGNAL_NAME_REPEATED'
     SIGNAL_BUFFER_LIMIT_CONFLICT = 'SIGNAL_BUFFER_LIMIT_CONFLICT'
+    SIGNAL_MATCH_KEY_RULE_CONFLICT = 'SIGNAL_MATCH_KEY_RULE_CONFLICT'
     PUBLISHED_VALUE_NAME_REPEATED = 'PUBLISHED_VALUE_NAME_REPEATED'
     RUN_LIMIT_NAME_REPEATED = 'RUN_LIMIT_NAME_REPEATED'
     SCHEDULE_NAME_REPEATED = 'SCHEDULE_NAME_REPEATED'
@@ -1679,6 +1713,7 @@ class CheckProblemCode(StrEnum):
     SLEEP_LONGER_THAN_DEADLINE = 'SLEEP_LONGER_THAN_DEADLINE'
     NODE_DEFINITION_NOT_IN_DEFINITIONS = 'NODE_DEFINITION_NOT_IN_DEFINITIONS'
     NODE_DEFINITION_NOT_IN_CANDIDATES = 'NODE_DEFINITION_NOT_IN_CANDIDATES'
+    NODE_QUEUE_NOT_IN_DEFINITIONS = 'NODE_QUEUE_NOT_IN_DEFINITIONS'
     GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR = 'GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR'
     CHILD_NESTING_CANNOT_END = 'CHILD_NESTING_CANNOT_END'
     RUN_LIMIT_KEY_IS_NODE_REFERENCE = 'RUN_LIMIT_KEY_IS_NODE_REFERENCE'
@@ -1712,6 +1747,7 @@ class CheckProblemCode(StrEnum):
     IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT = 'IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT'
     STORED_OUTCOME_TYPE_CHANGED = 'STORED_OUTCOME_TYPE_CHANGED'
     AWAITED_SIGNAL_REMOVED = 'AWAITED_SIGNAL_REMOVED'
+    SIGNAL_MATCH_KEY_RULE_CHANGED = 'SIGNAL_MATCH_KEY_RULE_CHANGED'
     REFERENCED_TASK_REMOVED = 'REFERENCED_TASK_REMOVED'
     BUILDER_WITH_PENDING_CHILD_CHANGED = 'BUILDER_WITH_PENDING_CHILD_CHANGED'
     APP_DATABASE_OUTBOX_MISSING = 'APP_DATABASE_OUTBOX_MISSING'
@@ -1774,3 +1810,17 @@ class CheckProblemCode(StrEnum):
     'A body or a graph builder declares `other_targets` and has a call whose step, child or node target the check cannot\n    name: a finding that names the call, because a missing entry of `other_targets` quarantines the run.'
     STOP_REQUEST_NOT_READ = 'STOP_REQUEST_NOT_READ'
     'A task leaves a stop request to its body (`LEAVE_TO_BODY`), and the check finds no `stop_request` call in the\n    body: a finding, because such a body runs to its end after a cancel.'
+    WAIT_MEMBER_NAME_REPEATED = 'WAIT_MEMBER_NAME_REPEATED'
+    'Two members of one `wait_first` have the same name, so the answer cannot say which of them came first.'
+    WAIT_MEMBER_NAME_NOT_LITERAL = 'WAIT_MEMBER_NAME_NOT_LITERAL'
+    'The name of a member of a `wait_first` is a computed value; write it as a text in the call.'
+    WAIT_MEMBER_NAME_EMPTY = 'WAIT_MEMBER_NAME_EMPTY'
+    'The name of a member of a `wait_first` is an empty text.'
+    WAIT_MEMBER_NAME_NOT_IDENTIFIER = 'WAIT_MEMBER_NAME_NOT_IDENTIFIER'
+    'The name of a member of a `wait_first` is no identifier: an ASCII letter or `_` first, then ASCII letters, digits\n    or `_`, and not `_` alone.'
+    WAIT_MEMBER_COUNT_ABOVE_MAXIMUM = 'WAIT_MEMBER_COUNT_ABOVE_MAXIMUM'
+    'A `wait_first` has more than 8 members in the call. `wait_first_list` takes a list of up to 10,000.'
+    WAIT_MEMBER_LIST_NOT_LITERAL = 'WAIT_MEMBER_LIST_NOT_LITERAL'
+    'A `wait_first` takes its members from a list (`*members`). `wait_first_list` waits for a list.'
+    HELD_CALLS_REFUSED = 'HELD_CALLS_REFUSED'
+    'Held calls were refused at their apply in the last 24 hours: a finding of `check --live` with the count of each code.'

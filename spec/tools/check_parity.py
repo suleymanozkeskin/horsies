@@ -1077,6 +1077,16 @@ def run_python(model: model_module.Model, package_dir: Path) -> Report:
                     report.add("call", call.id, f"no method {class_name}.{call.name}")
                     continue
                 check_call_surface(call, class_name, overloads, model, resolver, report)
+    # A recorded form of a call (model/forms-python.toml) names a member of its owners.
+    for form in model.forms.get("python", {}).get("form", []):
+        if form["kind"] == "owner":
+            continue
+        for owner in form.get("owners", []):
+            if owner in model_calls_by_class:
+                names = set(form.get("names", []))
+                for missing in sorted(names - package.public_methods(owner)):
+                    report.add("surface", owner, f"method {missing} of a recorded form is not there")
+                model_calls_by_class[owner].update(names)
     for class_name, names in sorted(model_calls_by_class.items()):
         for method in sorted(package.public_methods(class_name) - names):
             report.add("surface", class_name, f"method {method} is not in the model")

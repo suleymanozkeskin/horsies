@@ -20,6 +20,7 @@ use uuid::Uuid;
 
 use crate::broker::ops::limit_list::ListedLimit;
 use crate::broker::ops::workflow_view::StepFacts;
+use crate::broker::output_chunks::cut_outputs::CutOutputList;
 use crate::broker::registries::{PlaceReuse, PlaceReuseStart, RunLimitWhenFull, WorkflowForm};
 use crate::broker::schedules::{
     ScheduleFiringState, ScheduleOwner, ScheduleRecord, ScheduleTarget,
@@ -147,8 +148,9 @@ pub(crate) struct TaskEntryView {
     pub sent_at: DateTime<Utc>,
     #[serde(serialize_with = "utc")]
     pub due_at: DateTime<Utc>,
+    /// The latest time at which an attempt of the run may begin.
     #[serde(serialize_with = "optional_utc")]
-    pub deadline: Option<DateTime<Utc>>,
+    pub start_by: Option<DateTime<Utc>>,
     pub state: TaskRunStateCode,
     pub end_outcome: Option<RunEndKind>,
     #[serde(serialize_with = "optional_utc")]
@@ -174,7 +176,7 @@ impl From<&TaskListEntry> for TaskEntryView {
             max_attempts: entry.max_attempts,
             sent_at: entry.sent_at,
             due_at: entry.due_at,
-            deadline: entry.deadline,
+            start_by: entry.deadline,
             state: entry.state_code,
             end_outcome: entry.end_outcome,
             ended_at: entry.ended_at,
@@ -316,8 +318,9 @@ pub(crate) struct TaskRunView {
     pub sent_at: DateTime<Utc>,
     #[serde(serialize_with = "utc")]
     pub due_at: DateTime<Utc>,
+    /// The latest time at which an attempt of the run may begin.
     #[serde(serialize_with = "optional_utc")]
-    pub deadline: Option<DateTime<Utc>>,
+    pub start_by: Option<DateTime<Utc>>,
     pub lifecycle: LifecycleView,
 }
 
@@ -348,7 +351,7 @@ impl TaskRunView {
             trace_id: run.trace_id,
             sent_at: run.sent_at,
             due_at: run.due_at,
-            deadline: run.deadline,
+            start_by: run.deadline,
             lifecycle,
         })
     }
@@ -414,11 +417,51 @@ impl From<&TaskRunAttemptEntry> for AttemptView {
     }
 }
 
-/// The detail of a task run: the run, its attempts and its published values.
+/// The live output of one attempt that was cut.
+#[derive(Debug, Serialize)]
+pub(crate) struct CutOutputView {
+    pub attempt: i16,
+    /// The number of the last stored chunk; 0 when no chunk was stored.
+    pub last_chunk: i32,
+}
+
+/// What the database holds of the live output of a task run.
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum TaskOutputView {
+    /// The partition of the output exists. `cuts` has the attempts whose output was cut, in their
+    /// order.
+    Stored { cuts: Vec<CutOutputView> },
+    /// The partition of the output does not exist. The view names no cause: retention can have
+    /// dropped it, or somebody did it by hand.
+    Gone { partition: String },
+}
+
+impl From<CutOutputList> for TaskOutputView {
+    fn from(found: CutOutputList) -> Self {
+        match found {
+            CutOutputList::Listed(cuts) => Self::Stored {
+                cuts: cuts
+                    .iter()
+                    .map(|cut| CutOutputView {
+                        attempt: cut.attempt,
+                        last_chunk: cut.last_chunk,
+                    })
+                    .collect(),
+            },
+            CutOutputList::MissingLeaf { leaf_name } => Self::Gone {
+                partition: leaf_name,
+            },
+        }
+    }
+}
+
+/// The detail of a task run: the run, its attempts, its live output and its published values.
 #[derive(Debug, Serialize)]
 pub(crate) struct TaskDetailView {
     pub run: TaskRunView,
     pub attempts: Vec<AttemptView>,
+    pub output: TaskOutputView,
     pub published_values: Vec<PublishedValueView>,
 }
 

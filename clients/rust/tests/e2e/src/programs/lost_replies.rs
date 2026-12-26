@@ -4,10 +4,10 @@ use std::convert::Infallible;
 use std::time::Duration;
 
 use horsies::{
-    AllOf, Attempt, AttemptStop, Definitions, DurableFunction, DurableFunctionCall,
-    DurableFunctionSpec, DurableRunRef, Execution, FirstOf1, Graph, GraphBuilder, GraphCall,
-    GraphEnd, GraphRunRef, GraphSpec, NoError, RunStop, Signal, Task, TaskCall, TaskRunRef,
-    TaskSpec, Worker, WorkflowContext,
+    AllOf, Attempt, AttemptStop, BoundedWaitAnswer, Definitions, DurableFunction,
+    DurableFunctionCall, DurableFunctionSpec, DurableRunRef, Execution, Graph, GraphBuilder,
+    GraphCall, GraphEnd, GraphRunRef, GraphSpec, NoError, RunStop, Signal, Task, TaskCall,
+    TaskRunRef, TaskSpec, Worker, WorkflowContext,
 };
 use serde::{Deserialize, Serialize};
 
@@ -83,9 +83,9 @@ impl DurableFunction for Collector {
 
     async fn run(ctx: WorkflowContext, value: Label) -> Result<Done, RunStop<NoError>> {
         for _ in 0..2 {
-            match ctx.wait_first((NUDGE.arrival(),), NUDGE_WINDOW).await {
-                FirstOf1::First(_) => {}
-                FirstOf1::TimeReached(_) => {
+            match ctx.wait(NUDGE.arrival(), NUDGE_WINDOW).await {
+                BoundedWaitAnswer::Member(_) => {}
+                BoundedWaitAnswer::TimeReached(_) => {
                     return Ok(Done {
                         label: format!("{} expired", value.label),
                     });
@@ -115,7 +115,7 @@ impl Graph for OneNode {
     }
 
     fn build(g: &mut GraphBuilder, value: Label) -> GraphEnd<Done> {
-        let node = g.task("echo", Echo::call(value));
+        let node = g.task("echo", Echo::node_call(value));
         g.end(&node, AllOf::new().completed(&node))
     }
 }

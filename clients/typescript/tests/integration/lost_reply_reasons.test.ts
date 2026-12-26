@@ -24,7 +24,7 @@ import {
 } from "../../horsies/src/index.ts";
 import { requireDevAddon } from "../../horsies/src/native/dev-addon.ts";
 import { failedCommand } from "../../horsies/src/api/write_outcomes.ts";
-import { makeLostReply } from "../../horsies/src/engine/results.ts";
+import { REPLY_LOST, makeLostReply } from "../../horsies/src/engine/results.ts";
 import { failedOutcome } from "../../horsies/src/engine/subsurfaces.ts";
 import { assertDone, assertKind, assertOk } from "../support/outcomes.ts";
 import { LOST_REPLY_GIVE_UP, REPAIR_GIVE_UP } from "../support/give_up_bounds.ts";
@@ -64,15 +64,15 @@ const wfDef = defineDurableFunction({
 });
 
 const wfBody = implement(wfDef, async (ctx) => {
-  const got = await ctx.waitFirst([Ping.arrival()], { until: Duration.minutes(1) });
+  const got = await ctx.wait(Ping.arrival(), { until: Duration.minutes(1) });
 
-  return ok(got.kind === "FIRST" ? got.value.payload.value : 0);
+  return ok(got.kind === "SIGNAL_RECEIVED" ? got.payload.value : 0);
 });
 
 describe("lost reply retry reasons", () => {
   test("failedOutcome throws HorsiesDefect when retry does not match the outcome", () => {
-    const sameCall = makeLostReply({ call: "CANCEL_RUN" }, "lost", { retry: "SAME_CALL_AGAIN" });
-    const onlyRepeat = makeLostReply({ call: "REGISTER_FEED_READER" }, "lost", { retry: "ONLY_AS_REPEAT", text: "t", runs: [] });
+    const sameCall = makeLostReply({ call: "CANCEL_RUN" }, "lost", { retry: "SAME_CALL_AGAIN", why: REPLY_LOST });
+    const onlyRepeat = makeLostReply({ call: "REGISTER_FEED_READER" }, "lost", { retry: "ONLY_AS_REPEAT", why: REPLY_LOST, text: "t", runs: [] });
 
     assert.throws(
       () => failedCommand(sameCall, "app.cancel", undefined),
@@ -110,8 +110,8 @@ describe("lost reply retry reasons", () => {
     );
 
     assert.throws(
-      () => failedOutcome(onlyRepeat, "NOT_READ", "MAYBE_ACKNOWLEDGED", undefined, "feed.read"),
-      (err: unknown) => err instanceof HorsiesDefect && err.message.includes("feed.read") && err.message.includes("ONLY_AS_REPEAT"),
+      () => failedOutcome(onlyRepeat, "NOT_READ", "MAYBE_ACKNOWLEDGED", undefined, "feed.acknowledgeAndRead"),
+      (err: unknown) => err instanceof HorsiesDefect && err.message.includes("feed.acknowledgeAndRead") && err.message.includes("ONLY_AS_REPEAT"),
     );
   });
 
@@ -229,8 +229,8 @@ describe("lost reply retry reasons", () => {
 
         rt.loseReplyUntilGiveUp("READ_FEED");
 
-        const read = await rt.app.feed.read("lr_ts_reader_live", {
-          after: registered.position,
+        const read = await rt.app.feed.acknowledgeAndRead("lr_ts_reader_live", {
+          acknowledgeTo: registered.position,
           maxWait: Duration.milliseconds(100),
         });
 

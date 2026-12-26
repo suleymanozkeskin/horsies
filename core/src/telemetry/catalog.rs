@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use crate::broker::schedules::ScheduleRefusalCause;
 use crate::catalog::{QuarantineReason, RunEndKind, SeatEndCode};
+use crate::events::{HeldCallRefusalNotice, HeldCallVerbNotice};
 use crate::feed::packed::FeedEventKind;
 use crate::telemetry::labels::{
     CallResult, ClaimPassResult, ClaimReleaseReason, DeclaredSource, EventDropCause, FleetQuery,
@@ -243,6 +244,7 @@ pub enum MetricId {
     WorkflowStepsRecorded,
     ScheduleFiresRefused,
     RelayCommands,
+    HeldCallsRefused,
     ChildrenStarted,
     ChildrenReplaced,
     ChildBootDuration,
@@ -294,7 +296,7 @@ pub enum MetricId {
 
 impl MetricId {
     /// Every metric, in declaration order.
-    pub const ALL: [Self; 68] = [
+    pub const ALL: [Self; 69] = [
         Self::TaskAttempts,
         Self::TaskAttemptsEndNotKnown,
         Self::TaskRunDuration,
@@ -316,6 +318,7 @@ impl MetricId {
         Self::WorkflowStepsRecorded,
         Self::ScheduleFiresRefused,
         Self::RelayCommands,
+        Self::HeldCallsRefused,
         Self::ChildrenStarted,
         Self::ChildrenReplaced,
         Self::ChildBootDuration,
@@ -389,6 +392,7 @@ impl MetricId {
             Self::WorkflowStepsRecorded => &WORKFLOW_STEPS_RECORDED,
             Self::ScheduleFiresRefused => &SCHEDULE_FIRES_REFUSED,
             Self::RelayCommands => &RELAY_COMMANDS,
+            Self::HeldCallsRefused => &HELD_CALLS_REFUSED,
             Self::ChildrenStarted => &CHILDREN_STARTED,
             Self::ChildrenReplaced => &CHILDREN_REPLACED,
             Self::ChildBootDuration => &CHILD_BOOT_DURATION,
@@ -570,7 +574,7 @@ static END_PATH_RETRIES: MetricSpec = MetricSpec {
     kind: MetricKind::Counter,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
-    help: "End writes of attempts and of wake-ups that were sent again, by cause: a send that failed in a way that may clear, or a full queue of the end batcher.",
+    help: "End writes of attempts and of wake-ups that were sent again, by cause: a send that failed in a way that may clear, a full queue of the end batcher, or a lock that another transaction holds.",
     labels: &[
         LabelSpec {
             name: LabelName::ResendCause,
@@ -706,7 +710,7 @@ static RELAY_COMMANDS: MetricSpec = MetricSpec {
     kind: MetricKind::Counter,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
-    help: "Caller commands that a relay pass of this worker handled, by source database and result. A refused command has its answer stored for the caller.",
+    help: "Caller commands that a relay pass of this worker handled, by source database and result. A command that its apply refused counts in horsies.held_calls.refused, not here.",
     labels: &[
         LabelSpec {
             name: LabelName::Source,
@@ -715,6 +719,24 @@ static RELAY_COMMANDS: MetricSpec = MetricSpec {
         LabelSpec {
             name: LabelName::Result,
             values: <RelayResult as LabelValue>::VALUES,
+        },
+    ],
+};
+
+static HELD_CALLS_REFUSED: MetricSpec = MetricSpec {
+    name: "horsies.held_calls.refused",
+    kind: MetricKind::Counter,
+    unit: MetricUnit::Count,
+    recorder: Recorder::Worker,
+    help: "Calls of tx.after_commit and of an app outbox that a relay pass of this worker refused at their apply, by call and refusal code. The caller transaction committed, and the call never applies. A batch counts once.",
+    labels: &[
+        LabelSpec {
+            name: LabelName::HeldCall,
+            values: <HeldCallVerbNotice as LabelValue>::VALUES,
+        },
+        LabelSpec {
+            name: LabelName::RefusalCode,
+            values: <HeldCallRefusalNotice as LabelValue>::VALUES,
         },
     ],
 };

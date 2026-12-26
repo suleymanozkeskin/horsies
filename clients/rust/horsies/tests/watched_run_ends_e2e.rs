@@ -7,10 +7,11 @@
 use std::time::Duration;
 
 use horsies::{
-    AllOf, AttemptStop, ChangeOf, Definitions, DurableFunction, DurableFunctionSpec, Execution,
-    FirstOf1, Graph, GraphBuilder, GraphEnd, GraphSpec, HorsiesError, NoError, RunDeadline,
-    RunEndAnswer, RunRef, RunStop, RunningSteps, StartOutcome, StepError, Task, TaskSpec,
-    TestRuntime, TestRuntimeReason, TestSettings, WaitAnswer, WaitError, WorkflowContext,
+    AllOf, AttemptStop, BoundedWaitAnswer, ChangeOf, Definitions, DurableFunction,
+    DurableFunctionSpec, Execution, Graph, GraphBuilder, GraphEnd, GraphSpec, HorsiesError,
+    NoError, RunDeadline, RunEndAnswer, RunRef, RunStop, RunningSteps, StartOutcome, StepError,
+    Task, TaskSpec, TestRuntime, TestRuntimeReason, TestSettings, WaitAnswer, WaitError,
+    WorkflowContext,
 };
 use horsies_test_support::database::TestDatabase;
 use serde::{Deserialize, Serialize};
@@ -91,10 +92,12 @@ impl DurableFunction for Settle {
         match input {
             Ending::Completes | Ending::Panics => Ok(7),
             Ending::DeclaresAnError => Err(declined().into()),
-            Ending::ReturnsAFailedCall => match ctx.run_step(Charge::call(Ending::Panics)).await {
-                Err(StepError::NotCompleted(failure)) => Err(failure.into()),
-                other => panic!("the step panics: {other:?}"),
-            },
+            Ending::ReturnsAFailedCall => {
+                match ctx.run_step(Charge::step_call(Ending::Panics)).await {
+                    Err(StepError::NotCompleted(failure)) => Err(failure.into()),
+                    other => panic!("the step panics: {other:?}"),
+                }
+            }
             Ending::Sleeps => {
                 ctx.sleep(DAY).await;
                 Ok(7)
@@ -122,8 +125,8 @@ impl Graph for Checkout {
     }
 
     fn build(g: &mut GraphBuilder, input: Ending) -> GraphEnd<i64> {
-        let first = g.task("first", Charge::call(input));
-        let second = g.task("second", Charge::call(Ending::Completes));
+        let first = g.task("first", Charge::node_call(input));
+        let second = g.task("second", Charge::node_call(Ending::Completes));
         g.end(&second, AllOf::new().completed(&first).completed(&second))
     }
 }
@@ -149,19 +152,19 @@ where
 }
 
 fn text_of_answer<R: RunRef, N: std::fmt::Debug>(
-    answer: FirstOf1<Result<RunEndAnswer<R>, N>>,
+    answer: BoundedWaitAnswer<Result<RunEndAnswer<R>, N>>,
 ) -> String
 where
     R::Output: std::fmt::Debug,
     StepError<R::Error, R::EndReason>: Serialize,
 {
     match answer {
-        FirstOf1::First(Ok(RunEndAnswer::Ended(end))) => text_of_end::<R>(end),
-        FirstOf1::First(Ok(RunEndAnswer::RunEndedValueTooLarge(too_large))) => {
+        BoundedWaitAnswer::Member(Ok(RunEndAnswer::Ended(end))) => text_of_end::<R>(end),
+        BoundedWaitAnswer::Member(Ok(RunEndAnswer::RunEndedValueTooLarge(too_large))) => {
             format!("{too_large:?}")
         }
-        FirstOf1::First(Err(reason)) => format!("not read: {reason:?}"),
-        FirstOf1::TimeReached(reached) => format!("{reached:?}"),
+        BoundedWaitAnswer::Member(Err(reason)) => format!("not read: {reason:?}"),
+        BoundedWaitAnswer::TimeReached(reached) => format!("{reached:?}"),
     }
 }
 
@@ -187,15 +190,15 @@ impl DurableFunction for Watcher {
         Ok(match input {
             Watched::Task(id) => {
                 let run = Charge::ref_of(id.parse().expect("a task run id"));
-                text_of_answer(ctx.wait_first((ChangeOf::end(&run),), DAY).await)
+                text_of_answer(ctx.wait(ChangeOf::end(&run), DAY).await)
             }
             Watched::Durable(id) => {
                 let run = Settle::ref_of(id.parse().expect("a workflow run id"));
-                text_of_answer(ctx.wait_first((ChangeOf::end(&run),), DAY).await)
+                text_of_answer(ctx.wait(ChangeOf::end(&run), DAY).await)
             }
             Watched::Graph(id) => {
                 let run = Checkout::ref_of(id.parse().expect("a workflow run id"));
-                text_of_answer(ctx.wait_first((ChangeOf::end(&run),), DAY).await)
+                text_of_answer(ctx.wait(ChangeOf::end(&run), DAY).await)
             }
         })
     }
@@ -217,11 +220,11 @@ impl DurableFunction for Parent {
     }
 
     async fn run(ctx: WorkflowContext, input: Ending) -> Result<String, RunStop<NoError>> {
-        let settled = match ctx.run_child(Settle::call(input)).await {
+        let settled = match ctx.run_child(Settle::child_call(input)).await {
             Ok(value) => format!("completed {value}"),
             Err(failure) => serde_json::to_string(&failure).expect("a step error writes"),
         };
-        let checked_out = match ctx.run_child(Checkout::call(input)).await {
+        let checked_out = match ctx.run_child(Checkout::child_call(input)).await {
             Ok(value) => format!("completed {value}"),
             Err(failure) => serde_json::to_string(&failure).expect("a step error writes"),
         };

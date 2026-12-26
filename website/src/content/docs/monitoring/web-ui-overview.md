@@ -21,7 +21,7 @@ The web UI is a page and a JSON API that read the database of a horsies cluster.
 | Schedules | Each schedule, its owner, its firing state, its last fire and the fire times that it skipped. | Pause and resume. |
 | Runs | The unified run list with the filters of `ops.list_runs`. | |
 | Workers | Each live or draining worker, its seats, its child processes and its last beat. A draining child process shows the deadline of its drain. `Load over time` opens the [load of a worker](#the-load-of-a-worker). A box adds the stopped and dead workers. | Drain a worker. |
-| Health | The health checks of the database and the cluster. | |
+| Health | The health checks of the database and the cluster, and the held calls that horsies refused after the commit of their transaction, counted by code. | |
 
 The page and the API show what the read calls of the client show. See [Health Reads](/horsies/monitoring/health-reads/), [Queues, Run Limits and the Event Feed](/horsies/monitoring/broker-methods/) and [Worker & Database Health](/horsies/monitoring/worker-health/).
 
@@ -65,7 +65,7 @@ The detail of a task run shows its attempts in three parts:
 | Part | Shows |
 |------|-------|
 | Strip | The phases of all attempts in time order, each as wide as its share of the whole time. |
-| Rows | One row for each attempt: the worker, one bar for each phase, when the body began, and how the attempt ended. The bars use a log scale, because a phase can take a millisecond or an hour. An attempt that a drain released has a row, and the same attempt goes on in the next row. |
+| Rows | One row for each attempt: the worker, one bar for each phase, when the body began, and how the attempt ended. The bars use a log scale, because a phase can take a millisecond or an hour. An attempt that a drain released has a row, and the same attempt goes on in the next row. When the output of an attempt was cut at the output limit of its task, the row says after which chunk. An output that ended because its database table is full has no such mark: the log of the worker has the error. When the partition of the output does not exist any more, one line below the rows says that the output is gone. |
 | Errors | Each error once, with its message and the attempts that had it. |
 
 An attempt has these phases:

@@ -6,6 +6,7 @@
 //! against its bound, owns every refusal of a task's options and every repeated name, and finds the rest.
 
 use std::collections::{BTreeMap, HashMap};
+use std::num::NonZeroU64;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -15,18 +16,20 @@ use horsies_core::check::{
     DeclaredBackoff, DeclaredCancelGrace, DeclaredClusterCap, DeclaredClusterSettings,
     DeclaredCodeSchedule, DeclaredCodeSchedules, DeclaredDefinitions, DeclaredErrorCode,
     DeclaredHookDeadline, DeclaredHookTarget, DeclaredMaxDelayMicros, DeclaredNumber,
-    DeclaredOnStopRequest, DeclaredPlaceReuse, DeclaredPublishedValue, DeclaredQueue,
-    DeclaredQueueCap, DeclaredRetention, DeclaredRetentionClass, DeclaredRunDeadline,
-    DeclaredRunLimit, DeclaredScheduleSet, DeclaredScheduleTarget, DeclaredSignal, DeclaredStripes,
-    DeclaredTargetRetention, DeclaredTask, DeclaredTaskPlacement, DeclaredTaskRetry,
-    DeclaredVersionBody, DeclaredWorkflow, DeclaredWorkflowVersion, DefinitionSite,
-    DurableBodyScan, GRAPH_CHECK_INPUT_MAXIMUM, NoSourceCause, ProblemLocation,
-    RecordUnionDeclaration, RetryCodeDeclaration, ScannedCall, SourceLocation,
+    DeclaredOnStopRequest, DeclaredOutputLimit, DeclaredPlaceReuse, DeclaredPublishedValue,
+    DeclaredQueue, DeclaredQueueCap, DeclaredRetention, DeclaredRetentionClass,
+    DeclaredRunDeadline, DeclaredRunLimit, DeclaredScheduleSet, DeclaredScheduleTarget,
+    DeclaredSign, DeclaredSignal, DeclaredStripes, DeclaredTargetRetention, DeclaredTask,
+    DeclaredTaskPlacement, DeclaredTaskRetry, DeclaredVersionBody, DeclaredWorkflow,
+    DeclaredWorkflowVersion, DefinitionSite, DurableBodyScan, GRAPH_CHECK_INPUT_MAXIMUM,
+    NoSourceCause, ProblemLocation, RecordUnionDeclaration, RetryCodeDeclaration, ScannedCall,
+    SourceLocation,
 };
 use horsies_core::definitions::{
     DeclaredDatabaseStepOptions, DeclaredMaxDelay, DeclaredMicroseconds, DeclaredRetry,
-    DeclaredTaskOptions, ExecutionMode, PlaceReuseStart, RetentionFamily, RetryCodeScope,
-    RunLimitBinding, RunLimitScope, RunLimitWhenFull, TaskOptionsSpec, WaitTarget, WorkflowForm,
+    DeclaredTaskOptions, ExecutionMode, OutputLimit as CoreOutputLimit, PlaceReuseStart,
+    RetentionFamily, RetryCodeScope, RunLimitBinding, RunLimitScope, RunLimitWhenFull,
+    TaskOptionsSpec, TaskOutputLimit, WaitTarget, WorkflowForm,
 };
 use horsies_core::host::{
     AppCodeParts, DatabaseStepBody, GraphNodeKind, StoredValueOwner, StoredValueTypeCheck,
@@ -37,7 +40,7 @@ use horsies_core::refusal::RegisteredName;
 use crate::child_nesting::{NestedRun, NestingWalk, nesting_of_check_input};
 use crate::client::{ChildProcessStart, Cluster, ValueCodec};
 use crate::definitions::{
-    BodyRead, Cap, ExecutionKind, OnStopRequest, PlaceReuseDelay, Retention, WhenFull,
+    BodyRead, Cap, ExecutionKind, OnStopRequest, OutputLimit, PlaceReuseDelay, Retention, WhenFull,
 };
 use crate::graph_build::{BuildStopped, BuiltGraph};
 use crate::input_shape::{InputShape, MemberKind};
@@ -252,6 +255,23 @@ fn declared_on_stop_request(execution: &ExecutionData) -> DeclaredOnStopRequest 
     }
 }
 
+/// The output limit as declared. A number above the signed 64-bit range is sent as its text, and the core refuses it.
+fn declared_output_limit(limit: Option<OutputLimit>) -> DeclaredOutputLimit {
+    match limit {
+        None => DeclaredOutputLimit::NotSet,
+        Some(OutputLimit::Unlimited) => DeclaredOutputLimit::Unlimited,
+        Some(OutputLimit::AtMost(bytes)) => {
+            DeclaredOutputLimit::AtMost(i64::try_from(bytes).map_or_else(
+                |_above| DeclaredNumber::WholeOutside64Bits {
+                    sign: DeclaredSign::Positive,
+                    text: bytes.to_string(),
+                },
+                DeclaredNumber::Whole,
+            ))
+        }
+    }
+}
+
 fn declared_task(entry: &TaskEntry) -> DeclaredTask {
     let spec = &entry.spec;
     DeclaredTask {
@@ -265,6 +285,7 @@ fn declared_task(entry: &TaskEntry) -> DeclaredTask {
             run_limit: spec.run_limit.as_ref().map(binding_of),
             cancel_grace: declared_cancel_grace(&spec.execution),
             on_stop_request: declared_on_stop_request(&spec.execution),
+            output_limit: declared_output_limit(spec.output_limit),
             retention: spec.retention.explicit().map(declared_retention),
         },
         timeout_micros: DeclaredNumber::microseconds_of(spec.timeout),
@@ -325,6 +346,18 @@ fn stored_grace(grace: &DeclaredCancelGrace) -> Option<DeclaredMicroseconds> {
         DeclaredCancelGrace::Microseconds(micros) => {
             stored::<u64>(micros).map(DeclaredMicroseconds::Set)
         }
+    }
+}
+
+fn stored_output_limit(limit: &DeclaredOutputLimit) -> Option<TaskOutputLimit> {
+    match limit {
+        DeclaredOutputLimit::NotSet => Some(TaskOutputLimit::NotDeclared),
+        DeclaredOutputLimit::Unlimited => {
+            Some(TaskOutputLimit::Declared(CoreOutputLimit::Unlimited))
+        }
+        DeclaredOutputLimit::AtMost(bytes) => stored::<u64>(bytes)
+            .and_then(NonZeroU64::new)
+            .map(|bytes| TaskOutputLimit::Declared(CoreOutputLimit::AtMost(bytes))),
     }
 }
 
@@ -396,6 +429,7 @@ fn step_options_text(task: &DeclaredTask) -> Option<String> {
             queue_name,
             execution_mode,
             cancel_grace,
+            output_limit,
             ..
         } => TaskOptionsSpec::of_declared(DeclaredTaskOptions {
             task_name: task.name.clone(),
@@ -405,6 +439,7 @@ fn step_options_text(task: &DeclaredTask) -> Option<String> {
             cancel_grace_micros: stored_grace(cancel_grace)?,
             retry,
             retry_codes,
+            output_limit: stored_output_limit(output_limit)?,
         }),
         DeclaredTaskPlacement::DatabaseStep => {
             TaskOptionsSpec::of_declared_database_step(DeclaredDatabaseStepOptions {
@@ -784,13 +819,13 @@ fn unread_stop_request_problems(registry: &Registry) -> Vec<ClientCheckProblem> 
             let detail = match entry.stop_request {
                 StopRequestUse::Read => return None,
                 StopRequestUse::AttemptPassedOn => {
-                    "the task leaves a stop request to its body, and the check finds no call of `stop_request`; the body \
-                     gives its attempt to code that the check does not read, so make sure that this code asks for the \
-                     stop request"
+                    "the task leaves a stop request to its body, and the check finds no call of `stop_request` or \
+                     `wait_stop_request`; the body gives its attempt to code that the check does not read, so make \
+                     sure that this code asks for the stop request"
                 }
                 StopRequestUse::NotRead => {
-                    "the task leaves a stop request to its body, and the body never calls `stop_request` of its \
-                     attempt: after a cancel the body runs to its end"
+                    "the task leaves a stop request to its body, and the body never calls `stop_request` or \
+                     `wait_stop_request` of its attempt: after a cancel the body runs to its end"
                 }
             };
             let subject = CheckSubject::Task {
@@ -997,6 +1032,7 @@ fn merge_workflow(
         let declared = DeclaredSignal {
             name: signal.name.to_owned(),
             buffer_limit: DeclaredNumber::from(signal.buffer_limit),
+            match_key_rule: signal.match_key_rule,
             site: DefinitionSite::NotCaptured,
         };
         if !workflow.signals.contains(&declared) {

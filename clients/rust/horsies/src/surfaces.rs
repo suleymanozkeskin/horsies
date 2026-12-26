@@ -26,7 +26,8 @@ use horsies_core::operations::wire::families::feed_ops::{
 use serde_json::{Value, json};
 
 use crate::calls::reason_of_invalid;
-use crate::client::{ClientShared, PageRequest};
+use crate::client::PageRequest;
+use crate::client_shared::ClientShared;
 use crate::code_sets::*;
 use crate::commands::command_error;
 use crate::definitions::{Retention, Schedule};
@@ -954,7 +955,7 @@ fn unregister_failure_of(any: AnyRefusal) -> FeedUnregisterOutcome {
     }
 }
 
-/// `Feed::read`.
+/// `Feed::acknowledge_and_read`.
 pub(crate) async fn feed_read(
     shared: &ClientShared,
     name: &str,
@@ -1011,9 +1012,11 @@ fn feed_read_failure_of(any: AnyRefusal) -> FeedReadOutcome {
             FeedReadOutcome::MaybeAcknowledged(MaybeAcknowledged { reason: reply })
         }
         RefusalForm::LostReplyRepeatable { reply, .. } => {
-            not_the_same_call("feed.read", reply.retry())
+            not_the_same_call("feed.acknowledge_and_read", reply.retry())
         }
-        RefusalForm::LostReplyReadsTheState(reply) => not_the_same_call("feed.read", reply.retry()),
+        RefusalForm::LostReplyReadsTheState(reply) => {
+            not_the_same_call("feed.acknowledge_and_read", reply.retry())
+        }
         other @ (RefusalForm::KeyConflict { .. }
         | RefusalForm::ScheduleNameTaken
         | RefusalForm::CoreOnly(_)
@@ -1188,6 +1191,18 @@ pub(crate) async fn health(shared: &ClientShared) -> Result<HealthReport, OpsRea
                     detail: check.detail,
                 })
                 .collect(),
+            refused_held_calls: RefusedHeldCalls {
+                window: report.refused_held_calls.window,
+                by_code: report
+                    .refused_held_calls
+                    .by_code
+                    .into_iter()
+                    .map(|count| RefusedHeldCallCount {
+                        code: crate::events_map::held_call_code_of(count.refusal),
+                        calls: count.calls,
+                    })
+                    .collect(),
+            },
         }),
         Err(refusal) => Err(refusal_of(refusal)),
     }
@@ -1587,6 +1602,7 @@ mod lost_reply_reason_tests {
         };
         any_refusal_parts(
             RefusalKind::OutcomeUnknown {
+                why: horsies_core::refusal::WhyUnknown::ReplyLost,
                 lost_call: LostCallRecord::new(
                     call,
                     BoundedRunIds::new(Vec::new()).expect("empty runs"),
@@ -1694,7 +1710,7 @@ mod lost_reply_reason_tests {
             }
             other => panic!("unexpected feed read outcome: {other:?}"),
         }
-        assert_defect("feed.read", || {
+        assert_defect("feed.acknowledge_and_read", || {
             let _ =
                 feed_read_failure_of(lost_repeat(CoreCallName::ReadFeed, LostCallKeying::Unkeyed));
         });

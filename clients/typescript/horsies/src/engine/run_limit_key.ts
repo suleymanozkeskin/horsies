@@ -5,6 +5,7 @@
 
 import type { RunLimitInternal } from "./definitions.ts";
 import { HorsiesDefect } from "./results.ts";
+import { INT64_MAXIMUM, INT64_MINIMUM } from "./schema.ts";
 import type { SchemaResult } from "./schema.ts";
 
 const UTF8_ENCODER = new TextEncoder();
@@ -60,9 +61,6 @@ function fieldValue(input: unknown, field: string): unknown {
   return (input as Readonly<Record<string, unknown>>)[field];
 }
 
-const MINIMUM_KEY_INTEGER = -(2n ** 63n);
-const MAXIMUM_KEY_INTEGER = 2n ** 63n - 1n;
-
 /** What a value with no canonical key text is, for the text of the defect. Pure. */
 function kindOfNoKey(value: unknown): string {
   switch (typeof value) {
@@ -72,8 +70,13 @@ function kindOfNoKey(value: unknown): string {
       return "a non-integer number";
     case "bigint":
       return "an integer outside the signed 64-bit range";
-    default:
-      return value === null ? "null" : typeof value;
+    case "object":
+      return value === null ? "null" : "object";
+    case "string":
+    case "boolean":
+    case "symbol":
+    case "function":
+      return typeof value;
   }
 }
 
@@ -103,7 +106,7 @@ function readKeyText(limit: RunLimitInternal, input: unknown, subject: string): 
 
   const isInteger =
     (typeof key === "number" && Number.isSafeInteger(key)) ||
-    (typeof key === "bigint" && key >= MINIMUM_KEY_INTEGER && key <= MAXIMUM_KEY_INTEGER);
+    (typeof key === "bigint" && key >= INT64_MINIMUM && key <= INT64_MAXIMUM);
 
   return isInteger
     ? { kind: "KEY_TEXT", text: String(key) }

@@ -5,9 +5,9 @@ use std::time::Duration;
 
 use horsies::{
     AllOf, AnyOf, Attempt, AttemptStop, DurableFunction, DurableFunctionSpec, EndHook, EndRequest,
-    Execution, FirstOf2, Graph, GraphBuilder, GraphEnd, GraphSpec, HorsiesError, NoError,
-    NodeOutcome, NodeOutcomeValue, PublishedValue, QuorumOf, Retention, RunDeadline,
-    RunEndHookInput, RunStop, Signal, StepError, Task, TaskSpec, WorkflowContext, outcomes_of,
+    Execution, Graph, GraphBuilder, GraphEnd, GraphSpec, HorsiesError, NoError, NodeOutcome,
+    NodeOutcomeValue, PublishedValue, QuorumOf, Retention, RunDeadline, RunEndHookInput, RunStop,
+    Signal, StepError, Task, TaskSpec, WorkflowContext, outcomes_of, wait_first,
 };
 use serde::{Deserialize, Serialize};
 
@@ -374,24 +374,24 @@ impl Graph for DiamondGraph {
         .retention(Retention::days(7))
     }
     fn build(g: &mut GraphBuilder, input: MaybeFailInput) -> GraphEnd<i64> {
-        let root = g.task("root", ProduceIntTask::call(input));
+        let root = g.task("root", ProduceIntTask::node_call(input));
         let left = g.task_after(
             "left",
-            DoubleNodeTask::call(DoubleNodeInput {
+            DoubleNodeTask::node_call(DoubleNodeInput {
                 upstream: root.outcome(),
             }),
             AllOf::new().completed(&root),
         );
         let right = g.task_after(
             "right",
-            DoubleNodeTask::call(DoubleNodeInput {
+            DoubleNodeTask::node_call(DoubleNodeInput {
                 upstream: root.outcome(),
             }),
             AllOf::new().completed(&root),
         );
         let sum = g.task_after(
             "sum",
-            SumTwoTask::call(SumTwoInput {
+            SumTwoTask::node_call(SumTwoInput {
                 a: left.outcome(),
                 b: right.outcome(),
             }),
@@ -438,12 +438,12 @@ impl Graph for FanOutQuorumGraph {
             .items
             .into_iter()
             .enumerate()
-            .map(|(i, item)| g.task(format!("item_{i}"), ProduceIntTask::call(item)))
+            .map(|(i, item)| g.task(format!("item_{i}"), ProduceIntTask::node_call(item)))
             .collect();
         let quorum = g.join("quorum", QuorumOf::new(input.quorum).all_completed(&nodes));
         let summary = g.task_after(
             "summary",
-            FanInSummaryTask::call(FanInSummaryInput {
+            FanInSummaryTask::node_call(FanInSummaryInput {
                 outcomes: outcomes_of(&nodes),
             }),
             AllOf::new().completed(&quorum).all_ended(&nodes),
@@ -466,10 +466,10 @@ impl Graph for DictDataflowGraph {
             .retention(Retention::days(7))
     }
     fn build(g: &mut GraphBuilder, _input: ()) -> GraphEnd<i64> {
-        let p = g.task("produce", ProduceDictTask::call(()));
+        let p = g.task("produce", ProduceDictTask::node_call(()));
         let r = g.task_after(
             "receive",
-            ReceiveDictTask::call(ReceiveDictInput {
+            ReceiveDictTask::node_call(ReceiveDictInput {
                 upstream: p.outcome(),
             }),
             AllOf::new().completed(&p),
@@ -505,12 +505,12 @@ impl Graph for AnyOfGraph {
         g: &mut GraphBuilder,
         input: (MaybeFailInput, MaybeFailInput),
     ) -> GraphEnd<FanInSummary> {
-        let a = g.task("a", ProduceIntTask::call(input.0));
-        let b = g.task("b", ProduceIntTask::call(input.1));
+        let a = g.task("a", ProduceIntTask::node_call(input.0));
+        let b = g.task("b", ProduceIntTask::node_call(input.1));
         let any = g.join("any_ok", AnyOf::new().completed(&a).completed(&b));
         let sum = g.task_after(
             "summary",
-            FanInSummaryTask::call(FanInSummaryInput {
+            FanInSummaryTask::node_call(FanInSummaryInput {
                 outcomes: vec![a.outcome(), b.outcome()],
             }),
             AllOf::new().completed(&any).ended(&a).ended(&b),
@@ -554,7 +554,7 @@ impl DurableFunction for DurableApprovalWf {
     ) -> Result<String, RunStop<WfCode>> {
         ctx.publish(WF_STAGE, "step_started".to_owned()).await;
         let step_val = match ctx
-            .run_step(ProduceIntTask::call(MaybeFailInput {
+            .run_step(ProduceIntTask::step_call(MaybeFailInput {
                 value: input.value,
                 should_fail: false,
             }))
@@ -565,14 +565,8 @@ impl DurableFunction for DurableApprovalWf {
             Err(StepError::NotCompleted(failure)) => return Err(failure.into()),
         };
         ctx.publish(WF_STAGE, "awaiting_approval".to_owned()).await;
-        match ctx
-            .wait_first(
-                (WF_APPROVAL.arrival(), EndRequest::arrival()),
-                Duration::from_secs(60),
-            )
-            .await
-        {
-            FirstOf2::First(arrival) => {
+        wait_first!(ctx, until = Duration::from_secs(60), {
+            arrival = WF_APPROVAL.arrival() => {
                 if arrival.payload.approved {
                     ctx.reply(&arrival, ApprovalReply { accepted: true }).await;
                     Ok(format!("approved:{step_val}:{}", arrival.payload.note))
@@ -584,12 +578,12 @@ impl DurableFunction for DurableApprovalWf {
                     .into())
                 }
             }
-            FirstOf2::Second(request) => Err(request.end_run_cancelled()),
-            FirstOf2::TimeReached(_) => Err(WfCode::Rejected {
+            request = EndRequest::arrival() => Err(request.end_run_cancelled()),
+            timeout => Err(WfCode::Rejected {
                 reason: "approval timed out".to_owned(),
             }
             .into()),
-        }
+        })
     }
 }
 
@@ -614,17 +608,17 @@ impl Graph for LinearGraph {
         .retention(Retention::days(7))
     }
     fn build(g: &mut GraphBuilder, input: MaybeFailInput) -> GraphEnd<i64> {
-        let a = g.task("a", ProduceIntTask::call(input));
+        let a = g.task("a", ProduceIntTask::node_call(input));
         let b = g.task_after(
             "b",
-            DoubleNodeTask::call(DoubleNodeInput {
+            DoubleNodeTask::node_call(DoubleNodeInput {
                 upstream: a.outcome(),
             }),
             AllOf::new().completed(&a),
         );
         let c = g.task_after(
             "c",
-            DoubleNodeTask::call(DoubleNodeInput {
+            DoubleNodeTask::node_call(DoubleNodeInput {
                 upstream: b.outcome(),
             }),
             AllOf::new().completed(&b),
@@ -661,11 +655,11 @@ impl Graph for FanOutAllGraph {
             .items
             .into_iter()
             .enumerate()
-            .map(|(i, item)| g.task(format!("item_{i}"), ProduceIntTask::call(item)))
+            .map(|(i, item)| g.task(format!("item_{i}"), ProduceIntTask::node_call(item)))
             .collect();
         let aggregate = g.task_after(
             "aggregate",
-            FanInSummaryTask::call(FanInSummaryInput {
+            FanInSummaryTask::node_call(FanInSummaryInput {
                 outcomes: outcomes_of(&nodes),
             }),
             AllOf::new().all_completed(&nodes),

@@ -1,7 +1,7 @@
 //! Scenario DUR-03, the other members of a first wait: they are stopped, or they go on.
 //!
-//! Durable `race(RaceIn)` starts the step `slow`, then waits for `slow` or the signal `DECIDED`: with
-//! `wait_first_and_stop_others` or with `wait_first`, by the `others` of its input. After the wait it runs the step
+//! Durable `race(RaceIn)` starts the step `slow`, then waits for `slow` or the signal `DECIDED`, with
+//! the option `unfinished` by the `others` of its input. After the wait it runs the step
 //! `follow`, and returns the answer of the wait as text.
 //!
 //! - `slow` stands at the gate `slow:<label>` and then applies its effect. When it is asked to stop at the gate, it
@@ -11,16 +11,15 @@
 //!   process loss, and `slow` does too: only the stop keeps a lost attempt of `slow` from a retry.
 
 use std::convert::Infallible;
-use std::fmt::Debug;
 use std::time::Duration;
 
 use horsies::blocking;
 use horsies::{
     Attempt, AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec, BlockingTask,
     BlockingTaskSpec, DefinitionRef, Definitions, DurableFunction, DurableFunctionCall,
-    DurableFunctionSpec, DurableRunRef, Execution, FirstOf2, NoError, RunStop, Signal,
-    SignalReceived, StopRequestAnswer, StopRequested, Task, TaskRunId, TaskRunRef, TaskSpec,
-    Worker, WorkflowContext,
+    DurableFunctionSpec, DurableRunRef, Execution, NoError, RunStop, Signal, StopRequestAnswer,
+    StopRequested, Task, TaskRunId, TaskRunRef, TaskSpec, Unfinished, Worker, WorkflowContext,
+    wait_first,
 };
 use serde::{Deserialize, Serialize};
 
@@ -80,6 +79,16 @@ pub enum Others {
     Stop,
 }
 
+impl Others {
+    /// The option of the wait.
+    fn unfinished(self) -> Unfinished {
+        match self {
+            Others::LetRun => Unfinished::LetRun,
+            Others::Stop => Unfinished::Stop,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RaceIn {
     pub label: String,
@@ -98,14 +107,6 @@ impl RaceIn {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Raced {
     pub answer: String,
-}
-
-fn answer_text<S: Debug>(answer: FirstOf2<S, SignalReceived<Decided, Infallible>>) -> String {
-    match answer {
-        FirstOf2::First(outcome) => format!("SLOW {outcome:?}"),
-        FirstOf2::Second(received) => format!("SIGNAL {}", received.payload.choice),
-        FirstOf2::TimeReached(_) => "TIME".to_owned(),
-    }
 }
 
 /// What the slow body does after its gate.
@@ -224,16 +225,15 @@ macro_rules! async_program {
                     ctx: WorkflowContext,
                     value: RaceIn,
                 ) -> Result<Raced, RunStop<NoError>> {
-                    let step = ctx.start_step(Slow::call(value.label())).await;
-                    let members = (step, DECIDED.arrival());
-                    let until = value.ends_by.window();
-                    let answer = match value.others {
-                        Others::LetRun => ctx.wait_first(members, until).await,
-                        Others::Stop => ctx.wait_first_and_stop_others(members, until).await,
-                    };
-                    let _followed: Done = ctx.run_step(Follow::call(value.label())).await?;
+                    let step = ctx.start_step(Slow::step_call(value.label())).await;
+                    let answer = wait_first!(ctx, until = value.ends_by.window(), unfinished = value.others.unfinished(), {
+                        slow = step => format!("SLOW {slow:?}"),
+                        decided = DECIDED.arrival() => format!("SIGNAL {}", decided.payload.choice),
+                        timeout => "TIME".to_owned(),
+                    });
+                    let _followed: Done = ctx.run_step(Follow::step_call(value.label())).await?;
                     Ok(Raced {
-                        answer: answer_text(answer),
+                        answer,
                     })
                 }
             }
@@ -322,17 +322,14 @@ pub mod shared_thread {
         }
 
         fn run(ctx: blocking::WorkflowContext, value: RaceIn) -> Result<Raced, RunStop<NoError>> {
-            let step = ctx.start_step(Slow::call(value.label()));
-            let members = (step, DECIDED.arrival());
-            let until = value.ends_by.window();
-            let answer = match value.others {
-                Others::LetRun => ctx.wait_first(members, until),
-                Others::Stop => ctx.wait_first_and_stop_others(members, until),
-            };
-            let _followed: Done = ctx.run_step(Follow::call(value.label()))?;
-            Ok(Raced {
-                answer: answer_text(answer),
-            })
+            let step = ctx.start_step(Slow::step_call(value.label()));
+            let answer = blocking::wait_first!(ctx, until = value.ends_by.window(), unfinished = value.others.unfinished(), {
+                slow = step => format!("SLOW {slow:?}"),
+                decided = DECIDED.arrival() => format!("SIGNAL {}", decided.payload.choice),
+                timeout => "TIME".to_owned(),
+            });
+            let _followed: Done = ctx.run_step(Follow::step_call(value.label()))?;
+            Ok(Raced { answer })
         }
     }
 

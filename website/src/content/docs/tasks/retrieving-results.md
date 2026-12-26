@@ -201,6 +201,8 @@ check passed: 1 definitions, 0 builders
 [DEFAULT] retry (task copy_files): none (at most one attempt)
 [DEFAULT] retention (task copy_files): 7 days
 [DEFAULT] cancel_grace (task copy_files): 5 s
+[DEFAULT] output_limit (task copy_files): 1 GiB
+[WORKER] a lost worker is declared dead after 185 s (self_stop_after 120 s + beat_interval 30 s + kill of the children 5 s + liveness_margin 30 s); its running work is recovered within 310 s (+ beat_interval 30 s + kill of the children 5 s + 3 recovery turns of 30 s)
 open
 last published percent: 100
 output: copied 1 copied 2 copied 3 copied 4
@@ -249,6 +251,13 @@ A task declares a `PublishedValue(name, type)` in `published=` and writes it wit
 
 `app.wait_output(run, after=position, max_wait=)` reads the chunks after `position`. With no position it reads from chunk 1 of the newest attempt. `OutputRead` carries the attempt number and up to 1,000 chunks (4 MiB). `OutputDone` says that the run ended and every chunk was read. `NoOutputYet(state)` says that `max_wait` passed with no new chunk. Chunks send no notice: a waiting call reads again each second and at the end of the task, so it sees a chunk at most about 1 second after the write of the chunk.
 
+An attempt stores at most the output limit of its task: 1 GiB when the task names none. The limit counts the bytes of each chunk and 112 bytes for its row and index entry, so many small chunks reach it as few large ones do. A task sets its own limit with `output_limit=OutputLimit.at_most(bytes)`, or none with `OutputLimit.UNLIMITED`.
+
+- The chunk that would pass the limit is not stored, and no later chunk of this attempt is. The body goes on: `attempt.output.write` gives no outcome, and horsies records the cut once with the code `OUTPUT_AFTER_LIMIT`.
+- The limit is for each attempt. A retry starts its own output from chunk 1.
+- `OutputCut(position)` says that the output of the attempt was cut and that every stored chunk was read. Read on with its `position`: the call then waits for the next attempt or the end of the run.
+- With no limit the output of an attempt is cut only before chunk number 2,147,483,647.
+
 ## Input and Attempts
 
 - `app.input(run)` gives `Found(input)`. A run that retention dropped gives `NotRead(RunDroppedByRetention)`. A value whose codec key was destroyed gives `NotRead(ValueErased)`.
@@ -277,7 +286,7 @@ When you do not know the form of a workflow run, `await app.workflow_run(id)` re
 
 An id-only ref names no definition, so its calls check no name. A workflow ref names the form of the run, and a read, a wait, a rerun or a command by a ref of the other form answers `RunOfAnotherDefinition`: `found` names the workflow of the run, and nothing changes. A signal does not check the form.
 
-Inside a durable function, a replay takes the recorded answer of each read. So the replay stays valid after retention removed the target run. In a durable body, the core reads the definition of the run from its row when the ref names none. A recorded read, a wait member or a command through a ref of another definition or of the other workflow form answers `RunOfAnotherDefinition` and changes nothing. A command of the app through an id-only ref checks no form.
+Inside a durable function, a replay takes the recorded answer of each read. So the replay stays valid after retention removed the target run. In a durable body, the core reads the definition of the run from its row when the ref names none. A recorded read, a wait member or a command through a ref of another definition or of the other workflow form answers `RunOfAnotherDefinition` and changes nothing.
 
 ```python
 from horsies import AsyncHorsies, DurableRunRef, NOT_KNOWN, TaskRunId, TaskRunRef, WorkflowRunId

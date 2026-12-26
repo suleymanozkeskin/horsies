@@ -197,9 +197,9 @@ export function program(mode: Mode): Program {
 
     const child = await ctx.runChild(vendorSession, { ref: `${value.ref}-child` });
     const refusals: Refusals = { stepCode: codeOf(step), childCode: codeOf(child) };
-    const waited = await ctx.waitFirst([Resume.arrival()], { until: RESUME_WINDOW });
+    const waited = await ctx.wait(Resume.arrival(), { until: RESUME_WINDOW });
 
-    if (waited.kind === "FIRST") {
+    if (waited.kind === "SIGNAL_RECEIVED") {
       return ok(refusals);
     }
 

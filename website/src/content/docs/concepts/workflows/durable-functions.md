@@ -10,7 +10,7 @@ tags: [durable function, workflow, replay, steps, signals, versions]
 
 A durable function is one of the two forms of a workflow. The other form is a [graph](/horsies/concepts/workflows/graphs/). Both forms run on the same engine: they have the same run states, the same deadlines and the same child runs. They take the same commands and signals, except that a graph takes no `request_end`, no `move_to_version`, and only signals with no reply.
 
-A durable function is an `async def` or `def` function. The body runs steps (tasks), waits for signals and time, and decides with `if` and `match`. The run can wait for days. While it waits it holds no worker seat and no process.
+A durable function is an `async def` or `def` function. The body runs steps (tasks), waits for signals and time, and decides with `if` and `match`. The run can wait for days. While it waits, after a short linger, it holds no worker seat and no process.
 
 ## An Example
 
@@ -255,12 +255,15 @@ check passed: 3 definitions, 0 builders
 [DEFAULT] retry (task price_item): none (at most one attempt)
 [DEFAULT] retention (task price_item): 7 days
 [DEFAULT] cancel_grace (task price_item): 5 s
+[DEFAULT] output_limit (task price_item): 1 GiB
 [DEFAULT] queue (task check_stock): default (priority 50)
 [DEFAULT] retry (task check_stock): none (at most one attempt)
 [DEFAULT] retention (task check_stock): 7 days
 [DEFAULT] cancel_grace (task check_stock): 5 s
+[DEFAULT] output_limit (task check_stock): 1 GiB
 [DEFAULT] queue (workflow checkout version 1): default (priority 50)
 [DEFAULT] retention (workflow checkout version 1): 7 days
+[WORKER] a lost worker is declared dead after 185 s (self_stop_after 120 s + beat_interval 30 s + kill of the children 5 s + liveness_margin 30 s); its running work is recovered within 310 s (+ beat_interval 30 s + kill of the children 5 s + 3 recovery turns of 30 s)
 receipt total: 600 approved by: ada
 declared error OUT_OF_STOCK for xylophone
 ```
@@ -272,7 +275,7 @@ A run of a durable function is a record of calls. The worker runs the body in a 
 1. The wake-up starts the body from its first line, with the recorded input.
 2. A call on the context that the record already holds is not run again. It returns the recorded answer. This is the **replay**.
 3. The first call that the record does not hold runs for real, and its answer is recorded.
-4. A call that has to wait (a step that has not ended, a signal that has not come, a sleep) suspends the body. The wake-up ends, and the run holds no seat.
+4. A call that has to wait (a step that has not ended, a signal that has not come, a sleep) suspends the body. For a queued step, a child run or a signal, the wake-up first keeps its seat for a short time (`WorkflowPolicy(linger=)`, default 2 s), because the answer can come soon. Due work that finds no free seat takes the seat at once. Then the wake-up ends, and the run holds no seat.
 5. When the wait is over (a step ended, a signal arrived, the time passed), a new wake-up replays the record up to the wait and goes on.
 
 A wake-up holds its seat until its body has ended, and the work that the body started: its asyncio tasks, and its calls in the default executor of the loop (`asyncio.to_thread`). So the next wake-up of the run never starts beside them.
@@ -281,9 +284,9 @@ A wake-up holds its seat until its body has ended, and the work that the body st
 - When the body returns and no step of the run is open, the end of the run is recorded at once. The result does not wait for work that the body left.
 - When the body returns with open steps, the run stops them and ends in a later wake-up. The worker that still holds the seat starts that wake-up when the seat is free.
 - Three things can hold the seat after that: a body that cleans up for a long time after the suspend, an asyncio task that goes on after its cancel, and a call in a thread.
-- They hold it up to the time limit of the wake-up (`WorkflowPolicy(wake_up_time_limit=)`, default 60 s). Then the worker replaces the child process, also a shared one. It kills a shared child when the other runs in it have ended, and after `max_drain_time` at the latest.
+- They hold it up to the time limit of the wake-up (`WorkflowPolicy(wake_up_time_limit=)`, default 60 s) and 5 s more. Then the worker replaces the child process, also a shared one. It kills a shared child when the other runs in it have ended, and after `max_drain_time` at the latest.
 
-A stop or a crash of a worker ends its wake-up. The next wake-up replays the record, so a run goes on from where it was. The run holds no state in the process: a run that waits for a signal goes on after every worker stopped, and a signal that is sent while no worker runs is stored until a worker starts. After a crash of a shared child process, the next wake-up of the run waits for a worker with an isolated group (see [Where the Next Attempt Runs](/horsies/workers/execution-modes/#where-the-next-attempt-runs)). A run that crashes its wake-ups `wake_up_crash_limit` times (`WorkflowPolicy`) is quarantined with `WAKE_UP_CRASH_LIMIT_REACHED`, so that a bug does not loop for ever.
+A stop or a crash of a worker ends its wake-up. The next wake-up replays the record, so a run goes on from where it was. The run holds no state in the process: a run that waits for a signal goes on after every worker stopped, and a signal that is sent while no worker runs is stored until a worker starts. After a crash of a shared child process, the next wake-up of the run runs in an isolated child. A worker with shared groups only starts one for it, in the place of one shared seat (see [Where the Next Attempt Runs](/horsies/workers/execution-modes/#where-the-next-attempt-runs)). A run is quarantined when its count of failed wake-ups reaches `wake_up_crash_limit` (`WorkflowPolicy`), so that a bug does not loop for ever. These count: a crash of the child process alone, a blocked event loop, the wake-up time limit in the code of the run and a body that does not stop (reason `WAKE_UP_CRASH_LIMIT_REACHED`), a statement that the database refuses for a cause that stays (`DATABASE_STATEMENT_REFUSED`), and a stored row or an answer of the database that breaks its contract (`RECORD_UNREADABLE`). A stored value that does not decode into its declared type gives `RECORD_UNREADABLE` at once, at every limit. A stop, a lost worker and a database failure that can clear (such as 40P01 or 40001) do not count. A wake-up that ran well sets the count to 0. See [What Counts Toward the Crash Limit](/horsies/workers/worker-architecture/#what-counts-toward-the-crash-limit).
 
 A step that the record holds is not run again. A step that was started before a crash, and has not ended, is claimed by a worker as any task run: the retry policy of the task applies.
 
@@ -291,7 +294,7 @@ A step that the record holds is not run again. A step that was started before a 
 
 Replay needs a body that makes the same calls in the same order, given the same recorded answers. The body therefore:
 
-- reads no clock, no randomness, no file, no network and no database directly. It reads time with `await ctx.now()`, makes an id with `await ctx.new_id()`, and puts every other effect in a task. `await ctx.record(compute)` runs a pure function once and records its value. The first run and each replay give the value as the record holds it, read back as the return type of `compute`. A function that names no return type (a `lambda`) gives plain JSON: a dataclass comes back as a `dict`.
+- reads no clock, no randomness, no file, no network and no database directly. It reads time with `await ctx.now()`, makes an id with `await ctx.new_id()`, and puts every other effect in a task. `await ctx.record(compute)` runs a pure function once and records its value. The first run and each replay give `Ok(value)`, with the value as the record holds it, read back as the return type of `compute`. A value above 1 MiB gives `Err(InvalidCall)` with `VALUE_TOO_LARGE`. A function that names no return type (a `lambda`) gives plain JSON: a dataclass comes back as a `dict`.
 - does not catch the suspend. A body that catches the exception of a suspend and goes on is quarantined with `DURABLE_SUSPEND_SWALLOWED`.
 - does not catch the `HorsiesDefect` of a `ctx` call that quarantined the run, and go on. A recorded value that does not fit its declared type quarantines the run with `RECORD_UNREADABLE`. When the value codec raises on a value of a `ctx` call, on a stored value or on the returned value, the wake-up ends, and the run is due again after 5 seconds. A call that has no `InvalidCall` outcome quarantines the run with `WORKFLOW_CODE_RAISED` when the engine refuses it: a step input above the stored value limit, a step deadline of zero length, a sleep of zero, a second reply to one signal. The detail of the quarantine names the call and the code of the refusal. An `except` around the `ctx` call does not change that, and each later `ctx` call raises the same error. A call that has an `InvalidCall` outcome, for example `ctx.signal`, gives the refusal to the body, and the body goes on. A step input, a published value or a reply that does not fit its declared type is different: the `HorsiesDefect` comes before the call is made, and it quarantines the run only when it ends the body. A body that catches it goes on, and the run can complete without that call.
 - makes the calls of a replay in the same order. A replay that meets another kind of call, another name or another order quarantines the run with `JOURNAL_MISMATCH`, and so does a body that returns before it made every recorded call. A replay that meets another input for a recorded step quarantines it with `STEP_INPUT_CHANGED`.
@@ -345,21 +348,23 @@ async def settle_order(ctx: AsyncWorkflowContext, order: Order) -> WorkflowResul
 | Call | What it does |
 |------|--------------|
 | `run_step(task, input)` | Sends a task run as a step and waits for its end. The answer is `Completed(value)`, a declared error of the task as itself, or a `NotCompleted`. A step whose `start_by` names a time that passed before the start of the step sends no task run: it ends `NotCompleted` with `DEADLINE_PASSED_BEFORE_ATTEMPT`. |
-| `start_step(task, input)` | Sends a step with no wait. It gives a `Pending`. Pass it to `wait_first`, `wait_all` or `stop_steps`. |
+| `start_step(task, input)` | Sends a step with no wait. It gives a `Pending`. Pass it to `wait`, `wait_first`, `wait_all` or `stop_steps`. |
 | `start_steps(task, items)` | Sends one step of `task` for each `StepItem(input, start_by=, priority=, end_hooks=)`, 1 to 10,000, and gives their `Pending` in item order for `wait_all_list`. An item that a full run limit or a passed start bound refuses is a step that failed; the other items start. A list that does not fit into the segment starts nothing: raise `max_steps_per_segment` (default 1,000). A wait takes one place of the segment too, so with a wait the largest list is 9,999. |
 | `run_inline_step(task, input)` | Runs a short task in the seat of the wake-up, with no queue. It takes no deadline and no priority. The retry policy of the task applies. A step that passes its timeout gets a stop request, and is cancelled when the `cancel_grace` of its task passed, or just before the time limit of its wake-up when that comes first. The step ends when its code has stopped, so a retry never starts beside it. It also gets a stop request when the run is cancelled or failed with its running steps, and when the deadline of the run passes (`WORKFLOW_RUN_ENDING`): it has the same grace, its result is dropped, it ends cancelled, and then the run ends. When its worker stops (`WORKER_DRAINING`), it gets a stop request and can run on up to the drain deadline of the worker. `check` refuses `INLINE_STEP_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT`, `INLINE_STEP_OF_LIMITED_TASK`, `INLINE_STEP_TASK_PUBLISHES_VALUE` and `INLINE_STEP_ISOLATION_REFUSED`. |
 | `run_database_step(task, input)` | Runs a `@horsies.database_step_task`. Its body writes your tables in the transaction that records the step. A body that returns after a refused call or a failed statement of its transaction stores nothing: the attempt ends with `STEP_TRANSACTION_ABORTED`, and a retry policy can name this code. A deadlock or a serialization failure (SQLSTATE class 40) uses no attempt: the next wake-up runs the step again. The body holds no lock of the run: a signal, a cancel and a pause of the run do not wait for it. When another worker took the run during the body, nothing of the step is written. See [Database Steps](#database-steps). |
 | `run_child(workflow, input)` / `start_child(...)` | Starts a durable function or a graph as a child run. See [Child Workflows](/horsies/concepts/workflows/subworkflows/). |
 | `send`, `send_keyed`, `start`, `start_keyed`, `signal`, `signal_or_start` | The writes of an app, recorded. The body does not wait for the run that it made. A target that is not registered quarantines the run with `SENT_RUN_NOT_IN_DEFINITIONS`. |
 | `state(run)`, `published(run, value)` | Reads, recorded. List the definition of the other run in `other_targets`. |
-| `publish(value, v)` | Writes a published value of this run. A failed write gives no outcome: horsies records it and the run goes on. A value over the registered limit quarantines the run. No step records it: after a deploy that raises the limit, an unblock publishes the value. |
+| `publish(value, v)` | Writes a published value of this run. It gives no outcome. When the database fails during the write, the wake-up ends, and the next wake-up makes the call again. A value over the registered limit, or a name that `published=` does not list, quarantines the run. No step records such a call: after a deploy that corrects the cause, an unblock publishes the value. |
 | `reply(received, value)` | Answers a received signal that has a reply type. A second reply to one signal is a defect: it writes nothing and quarantines the run. |
-| `wait(member, until=)` | Waits for one member (a signal, the end request, a `Pending`, a `ChangeOf` member), or for `until`. The answer is the answer of the member itself, or `TimeReached`. |
-| `wait_first(m1, ..., until=, others=)` | Waits for the first of 1 to 8 members (a signal, a `Pending`, a `ChangeOf` member), or for `until`. `others` says what happens to the members that did not come first: see [Members That Did Not Come First](#members-that-did-not-come-first). The answer names the member: `First(x)`, `Second(x)`, ..., or `TimeReached`. List the definition of the run of a `ChangeOf` member in `other_targets`. |
+| `wait(member, until=, unfinished=)` | Waits for one member (a signal, the end request, a `Pending`, a `ChangeOf` member), or for `until`. The answer is the answer of the member itself, or `TimeReached`. List the definition of the run of a `ChangeOf` member in `other_targets`. |
+| `wait_first(Named("a", m1), Named("b", m2), ..., until=, unfinished=)` | Waits for the first of 2 to 8 members, or for `until`. The answer is `First(member, answer)` with the name of the member, or `TimeReached`: see [Wait for the First of Several Members](#wait-for-the-first-of-several-members). |
+| `wait_first_list(members, until=, unfinished=)` | The same for a list of 1 to 10,000 members of one answer type that the run makes. The answer is `FirstOfList(index, answer)` with the index in the list, or `TimeReached`. |
 | `wait_all(m1, ..., until=, on_signal=)` | Waits for 1 to 8 members. `wait_all_list(list)` takes 1 to 10,000. A signal in `on_signal` ends the wait early. `until` is needed with `on_signal` and with a `ChangeOf` member. Without `until` every member is a `Pending`, and the answer is the tuple of their ends: no `TimeReached` can come. |
-| `stop_steps(*pending)` | Asks 1 to 1,000 open steps or children to stop. A step that ended keeps its outcome. |
-| `sleep(until)` | Suspends for a `timedelta` or until a `datetime`. A sleep longer than the deadline of the run is refused with `SLEEP_LONGER_THAN_DEADLINE`. |
-| `now()`, `new_id()`, `record(f)` | Recorded values. |
+| `stop_steps(*pending)` | Stops 1 to 1,000 open steps or children, and waits until each one has ended. A running step has its cancel grace. A step that ended keeps its outcome. |
+| `sleep(until)` | Suspends for a `timedelta` or until a `datetime`. The length has no maximum. A sleep that ends after the deadline of the run is not refused: the run ends at its deadline. |
+| `now()`, `new_id()` | A recorded time and a recorded id. |
+| `record(f)` | Runs `f` once and records its value. It gives `Ok(value)`, or `Err(InvalidCall)`. |
 | `patch_applies(patch)` | Recorded: true in a run that first asks for the patch on a build that has it. False in a run whose record already goes past that first call. Each later call gives the same answer, until a new segment. |
 | `new_segment(workflow, input)` | Goes on in a fresh record with the same run id. See below. |
 | `cancel`, `pause`, `resume`, `unblock`, `fail`, `request_end`, `move_to_version` | The commands of an app, recorded. A body cannot command its own run (`CommandOnOwnRun`). |
@@ -383,6 +388,26 @@ async def settle_order(ctx: AsyncWorkflowContext, order: Order) -> WorkflowResul
 A step that ends with a declared error of its task comes back as that error: `case OutOfStock(sku=sku)`. The author decides what the error means for the run: return an error of the function, compensate, or go on.
 
 A step that fails, is cancelled or misses its deadline comes back as `NotCompleted(...)`. A body that returns that `NotCompleted` ends the run as failed, with the step as the cause (`FAILED_OUTCOME_RETURNED`). A body that never looks at a failed step ends the run with `UNHANDLED_FAILED_OUTCOME`. `ignore(outcome)` is the written discard.
+
+### Pass a Failure Up
+
+When a failure of a step or a child is also the failure of the run, return `passed_up()` of the outcome:
+
+<!-- check: skip partial -- the end of a durable body; the page shows no body around it -->
+```python
+match (await ctx.run_step(reserve_stock, order)).passed_up():
+    case Completed(receipt):
+        return Ok(receipt)
+    case failure:
+        return failure
+```
+
+- `Completed(value)` and `NotCompleted(...)` stay as they are. The run then ends as in the paragraph above.
+- A declared error becomes `Err(error)`: the run ends with that error.
+- The type checker refuses `return failure` when the errors of the function do not include a declared error of the step. Add the error to the function, or say with a `case` what it means for the run.
+- Handle a failure on the outcome itself, and use `passed_up()` only to return it. A `case Err(...)` on the result is not a look at the outcome: a body that handles the error there and returns something else ends the run with `UNHANDLED_FAILED_OUTCOME`.
+
+Each outcome of `run_step`, `run_inline_step`, `run_database_step` and `run_child` has the method, and so has each outcome that `wait_all` gives for a `Pending`.
 
 ## Database Steps
 
@@ -480,7 +505,7 @@ This is not the connection of your own transaction. In [Send in Your Transaction
 | Columns of an answer | `boolean`, the integer types, `real`, `double precision`, the text types, `bytea`, `uuid`, `timestamptz`, `json` and `jsonb`. Cast a column of another type: `amount::text`. A function that returns nothing (the type `void`, as `pg_notify`) answers `None`. |
 | Rows of an answer | At most 10,000 for each statement. |
 | Transaction control | A statement that starts with `BEGIN`, `COMMIT`, `ROLLBACK`, `SAVEPOINT` or a similar word is refused. |
-| Settings | `statement_timeout` and `lock_timeout` are the time that the step has left. The planner settings (`jit`, `plan_cache_mode`, `enable_seqscan`, `enable_bitmapscan`) are those of your server, your database and your role. A `SET LOCAL` of the body holds for the body only. |
+| Settings | `statement_timeout` and `lock_timeout` are the time that the step has left. `search_path` and the planner settings (`jit`, `plan_cache_mode`, `enable_seqscan`, `enable_bitmapscan`) are those of your server, your database and your role, so a table name without a schema is your table. A `SET LOCAL` of the body holds for the body only. |
 | A failed statement | `execute` raises `DatabaseStatementFailed`. After a refusal of the database, nothing of the transaction can commit. Let the exception leave the body, or return an error. **Do not catch it and return a value.** |
 
 The `cause` of `DatabaseStatementFailed` is one of three:
@@ -488,26 +513,58 @@ The `cause` of `DatabaseStatementFailed` is one of three:
 | `cause` | Meaning |
 |---------|---------|
 | `StatementRefusedByDatabase(sqlstate)` | PostgreSQL refused the statement. `sqlstate` is its SQLSTATE, for example `23505`. |
-| `StatementConnectionLost()` | The connection was lost, or the statement was not sent. Nothing of the step commits, whatever the body does next. The next wake-up runs the body again, and this uses no attempt of the policy. |
+| `StatementConnectionLost()` | The connection was lost, or horsies did not send the statement. Nothing of the body commits, whatever it does next. After a lost connection the next wake-up runs the body again, and this uses no attempt of the policy. When the `timeout` of the step passed before the statement, the attempt ends with `TASK_TIMEOUT`, and the retry policy decides. |
 | `StatementRefusedByHorsies(code)` | horsies refused the statement or its answer: `TRANSACTION_CONTROL`, `TRANSACTION_ABORTED` (an earlier statement or call failed), `ANSWER_TOO_LARGE`, `COLUMN_TYPE_NOT_SUPPORTED`, `PARAMETER_REFUSED`, `TIME_ZONE_MISSING` or `NO_OPEN_STEP` (the body has ended). |
 
-## Members That Did Not Come First
+## Wait for the First of Several Members
 
-`others` of `ctx.wait_first` says what happens to the members that did not come first. When `until` passed, that is each member.
+Give each member of `ctx.wait_first` a name with `Named`. The answer carries the name of the member that came first.
 
-| `others` | Meaning |
-|----------|---------|
-| `OtherMembers.LET_RUN` (the default) | A step or a child goes on while the body runs. Wait for it later, or stop it with `ctx.stop_steps(pending)`. |
-| `OtherMembers.STOP` | The open steps and children among them are stopped, as `ctx.stop_steps` does. |
+<!-- check: skip partial -- one wait of a durable body; the page shows no body around it -->
+```python
+primary = await ctx.start_step(charge_primary, order)
+backup = await ctx.start_step(charge_backup, order)
+match await ctx.wait_first(
+    Named("primary", primary),
+    Named("backup", backup),
+    Named("override", ManualOverride.arrival()),
+    until=timedelta(minutes=10),
+):
+    case First("primary" | "backup", outcome):
+        match outcome:
+            case Completed(receipt):
+                return Ok(receipt)
+            case NotCompleted() as failure:
+                return failure
+    case First("override", received):
+        return Ok(received.payload.receipt)
+    case TimeReached():
+        return Err(NoAnswer(order_id=order.order_id))
+```
+
+- Match the name first, and then the answer in a second `match`. A type checker does not see `First("primary", Completed(receipt))` beside `First("primary", NotCompleted())` as complete.
+- A name is a text that is written in the call, and it is an identifier: an ASCII letter or `_` first, then ASCII letters, digits or `_`, and not `_` alone. `horsies check` refuses a computed name (`WAIT_MEMBER_NAME_NOT_LITERAL`), an empty name (`WAIT_MEMBER_NAME_EMPTY`), another text (`WAIT_MEMBER_NAME_NOT_IDENTIFIER`) and a name that two members have (`WAIT_MEMBER_NAME_REPEATED`).
+- The check reads each member that the body writes, in the call or in a variable. A member that a helper function builds is not read: the call itself refuses its bad name when the body runs, and the run is quarantined.
+- A call with more than 8 members is refused (`WAIT_MEMBER_COUNT_ABOVE_MAXIMUM`), and so is a call that takes its members from a list (`WAIT_MEMBER_LIST_NOT_LITERAL`). For one member, use `ctx.wait`. For members that the run makes in a loop, use `ctx.wait_first_list`.
+- The record of the run holds the position of the member, not its name. A deploy that changes the order of the members of an open wait is a change of the body: use a new version or a patch.
+
+## Members That Have Not Finished
+
+`unfinished` of `ctx.wait`, `ctx.wait_first` and `ctx.wait_first_list` says what happens to the members that have not finished when the answer comes. When `until` passed, that is each member.
+
+| `unfinished` | Meaning |
+|--------------|---------|
+| `Unfinished.LET_RUN` (the default) | A step or a child goes on while the body runs. Wait for it later, or stop it with `ctx.stop_steps(pending)`. |
+| `Unfinished.STOP` | The open steps and children among them are stopped, as `ctx.stop_steps` does. |
 
 <!-- check: skip partial -- one wait of a durable body; the page shows no body around it -->
 ```python
 charge = await ctx.start_step(charge_card, order)
-match await ctx.wait_first(charge, until=timedelta(minutes=2), others=horsies.OtherMembers.STOP):
-    case horsies.First(outcome):
-        ...
+match await ctx.wait(charge, until=timedelta(minutes=2), unfinished=horsies.Unfinished.STOP):
     case horsies.TimeReached():
         ...  # `charge_card` does not run any more
+    case outcome:
+        ...
 ```
 
 With `STOP`, the answer comes when the stopped steps have ended. A step that waits is cancelled at once. An attempt that runs gets a stop request (`STOPPED_BY_WORKFLOW_CODE`) and ends inside its cancel grace, so a wait whose `until` passed can answer that much later. The effect of an attempt before its stop is not undone. A signal and a `ChangeOf` member have nothing to stop.
@@ -522,7 +579,7 @@ For work that must go on after the run, use `ctx.send` or `ctx.start`. The run t
 
 ## Segments
 
-A run record holds up to `max_steps_per_segment` calls (1 to 10,000, default 1,000). A body that loops without end, such as a polling loop or a subscription, must end its segment before the record is full. `ctx.new_segment(workflow, input)` is not awaited. It returns `Ok(NewSegment)` or `Err(NewSegmentWithOpenSteps)`. Return the `NewSegment` value from the body: the run goes on from line 1 of the function with the new input, a fresh record and the same run id. It needs every step of the old segment to be ended (`NEW_SEGMENT_WITH_OPEN_STEPS`). A full record quarantines the run with `SEGMENT_FULL`. A segment keeps the limit that your code declared when the segment began: a deploy with a lower limit holds from the next segment. After a deploy with a higher limit, you can unblock a run that was quarantined with `SEGMENT_FULL`. A new segment can name another version of the workflow. That version must have the same run limit and must accept each signal that waits in the buffer of the run. Otherwise the run is quarantined with `NEW_SEGMENT_CHANGES_RUN_LIMIT` or `NEW_SEGMENT_DROPS_BUFFERED_SIGNAL`.
+A run record holds up to `max_steps_per_segment` calls (1 to 10,000, default 1,000). A body that loops without end, such as a polling loop or a subscription, must end its segment before the record is full. `ctx.new_segment(workflow, input)` is not awaited. It returns `Ok(NewSegment)`, `Err(NewSegmentWithOpenSteps)` or `Err(InvalidCall)`. Return the `NewSegment` value from the body: the run goes on from line 1 of the function with the new input, a fresh record and the same run id. It needs every step of the old segment to be ended (`NEW_SEGMENT_WITH_OPEN_STEPS`). An input over the size limit of a stored value gives `VALUE_TOO_LARGE`: the size is known when the body has returned, so horsies records the refusal and runs the body again at once. Return the segment right after the call: a body that makes another `ctx` call between the two is held (`WORKFLOW_CODE_RAISED`) when the input is over the limit. A full record quarantines the run with `SEGMENT_FULL`. A segment keeps the limit that your code declared when the segment began: a deploy with a lower limit holds from the next segment. After a deploy with a higher limit, you can unblock a run that was quarantined with `SEGMENT_FULL`. A new segment can name another version of the workflow. That version must have the same run limit and must accept each signal that waits in the buffer of the run. Otherwise the run is quarantined with `NEW_SEGMENT_CHANGES_RUN_LIMIT` or `NEW_SEGMENT_DROPS_BUFFERED_SIGNAL`.
 
 ## Versions and Patches
 
@@ -565,8 +622,9 @@ async def checkout_v2(ctx: AsyncWorkflowContext, input: CheckoutInput) -> Workfl
 | Limit | Value |
 |-------|-------|
 | Nesting depth of child runs | 32 (`CHILD_DEPTH_LIMIT_REACHED`) |
-| Members of one `wait_first` or `wait_all` | 1 to 8 |
-| Members of `wait_all_list` | 1 to 10,000 |
+| Members of one `wait_first` | 2 to 8 |
+| Members of one `wait_all` | 1 to 8 |
+| Members of `wait_first_list` or `wait_all_list` | 1 to 10,000 |
 | Items of `start_steps` | 1 to 10,000 |
 | Calls in one segment | `max_steps_per_segment`, 1 to 10,000, default 1,000 |
 | `end_hooks` of a definition | 0 to 8 |

@@ -25,6 +25,20 @@ const OWN_PROCESS_VARIABLE: &str = "HORSIES_TEST_OWN_PROCESS_MODULE";
 /// not depend on the number.
 const OWN_PROCESS_TEST_THREADS: &str = "--test-threads=4";
 
+/// Asserts that this process was started for one test module. `state` is what the caller is about to
+/// change for the whole process: in the shared process the tests beside it would meet the change.
+///
+/// # Panics
+///
+/// In a process that the tests of several modules share.
+pub(crate) fn assert_no_test_shares_the_process(state: &str) {
+    assert!(
+        std::env::var_os(OWN_PROCESS_VARIABLE).is_some(),
+        "a test installs {state} for the whole process, which other tests share: give its module a \
+         process of its own (`OwnProcess`)"
+    );
+}
+
 /// A test module that runs in a process of its own.
 pub(crate) struct OwnProcess {
     /// The path of the module in the library, as a test name begins it
@@ -53,7 +67,7 @@ impl OwnProcess {
 
     /// Runs the tests of the module in a process of their own, where no
     /// child host booted, and asserts that they passed. Returns at once in
-    /// the process of its own.
+    /// each process of its own, of this module or of another one.
     ///
     /// The started process names its databases with the prefix of this
     /// process without its last `_`, then the database tag: the prefix of
@@ -65,7 +79,8 @@ impl OwnProcess {
     /// When the process does not start, ends with a failure, or runs no test
     /// of the module: the test fails with the report of the process.
     pub(crate) fn run_module(&self) {
-        if self.runs_here() {
+        // Also in the process of an outer module: that process runs the outer module only.
+        if std::env::var_os(OWN_PROCESS_VARIABLE).is_some() {
             return;
         }
         let parent_prefix = database_name_prefix();
@@ -92,10 +107,177 @@ impl OwnProcess {
             run.status,
             String::from_utf8_lossy(&run.stderr)
         );
+        // The spawner test itself is one of them: it returns at once there.
         assert!(
-            report.contains("test result: ok.") && report.contains(" passed; 0 failed"),
-            "the tests of {} did not run: {report}",
+            passed_tests(&report).is_some_and(|passed| passed > 1),
+            "no test of {} ran beside its spawner: {report}",
             self.module
         );
+    }
+}
+
+/// The count of the passed tests in the `report` of a test program whose tests all
+/// passed; `None` for any other text. Pure.
+fn passed_tests(report: &str) -> Option<u32> {
+    let (_, counts) = report.split_once("test result: ok. ")?;
+    let (passed, _) = counts.split_once(" passed; 0 failed")?;
+    passed.parse().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    use super::{assert_no_test_shares_the_process, passed_tests, OwnProcess};
+
+    /// The call that gives a module its process, as a source file writes it.
+    const CALL: &str = "OwnProcess::of_module(";
+
+    /// The Rust files below `root`.
+    fn rust_files_below(root: &Path) -> Vec<PathBuf> {
+        let mut files = Vec::new();
+        let mut folders = vec![root.to_path_buf()];
+        while let Some(folder) = folders.pop() {
+            let entries = fs::read_dir(&folder)
+                .unwrap_or_else(|error| panic!("read {}: {error}", folder.display()));
+            for entry in entries {
+                let path = entry.expect("an entry of a source folder").path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else if path.extension().is_some_and(|extension| extension == "rs") {
+                    files.push(path);
+                }
+            }
+        }
+        files
+    }
+
+    /// The text of the next string literal of `text`, and the text after it. The
+    /// two arguments of [`CALL`] are literals with no escape. Pure.
+    fn next_literal(text: &str) -> Option<(&str, &str)> {
+        let (_before, after_the_open_quote) = text.split_once('"')?;
+        after_the_open_quote.split_once('"')
+    }
+
+    /// The module and the database tag of each [`CALL`] in the source files of
+    /// the crate, without this file.
+    fn modules_and_tags() -> Vec<(String, String)> {
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let this_file = source.join("test_support").join("own_process.rs");
+        let mut found = Vec::new();
+        for file in rust_files_below(&source) {
+            if file == this_file {
+                continue;
+            }
+            let text = fs::read_to_string(&file)
+                .unwrap_or_else(|error| panic!("read {}: {error}", file.display()));
+            for (at, call) in text.match_indices(CALL) {
+                let arguments = &text[at + call.len()..];
+                let Some((module, after_the_module)) = next_literal(arguments) else {
+                    panic!("{}: a call with no module literal", file.display());
+                };
+                let Some((tag, _rest)) = next_literal(after_the_module) else {
+                    panic!("{}: a call with no tag literal", file.display());
+                };
+                found.push((module.to_owned(), tag.to_owned()));
+            }
+        }
+        found
+    }
+
+    /// Whether `tag` is lowercase letters and digits, then `_`. Such a tag
+    /// begins no other tag of that form. Pure.
+    fn is_a_database_tag(tag: &str) -> bool {
+        match tag.strip_suffix('_') {
+            Some(name) => {
+                !name.is_empty()
+                    && name
+                        .chars()
+                        .all(|letter| letter.is_ascii_lowercase() || letter.is_ascii_digit())
+            }
+            None => false,
+        }
+    }
+
+    /// Two modules with one tag give their processes one database prefix, and
+    /// each process then drops and clones the databases of the other.
+    #[test]
+    fn each_module_with_a_process_of_its_own_has_a_database_tag_of_its_own() {
+        let found = modules_and_tags();
+        // A known positive: the scan reaches the calls.
+        let known = (
+            "test_runtime::lost_reply_tests".to_owned(),
+            "lr_".to_owned(),
+        );
+        assert!(
+            found.contains(&known),
+            "the scan of the source files found {} calls and not the one of {known:?}",
+            found.len()
+        );
+
+        let mut modules_of_tag: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        for (module, tag) in &found {
+            modules_of_tag
+                .entry(tag.as_str())
+                .or_default()
+                .push(module.as_str());
+        }
+        let shared: Vec<(&str, &Vec<&str>)> = modules_of_tag
+            .iter()
+            .filter(|(_tag, modules)| modules.len() > 1)
+            .map(|(tag, modules)| (*tag, modules))
+            .collect();
+        assert!(
+            shared.is_empty(),
+            "modules share a database tag: {shared:?}"
+        );
+        let malformed: Vec<&str> = modules_of_tag
+            .keys()
+            .copied()
+            .filter(|tag| !is_a_database_tag(tag))
+            .collect();
+        assert!(
+            malformed.is_empty(),
+            "a database tag is lowercase letters and digits, then `_`: {malformed:?}"
+        );
+    }
+
+    #[test]
+    fn the_count_of_a_report_is_read_only_when_all_tests_passed() {
+        let ended = "ignored; 0 measured; 9 filtered out; finished in 0.10s";
+        for (report, passed) in [
+            (
+                format!("test result: ok. 5 passed; 0 failed; 0 {ended}"),
+                Some(5),
+            ),
+            (
+                format!("test result: ok. 0 passed; 0 failed; 0 {ended}"),
+                Some(0),
+            ),
+            (
+                format!("test result: FAILED. 4 passed; 1 failed; 0 {ended}"),
+                None,
+            ),
+            ("the program ended early".to_owned(), None),
+        ] {
+            assert_eq!(passed_tests(&report), passed, "{report}");
+        }
+    }
+
+    /// A module that was renamed, and whose name here was not: its process runs no test, and that is
+    /// no success.
+    #[test]
+    #[should_panic(expected = "no test of test_support::no_such_module ran beside its spawner")]
+    fn a_module_that_does_not_exist_is_refused() {
+        OwnProcess::of_module("test_support::no_such_module", "nm_").run_module();
+    }
+
+    /// The process of this test is shared with the tests of other modules.
+    #[test]
+    #[should_panic(expected = "a test installs a state of this test for the whole process")]
+    fn a_state_for_the_whole_process_is_refused_in_a_shared_process() {
+        assert_no_test_shares_the_process("a state of this test");
     }
 }

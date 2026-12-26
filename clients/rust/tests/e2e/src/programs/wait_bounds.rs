@@ -23,10 +23,10 @@ use std::time::Duration;
 use horsies::blocking;
 use horsies::{
     Attempt, AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec, BlockingTask,
-    BlockingTaskSpec, ChangeOf, Definitions, DurableFunction, DurableFunctionCall,
-    DurableFunctionSpec, DurableRunRef, EndRequest, EndRequested, Execution, FirstOf1, FirstOf2,
-    NoError, PublishedValue, RunStop, Seen, Signal, SignalReceived, StopRequestAnswer, Task,
-    TaskRunId, TaskRunRef, TaskSpec, Worker, WorkflowContext, WorkflowPolicy,
+    BlockingTaskSpec, BoundedWaitAnswer, ChangeOf, Definitions, DurableFunction,
+    DurableFunctionCall, DurableFunctionSpec, DurableRunRef, EndRequest, Execution, NoError,
+    PublishedValue, RunStop, Seen, Signal, SignalReceived, StopRequestAnswer, Task, TaskRunId,
+    TaskRunRef, TaskSpec, Worker, WorkflowContext, WorkflowPolicy, wait_first,
 };
 use serde::{Deserialize, Serialize};
 
@@ -112,26 +112,21 @@ pub struct OfDesk {
 /// The text of a wait that its bound ended.
 pub const TIME_REACHED: &str = "TIME_REACHED";
 
-fn call_text(answer: FirstOf1<SignalReceived<Call, std::convert::Infallible>>) -> String {
+/// The text of a wait that an end request ended.
+const END_REQUESTED: &str = "END_REQUESTED";
+
+fn call_text(answer: BoundedWaitAnswer<SignalReceived<Call, std::convert::Infallible>>) -> String {
     match answer {
-        FirstOf1::First(received) => format!("CALL {}", received.payload.note),
-        FirstOf1::TimeReached(_) => TIME_REACHED.to_owned(),
+        BoundedWaitAnswer::Member(received) => format!("CALL {}", received.payload.note),
+        BoundedWaitAnswer::TimeReached(_) => TIME_REACHED.to_owned(),
     }
 }
 
-fn end_request_text<S: Debug>(answer: FirstOf2<EndRequested, S>) -> String {
+fn position_text<R: Debug>(answer: BoundedWaitAnswer<Result<Seen<i64>, R>>) -> String {
     match answer {
-        FirstOf2::First(_) => "END_REQUESTED".to_owned(),
-        FirstOf2::Second(stood) => format!("STAND {stood:?}"),
-        FirstOf2::TimeReached(_) => TIME_REACHED.to_owned(),
-    }
-}
-
-fn position_text<R: Debug>(answer: FirstOf1<Result<Seen<i64>, R>>) -> String {
-    match answer {
-        FirstOf1::First(Ok(seen)) => format!("POSITION {}", seen.value),
-        FirstOf1::First(Err(refused)) => format!("REFUSED {refused:?}"),
-        FirstOf1::TimeReached(_) => TIME_REACHED.to_owned(),
+        BoundedWaitAnswer::Member(Ok(seen)) => format!("POSITION {}", seen.value),
+        BoundedWaitAnswer::Member(Err(refused)) => format!("REFUSED {refused:?}"),
+        BoundedWaitAnswer::TimeReached(_) => TIME_REACHED.to_owned(),
     }
 }
 
@@ -242,19 +237,23 @@ macro_rules! async_program {
                     };
                     let (first_wait, second_wait) = match awaited {
                         Awaited::Signal => {
-                            let first = ctx.wait_first((CALL.arrival(),), SHORT_BOUND).await;
-                            let second = ctx.wait_first((CALL.arrival(),), FAR_BOUND).await;
+                            let first = ctx.wait(CALL.arrival(), SHORT_BOUND).await;
+                            let second = ctx.wait(CALL.arrival(), FAR_BOUND).await;
                             (call_text(first), call_text(second))
                         }
                         Awaited::EndRequest => {
-                            let stand = ctx.start_step(Stand::call(of_desk)).await;
-                            let first = ctx
-                                .wait_first((EndRequest::arrival(), stand.clone()), SHORT_BOUND)
-                                .await;
-                            let second = ctx
-                                .wait_first((EndRequest::arrival(), stand), FAR_BOUND)
-                                .await;
-                            (end_request_text(first), end_request_text(second))
+                            let stand = ctx.start_step(Stand::step_call(of_desk)).await;
+                            let first = wait_first!(ctx, until = SHORT_BOUND, {
+                                _requested = EndRequest::arrival() => END_REQUESTED.to_owned(),
+                                stood = stand.clone() => format!("STAND {stood:?}"),
+                                timeout => TIME_REACHED.to_owned(),
+                            });
+                            let second = wait_first!(ctx, until = FAR_BOUND, {
+                                _requested = EndRequest::arrival() => END_REQUESTED.to_owned(),
+                                stood = stand => format!("STAND {stood:?}"),
+                                timeout => TIME_REACHED.to_owned(),
+                            });
+                            (first, second)
                         }
                         Awaited::PublishedValue => {
                             let courier = ctx
@@ -263,9 +262,9 @@ macro_rules! async_program {
                                 .unwrap_or_else(|reason| panic!("send refused: {reason:?}"))
                                 .run;
                             let first = ctx
-                                .wait_first((ChangeOf::published(&courier, POSITION),), SHORT_BOUND)
+                                .wait(ChangeOf::published(&courier, POSITION), SHORT_BOUND)
                                 .await;
-                            let second = ctx.wait_first((CALL.arrival(),), FAR_BOUND).await;
+                            let second = ctx.wait(CALL.arrival(), FAR_BOUND).await;
                             (position_text(first), call_text(second))
                         }
                     };
@@ -357,24 +356,31 @@ pub mod shared_thread {
             };
             let (first_wait, second_wait) = match awaited {
                 Awaited::Signal => {
-                    let first = ctx.wait_first((CALL.arrival(),), SHORT_BOUND);
-                    let second = ctx.wait_first((CALL.arrival(),), FAR_BOUND);
+                    let first = ctx.wait(CALL.arrival(), SHORT_BOUND);
+                    let second = ctx.wait(CALL.arrival(), FAR_BOUND);
                     (call_text(first), call_text(second))
                 }
                 Awaited::EndRequest => {
-                    let stand = ctx.start_step(Stand::call(of_desk));
-                    let first = ctx.wait_first((EndRequest::arrival(), stand.clone()), SHORT_BOUND);
-                    let second = ctx.wait_first((EndRequest::arrival(), stand), FAR_BOUND);
-                    (end_request_text(first), end_request_text(second))
+                    let stand = ctx.start_step(Stand::step_call(of_desk));
+                    let first = blocking::wait_first!(ctx, until = SHORT_BOUND, {
+                        _requested = EndRequest::arrival() => END_REQUESTED.to_owned(),
+                        stood = stand.clone() => format!("STAND {stood:?}"),
+                        timeout => TIME_REACHED.to_owned(),
+                    });
+                    let second = blocking::wait_first!(ctx, until = FAR_BOUND, {
+                        _requested = EndRequest::arrival() => END_REQUESTED.to_owned(),
+                        stood = stand => format!("STAND {stood:?}"),
+                        timeout => TIME_REACHED.to_owned(),
+                    });
+                    (first, second)
                 }
                 Awaited::PublishedValue => {
                     let courier = ctx
                         .send(Courier::call(of_desk))
                         .unwrap_or_else(|reason| panic!("send refused: {reason:?}"))
                         .run;
-                    let first =
-                        ctx.wait_first((ChangeOf::published(&courier, POSITION),), SHORT_BOUND);
-                    let second = ctx.wait_first((CALL.arrival(),), FAR_BOUND);
+                    let first = ctx.wait(ChangeOf::published(&courier, POSITION), SHORT_BOUND);
+                    let second = ctx.wait(CALL.arrival(), FAR_BOUND);
                     (position_text(first), call_text(second))
                 }
             };

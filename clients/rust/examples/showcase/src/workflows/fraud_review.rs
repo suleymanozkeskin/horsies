@@ -5,12 +5,12 @@ use std::convert::Infallible;
 use std::time::Duration;
 
 use horsies::{
-    DurableFunction, DurableFunctionSpec, Execution, FirstOf1, RunDeadline, RunStop, Signal,
-    StepError, Task, WorkflowContext,
+    BoundedWaitAnswer, DurableFunction, DurableFunctionSpec, Execution, RunDeadline, RunStop,
+    Signal, StepError, Task, WorkflowContext,
 };
 use serde::{Deserialize, Serialize};
 
-use super::{ReviewStage, REVIEW_STAGE};
+use super::{REVIEW_STAGE, ReviewStage};
 use crate::domain::{AcmeCode, PaymentRefund};
 use crate::tasks::payments::{
     ReconcilePayments, ReconcilePaymentsInput, RefundPayment, RefundPaymentInput,
@@ -53,7 +53,7 @@ impl DurableFunction for FraudReview {
     }
 
     async fn run(ctx: WorkflowContext, _input: ()) -> Result<PaymentRefund, RunStop<AcmeCode>> {
-        let reconcile = ReconcilePayments::call(ReconcilePaymentsInput {
+        let reconcile = ReconcilePayments::step_call(ReconcilePaymentsInput {
             window: format!("dispute-{ORDER_ID}"),
         });
         match ctx.run_step(reconcile).await {
@@ -62,30 +62,28 @@ impl DurableFunction for FraudReview {
                 ctx.publish(REVIEW_STAGE, ReviewStage::WaitingForPerson)
                     .await;
                 match ctx
-                    .wait_first((REFUND_DECISION.arrival(),), HUMAN_DECISION_TIMEOUT)
+                    .wait(REFUND_DECISION.arrival(), HUMAN_DECISION_TIMEOUT)
                     .await
                 {
-                    FirstOf1::First(received) => {
+                    BoundedWaitAnswer::Member(received) => {
                         ctx.publish(REVIEW_STAGE, ReviewStage::Decided).await;
                         match received.payload {
                             RefundDecision::Refund => {}
                             RefundDecision::Refuse => return Err(AcmeCode::RefundRefused.into()),
                         }
                     }
-                    FirstOf1::TimeReached(_) => return Err(AcmeCode::RefundDecisionExpired.into()),
+                    BoundedWaitAnswer::TimeReached(_) => {
+                        return Err(AcmeCode::RefundDecisionExpired.into());
+                    }
                 }
             }
             Err(StepError::NotCompleted(failure)) => return Err(failure.into()),
         }
 
-        let refund = RefundPayment::call(RefundPaymentInput {
+        let refund = RefundPayment::step_call(RefundPaymentInput {
             order_id: ORDER_ID.to_owned(),
             amount_cents: AMOUNT_CENTS,
         });
-        match ctx.run_step(refund).await {
-            Ok(refund) => Ok(refund),
-            Err(StepError::Failed(code)) => Err(code.into()),
-            Err(StepError::NotCompleted(failure)) => Err(failure.into()),
-        }
+        Ok(ctx.run_step(refund).await?)
     }
 }

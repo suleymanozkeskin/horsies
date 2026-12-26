@@ -94,7 +94,7 @@ async function approve(
 ): Promise<WorkflowResult<string, never>> {
   await ctx.publish(STAGE, "BUILDING");
   const built = await ctx.runStep(buildReport, { name: input.name, seconds: 1 });
-  if (built.kind !== "COMPLETED") return ok("not built");
+  if (built.kind !== "COMPLETED") return built;
   await ctx.publish(STAGE, "AWAITING_APPROVAL");
   const arrival = await ctx.wait(APPROVAL.arrival(), { until: Duration.minutes(30) });
   if (arrival.kind === "TIME_REACHED") return ok("not approved");
@@ -226,7 +226,7 @@ try {
   }
 
   // The feed: the events after the position of the reader.
-  const window = await app.feed.read("docs-reader", { after: registered.position, maxWait: Duration.seconds(2) });
+  const window = await app.feed.acknowledgeAndRead("docs-reader", { acknowledgeTo: registered.position, maxWait: Duration.seconds(2) });
   if (window.kind === "FEED_WINDOW") {
     const kinds = new Set(window.events.map((item) => item.event.kind));
     console.log(`feed kinds: ${[...kinds].sort().join(", ")}`);
@@ -248,7 +248,6 @@ approve_report: OPEN ACTIVE, DURABLE_FUNCTION, allows PAUSE FAIL CANCEL REQUEST_
 report_batch: ENDED COMPLETED, GRAPH
 stage: AWAITING_APPROVAL
 progress: started slow
-list: WORKFLOW report_batch ENDED COMPLETED
 list: WORKFLOW approve_report OPEN ACTIVE
 steps of report_batch: 2
 registered: approve_report v1 on default (SHARED_ASYNC)
@@ -276,7 +275,7 @@ A run declares each published value in `published`. The task body publishes with
 The feed holds the events of every run in the order of the transactions. A reader has a name and a position.
 
 - `feed.register(name, { start, maxLag })` creates a durable reader. `start` is `"NOW"`, `"OLDEST"` or a `FeedPosition`. `maxLag` is at least 1 minute: the feed keeps the unread events of the reader for that long.
-- `feed.read(name, { after, maxWait })` returns up to 1,000 events after `after`, or waits up to `maxWait`. `after` acknowledges every event up to it.
+- `feed.acknowledgeAndRead(name, { acknowledgeTo, maxWait })` acknowledges every event up to `acknowledgeTo`. Then it returns up to 1,000 events after it, or waits up to `maxWait`.
 - `feed.unregister(name)` removes the reader.
 - `feed.currentPosition()` reads the end of the feed.
 

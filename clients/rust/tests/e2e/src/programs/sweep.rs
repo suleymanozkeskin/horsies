@@ -4,12 +4,12 @@ use std::convert::Infallible;
 use std::time::Duration;
 
 use horsies::{
-    AllOf, Attempt, AttemptStop, CallerTransaction, DatabaseStepSpec, DatabaseStepStop,
-    DatabaseStepTask, Definitions, DurableFunction, DurableFunctionCall, DurableFunctionSpec,
-    DurableRunRef, Execution, FirstOf1, Graph, GraphBuilder, GraphCall, GraphChildEndReason,
-    GraphEnd, GraphRunRef, GraphSpec, HorsiesError, MatchKeyRequired, NoError, NodeEndReason,
-    NodeOutcome, NodeOutcomeValue, NodeValue, Reason, Retry, RunStop, Signal, StepError, Task,
-    TaskRunRef, TaskSpec, Worker, WorkflowContext, outcomes_of, values_of,
+    AllOf, Attempt, AttemptStop, BoundedWaitAnswer, CallerTransaction, DatabaseStepSpec,
+    DatabaseStepStop, DatabaseStepTask, Definitions, DurableFunction, DurableFunctionCall,
+    DurableFunctionSpec, DurableRunRef, Execution, Graph, GraphBuilder, GraphCall,
+    GraphChildEndReason, GraphEnd, GraphRunRef, GraphSpec, HorsiesError, MatchKeyRequired, NoError,
+    NodeEndReason, NodeOutcome, NodeOutcomeValue, NodeValue, Reason, Retry, RunStop, Signal,
+    StepError, Task, TaskRunRef, TaskSpec, Worker, WorkflowContext, outcomes_of, values_of,
 };
 use serde::{Deserialize, Serialize};
 
@@ -393,7 +393,7 @@ impl Graph for PackOrder {
             if value.damaged_item.as_deref() != Some(item.as_str()) {
                 sound.push(g.task(
                     format!("pack_{item}"),
-                    PackItem::call(PackItemIn {
+                    PackItem::node_call(PackItemIn {
                         order_id: value.order_id.clone(),
                         item: item.clone(),
                         damaged: false,
@@ -404,7 +404,7 @@ impl Graph for PackOrder {
         let mut damaged = Vec::new();
         for item in &value.items {
             if value.damaged_item.as_deref() == Some(item.as_str()) {
-                let call = PackItem::call(PackItemIn {
+                let call = PackItem::node_call(PackItemIn {
                     order_id: value.order_id.clone(),
                     item: item.clone(),
                     damaged: true,
@@ -430,9 +430,9 @@ impl Graph for PackOrder {
             .iter()
             .fold(AllOf::new(), |join, node| join.completed(node));
         let seal = if packs.is_empty() {
-            g.task("seal", SealBox::call(seal_input))
+            g.task("seal", SealBox::node_call(seal_input))
         } else {
-            g.task_after("seal", SealBox::call(seal_input), seal_join)
+            g.task_after("seal", SealBox::node_call(seal_input), seal_join)
         };
         g.end(&seal, AllOf::new().completed(&seal))
     }
@@ -454,7 +454,7 @@ impl DurableFunction for FulfilOrder {
     async fn run(ctx: WorkflowContext, value: OrderIn) -> Result<Shipment, RunStop<OrderError>> {
         let order_id = value.order.order_id.clone();
         match ctx
-            .run_step(ReserveStock::call(ReserveIn {
+            .run_step(ReserveStock::step_call(ReserveIn {
                 order_id: order_id.clone(),
             }))
             .await
@@ -472,7 +472,7 @@ impl DurableFunction for FulfilOrder {
             Err(failure) => return Err(failure.into()),
         }
         match ctx
-            .run_child(PackOrder::call(PackIn {
+            .run_child(PackOrder::child_call(PackIn {
                 order_id: order_id.clone(),
                 items: value.order.items.clone(),
                 damaged_item: value.order.damaged_item.clone(),
@@ -488,16 +488,16 @@ impl DurableFunction for FulfilOrder {
             Err(failure) => return Err(failure.into()),
         }
         let approver = match ctx
-            .wait_first((APPROVED.arrival_matching(&order_id),), APPROVAL_WINDOW)
+            .wait(APPROVED.arrival_matching(&order_id), APPROVAL_WINDOW)
             .await
         {
-            FirstOf1::First(received) => received.payload.approver,
-            FirstOf1::TimeReached(_) => {
+            BoundedWaitAnswer::Member(received) => received.payload.approver,
+            BoundedWaitAnswer::TimeReached(_) => {
                 return Err(OrderError::ApprovalExpired { order_id }.into());
             }
         };
         match ctx
-            .run_step(ShipOrder::call(ShipIn { order_id, approver }))
+            .run_step(ShipOrder::step_call(ShipIn { order_id, approver }))
             .await
         {
             Ok(shipment) => Ok(shipment),
@@ -532,7 +532,7 @@ impl Graph for FulfilBatch {
     fn build(g: &mut GraphBuilder, batch: Batch) -> GraphEnd<BatchReport> {
         let price = g.task(
             "price",
-            PriceBatch::call(PriceIn {
+            PriceBatch::node_call(PriceIn {
                 batch_id: batch.batch_id.clone(),
             }),
         );
@@ -544,7 +544,7 @@ impl Graph for FulfilBatch {
             };
             orders.push(g.child_after(
                 format!("order_{}", order.order_id),
-                FulfilOrder::call(input),
+                FulfilOrder::child_call(input),
                 AllOf::new().completed(&price),
             ));
         }
@@ -562,9 +562,9 @@ impl Graph for FulfilBatch {
             .iter()
             .fold(AllOf::new(), |join, node| join.ended(node));
         let report = if orders.is_empty() {
-            g.task("report", Summarize::call(summary))
+            g.task("report", Summarize::node_call(summary))
         } else {
-            g.task_after("report", Summarize::call(summary), ended_join)
+            g.task_after("report", Summarize::node_call(summary), ended_join)
         };
         g.end(&report, AllOf::new().completed(&report))
     }

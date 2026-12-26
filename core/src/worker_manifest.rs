@@ -505,7 +505,7 @@ pub enum WorkerEndedSpans {
 }
 
 /// The metrics endpoint of a worker process. There is no default address:
-/// the `Telemetry` metrics port of its Worker turns it on and names its
+/// the `Telemetry` metrics endpoint of its app turns it on and names its
 /// address.
 #[derive(
     Debug, Clone, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
@@ -570,6 +570,7 @@ pub enum TaskLimit {
     /// A limit of `tasks` tasks.
     Tasks { tasks: LimitTasks },
     /// No limit on the number of tasks.
+    #[serde(deserialize_with = "no_member_after_the_tag")]
     NoLimit,
 }
 
@@ -582,6 +583,7 @@ pub enum MemoryLimit {
     /// A limit of `bytes` bytes of RSS.
     Bytes { bytes: LimitBytes },
     /// No limit on the RSS of a child.
+    #[serde(deserialize_with = "no_member_after_the_tag")]
     NoLimit,
 }
 
@@ -594,6 +596,7 @@ pub enum PoolMaxSize {
     /// A pool of at most `connections` connections.
     Connections { connections: ChildPoolConnections },
     /// The size follows the seats (`core::config::child_sizing`).
+    #[serde(deserialize_with = "no_member_after_the_tag")]
     FromSeats,
 }
 
@@ -606,6 +609,7 @@ pub enum DefaultExecutor {
     /// A default executor of `threads` threads.
     Threads { threads: DefaultExecutorThreadCount },
     /// The threads follow the seats of the child (`core::config::child_sizing`).
+    #[serde(deserialize_with = "no_member_after_the_tag")]
     FromSeats,
 }
 
@@ -673,6 +677,7 @@ pub enum Isolated {
         pool: IsolatedPoolManifest,
     },
     /// The profile starts no isolated children.
+    #[serde(deserialize_with = "no_member_after_the_tag")]
     NoChildren,
 }
 
@@ -738,6 +743,7 @@ pub enum SharedAsync {
         database_step_connections: DatabaseStepConnections,
     },
     /// The profile starts no shared async children.
+    #[serde(deserialize_with = "no_member_after_the_tag")]
     NoChildren,
 }
 
@@ -758,6 +764,7 @@ pub enum SharedThread {
         database_step_connections: DatabaseStepConnections,
     },
     /// The profile starts no shared thread children.
+    #[serde(deserialize_with = "no_member_after_the_tag")]
     NoChildren,
 }
 
@@ -824,6 +831,7 @@ pub enum QueueConcurrency {
     /// (`CapOfZero`); a queue pause stops the claims of a queue.
     Tasks { tasks: QueueConcurrencyLimit },
     /// No limit of the queue; the worker and cluster limits still apply.
+    #[serde(deserialize_with = "no_member_after_the_tag")]
     NoLimit,
 }
 
@@ -848,6 +856,7 @@ pub enum Queues {
     /// The custom queues, in the order of the config.
     Custom { queues: Vec<CustomQueueManifest> },
     /// The one queue `default`.
+    #[serde(deserialize_with = "no_member_after_the_tag")]
     Default,
 }
 
@@ -858,6 +867,7 @@ pub enum Queues {
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
 pub enum ClaimLease {
     /// The app sets no lease: the worker uses its default lease.
+    #[serde(deserialize_with = "no_member_after_the_tag")]
     WorkerDefault,
     /// A lease of `micros` microseconds.
     Microseconds { micros: Microseconds },
@@ -872,6 +882,7 @@ pub enum ClusterWideCap {
     /// At most `tasks` RUNNING tasks over every worker.
     Tasks { tasks: LimitTasks },
     /// No limit of the cluster.
+    #[serde(deserialize_with = "no_member_after_the_tag")]
     NoLimit,
 }
 
@@ -917,6 +928,7 @@ pub enum PreloadLaunch {
     Command { command: ChildCommandManifest },
     /// The child program has no preload process: every child starts with
     /// `exec`.
+    #[serde(deserialize_with = "no_member_after_the_tag")]
     NoPreloadProgram,
 }
 
@@ -939,6 +951,7 @@ pub enum ChildProgram {
         parent_argv: Vec<String>,
     },
     /// The app program started again in child mode; its tasks are compiled in.
+    #[serde(deserialize_with = "no_member_after_the_tag")]
     Host,
 }
 

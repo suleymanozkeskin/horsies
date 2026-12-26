@@ -16,7 +16,7 @@
     clippy::unused_result_ok
 )]
 
-use crate::catalog::{DeployCode, InvalidCallCode, TransientCode};
+use crate::catalog::{CodeEnum, DeployCode, InvalidCallCode, TransientCode};
 
 /// Every refusal code of the public API.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, horsies_core_derive::CodeCatalog)]
@@ -123,6 +123,8 @@ pub enum RefusalCode {
     RunLimitNotRegistered,
     /// The code of a `DeployError` refusal: the call is valid and the deployment is not ready.
     RunLimitOfDefinitionDiffers,
+    /// The code of a `DeployError` refusal: the call is valid and the deployment is not ready.
+    OptionsOfDefinitionDiffer,
     /// The code of a `DeployError` refusal: the call is valid and the deployment is not ready.
     ScheduleNotRegistered,
     /// The code of a `DeployError` refusal: the call is valid and the deployment is not ready.
@@ -471,6 +473,16 @@ pub enum RefusalCode {
     CommandIdReused,
 }
 
+impl RefusalCode {
+    /// The code of the wire text `text`; `None` for any other text. Pure.
+    pub(crate) fn from_wire_value(text: &str) -> Option<Self> {
+        Self::VARIANTS
+            .iter()
+            .copied()
+            .find(|code| code.wire_value() == text)
+    }
+}
+
 impl From<TransientCode> for RefusalCode {
     /// The code of `code` in the flat catalog. Pure.
     fn from(code: TransientCode) -> Self {
@@ -551,6 +563,7 @@ macro_rules! deploy_code_arms {
             DeployCode::RetentionClassNotRegistered => Self::RetentionClassNotRegistered,
             DeployCode::RunLimitNotRegistered => Self::RunLimitNotRegistered,
             DeployCode::RunLimitOfDefinitionDiffers => Self::RunLimitOfDefinitionDiffers,
+            DeployCode::OptionsOfDefinitionDiffer => Self::OptionsOfDefinitionDiffer,
             DeployCode::ScheduleNotRegistered => Self::ScheduleNotRegistered,
             DeployCode::ScheduleTargetNotRegistered => Self::ScheduleTargetNotRegistered,
             DeployCode::ClusterSettingsNotRegistered => Self::ClusterSettingsNotRegistered,

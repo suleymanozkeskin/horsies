@@ -26,8 +26,10 @@ use std::sync::Arc;
 use super::ClientCore;
 use crate::client::connect_stage::{connected_stage_for, ConnectWait, NotConnected};
 use crate::client::{CallForm, CallGiveUp, Connected, GiveUpAfter};
+use crate::operations::dispatch::{new_build_asked_where_none_follows, Dispatched};
 use crate::operations::operation::EarlierCall;
-use crate::operations::repair::{dispatch_within_bound, BeforeFirstTry, CallBound};
+use crate::operations::repair::{dispatch_within_bound_or_build_again, BeforeFirstTry, CallBound};
+use crate::operations::wire::operation::DefaultsFrom;
 use crate::operations::{CallCopy, CallMode, CallOrigin, CoreOperation};
 use crate::refusal::{Refusal, RefusalSubject, SubjectTarget};
 
@@ -61,13 +63,17 @@ pub(crate) trait OperationSource: Send {
     fn earlier_call(&self) -> EarlierCall;
 
     /// The operation for the client `connected` of `core`. It writes nothing.
-    /// A call whose connect or build got a transient refusal asks again.
+    /// The options of the registry that the call leaves out come from
+    /// `defaults`. A call whose connect or build got a transient refusal asks
+    /// again, and so does a call whose operation asked for a new build
+    /// ([`Dispatched::BuildAgain`]): that build reads the registry.
     ///
     /// Errors: the refusal of the build.
     fn operation_on<'a>(
         &'a mut self,
         core: &'a ClientCore,
         connected: &'a Connected,
+        defaults: DefaultsFrom,
     ) -> OperationOfCall<'a, Self::Operation>;
 }
 
@@ -85,10 +91,13 @@ impl<O: CoreOperation> OperationSource for BuiltOperation<O> {
         self.0.earlier_call()
     }
 
+    /// The maker of the operation gave every option, so `_defaults` names
+    /// nothing that this source reads.
     fn operation_on<'a>(
         &'a mut self,
         _core: &'a ClientCore,
         _connected: &'a Connected,
+        _defaults: DefaultsFrom,
     ) -> OperationOfCall<'a, O> {
         Box::pin(std::future::ready(Ok(self.0.clone())))
     }
@@ -108,7 +117,12 @@ impl ClientCore {
     /// 3. the lazy connect and the operation of `source`: a transient refusal
     ///    of either runs both again;
     /// 4. the operation, with its retry and its repair
-    ///    ([`dispatch_within_bound`]).
+    ///    ([`dispatch_within_bound_or_build_again`]). An operation that was made
+    ///    with remembered options of the registry asks for a new build when the
+    ///    registry gives other options and no copy of it is written or can be:
+    ///    then the steps 3 and 4 run once more, and that build reads the
+    ///    registry. A close of the client waits for a call that writes
+    ///    ([`Connected::register_call`]).
     ///
     /// The bound of the call holds the steps 2 to 4.
     ///
@@ -148,14 +162,34 @@ impl ClientCore {
         {
             return Ok(answer);
         }
-        let (connected, operation) = self
-            .ready_for_first_try(source, &subject, terms.wait, &within)
-            .await?;
         let mode = CallMode {
             origin: CallOrigin::App,
             copy: terms.copy,
         };
-        dispatch_within_bound(&connected, operation, mode, &self.faults, &within).await
+        let mut source = source;
+        // The first build may take the options that the call leaves out from the memory
+        // of the pool. When the registry gives other options, that operation writes
+        // nothing and asks for a new build. The second build reads the registry, so its
+        // operation never asks, and its tries are the tries of the call.
+        for defaults in [DefaultsFrom::TheMemoryOfThePool, DefaultsFrom::TheRegistry] {
+            let (connected, operation) = self
+                .ready_for_first_try((&mut source, defaults), &subject, terms.wait, &within)
+                .await?;
+            let _until_the_answer = connected.register_call(&operation.lost_reply());
+            let dispatched = dispatch_within_bound_or_build_again(
+                &connected,
+                operation,
+                mode,
+                &self.faults,
+                &within,
+            )
+            .await;
+            match dispatched {
+                Dispatched::Ended(answered) => return answered,
+                Dispatched::BuildAgain => {}
+            }
+        }
+        new_build_asked_where_none_follows()
     }
 
     /// The bound of a call: the bound that the call names, or the
@@ -196,14 +230,14 @@ impl ClientCore {
     }
 
     /// The connected client and the operation of `source`, for the call at
-    /// `subject`. A transient refusal of the connect or of the build runs both
-    /// again, inside `within`.
+    /// `subject`, built with the left-out options from `defaults`. A transient
+    /// refusal of the connect or of the build runs both again, inside `within`.
     ///
     /// Errors: the answer of a call that got no first try, as
     /// [`BeforeFirstTry::pause_after`] gives it.
     async fn ready_for_first_try<S: OperationSource>(
         &self,
-        mut source: S,
+        (source, defaults): (&mut S, DefaultsFrom),
         subject: &RefusalSubject,
         wait: ConnectWait,
         within: &CallBound<'_>,
@@ -212,7 +246,7 @@ impl ClientCore {
         let mut steps = BeforeFirstTry::new(subject, &earlier, within);
         loop {
             match self
-                .connected_with_operation(&mut source, subject, wait)
+                .connected_with_operation((&mut *source, defaults), subject, wait)
                 .await
             {
                 Ok(ready) => return Ok(ready),
@@ -222,12 +256,13 @@ impl ClientCore {
     }
 
     /// One run of the steps before the first try: the connect of the client,
-    /// then the operation of `source` on it.
+    /// then the operation of `source` on it, built with the left-out options
+    /// from `defaults`.
     ///
     /// Errors: the refusal of the connect or of the build.
     async fn connected_with_operation<S: OperationSource>(
         &self,
-        source: &mut S,
+        (source, defaults): (&mut S, DefaultsFrom),
         subject: &RefusalSubject,
         wait: ConnectWait,
     ) -> Result<(Arc<Connected>, S::Operation), Refusal> {
@@ -239,7 +274,7 @@ impl ClientCore {
                 wait,
             )
             .await?;
-        let operation = source.operation_on(self, &connected).await?;
+        let operation = source.operation_on(self, &connected, defaults).await?;
         Ok((connected, operation))
     }
 }

@@ -58,6 +58,11 @@ export type HeldCall = T.HeldCall;
 /** At most this many attempts and wake-ups of a queue, or of the cluster, are claimed or running at once. */
 export type Cap = T.Cap;
 
+/** How much live output one attempt of a task stores: `OutputLimit.atMost(limit)` or `OutputLimit.UNLIMITED`. The limit
+ * counts the bytes of each chunk and 112 bytes for its row and index entry. The chunk that would pass it is not stored:
+ * the output is cut there, and the body goes on. */
+export type OutputLimit = T.OutputLimit;
+
 /** Where runs wait to be claimed. `priority` 1 is the highest (1 to 100). `cap`: the most attempts and wake-ups of the
  * queue claimed or running at once (default `Cap.UNLIMITED`). */
 export type Queue = T.Queue;
@@ -120,6 +125,8 @@ export type ScheduleSet = T.ScheduleSet;
 
 /** The registry of an app: every body (at most 10,000 `tasks` and 10,000 `workflows`), the code schedules, the
  * retention of a definition that names none (default `Retention.days(7)`), and the settings of the whole database.
+ * A process that runs no body (an app with no `worker`, `check(definitions)`) can list a definition in place of its
+ * implementation. An app with a `worker` and a `TestRuntime` refuse it (`IMPLEMENTATION_NOT_LISTED`).
  * Queues, run limits, signals and published values come from the definitions that name them.
  * - `schedules`: the code schedules of this app (absent: it owns none, and a worker deletes none).
  * - `cluster`: the settings of the whole database (absent: the defaults of `Cluster`).
@@ -161,6 +168,7 @@ import { TraceLink as engine_TraceLink } from "../engine/ids.ts";
 import { TaskRunRef as engine_TaskRunRef } from "../engine/ids.ts";
 import { HeldCall as engine_HeldCall } from "../engine/ids.ts";
 import { Cap as engine_Cap } from "../engine/definitions.ts";
+import { OutputLimit as engine_OutputLimit } from "../engine/definitions.ts";
 import { PlaceReuseDelay as engine_PlaceReuseDelay } from "../engine/definitions.ts";
 import { DEFAULT_QUEUE, Queue as engine_Queue } from "../engine/definitions.ts";
 import { Retention as engine_Retention } from "../engine/definitions.ts";
@@ -181,6 +189,7 @@ import { defineDatabaseStepTask as engine_defineDatabaseStepTask } from "../engi
 import { defineDurableFunction as engine_defineDurableFunction } from "../engine/definitions.ts";
 import { defineGraph as engine_defineGraph } from "../engine/definitions.ts";
 import { implement as engine_implement } from "../engine/definitions.ts";
+import { configureLogging as engine_configureLogging } from "../engine/logging.ts";
 import { SchedulePattern as engine_SchedulePattern } from "../engine/definitions.ts";
 import { Schedule as engine_Schedule } from "../engine/definitions.ts";
 import { ScheduleSet as engine_ScheduleSet } from "../engine/definitions.ts";
@@ -228,6 +237,7 @@ export const TraceLink: T.TraceLinkApi = engine_TraceLink;
 export const TaskRunRef: T.TaskRunRefApi = engine_TaskRunRef;
 export const HeldCall: T.HeldCallApi = engine_HeldCall;
 export const Cap: T.CapApi = engine_Cap;
+export const OutputLimit: T.OutputLimitApi = engine_OutputLimit;
 export const PlaceReuseDelay: T.PlaceReuseDelayApi = engine_PlaceReuseDelay;
 
 export const Queue: T.QueueWithDefault = Object.assign(engine_Queue, { DEFAULT: DEFAULT_QUEUE });
@@ -285,6 +295,11 @@ export const defineGraph: T.defineGraphApi = engine_defineGraph;
 /** Gives a definition its body: `(attempt, input)` for a task, `(tx, input)` for a database step task, `(ctx, input)`
  * for a durable function, and `{ checkInputs, build(g, input) }` for a graph. */
 export const implement: T.implementApi = engine_implement;
+
+/** Sets the thresholds and the sink of the log records of this process. It starts no core and can run at any time; a
+ * program calls it where it loads, so that its worker and its worker children take the same settings. With no call, a
+ * worker and its children write INFO and above, and another process writes WARNING and above. */
+export const configureLogging: T.configureLoggingApi = engine_configureLogging;
 export const SchedulePattern: T.SchedulePatternApi = engine_SchedulePattern;
 export const Schedule: T.ScheduleApi = engine_Schedule;
 export const ScheduleSet: T.ScheduleSetApi = engine_ScheduleSet;
@@ -327,7 +342,7 @@ import {
   GraphRunRef as engine_GraphRunRef,
   NOT_KNOWN as engine_NOT_KNOWN,
 } from "../engine/ids.ts";
-import { ignoreOutcome } from "./outcomes.ts";
+import { ignoreOutcome, passedUpOutcome } from "./outcomes.ts";
 
 export const h: T.hApi = engine_h;
 
@@ -354,3 +369,12 @@ export function parseLostCall(text: string): ReturnType<T.parseLostCallApi> {
 export function ignore(outcome: { readonly kind: string }): void {
   ignoreOutcome(outcome);
 }
+
+/** The outcome of a step or a child, ready for a durable body to return its failure: `COMPLETED` and `NOT_COMPLETED` stay as
+ * they are, and a declared error becomes `err(error)`. So a body passes every failure up with one
+ * `if (outcome.kind !== "COMPLETED") return outcome;`. The compiler refuses the return when the errors of the body do not
+ * include a declared error of the step. The call is not a look at the outcome, and neither
+ * is a branch on the `ERR` that it gives: handle a failure on the outcome itself. A failure that the body does not return
+ * and never looks at ends the run with `UNHANDLED_FAILED_OUTCOME`. */
+// SAFETY: `passedUpOutcome` gives each member of `S` in the form that `PassedUp<S>` names.
+export const passedUp = passedUpOutcome as T.passedUpApi;

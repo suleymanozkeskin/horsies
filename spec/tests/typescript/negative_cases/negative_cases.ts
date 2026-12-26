@@ -7,7 +7,6 @@ import {
   defineDurableFunction,
   defineGraph,
   defineTask,
-  Definitions,
   Duration,
   EndHook,
   EndRequest,
@@ -151,9 +150,6 @@ export const neg31 = defineGraph({
   execution: "SHARED_ASYNC",
   deadline: null,
 });
-
-// @ts-expect-error NEG 33: the registry takes definitions with their bodies.
-export const neg33 = Definitions({ tasks: [charge] });
 
 export const neg36 = Schedule({
   name: "neg36",
@@ -345,30 +341,19 @@ export async function insideAttempt(attempt: Attempt): Promise<void> {
 export async function insideWorkflow(ctx: WorkflowContext): Promise<EndRunCancelled | undefined> {
   // @ts-expect-error NEG 17: a published value is one of its closed choices.
   await ctx.publish(STAGE, "LATER");
-  const nine = [
-    Approval.arrival(),
-    Approval.arrival(),
-    Approval.arrival(),
-    Approval.arrival(),
-    Approval.arrival(),
-    Approval.arrival(),
-    Approval.arrival(),
-    Approval.arrival(),
-    Approval.arrival(),
-  ] as const;
-  // @ts-expect-error NEG 14: a wait has at most 8 members (the arity bound).
-  void (await ctx.waitFirst(nine, { until: Duration.hours(1) }));
+  // @ts-expect-error NEG 14: a wait for the first of one member is `wait`.
+  void (await ctx.waitFirst({ approval: Approval.arrival() }, { until: Duration.hours(1) }));
   // @ts-expect-error NEG 15: a wait has at least one member.
-  void (await ctx.waitFirst([], { until: Duration.hours(1) }));
-  const approval = await ctx.waitFirst([Approval.arrival()], { until: Duration.hours(1) });
-  if (approval.kind === "FIRST") {
+  void (await ctx.waitFirst({}, { until: Duration.hours(1) }));
+  const approval = await ctx.wait(Approval.arrival(), { until: Duration.hours(1) });
+  if (approval.kind === "SIGNAL_RECEIVED") {
     // @ts-expect-error NEG 11: a reply has the signal's reply type.
-    await ctx.reply(approval.value, { recorded: "yes" });
+    await ctx.reply(approval, { recorded: "yes" });
   }
-  const ping = await ctx.waitFirst([Ping.arrival()], { until: Duration.hours(1) });
-  if (ping.kind === "FIRST") {
+  const ping = await ctx.wait(Ping.arrival(), { until: Duration.hours(1) });
+  if (ping.kind === "SIGNAL_RECEIVED") {
     // @ts-expect-error NEG 12: a signal with no reply type takes no reply.
-    await ctx.reply(ping.value, null as never);
+    await ctx.reply(ping, null as never);
   }
   // @ts-expect-error NEG 41: only `endRunCancelled()` of a received end request makes the cancelled end.
   const forged: EndRunCancelled = { kind: "END_RUN_CANCELLED" };

@@ -20,7 +20,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::relay::{Accepted, Admissions, AttemptRoute, ChannelRelay, ReplyLine, ReplyNotSent};
-use super::{AdmittedRun, AttemptCalls, WorkerAttemptCalls};
+use super::{AttemptCalls, WorkerAttemptCalls};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
 use crate::broker::pools::{CoreHandle, OpenPools};
@@ -33,7 +33,6 @@ use crate::core::value_codec::NoValueCodec;
 use crate::db::{CheckoutClass, ConnectionEnvironment};
 use crate::operations::wire::{WireCall, WireReply};
 use crate::operations::QueuedAttempt;
-use crate::telemetry::logged_step::LoggedStep;
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::worker::executor::protocol::{
@@ -271,13 +270,7 @@ fn flood_on(load: &LoadFixture, pools: Arc<OpenPools>, connections: u32) -> Floo
         4242,
     );
     let held: Vec<_> = (1..=SEATS)
-        .map(|index| {
-            let run = AdmittedRun {
-                attempt: load.attempt,
-                step: LoggedStep::NotAStep,
-            };
-            admissions.admit(seat(index), run)
-        })
+        .map(|index| admissions.admit(seat(index), load.attempt))
         .collect();
     Flood {
         pools,
@@ -500,7 +493,7 @@ async fn until_replies(line: &CountingLine, count: usize) {
 
 /// A run can end while its call waits for a place: its deadline killed its
 /// child, or an operator cancelled it. The call never runs, so it writes
-/// nothing after the end of its run.
+/// nothing after the end of its run, and it gets a parent defect as its reply.
 ///
 /// The one place goes to the calls in their order: the read of seat 1 holds it
 /// and waits for a lock, the write of seat 2 waits next, and the read of seat 3
@@ -543,18 +536,23 @@ async fn a_call_whose_run_ended_while_it_waited_for_its_place_never_runs() {
 
     drop(held.remove(1));
     locker.batch_execute("COMMIT").await.expect("unlock");
-    until_replies(&line, 2).await;
+    until_replies(&line, 3).await;
     assert_eq!(
         output_chunks(&load).await,
         0,
         "the call of the run that ended did not run"
+    );
+    assert_eq!(
+        replies_that_are_not_answers(&line),
+        vec![AttemptReply::ParentDefect],
+        "the call of the run that ended has its reply, and the two reads have answers"
     );
 
     assert_eq!(
         relay.accept(output_frame(&load, seat(4))),
         Accepted::Started
     );
-    until_replies(&line, 3).await;
+    until_replies(&line, 4).await;
     assert_eq!(
         output_chunks(&load).await,
         1,

@@ -73,8 +73,8 @@ async def list_failed(app: AsyncHorsies) -> list[RunSummary]:
     match await app.ops.list_runs(RunFilter.ended_task_runs(ends=NOT_COMPLETED_ENDS), page_size=100):
         case Found(page):
             return list(page.items)
-        case NotRead():
-            return []
+        case NotRead(reason):
+            raise RuntimeError(f'list not read: {reason.code}')
 
 
 def run_text(summary: RunSummary) -> str:
@@ -97,8 +97,8 @@ def run_text(summary: RunSummary) -> str:
 ## Event feed
 
 The feed is a sequenced, durable stream of events (task run sent and ended, workflow run started, ended, state changed, quarantined, signals, step records, schedule fire refusals, child process incidents).
-A registered reader keeps its unread events for `max_lag` (at least 1 minute). The position that you pass as `after` acknowledges the events before it.
-The first read uses the `position` that `register` gives (`ReaderRegistered` or `ReaderAlreadyRegistered`). A first read with `after=` set to `app.feed.current_position()` skips every unread event.
+A registered reader keeps its unread events for `max_lag` (at least 1 minute). The position that you pass as `acknowledge_to` acknowledges every event up to it. Retention may drop every event up to `acknowledge_to`: pass only the position of the last event that you processed.
+The first read uses the `position` that `register` gives (`ReaderRegistered` or `ReaderAlreadyRegistered`). A first read with `acknowledge_to=` set to `app.feed.current_position()` skips every unread event.
 
 ```python
 from datetime import timedelta
@@ -113,7 +113,7 @@ async def drain_feed(app: AsyncHorsies, position: FeedPosition | None) -> FeedPo
         case other:
             raise RuntimeError(f'feed reader not registered: {other}')
     current = position if position is not None else start
-    match await app.feed.read('audit', after=current, max_wait=timedelta(seconds=1)):
+    match await app.feed.acknowledge_and_read('audit', acknowledge_to=current, max_wait=timedelta(seconds=1)):
         case FeedWindow(events=events, last_position=last):
             for item in events:
                 if isinstance(item.event, TaskRunEndedEvent):
@@ -142,6 +142,7 @@ async def drain_feed(app: AsyncHorsies, position: FeedPosition | None) -> FeedPo
 
 - `app.ops.health()` gives `Found(HealthReport)`: one entry per worker (`WorkerFacts` with its snapshot, or `WorkerWithoutSnapshot`) and a list of named checks
   (`SCHEMA`, `FUTURE_ID_RANGES`, `FEED_READER_LAG`, ...), each `PASSING` or not, with a detail.
+  `refused_held_calls` counts the held calls that were refused at their apply in the last 24 hours, by code. It is a fact, and no check fails for it. `check --live` lists the same counts as the finding `HELD_CALLS_REFUSED`.
 - Worker states: `LIVE`, `DRAIN_REQUESTED`, `STOPPED`, `DECLARED_DEAD`.
 - `app.ops.drain_worker(worker_id, reason=)` asks a worker to finish its running work and claim nothing new. A run that it claimed and did not begin goes back to the queue. An attempt is released with no failure and no retry only when its body returns the `WORKER_DRAINING` stop request.
 - `app.ops.check_live()` runs the live checks (see `configs.md`). `app.ops.registered_workflow(name)` lists the registered versions of a workflow.
@@ -196,8 +197,8 @@ def serve_web(app: AsyncHorsies) -> None:
 
 ## Telemetry
 
-`Telemetry(logs=LogFormat.JSON, metrics_port=9464, otlp_trace_endpoint='http://collector:4318/v1/traces')` goes in `create(..., telemetry=...)`.
-Logs are text by default: the core records go to Python `logging`, to the loggers `horsies.*`. A record is written when its level is at or above the effective level of its logger (WARNING when you set none). With `LogFormat.JSON` the worker and its child processes write the core records as JSON lines on stderr, and only the records of your code go to Python `logging`. A log field writes an id in the text form of `to_text()`: `wr_...` for a workflow run, `tr_...` for a task run, `wk_...` for a worker. The metrics port binds on localhost only: run the scraper and each probe (`curl http://localhost:9464/livez`) beside the worker, in the same container or pod. A task attempt runs inside a span; `trace_id` of a run is captured from the context of the send.
+`Telemetry(logs=LogFormat.JSON, metrics=MetricsEndpoint(port=9464), otlp_trace_endpoint='http://collector:4318/v1/traces')` goes in `create(..., telemetry=...)`.
+Logs are text by default: the core records go to Python `logging`, to the loggers `horsies.*`. A record is written when its level is at or above the effective level of its logger (WARNING when you set none). With `LogFormat.JSON` the worker and its child processes write the core records as JSON lines on stderr, and only the records of your code go to Python `logging`. A log field writes an id in the text form of `to_text()`: `wr_...` for a workflow run, `tr_...` for a task run, `wk_...` for a worker. The metrics endpoint listens on `localhost` by default: only the same container or pod reaches it. For a Prometheus on another host or a Kubernetes `httpGet` probe (`/livez`, `/readyz`), give the host: `MetricsEndpoint(port=9464, host='0.0.0.0')`. The endpoint has no authentication. A task attempt runs inside a span; `trace_id` of a run is captured from the context of the send.
 `app.ops.on_notice(handler)` and the feed carry run events for your own metrics.
 
 ## Run it on the test runtime
