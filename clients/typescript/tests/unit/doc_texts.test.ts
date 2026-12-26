@@ -54,6 +54,13 @@ describe("doc texts of the client", () => {
     assert.ok(compared >= MINIMUM_COMPARED_TEXTS, `only ${compared} texts were compared`);
   });
 
+  it("every public name of horsies/sets carries the text of the spec", { timeout: TEST_LIMIT_MS }, () => {
+    const specSets = docTexts(ts, path.join(path.dirname(SPEC_ENTRY), "sets.d.ts"), OPTIONS);
+    const { compared, differences } = compareDocTexts(specSets, docTexts(ts, path.join(path.dirname(CLIENT_ENTRY), "sets.ts"), OPTIONS));
+    assert.deepEqual(differences.map((item) => `${item.name}: ${item.what}`), []);
+    assert.ok(compared > 0, "no text was compared");
+  });
+
   it("names a text that was removed", { timeout: TEST_LIMIT_MS }, () => {
     const found = planted(VALUES, "/** Holds when at least `minCompleted` members hold. */\n", "");
     assert.deepEqual(

@@ -1,5 +1,5 @@
 import {
-  Deadline,
+  EveryAttempt,
   Definitions,
   DurableRunRef,
   Duration,
@@ -232,7 +232,7 @@ export const marketplaceDisputeWorkflow = defineDurableFunction({
   queue: disputeQueue,
   retention: Retention.days(365),
   signals: [proofSubmittedSignal],
-  endHooks: [EndHook.task(disputeEndAuditHook, { deadline: Duration.hours(1) })],
+  endHooks: [EndHook.task(disputeEndAuditHook, { startWithin: Duration.hours(1) })],
   otherTargets: [
     holdFundsTask,
     checkEvidenceImageTask,
@@ -418,7 +418,7 @@ export function buildDisputeDefinitions(
     }
 
     const event = await ctx.waitFirst(
-      [proofSubmittedSignal.arrival(), EndRequest.arrival()],
+      { proofSubmitted: proofSubmittedSignal.arrival(), endRequest: EndRequest.arrival() },
       { until: Duration.days(7) },
     );
 
@@ -429,24 +429,48 @@ export function buildDisputeDefinitions(
       sellerId: input.sellerId,
     };
 
-    switch (event.kind) {
-      case "SECOND": {
-        const endRequest = event.value;
-        const cleanupDeadline = Deadline.everyAttempt({ startBy: endRequest.windowEndsAt });
+    if (event.kind === "TIME_REACHED") {
+      const released = await ctx.runStep(releaseSellerTask, {
+        orderId: input.orderId,
+        sellerId: input.sellerId,
+        amountCents: input.amountCents,
+      });
+      if (released.kind !== "COMPLETED") return released;
+      if (payoutRef !== undefined) {
+        ignore(await ctx.resume(payoutRef, { reason: `Dispute ${input.disputeId} proof window timed out` }));
+      }
+      const closed = await ctx.runStep(closeDisputeLedgerTask, {
+        disputeId: input.disputeId,
+        resolution: "RELEASE_SELLER_NO_PROOF",
+      });
+      if (closed.kind !== "COMPLETED") return closed;
+      const surveyRunId = await startFollowUpSurvey(ctx, surveyKey, surveyPayload);
+      return ok({
+        disputeId: input.disputeId,
+        resolution: "RELEASE_SELLER",
+        imageVerified,
+        surveyRunId,
+      });
+    }
+
+    switch (event.member) {
+      case "endRequest": {
+        const endRequest = event.answer;
+        const startBy = EveryAttempt(endRequest.windowEndsAt);
         // The cleanup is best effort inside the end window. A refund that did not run by then is finished by the
         // run end hook (`END_WINDOW_PASSED`), so the outcomes of the two cleanup steps are dropped.
         ignore(
           await ctx.runStep(
             refundBuyerTask,
             { orderId: input.orderId, buyerId: input.buyerId, amountCents: input.amountCents },
-            { deadline: cleanupDeadline },
+            { startBy },
           ),
         );
         ignore(
           await ctx.runStep(
             closeDisputeLedgerTask,
             { disputeId: input.disputeId, resolution: `END_REQUESTED:${endRequest.reason}` },
-            { deadline: cleanupDeadline },
+            { startBy },
           ),
         );
         if (payoutRef !== undefined) {
@@ -460,8 +484,8 @@ export function buildDisputeDefinitions(
         await startFollowUpSurvey(ctx, surveyKey, surveyPayload);
         return endRequest.endRunCancelled();
       }
-      case "FIRST": {
-        const refundBuyer = event.value.payload.supportsBuyer && imageVerified;
+      case "proofSubmitted": {
+        const refundBuyer = event.answer.payload.supportsBuyer && imageVerified;
         const resolution: "REFUND_BUYER" | "RELEASE_SELLER" = refundBuyer ? "REFUND_BUYER" : "RELEASE_SELLER";
         if (refundBuyer) {
           const refunded = await ctx.runStep(refundBuyerTask, {
@@ -493,29 +517,6 @@ export function buildDisputeDefinitions(
         if (closed.kind !== "COMPLETED") return closed;
         const surveyRunId = await startFollowUpSurvey(ctx, surveyKey, surveyPayload);
         return ok({ disputeId: input.disputeId, resolution, imageVerified, surveyRunId });
-      }
-      case "TIME_REACHED": {
-        const released = await ctx.runStep(releaseSellerTask, {
-          orderId: input.orderId,
-          sellerId: input.sellerId,
-          amountCents: input.amountCents,
-        });
-        if (released.kind !== "COMPLETED") return released;
-        if (payoutRef !== undefined) {
-          ignore(await ctx.resume(payoutRef, { reason: `Dispute ${input.disputeId} proof window timed out` }));
-        }
-        const closed = await ctx.runStep(closeDisputeLedgerTask, {
-          disputeId: input.disputeId,
-          resolution: "RELEASE_SELLER_NO_PROOF",
-        });
-        if (closed.kind !== "COMPLETED") return closed;
-        const surveyRunId = await startFollowUpSurvey(ctx, surveyKey, surveyPayload);
-        return ok({
-          disputeId: input.disputeId,
-          resolution: "RELEASE_SELLER",
-          imageVerified,
-          surveyRunId,
-        });
       }
       default:
         return assertNever(event);

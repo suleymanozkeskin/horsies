@@ -109,17 +109,25 @@ describe("end of body", () => {
     ["a failed outcome", (ledger: OutcomeLedger) => makeOutcome("NOT_COMPLETED", { reason: REASON }, ledger, "ctx.wait")],
     ["a declared error", (ledger: OutcomeLedger) => makeDeclaredError("OUT_OF_STOCK", {}, ledger, "STEP")],
   ] as const) {
-    it(`ignore of the numbered answer of a wait drops ${name} in it`, () => {
+    it(`ignore of the named answer of a wait drops ${name} in it`, () => {
       const ledger = new OutcomeLedger();
 
-      ignoreOutcome(makeOutcome("SECOND", { value: failed(ledger) }, ledger, "ctx.waitFirst"));
+      ignoreOutcome(makeOutcome("FIRST", { member: "second", answer: failed(ledger) }, ledger, "ctx.waitFirst"));
+      assert.deepEqual(judgeBodyEnd({ kind: "OK", value: 1 }, ledger), { kind: "CLEAN" });
+    });
+
+    it(`ignore of the list answer of a wait drops ${name} in it`, () => {
+      const ledger = new OutcomeLedger();
+
+      ignoreOutcome(makeOutcome("FIRST_OF_LIST", { index: 1, answer: failed(ledger) }, ledger, "ctx.waitFirstList"));
       assert.deepEqual(judgeBodyEnd({ kind: "OK", value: 1 }, ledger), { kind: "CLEAN" });
     });
   }
 
-  it("a look at the numbered answer of a wait is no look at the failed outcome in it", () => {
+  it("a look at the named answer of a wait is no look at the failed outcome in it", () => {
     const ledger = new OutcomeLedger();
-    const first = makeOutcome("FIRST", { value: makeOutcome("NOT_COMPLETED", { reason: REASON }, ledger, "ctx.wait") }, ledger, "ctx.waitFirst");
+    const answer = makeOutcome("NOT_COMPLETED", { reason: REASON }, ledger, "ctx.wait");
+    const first = makeOutcome("FIRST", { member: "first", answer }, ledger, "ctx.waitFirst");
 
     assert.equal(first.kind, "FIRST");
     assert.equal(judgeBodyEnd({ kind: "OK", value: 1 }, ledger).kind, "UNLOOKED_FAILED_OUTCOME");

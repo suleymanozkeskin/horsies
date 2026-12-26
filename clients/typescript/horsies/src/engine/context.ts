@@ -1,6 +1,7 @@
 // Durable workflow runtime context (`WorkflowContext`), `ChangeOf` wait-member
 // builders, and `HorsiesSuspendSignal` internal control-flow exception.
 
+import { isMemberName, NAMED_MEMBER_MAXIMUM, NAMED_MEMBER_MINIMUM } from "../check/member_names.ts";
 import { BuiltInCode } from "../_catalog/catalog.ts";
 import { BATCH_ITEM_MAXIMUM, STORED_VALUE_MAXIMUM } from "../_catalog/defaults.ts";
 import { callFieldOfWire } from "./call_field.ts";
@@ -131,7 +132,7 @@ import {
   UTF8_ENCODER,
   workflowRunIdToUuid,
 } from "./ids.ts";
-import { deadlineFact, matchKeyOnWire, onceFact, retentionFact } from "./definitions.ts";
+import { startByFact, matchKeyOnWire, onceFact, retentionFact } from "./definitions.ts";
 import { HorsiesDefect, makeInvalidCall, makeRunAlreadyEnded } from "./results.ts";
 import {
   decodeEncodedError,
@@ -170,12 +171,12 @@ import type {
   CommandReasonOf,
   DurableChildOutcome,
   DurableRunRef,
-  Eighth,
   Err,
-  Fifth,
-  First,
+  FirstOf,
+  FirstOfList,
+  NamedWaitMembers,
+  TwoOrMoreMembers,
   Found,
-  Fourth,
   GraphChildOutcome,
   GraphDefinition,
   GraphRunRef,
@@ -189,31 +190,27 @@ import type {
   RecordedCommandFaults,
   RecordedKeyedSendOutcome,
   RecordedKeyedStartOutcome,
-  RecordedPublishedOutcome,
+  RecordedPublishedReadOutcome,
   RecordedSendOutcome,
   RecordedSignalOrStartOutcome,
   RecordedSignalOutcome,
   RecordedStartOutcome,
-  RecordedStateReason,
+  RecordedStateReadReason,
   RecordedValueInvalid,
   RunCommands,
   RunCommandTargetReason,
   RunEndKind,
-  Second,
   SendOptions,
   SentAnswer,
-  Seventh,
   MatchKey,
-  OtherMembers,
+  Unfinished,
   SignalArguments,
   SignalOptions,
   SignalOrStartOptions,
-  Sixth,
   StartOptions,
   StepItem,
   StepOptions,
   TakesReply,
-  Third,
   WaitMemberCount,
   AnyErrorDefinition,
   AnyRunRef,
@@ -231,7 +228,7 @@ import type {
   CommandNotAllowedInState,
   CommandOnOwnRun,
   DatabaseStepTaskDefinition,
-  Deadline,
+  StartBy,
   DeadlineCause,
   DurableFunctionDefinition,
   Duration,
@@ -297,7 +294,7 @@ import type {
   WorkflowRunFacts,
   WorkflowRunStateCode,
 } from "./types.ts";
-import { makeErr, makeOk, makeOutcome, NUMBERED_ANSWER_KINDS, OutcomeLedger } from "../api/outcomes.ts";
+import { makeErr, makeOk, makeOutcome, OutcomeLedger } from "../api/outcomes.ts";
 import { firstRefusedArgument } from "./call_arguments.ts";
 import { runEndKindOf } from "./end_kind.ts";
 import { firstSendOptionRefusal } from "./send_option_checks.ts";
@@ -577,8 +574,8 @@ function encodeEndHooks(hooks: readonly EndHook<never>[] | undefined): CtxEndHoo
         kind: "task",
         taskName: requiredRefFact(internal._taskName, "a task end hook", "task name"),
         deadline:
-          internal._deadline !== undefined
-            ? { kind: "after_end", length: durationToMicros(internal._deadline, "endHooks.deadline") }
+          internal._startWithin !== undefined
+            ? { kind: "after_end", length: durationToMicros(internal._startWithin, "endHooks.startWithin") }
             : { kind: "no_deadline" },
       });
     } else {
@@ -593,18 +590,18 @@ function encodeEndHooks(hooks: readonly EndHook<never>[] | undefined): CtxEndHoo
   return out;
 }
 
-export function encodeStepDeadline(deadline: Deadline | undefined): CtxSendReqDeadline | null {
-  if (deadline === undefined) {
+export function encodeStepDeadline(startBy: StartBy | undefined): CtxSendReqDeadline | null {
+  if (startBy === undefined) {
     return null;
   }
 
-  const fact = deadlineFact(deadline);
+  const fact = startByFact(startBy);
 
   if (fact.kind === "AT") {
     return { kind: "at", instant: timeToMicros(fact.instant), scope: fact.scope };
   }
 
-  return { kind: "after_due", duration: durationToMicros(fact.duration, "deadline"), scope: fact.scope };
+  return { kind: "after_due", duration: durationToMicros(fact.duration, "startBy"), scope: fact.scope };
 }
 
 function encodeCtxDue(delay: Date | Instant | Duration | undefined): CtxSendReqDue {
@@ -2154,8 +2151,8 @@ type Dispatched<T> = { readonly answered: true; readonly answer: T } | { readonl
  * registered limit holds, as for a queued step. A smaller number here would be a second limit that no app declared. */
 const STEP_VALUE_LIMIT = STORED_VALUE_MAXIMUM;
 
-/** What `waitFirst` does with its other members when the call names nothing: they go on. */
-const DEFAULT_OTHER_MEMBERS: OtherMembers = "LET_RUN";
+/** What `wait` and `waitFirst` do with a member that has not finished when the call names nothing: it goes on. */
+const DEFAULT_UNFINISHED: Unfinished = "LET_RUN";
 
 /**
  * A `WorkflowContext` with the ledger of its body. Every failed outcome that a call of this context makes is
@@ -2310,7 +2307,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
       priorityOverride: options?.priority ?? null,
       limitKey: stepLimitKey(def._runLimit, input, "ctx.runStep"),
       endHooks: encodeEndHooks(options?.endHooks),
-      deadline: encodeStepDeadline(options?.deadline),
+      deadline: encodeStepDeadline(options?.startBy),
       among: namesOf(options?.among),
     });
 
@@ -2342,7 +2339,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
       priorityOverride: options?.priority ?? null,
       limitKey: stepLimitKey(def._runLimit, input, "ctx.startStep"),
       endHooks: encodeEndHooks(options?.endHooks),
-      deadline: encodeStepDeadline(options?.deadline),
+      deadline: encodeStepDeadline(options?.startBy),
       among: namesOf(options?.among),
     });
 
@@ -2370,7 +2367,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
       priorityOverride: item.priority ?? null,
       limitKey: stepLimitKey(def._runLimit, item.input, `ctx.startSteps, item ${index}`),
       endHooks: encodeEndHooks(item.endHooks),
-      deadline: encodeStepDeadline(item.deadline),
+      deadline: encodeStepDeadline(item.startBy),
     }));
 
     const pending: Pending<StepOutcome<O, E>>[] = [];
@@ -2650,7 +2647,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
         retention: encodeOptCtxRetention(options?.retention),
         plainInput,
         due: encodeCtxDue(options?.delay),
-        deadline: encodeStepDeadline(options?.deadline),
+        deadline: encodeStepDeadline(options?.startBy),
         once: encodeCtxOnce(options !== undefined && "key" in options ? options.key : undefined),
         runLimit: runLimit.value,
         trace: contextTrace(),
@@ -3090,8 +3087,8 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
 
   // ---- Recorded reads ----
 
-  state(run: AnyTaskRunRef): Promise<Found<TaskRunFacts> | NotRead<RecordedStateReason>>;
-  state(run: AnyWorkflowRunRef): Promise<Found<WorkflowRunFacts> | NotRead<RecordedStateReason>>;
+  state(run: AnyTaskRunRef): Promise<Found<TaskRunFacts> | NotRead<RecordedStateReadReason>>;
+  state(run: AnyWorkflowRunRef): Promise<Found<WorkflowRunFacts> | NotRead<RecordedStateReadReason>>;
   async state(run: AnyRunRef): Promise<unknown> {
     const isWf = isWorkflowRunRef(run);
 
@@ -3165,7 +3162,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     }
   }
 
-  async published<V>(run: AnyRunRef, published: PublishedValue<V>): Promise<RecordedPublishedOutcome<V>> {
+  async published<V>(run: AnyRunRef, published: PublishedValue<V>): Promise<RecordedPublishedReadOutcome<V>> {
     const isWf = isWorkflowRunRef(run);
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const pub = published as PublishedValueInternal<V>;
@@ -3279,9 +3276,12 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
 
   // ---- Waits ----
 
-  async wait<A>(member: WaitMember<A>, options: { readonly until: Duration | Date | Instant }): Promise<A | TimeReached> {
+  async wait<A>(
+    member: WaitMember<A>,
+    options: { readonly until: Duration | Date | Instant; readonly unfinished?: Unfinished | undefined },
+  ): Promise<A | TimeReached> {
     const members = [member];
-    const ans = await this.#waitFirst(members, { until: options.until });
+    const ans = await this.#waitFirstAt(members, options);
 
     if (ans.kind === "time_reached") {
       return makeOutcome("TIME_REACHED", { reachedAt: microsToInstant(ans.reachedAt) }, undefined, "ctx.wait");
@@ -3291,69 +3291,19 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     return this.#firstAnswer(ans, members) as A;
   }
 
-  /** The answer of the core to a wait for the first of `members`. */
-  #waitFirst(members: readonly WaitMember<unknown>[], options: WaitFirstOptions): Promise<CtxWaitFirstAns> {
+  /** The answer of the core to a wait for the first of `members`, which the core knows by their positions. */
+  async #waitFirstAt(members: readonly WaitMember<unknown>[], options: WaitFirstOptions): Promise<CtxWaitFirstAns> {
+    const unfinished = options.unfinished ?? DEFAULT_UNFINISHED;
+
     const call = encodeCtxWaitFirst({
       members: members.map(encodeWaitFirstMember),
       until: { kind: "bound", target: encodeWaitUntil(options.until) },
-      others: options.others ?? DEFAULT_OTHER_MEMBERS,
+      others: unfinished,
     });
 
-    return this.#dispatch(call, decodeCtxWaitFirstAnswer, "WAIT");
-  }
+    const ans = await this.#dispatch(call, decodeCtxWaitFirstAnswer, "WAIT");
 
-  waitFirst<A1>(members: readonly [WaitMember<A1>], options: WaitFirstOptions): Promise<First<A1> | TimeReached>;
-  waitFirst<A1, A2>(
-    members: readonly [WaitMember<A1>, WaitMember<A2>],
-    options: WaitFirstOptions,
-  ): Promise<First<A1> | Second<A2> | TimeReached>;
-  waitFirst<A1, A2, A3>(
-    members: readonly [WaitMember<A1>, WaitMember<A2>, WaitMember<A3>],
-    options: WaitFirstOptions,
-  ): Promise<First<A1> | Second<A2> | Third<A3> | TimeReached>;
-  waitFirst<A1, A2, A3, A4>(
-    members: readonly [WaitMember<A1>, WaitMember<A2>, WaitMember<A3>, WaitMember<A4>],
-    options: WaitFirstOptions,
-  ): Promise<First<A1> | Second<A2> | Third<A3> | Fourth<A4> | TimeReached>;
-  waitFirst<A1, A2, A3, A4, A5>(
-    members: readonly [WaitMember<A1>, WaitMember<A2>, WaitMember<A3>, WaitMember<A4>, WaitMember<A5>],
-    options: WaitFirstOptions,
-  ): Promise<First<A1> | Second<A2> | Third<A3> | Fourth<A4> | Fifth<A5> | TimeReached>;
-  waitFirst<A1, A2, A3, A4, A5, A6>(
-    members: readonly [WaitMember<A1>, WaitMember<A2>, WaitMember<A3>, WaitMember<A4>, WaitMember<A5>, WaitMember<A6>],
-    options: WaitFirstOptions,
-  ): Promise<First<A1> | Second<A2> | Third<A3> | Fourth<A4> | Fifth<A5> | Sixth<A6> | TimeReached>;
-  waitFirst<A1, A2, A3, A4, A5, A6, A7>(
-    members: readonly [
-      WaitMember<A1>,
-      WaitMember<A2>,
-      WaitMember<A3>,
-      WaitMember<A4>,
-      WaitMember<A5>,
-      WaitMember<A6>,
-      WaitMember<A7>,
-    ],
-    options: WaitFirstOptions,
-  ): Promise<First<A1> | Second<A2> | Third<A3> | Fourth<A4> | Fifth<A5> | Sixth<A6> | Seventh<A7> | TimeReached>;
-  waitFirst<A1, A2, A3, A4, A5, A6, A7, A8>(
-    members: readonly [
-      WaitMember<A1>,
-      WaitMember<A2>,
-      WaitMember<A3>,
-      WaitMember<A4>,
-      WaitMember<A5>,
-      WaitMember<A6>,
-      WaitMember<A7>,
-      WaitMember<A8>,
-    ],
-    options: WaitFirstOptions,
-  ): Promise<
-    First<A1> | Second<A2> | Third<A3> | Fourth<A4> | Fifth<A5> | Sixth<A6> | Seventh<A7> | Eighth<A8> | TimeReached
-  >;
-  async waitFirst(members: readonly WaitMember<unknown>[], options: WaitFirstOptions): Promise<unknown> {
-    const ans = await this.#waitFirst(members, options);
-
-    if (options.others === "STOP") {
+    if (unfinished === "STOP") {
       for (const member of members) {
         // SAFETY: a wait member is one of the internal members of this package, told apart by `_waitKind`.
         const raw = member as unknown as PendingInternal<unknown> | SignalArrivalInternal | ChangeMemberInternal<unknown>;
@@ -3364,18 +3314,72 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
       }
     }
 
+    return ans;
+  }
+
+  async waitFirst<const M extends NamedWaitMembers>(
+    members: M & TwoOrMoreMembers<M>,
+    options: WaitFirstOptions,
+  ): Promise<FirstOf<M> | TimeReached> {
+    // The order of the keys is the order of the positions that the engine records.
+    const names = Object.keys(members);
+    const listed: WaitMember<unknown>[] = Object.values(members);
+
+    // The type refuses one name; a program with no type check can give it, or none.
+    const prototype: unknown = Object.getPrototypeOf(members);
+
+    // `{ __proto__: member }` sets the prototype: the member is not among the keys.
+    if (prototype !== Object.prototype && prototype !== null) {
+      throw new HorsiesDefect("ctx.waitFirst", "the members of waitFirst are not a plain object; `__proto__` is no member name");
+    }
+
+    if (names.length < NAMED_MEMBER_MINIMUM || names.length > NAMED_MEMBER_MAXIMUM) {
+      throw new HorsiesDefect("ctx.waitFirst", `waitFirst takes ${NAMED_MEMBER_MINIMUM} to ${NAMED_MEMBER_MAXIMUM} named members, not ${names.length}; one member is \`wait\`, a longer list is \`waitFirstList\``);
+    }
+
+    const misnamed = names.find((name) => !isMemberName(name));
+
+    if (misnamed !== undefined) {
+      throw new HorsiesDefect("ctx.waitFirst", `${JSON.stringify(misnamed)} is no member name: a name is an identifier, not _ alone and not __proto__`);
+    }
+
+    const ans = await this.#waitFirstAt(listed, options);
+
     if (ans.kind === "time_reached") {
       return makeOutcome("TIME_REACHED", { reachedAt: microsToInstant(ans.reachedAt) }, undefined, "ctx.waitFirst");
     }
 
-    const position = ans.member;
-    const kind = NUMBERED_ANSWER_KINDS[position];
+    const name = names[ans.member];
 
-    if (kind === undefined || members[position] === undefined) {
-      throw new HorsiesDefect("ctx.waitFirst", `member index ${position} out of bounds`);
+    if (name === undefined) {
+      throw new HorsiesDefect("ctx.waitFirst", `member index ${ans.member} out of bounds`);
     }
 
-    return makeOutcome(kind, { value: this.#firstAnswer(ans, members) }, undefined, "ctx.waitFirst");
+    const first = makeOutcome("FIRST", { member: name, answer: this.#firstAnswer(ans, listed) }, undefined, "ctx.waitFirst");
+
+    // SAFETY: `name` is the key of the member whose answer this is, so the two go together as `FirstOf` states.
+    return first as unknown as FirstOf<M>;
+  }
+
+  async waitFirstList<A>(members: readonly WaitMember<A>[], options: WaitFirstOptions): Promise<FirstOfList<A> | TimeReached> {
+    if (members.length === 0) {
+      throw new HorsiesDefect("ctx.waitFirstList", "waitFirstList takes 1 to 10,000 members, and the list is empty");
+    }
+
+    const ans = await this.#waitFirstAt(members, options);
+
+    if (ans.kind === "time_reached") {
+      return makeOutcome("TIME_REACHED", { reachedAt: microsToInstant(ans.reachedAt) }, undefined, "ctx.waitFirstList");
+    }
+
+    if (members[ans.member] === undefined) {
+      throw new HorsiesDefect("ctx.waitFirstList", `member index ${ans.member} out of bounds`);
+    }
+
+    // SAFETY: the answer decoded with the types of the member at `ans.member`, one of the `WaitMember<A>` of the list.
+    const answer = this.#firstAnswer(ans, members) as A;
+
+    return makeOutcome("FIRST_OF_LIST", { index: ans.member, answer }, undefined, "ctx.waitFirstList");
   }
 
   /** The answer of the member that came first. */
@@ -4146,11 +4150,11 @@ function runLimitFull(call: CallName, runLimit: RunLimitInternal | undefined, ma
   };
 }
 
-/** The options of `waitFirst`: the bound of the wait (a length of time > 0, or a time), and what happens to the members
- * that did not come first. */
+/** The options of `wait` and `waitFirst`: the bound of the wait (a length of time > 0, or a time), and what happens to a
+ * member that has not finished when the answer comes. */
 interface WaitFirstOptions {
   readonly until: Duration | Date | Instant;
-  readonly others?: OtherMembers | undefined;
+  readonly unfinished?: Unfinished | undefined;
 }
 
 /** Build a `WorkflowContext` backed by a native `CoreDurableContext`. It carries the ledger of its body. */

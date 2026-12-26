@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use horsies::{
-    Client, DurableRunEndReason, EndHookNotStartedCause, EndHooksAnswer, Origin, PageRequest,
+    Client, DurableRunEndReason, EndHookNotStartedCause, EndHooksReadAnswer, Origin, PageRequest,
     RunEndKind, RunFilter, RunId, StartOutcome, StepError, WaitError, WorkflowRunEvent,
     WorkflowRunId,
 };
@@ -40,10 +40,10 @@ async fn wait_hook_runs(
     what: &str,
 ) -> Vec<WorkflowRunId> {
     let read = async || match app.end_hooks(run).await {
-        Ok(EndHooksAnswer::Found(runs)) if runs.len() == count => {
+        Ok(EndHooksReadAnswer::Found(runs)) if runs.len() == count => {
             Some(runs.into_iter().map(|run| workflow_id(run, what)).collect())
         }
-        Ok(EndHooksAnswer::Found(_)) | Ok(EndHooksAnswer::SubjectNotEnded) | Err(_) => None,
+        Ok(EndHooksReadAnswer::Found(_)) | Ok(EndHooksReadAnswer::SubjectNotEnded) | Err(_) => None,
     };
     wait_until(read, END_BOUND, what).await
 }
@@ -258,7 +258,7 @@ async fn cmp_07_a_recursive_family_unwinds_typed_at_the_depth_limit_and_an_end_h
     .await;
     let last_chain = chain_runs.last().expect("a chain run");
     match app.end_hooks(last_chain).await {
-        Ok(EndHooksAnswer::Found(runs)) => assert!(runs.is_empty(), "last hooks: {runs:?}"),
+        Ok(EndHooksReadAnswer::Found(runs)) => assert!(runs.is_empty(), "last hooks: {runs:?}"),
         other => panic!("last hooks: {other:?}"),
     }
     let not_started: Vec<(WorkflowRunId, Option<u32>, EndHookNotStartedCause)> =

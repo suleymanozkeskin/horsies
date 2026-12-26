@@ -204,7 +204,7 @@ async fn a_wire_start_batch_with_a_refused_item_names_the_item_and_its_check_and
     let client = client_on(h.db.url());
     let input = b"{}";
     let deadline = json!({ "kind": "at", "at": DUE_MICROS });
-    for (members, code, field) in refused_item_members(&deadline) {
+    for (members, code, field) in refused_item_members(&deadline, "deadline") {
         let good = workflow_item(whole(input));
         let bad = with_members(good.clone(), &members);
         let args = json!({ "workflow": workflow(GRAPH), "items": [good, bad] });

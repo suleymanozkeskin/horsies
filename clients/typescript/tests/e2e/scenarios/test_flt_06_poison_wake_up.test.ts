@@ -100,7 +100,7 @@ describe("FLT-06 poison wake-up", () => {
 
             const runs = event.suspects.flatMap((group) => group.runs.map((run) => run.toText())).sort();
 
-            return [[event.worker.toText(), event.executionMode, event.exitValue, ...runs]];
+            return [[event.worker.toText(), event.execution, event.exitValue, ...runs]];
           });
 
           // An incident is the death of a shared child process with two or more occupants and no certain culprit. Here that

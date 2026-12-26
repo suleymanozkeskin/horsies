@@ -152,14 +152,14 @@ describe("a length with a part below one microsecond, in the other call families
         timezone: "UTC",
         catchUp: 1,
         reason: "fraction",
-        deadlineAfter: FRACTION,
+        startWithin: FRACTION,
       });
 
       assert.equal(created.kind, "SCHEDULE_NOT_CREATED");
 
       if (created.kind === "SCHEDULE_NOT_CREATED") {
         assert.equal(created.reason.kind, "INVALID_CALL");
-        assert.equal(created.reason.field, "deadlineAfter");
+        assert.equal(created.reason.field, "startWithin");
       }
 
       const position = await rt.app.feed.currentPosition();

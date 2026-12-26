@@ -251,13 +251,13 @@ export function program(mode: Mode, greedyLimit: number = GREEDY_SEGMENT_STEPS):
     const stepsLeft = [...value.stepsLeft, recorded.value];
 
     while (billed < TOTAL_USAGES) {
-      const first = await ctx.waitFirst([Usage.arrival()], { until: USAGE_WINDOW });
+      const first = await ctx.wait(Usage.arrival(), { until: USAGE_WINDOW });
 
       if (first.kind === "TIME_REACHED") {
         throw new Error("no usage came within the window");
       }
 
-      const received = first.value.payload;
+      const received = first.payload;
 
       const result = await ctx.runStep(billUsage, {
         customer: value.customer,
@@ -331,13 +331,13 @@ export function program(mode: Mode, greedyLimit: number = GREEDY_SEGMENT_STEPS):
         throw new Error(`checkpoint ended ${JSON.stringify(outcome)}`);
       }
 
-      const first = await ctx.waitFirst([Usage.arrival()], { until: USAGE_WINDOW });
+      const first = await ctx.wait(Usage.arrival(), { until: USAGE_WINDOW });
 
       if (first.kind === "TIME_REACHED") {
         throw new Error("no usage came within the window");
       }
 
-      const received = first.value.payload;
+      const received = first.payload;
 
       const result = await ctx.runStep(billUsage, {
         customer: value.customer,

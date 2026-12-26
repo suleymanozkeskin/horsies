@@ -8129,7 +8129,7 @@ async fn load_active_segment_outcomes_in(
 /// The key of a run that the durable run `creating_run` starts as a step under
 /// the limit `limit`: the key that a send of the same input takes. For a
 /// limit keyed by an input field, `key_json` is the plain canonical JSON of
-/// the key value that the client's key function gave. Pure.
+/// the key value that the client read from the key field of the input. Pure.
 ///
 /// Errors: [`InvalidDurableCall::RunLimitKeyMissingAtRun`] when the limit is
 /// keyed by an input field and the call carries no key value.

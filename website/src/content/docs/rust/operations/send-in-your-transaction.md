@@ -2,10 +2,18 @@
 title: Send in Your Transaction
 summary: Send a task or start a workflow in the caller's database transaction with Client::transaction, keep keyed calls and signals held in the transaction, and send through an outbox in a separate app database.
 related: [../tasks/sending-tasks, ../configuration/app-config, ../operations/testing, ../../operations/send-in-your-transaction]
-tags: [rust, caller transaction, CallerConnection, CallerTransaction, SendHeld, DeferredCall, outbox]
+tags: [rust, caller transaction, CallerConnection, CallerTransaction, SendHeld, AnyHeldCall, outbox]
 ---
 
 # Send in Your Transaction
+
+Two questions choose the form:
+
+| Are your tables in the horsies database? | Which call do you make? | Use | What it guarantees |
+|------|------|------|------|
+| Yes | `send`, `start`, `send_batch`, `start_batch` or `rerun`, with no key | `tx.now()` | The run exists if and only if your transaction commits. |
+| Yes | A call with a key, or a signal | `tx.after_commit()` | horsies applies the call after your commit. The apply can refuse it: read the answer of the call. |
+| No, in a separate app database | Any call | `tx.after_commit()`, through the outbox table of that database | The same as in the row above. |
 
 `Client::transaction(&mut connection)` wraps a driver connection that holds an open transaction on the horsies
 database. A new run with no key is written in that transaction; every other call is held. `tx.now()` writes a send, a start, a
@@ -54,11 +62,12 @@ pub async fn send_with_the_order(
 ```
 
 - A caller-transaction call gives `Result<..., reason>`. It gives no `Maybe`: the caller's commit decides.
-- `tx.now().send` gives `Ok(SentOnCommit { run })`, or `Err(TransactionSendReason)`: `CallerTransactionFailed(..)`, `InvalidCall(..)` or `DeployError(..)`.
+- `tx.now().send` gives `Ok(SentOnCommit { run })`, or `Err(TxSendReason)`: `CallerTransactionFailed(..)`, `InvalidCall(..)` or `DeployError(..)`.
 - `tx.now()` also has `start`, `send_batch`, `start_batch` and `rerun`, with no key.
-- `tx.after_commit()` has every keyed call and every signal. Each one is held and applied after the commit. It gives `Ok(SendHeld { run, call })` or the held answer of its verb. Read the answer after the commit with `app.call_answer(&held.call)`. `held.call.to_string()` is the text to store, and `text.parse::<DeferredCall>()` reads it back.
+- The reason types of these calls and their exact code sets are in `horsies::sets` (`use horsies::sets::TxSendReason;`), not in the root of the crate. Each name has the same order of words: `Tx`, then `Keyed`, then `Batch`, then the call, then `Reason` (`TxKeyedBatchSendReason`).
+- `tx.after_commit()` has every keyed call and every signal. Each one is held and applied after the commit. It gives `Ok(SendHeld { run, call })` or the held answer of its verb. Read the answer after the commit with `app.held_answer(&held.call)`. `held.call.to_string()` is the text to store, and `text.parse::<AnyHeldCall>()` reads it back.
 - When the apply refuses a held call, horsies writes a `FeedEvent::HeldCallRefused` in the transaction that writes the answer. The [feed](/horsies/rust/monitoring/event-handlers/) holds it, and an `on_notice` handler of the worker that applied the call gets it.
-- `held.call.id()` is the id of a held call, a `uuid::Uuid`. A call that `text.parse::<DeferredCall>()` read back has the same id, and the event of a refusal has it as `call_id`. Store the id with your own row in the transaction that holds the call, and find the row again from the event:
+- `held.call.id()` is the id of a held call, a `uuid::Uuid`. A call that `str::parse::<AnyHeldCall>` read back has the same id, and the event of a refusal has it as `call_id`. Store the id with your own row in the transaction that holds the call, and find the row again from the event:
 
   ```rust
   use horsies::FeedEvent;

@@ -30,13 +30,13 @@ import {
 import { kindOfMadeOutcome } from "../api/outcomes.ts";
 import type {
   AttemptLostClaim,
-  SendBatchKeyedReason,
-  SendBatchReason,
-  SendKeyedReason,
+  KeyedBatchSendReason,
+  BatchSendReason,
+  KeyedSendReason,
   SendReason,
-  StartBatchKeyedReason,
-  StartBatchReason,
-  StartKeyedReason,
+  KeyedBatchStartReason,
+  BatchStartReason,
+  KeyedStartReason,
   StartReason,
 } from "../api/types.ts";
 import { HorsiesDefect } from "./results.ts";
@@ -143,13 +143,13 @@ function instruments(): Instruments | undefined {
 /** Every reason of a send or a start of the app or of `attempt.app` that wrote nothing. */
 type NotWrittenReason =
   | SendReason
-  | SendKeyedReason
-  | SendBatchReason
-  | SendBatchKeyedReason
+  | KeyedSendReason
+  | BatchSendReason
+  | KeyedBatchSendReason
   | StartReason
-  | StartKeyedReason
-  | StartBatchReason
-  | StartBatchKeyedReason
+  | KeyedStartReason
+  | BatchStartReason
+  | KeyedBatchStartReason
   | AttemptLostClaim;
 
 type RecordedWriteOutcome =

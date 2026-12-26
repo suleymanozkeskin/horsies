@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { parseWithAcorn } from "../../horsies/src/check/acorn_parser.ts";
 import { raiseSite } from "../../horsies/src/engine/caller_site.ts";
 import { serializeDefinitions } from "../../horsies/src/engine/serialize.ts";
-import { AllOf, check, defineDurableFunction, defineGraph, Definitions, defineTask, Duration, h, ignore, implement, ok, QuorumOf, RunLimit } from "../../horsies/src/index.ts";
+import { AllOf, check, defineDurableFunction, defineGraph, Definitions, defineTask, Duration, h, ignore, implement, type KeyedRunLimit, ok, QuorumOf, RunLimit } from "../../horsies/src/index.ts";
 
 const THIS_FILE = fileURLToPath(import.meta.url);
 const LINES = readFileSync(THIS_FILE, "utf8").split("\n");
@@ -35,7 +35,8 @@ const keyed = defineTask({ // the definition with the wrong key
   name: "sites_keyed",
   ...WORK,
   input: h.object({ customer: h.string() }),
-  runLimit: LIMIT.perKey((input: { readonly customer: string }) => input.customer, { field: "tenant" }),
+  // SAFETY: the type refuses this key field; the test gives it to the check at run time.
+  runLimit: LIMIT.perKey({ field: "tenant" }) as unknown as KeyedRunLimit<unknown>,
 });
 
 const flow = defineDurableFunction({ name: "sites_flow", ...RUNS });

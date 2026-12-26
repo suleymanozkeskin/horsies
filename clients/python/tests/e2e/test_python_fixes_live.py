@@ -144,7 +144,7 @@ async def test_a_stored_input_that_does_not_read_ends_the_run_on_a_live_worker_a
 async def test_a_send_with_an_argument_that_the_wire_cannot_hold_writes_nothing_and_the_next_send_runs(db_url: str) -> None:
     refused_arguments: list[tuple[dict[str, Any], horsies.InvalidCallCode]] = [  # SAFETY: the arguments of the call are keyword arguments of different types; each case holds one that the wire cannot hold
         ({'delay': datetime(2030, 1, 1)}, horsies.InvalidCallCode.TIME_ZONE_MISSING),
-        ({'deadline': horsies.Deadline.first_attempt(datetime(2030, 1, 1))}, horsies.InvalidCallCode.TIME_ZONE_MISSING),
+        ({'start_by': horsies.FirstAttempt(datetime(2030, 1, 1))}, horsies.InvalidCallCode.TIME_ZONE_MISSING),
         ({'delay': timedelta(microseconds=2**63)}, horsies.InvalidCallCode.DURATION_OUT_OF_RANGE),
     ]
     async with _running_worker(LOCATOR, db_url):

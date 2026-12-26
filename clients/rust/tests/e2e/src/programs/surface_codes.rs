@@ -16,13 +16,12 @@ use std::time::Duration;
 use horsies::{
     AllOf, AppDatabase, Attempt, AttemptStop, BoundedWaitAnswer, BuiltInCode, CancelScope,
     ChangeOf, Client, Cluster, CommandApplied, Config, Database, DatabaseStepSpec,
-    DatabaseStepStop, DatabaseStepTask, Deadline, Definitions, DurableFunction,
-    DurableFunctionSpec, EndHook, Execution, FirstOf1, Graph, GraphBuilder, GraphEnd, GraphSpec,
-    InvalidConfig, MatchKeyRequired, NoError, PublishedValue, Queue, Reason, RelayWake, Retention,
-    Retry, RunEndAnswer, RunEndHookInput, RunLimit, RunStop, SharedAsyncProcesses,
-    SharedProcessSpec, SharedThreadProcesses, Signal, StepEndHookInput, StepEndReason, StepError,
-    StopCause, StopRequestAnswer, Task, TaskRunEndReason, TaskSpec, WhenFull, Worker,
-    WorkflowContext, WorkflowPolicy,
+    DatabaseStepStop, DatabaseStepTask, Definitions, DurableFunction, DurableFunctionSpec, EndHook,
+    Execution, Graph, GraphBuilder, GraphEnd, GraphSpec, InvalidConfig, MatchKeyRequired, NoError,
+    PublishedValue, Queue, Reason, RelayWake, Retention, Retry, RunEndAnswer, RunEndHookInput,
+    RunLimit, RunStop, SharedAsyncProcesses, SharedProcessSpec, SharedThreadProcesses, Signal,
+    StartBy, StepEndHookInput, StepEndReason, StepError, StopCause, StopRequestAnswer, Task,
+    TaskRunEndReason, TaskSpec, WhenFull, Worker, WorkflowContext, WorkflowPolicy,
 };
 use serde::{Deserialize, Serialize};
 
@@ -474,7 +473,7 @@ impl DurableFunction for RefusedSend {
     async fn run(ctx: WorkflowContext, value: Label) -> Result<Done, RunStop<NoError>> {
         let call = Echo::call(value.clone())
             .delay(Duration::from_secs(5))
-            .deadline(Deadline::first_attempt_start_by(Duration::ZERO));
+            .start_by(StartBy::FirstAttempt(Duration::ZERO));
         match ctx.send(call).await {
             Err(_refused) => Ok(done(value.label)),
             Ok(_sent) => panic!(
@@ -844,14 +843,11 @@ impl DurableFunction for CancelTaskByRunFlow {
             ),
         };
         match ctx
-            .wait_first(
-                (GO.arrival_matching(&value.label),),
-                Duration::from_secs(30),
-            )
+            .wait(GO.arrival_matching(&value.label), Duration::from_secs(30))
             .await
         {
-            FirstOf1::First(_signal) => {}
-            FirstOf1::TimeReached(_) => {
+            BoundedWaitAnswer::Member(_signal) => {}
+            BoundedWaitAnswer::TimeReached(_) => {
                 panic!("cancel_task_by_run {}: signal did not arrive", value.label)
             }
         }

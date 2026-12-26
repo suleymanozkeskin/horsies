@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import {
   AllOf,
   AnyOf,
-  Deadline,
+  EveryAttempt,
   defineDurableFunction,
   defineError,
   definePublishedValue,
@@ -66,10 +66,7 @@ const fetchTask = defineTask({
   retry: Retry.fixed({ maxAttempts: 3, delay: Duration.seconds(1), on: [StepFailed] }),
   retention: Retention.days(7),
   published: [progressValue],
-  runLimit: tenantLimit.perKey(
-    (input: { readonly tenantId: string; readonly id: string }) => input.tenantId,
-    { field: "tenantId" },
-  ),
+  runLimit: tenantLimit.perKey({ field: "tenantId" }),
 });
 
 const summarizeTask = defineTask({
@@ -151,28 +148,33 @@ function assertCoreAcceptsBlueprint(blueprintJson: string): void {
 }
 
 describe("a whole-value node with a keyed run limit", () => {
-  it("stores no key and calls no key function on the stand-in", () => {
+  it("stores no key", () => {
+    const tenantOfTask = defineTask({
+      name: "tenant_of",
+      input: h.object({ id: h.string() }),
+      output: h.object({ tenant: h.string() }),
+      execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(5), queue: defaultQueue,
+      timeout: Duration.seconds(10),
+      retry: Retry.none(),
+      retention: Retention.days(7),
+    });
+
     const keyedTask = defineTask({
       name: "keyed_whole_value",
-      input: h.int(),
+      input: h.object({ tenant: h.string() }),
       output: h.int(),
       execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(5), queue: defaultQueue,
       timeout: Duration.seconds(10),
       retry: Retry.none(),
       retention: Retention.days(7),
-      runLimit: tenantLimit.perKey(
-        () => {
-          throw new Error("the key function must not run on the whole-value stand-in");
-        },
-        { field: "tenant" },
-      ),
+      runLimit: tenantLimit.perKey({ field: "tenant" }),
     });
 
     const json = buildGraphBlueprintJson(
       {
         checkInputs: [null],
         build(g) {
-          const a = g.task("a", fetchTask, { tenantId: "t1", id: "1" });
+          const a = g.task("a", tenantOfTask, { id: "1" });
           const b = g.task("b", keyedTask, a.value(), { waitsFor: AllOf([a]) });
 
           return g.end({ output: b, completesWhen: AllOf([b]) });
@@ -420,9 +422,9 @@ describe("buildGraphBlueprintJson v2 blueprint encoding", () => {
             { tenantId: "tenant-42", id: "item-1" },
             {
               waitsFor: AllOf([sig]),
-              deadline: Deadline.everyAttempt({ startBy: Duration.seconds(45) }),
+              startBy: EveryAttempt(Duration.seconds(45)),
               publishAs: progressValue,
-              endHooks: [EndHook.task(stepHookTask, { deadline: Duration.minutes(2) })],
+              endHooks: [EndHook.task(stepHookTask, { startWithin: Duration.minutes(2) })],
             },
           );
 

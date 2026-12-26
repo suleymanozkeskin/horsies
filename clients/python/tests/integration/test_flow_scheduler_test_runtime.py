@@ -40,10 +40,6 @@ class Tenant:
 _LIMIT = horsies.RunLimit('tr_refused_limit', initial_max_open=2, when_full=horsies.WhenFull.WAIT)
 
 
-def _tenant_key(value: Tenant) -> str:
-    return value.tenant
-
-
 @horsies.task(
     'tr_keyed_ok',
     execution=horsies.Execution.SHARED,
@@ -51,7 +47,7 @@ def _tenant_key(value: Tenant) -> str:
     cancel_grace=timedelta(seconds=1),
     retry=horsies.Retry.none(),
     retention=horsies.Retention.days(7),
-    run_limit=_LIMIT.per_key(_tenant_key, field='tenant'),
+    run_limit=_LIMIT.per_key(field='tenant'),
 )
 async def keyed_ok_task(attempt: horsies.AsyncAttempt, value: Tenant) -> horsies.TaskResult[int, FlowError]:
     _ = attempt

@@ -84,9 +84,9 @@ export function program(): Program {
         return ran;
       }
 
-      const waited = await ctx.waitFirst([MoveGo.arrival({ matchKey: value.label })], { until: SIGNAL_WINDOW });
+      const waited = await ctx.wait(MoveGo.arrival({ matchKey: value.label }), { until: SIGNAL_WINDOW });
 
-      if (waited.kind !== "FIRST") {
+      if (waited.kind !== "SIGNAL_RECEIVED") {
         throw new Error(`obs01_refused_move ${value.label}: no signal (${waited.kind})`);
       }
 

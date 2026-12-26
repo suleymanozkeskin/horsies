@@ -40,7 +40,7 @@ test_runtime = "TestRuntime"
 test_clock = "TestClock"
 module = "<module>"
 cli = "cli::<module>"
-deferred_call = "DeferredCall"
+held_call = "AnyHeldCall"
 task = "Task BlockingTask"
 durable_function = "DurableFunction BlockingDurableFunction"
 graph = "Graph"
@@ -50,6 +50,12 @@ graph_child_node = "WorkNode"
 task_run_ref = "TaskRunRef"
 durable_run_ref = "DurableRunRef"
 graph_run_ref = "GraphRunRef"
+
+[[form]]
+call = "held_call.parse"
+kind = "feature"
+text = "FromStr on AnyHeldCall: `text.parse::<AnyHeldCall>()`"
+source = "the Rust projection form of this call, as its kind and text state"
 
 [[form]]
 call = "test_runtime.create"
@@ -74,12 +80,6 @@ source = "the Rust projection form of this call, as its kind and text state"
 call = "module.parse_lost_call"
 kind = "feature"
 text = "FromStr on LostCall: `text.parse::<LostCall>()`. The text of a lost call holds the input of the request, so a lost call writes it with `to_text()` and has no Display"
-source = "the Rust projection form of this call, as its kind and text state"
-
-[[form]]
-call = "deferred_call.parse"
-kind = "feature"
-text = "FromStr on DeferredCall: `text.parse::<DeferredCall>()`"
 source = "the Rust projection form of this call, as its kind and text state"
 
 [[form]]
@@ -297,18 +297,17 @@ source = "the Rust projection form of this call, as its kind and names state"
 
 [[form]]
 call = "workflow_context.wait_first"
-kind = "input_method"
-input = "others"
-names = ["wait_first_and_stop_others"]
-text = "OtherMembers.STOP; wait_first is OtherMembers.LET_RUN"
-source = "the Rust projection form of this call, as its kind and names state"
+kind = "feature"
+text = "`wait_first!(ctx, until = bound, unfinished = option, { name = member => { .. }, timeout(reached) => { .. } })`, and `blocking::wait_first!`: a name is the answer of its member in its arm; a repeated name is a compile error"
+source = "the Rust projection form of this call, as its kind and text state"
 
 [[form]]
 call = "workflow_context.wait_first_list"
 kind = "input_method"
-input = "others"
-names = ["wait_first_list_and_stop_others"]
-text = "OtherMembers.STOP; wait_first_list is OtherMembers.LET_RUN"
+input = "unfinished"
+names = ["wait_first_list", "unfinished"]
+answers = { First = "FirstOfList" }
+text = "ctx.wait_first_list(members, until) is Unfinished.LET_RUN, ctx.unfinished(Unfinished::Stop).wait_first_list(members, until) states the option; both answer the enum FirstOfList: First { index, answer }, or TimeReached"
 source = "the Rust projection form of this call, as its kind and names state"
 
 [[form]]
@@ -419,6 +418,18 @@ names = ["definition"]
 text = "Definition::definition(): the definition as a value, for Definitions and EndHook::task / EndHook::workflow"
 source = "a Rust language member, not a model call"
 
+[[member]]
+owners = ["WorkflowContext", "blocking::WorkflowContext"]
+names = ["unfinished"]
+text = "the option `unfinished` of `wait`, in front of the call: ctx.unfinished(Unfinished::Stop).wait(member, until)"
+source = "Rust has no optional argument; both contexts have one form"
+
+[[member]]
+owners = ["WorkflowContext", "blocking::WorkflowContext"]
+names = ["first_of_named_members"]
+text = "the call that `wait_first!` writes; hidden from the documentation"
+source = "a Rust language member, not a model call"
+
 # A record field that Rust carries as the variant of a union.
 [[field]]
 record = "TaskRunSummary"
@@ -468,9 +479,9 @@ left_out = { form = "the task row has no `form` field in Rust (the variant is th
 source = "`run()` returns a RunId made from the row's id (the doc of the method says it)"
 
 [[accessor]]
-union = "DeferredCall"
+union = "HeldCall"
 fields = ["id"]
-source = "the id of a held call that `text.parse::<DeferredCall>()` read back is read through a method on the union, as on each deferred-call type"
+source = "the id of a held call that `str::parse::<AnyHeldCall>` read back is read through a method on the union, as on each held-call type"
 
 # [[outcome_enum]]: the flat `#[must_use]` outcome enum of each write that can end in a Maybe. The enum has one
 # variant per outcome of its calls (`Sent`, `NotSent`,
@@ -558,7 +569,7 @@ calls = [
 source = "a write that can end in a Maybe gives one flat outcome enum; `CommandOutcome<N>`: `N` is the reason set of the command"
 
 [[outcome_enum]]
-enum = "EndRequestOutcome"
+enum = "RequestEndOutcome"
 calls = ["app.request_end", "no_wait_app.request_end"]
 source = "a write that can end in a Maybe gives one flat outcome enum"
 
@@ -568,7 +579,7 @@ calls = ["app.move_to_version", "no_wait_app.move_to_version"]
 source = "a write that can end in a Maybe gives one flat outcome enum"
 
 [[outcome_enum]]
-enum = "SetMaxOpenOutcome"
+enum = "LimitSetMaxOpenOutcome"
 calls = ["limits.set_max_open"]
 source = "a write that can end in a Maybe gives one flat outcome enum"
 
@@ -578,17 +589,17 @@ calls = ["schedules.create"]
 source = "a write that can end in a Maybe gives one flat outcome enum"
 
 [[outcome_enum]]
-enum = "FireOutcome"
+enum = "ScheduleFireOutcome"
 calls = ["schedules.fire"]
 source = "a write that can end in a Maybe gives one flat outcome enum"
 
 [[outcome_enum]]
-enum = "RegisterOutcome"
+enum = "FeedRegisterOutcome"
 calls = ["feed.register"]
 source = "a write that can end in a Maybe gives one flat outcome enum"
 
 [[outcome_enum]]
-enum = "UnregisterOutcome"
+enum = "FeedUnregisterOutcome"
 calls = ["feed.unregister"]
 source = "a write that can end in a Maybe gives one flat outcome enum"
 

@@ -14,42 +14,33 @@ from zoneinfo import ZoneInfo
 
 from ._codes import ServeDeploy, ServeInvalid, ServeTransient
 from ._definitions import (
-    AnyTask, AnyWorkflow, DatabaseStepTask, Deadline, Definitions, DurableFunction, Graph, Once, PublishedValue,
+    AnyTask, AnyWorkflow, DatabaseStepTask, StartBy, Definitions, DurableFunction, Graph, Once, PublishedValue,
     Queue, Retention, SchedulePattern, Signal, Task,
 )
 from ._outcomes import (
-    AttemptsReadOutcome, BatchSendOutcome, BatchStartOutcome, CallAnswerOutcome, ChangeWaitOutcome, DatabaseTimeOutcome,
-    DedupSignalOutcome, DeferredRerun, DeferredRerunKeyed, DeferredSend, DeferredSendBatch,
-    DeferredSendBatchKeyed, DeferredSendKeyed, DeferredSignal, DeferredSignalOrStart, DeferredStart, DeferredStartBatch,
-    DeferredStartBatchKeyed, DeferredStartKeyed, RerunHeldAnswer, RerunKeyedHeldAnswer, SendBatchHeldAnswer,
-    SendBatchKeyedHeldAnswer, SendHeldAnswer, SendKeyedHeldAnswer, SignalHeldAnswer, SignalOrStartHeldAnswer,
-    StartBatchHeldAnswer, StartBatchKeyedHeldAnswer, StartHeldAnswer, StartKeyedHeldAnswer, DrainWorkerOutcome, DurableWaitOutcome, EndHooksReadOutcome, Err,
-    FeedPositionOutcome, FeedReadOutcome, FeedRegisterOutcome, FeedUnregisterOutcome, GraphStepsReadOutcome,
-    GraphWaitOutcome, HealthOutcome, HistoryReadOutcome, InputReadOutcome, KeyedBatchSendOutcome,
-    KeyedBatchStartOutcome, KeyedSendOutcome, KeyedStartOutcome, KeyedTaskRerunOutcome, KeyedWorkflowRerunOutcome,
-    LimitRunsOutcome, LimitStateOutcome, ListRunsOutcome, LiveCheckOutcome, MaybeBatchSent, MaybeBatchStarted,
-    MaybeRerun, MaybeSent, MaybeSignaled, MaybeStarted, MoveToVersionOutcome, NodeEndHooksReadOutcome, NodeReadOutcome,
-    OutboxInstallOutcome,
-    NoWaitSendOutcome, NoWaitKeyedSendOutcome, NoWaitBatchSendOutcome, NoWaitKeyedBatchSendOutcome,
-    NoWaitStartOutcome, NoWaitKeyedStartOutcome, NoWaitBatchStartOutcome, NoWaitKeyedBatchStartOutcome,
-    NoWaitSignalOutcome, NoWaitDedupSignalOutcome, NoWaitSignalOrStartOutcome,
-    NoWaitRepeatSendOutcome, NoWaitRepeatBatchSendOutcome, NoWaitRepeatStartOutcome, NoWaitRepeatBatchStartOutcome,
-    NoWaitRepeatSignalOutcome,
-    NoWaitMoveToVersionOutcome, NoWaitRequestEndOutcome, NoWaitTaskCancelOutcome, NoWaitUnblockOutcome,
-    NoWaitWorkflowCommandOutcome, Ok, OutboxRerunKeyedOutcome, OutboxRerunOutcome,
-    OutboxSendBatchKeyedOutcome, OutboxSendBatchOutcome, OutboxSendKeyedOutcome, OutboxSendOutcome,
-    OutboxSignalOrStartOutcome, OutboxSignalOutcome, OutboxStartBatchKeyedOutcome, OutboxStartBatchOutcome,
-    OutboxStartKeyedOutcome, OutboxStartOutcome, OutputWaitOutcome, PublishedReadOutcome, PublishedWaitOutcome,
-    QueueCommandOutcome, QueueStateOutcome, RegisteredWorkflowOutcome, RepeatBatchSendOutcome, RepeatBatchStartOutcome,
-    RepeatSendOutcome, RepeatSignalOutcome, RepeatStartOutcome, RepeatTaskRerunOutcome, RepeatWorkflowRerunOutcome,
-    ReplayTestOutcome, ReplyWaitOutcome, RequestEndOutcome, RunForKeyOutcome, ScheduleChangeOutcome,
-    ScheduleCreateOutcome, ScheduleFireOutcome, ScheduleFiresOutcome, SchedulePauseOutcome, ScheduleRemoveOutcome,
-    ScheduleStateOutcome, SendOutcome, SetMaxOpenOutcome, SignalOrStartOutcome, SignalOutcome, StartOutcome,
-    StateReadOutcome, StepEndHooksReadOutcome, StepReadOutcome, StepsReadOutcome, TaskCancelOutcome, TaskRerunOutcome,
-    TaskWaitOutcome, TokenChangeWaitOutcome, TokenPublishedWaitOutcome, TxRerunKeyedOutcome, TxSendBatchKeyedOutcome,
-    TxSendBatchOutcome, TxSendKeyedOutcome, TxSendOutcome, TxSignalOrStartOutcome, TxSignalOutcome,
-    TxStartBatchKeyedOutcome, TxStartBatchOutcome, TxStartKeyedOutcome, TxStartOutcome, TxTaskRerunOutcome,
-    TxWorkflowRerunOutcome, UnblockOutcome, WorkflowCommandOutcome, WorkflowRerunOutcome, WorkflowRunOfIdOutcome,
+    AttemptsReadOutcome, BatchSendOutcome, BatchStartOutcome, ChangeWaitOutcome, DatabaseTimeOutcome,
+    DedupSignalOutcome, WorkerDrainOutcome, DurableWaitOutcome, EndHooksReadOutcome, Err, FeedPositionOutcome,
+    FeedReadOutcome, FeedRegisterOutcome, FeedUnregisterOutcome, GraphStepsReadOutcome, GraphWaitOutcome,
+    HealthOutcome, HeldRerun, HeldKeyedRerun, HeldSend, HeldBatchSend, HeldKeyedBatchSend, HeldKeyedSend,
+    HeldSignal, HeldSignalOrStart, HeldStart, HeldBatchStart, HeldKeyedBatchStart, HeldKeyedStart,
+    HistoryReadOutcome, InputReadOutcome, KeyedBatchSendOutcome, KeyedBatchStartOutcome, KeyedSendOutcome,
+    KeyedStartOutcome, KeyedTaskRerunOutcome, KeyedWorkflowRerunOutcome, LimitRunsReadOutcome, LimitReadOutcome,
+    ListRunsOutcome, LiveCheckOutcome, MaybeBatchSent, MaybeBatchStarted, MaybeRerun, MaybeSent, MaybeSignaled,
+    MaybeStarted, VersionMoveOutcome, NoWaitBatchSendOutcome, NoWaitBatchStartOutcome, NoWaitDedupSignalOutcome,
+    NoWaitKeyedBatchSendOutcome, NoWaitKeyedBatchStartOutcome, NoWaitKeyedSendOutcome, NoWaitKeyedStartOutcome,
+    NoWaitVersionMoveOutcome, NoWaitRepeatBatchSendOutcome, NoWaitRepeatBatchStartOutcome,
+    NoWaitRepeatSendOutcome, NoWaitRepeatSignalOutcome, NoWaitRepeatStartOutcome, NoWaitRequestEndOutcome,
+    NoWaitSendOutcome, NoWaitSignalOrStartOutcome, NoWaitSignalOutcome, NoWaitStartOutcome,
+    NoWaitTaskCancelOutcome, NoWaitUnblockOutcome, NoWaitWorkflowCommandOutcome, GraphStepEndHooksReadOutcome,
+    GraphStepReadOutcome, Ok, OutboxInstallOutcome, OutputWaitOutcome, PublishedReadOutcome, PublishedWaitOutcome,
+    QueueCommandOutcome, QueueReadOutcome, RegisteredWorkflowOutcome, RepeatBatchSendOutcome,
+    RepeatBatchStartOutcome, RepeatSendOutcome, RepeatSignalOutcome, RepeatStartOutcome, RepeatTaskRerunOutcome,
+    RepeatWorkflowRerunOutcome, ReplayTestOutcome, ReplyWaitOutcome, RequestEndOutcome, RunForKeyOutcome,
+    ScheduleChangeOutcome, ScheduleCreateOutcome, ScheduleFireOutcome, ScheduleFiresReadOutcome, SchedulePauseOutcome,
+    ScheduleRemoveOutcome, ScheduleReadOutcome, SendOutcome, LimitSetMaxOpenOutcome, SignalOrStartOutcome,
+    SignalOutcome, StartOutcome, StateReadOutcome, DurableStepEndHooksReadOutcome, DurableStepReadOutcome, DurableStepsReadOutcome,
+    TaskCancelOutcome, TaskRerunOutcome, TaskWaitOutcome, TokenChangeWaitOutcome, TokenPublishedWaitOutcome,
+    UnblockOutcome, WorkflowCommandOutcome, WorkflowRerunOutcome, WorkflowRunReadOutcome,
 )
 from ._reasons import (
     DeployError, InvalidCall, LostReplyOnlyAsRepeat, Reason, ReasonCode, RetryCondition, TransientError,
@@ -59,6 +50,17 @@ from ._runs import (
     DurableFunctionStepReadEnd, DurableRunRef, FeedEvent, FeedPosition, FeedStart, GraphRunRef, GraphStepReadEnd,
     LimitPlace, OutputPosition, PageCursor, QuarantineId, QuarantineReason, RunEndKind, RunningSteps, SignalAwaitingReply, SignalSent, SignalWaitStepReadEnd, StepState, TaskRunId, TraceLink,
     TaskRunRef, TaskRunFacts, TaskRunStateCode, WorkerId, WorkflowRunId, WorkflowRunFacts, WorkflowRunStateCode,
+)
+from ._transaction_outcomes import (
+    HeldAnswerOutcome, HeldBatchSendAnswer, HeldBatchStartAnswer, HeldKeyedBatchSendAnswer,
+    HeldKeyedBatchStartAnswer, HeldKeyedRerunAnswer, HeldKeyedSendAnswer, HeldKeyedStartAnswer, HeldRerunAnswer,
+    HeldSendAnswer, HeldSignalAnswer, HeldSignalOrStartAnswer, HeldStartAnswer, OutboxBatchSendOutcome,
+    OutboxBatchStartOutcome, OutboxKeyedBatchSendOutcome, OutboxKeyedBatchStartOutcome, OutboxKeyedRerunOutcome,
+    OutboxKeyedSendOutcome, OutboxKeyedStartOutcome, OutboxRerunOutcome, OutboxSendOutcome,
+    OutboxSignalOrStartOutcome, OutboxSignalOutcome, OutboxStartOutcome, TxBatchSendOutcome, TxBatchStartOutcome,
+    TxKeyedBatchSendOutcome, TxKeyedBatchStartOutcome, TxKeyedRerunOutcome, TxKeyedSendOutcome,
+    TxKeyedStartOutcome, TxSendOutcome, TxSignalOrStartOutcome, TxSignalOutcome, TxStartOutcome,
+    TxTaskRerunOutcome, TxWorkflowRerunOutcome,
 )
 
 # --- Configuration
@@ -295,6 +297,7 @@ class CheckProblemCode(StrEnum):
     SINK_NODE_NOT_IN_END_JOIN = "SINK_NODE_NOT_IN_END_JOIN"
     OUTPUT_NODE_NOT_REQUIRED_BY_END_JOIN = "OUTPUT_NODE_NOT_REQUIRED_BY_END_JOIN"
     RUN_LIMIT_KEY_OF_ANOTHER_INPUT = "RUN_LIMIT_KEY_OF_ANOTHER_INPUT"
+    RUN_LIMIT_KEY_FIELD_NOT_TEXT_OR_INTEGER = "RUN_LIMIT_KEY_FIELD_NOT_TEXT_OR_INTEGER"
     RUN_LIMIT_WAIT_CYCLE = "RUN_LIMIT_WAIT_CYCLE"
     LIMITED_WORKFLOW_WITHOUT_DEADLINE = "LIMITED_WORKFLOW_WITHOUT_DEADLINE"
     SIGNAL_NAME_RESERVED = "SIGNAL_NAME_RESERVED"
@@ -445,6 +448,21 @@ class CheckProblemCode(StrEnum):
     STOP_REQUEST_NOT_READ = "STOP_REQUEST_NOT_READ"
     """A task leaves a stop request to its body (`LEAVE_TO_BODY`), and the check finds no `stop_request` call in the
     body: a finding, because such a body runs to its end after a cancel."""
+    WAIT_MEMBER_NAME_REPEATED = "WAIT_MEMBER_NAME_REPEATED"
+    """Two members of one `wait_first` have the same name, so the answer cannot say which of them came first."""
+    WAIT_MEMBER_NAME_NOT_LITERAL = "WAIT_MEMBER_NAME_NOT_LITERAL"
+    """The name of a member of a `wait_first` is a computed value; write it as a text in the call."""
+    WAIT_MEMBER_NAME_EMPTY = "WAIT_MEMBER_NAME_EMPTY"
+    """The name of a member of a `wait_first` is an empty text."""
+    WAIT_MEMBER_NAME_NOT_IDENTIFIER = "WAIT_MEMBER_NAME_NOT_IDENTIFIER"
+    """The name of a member of a `wait_first` is no identifier: an ASCII letter or `_` first, then ASCII letters, digits
+    or `_`, and not `_` alone."""
+    WAIT_MEMBER_COUNT_ABOVE_MAXIMUM = "WAIT_MEMBER_COUNT_ABOVE_MAXIMUM"
+    """A `wait_first` has more than 8 members in the call. `wait_first_list` takes a list of up to 10,000."""
+    WAIT_MEMBER_LIST_NOT_LITERAL = "WAIT_MEMBER_LIST_NOT_LITERAL"
+    """A `wait_first` takes its members from a list (`*members`). `wait_first_list` waits for a list."""
+    HELD_CALLS_REFUSED = "HELD_CALLS_REFUSED"
+    """Held calls were refused at their apply in the last 24 hours: a finding of `check --live` with the count of each code."""
 
 @final
 @dataclass(frozen=True)
@@ -624,7 +642,7 @@ class AsyncStepConnection:
 class SendItem[In]:
     """One item of `send_batch`. It has no key: a keyed item goes to `send_batch_keyed`."""
     def __init__(
-        self, input: In, *, deadline: Deadline | None = None, delay: timedelta | datetime | None = None,
+        self, input: In, *, start_by: StartBy | None = None, delay: timedelta | datetime | None = None,
         priority: int | None = None, retention: Retention | None = None, queue: Queue | None = None,
     ) -> None: ...
     def _input(self) -> In: ...
@@ -633,7 +651,7 @@ class SendItem[In]:
 class KeyedSendItem[In]:
     """One item of `send_batch_keyed`: an input and its key."""
     def __init__(
-        self, input: In, *, key: Once, deadline: Deadline | None = None, delay: timedelta | datetime | None = None,
+        self, input: In, *, key: Once, start_by: StartBy | None = None, delay: timedelta | datetime | None = None,
         priority: int | None = None, retention: Retention | None = None, queue: Queue | None = None,
     ) -> None: ...
     def _input(self) -> In: ...
@@ -663,13 +681,13 @@ class AsyncCallsNow:
     start, a batch of each, and a rerun. Every other call is in `tx.after_commit`. Nothing of the run executes at the
     call: a worker takes it after the commit."""
     async def send[In, T, E](
-        self, task: Task[In, T, E], input: In, *, deadline: Deadline | None = None,
+        self, task: Task[In, T, E], input: In, *, start_by: StartBy | None = None,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
         queue: Queue | None = None,
     ) -> TxSendOutcome[TaskRunRef[In, T, E]]: ...
     async def send_batch[In, T, E](
         self, task: Task[In, T, E], items: Sequence[SendItem[In]]
-    ) -> TxSendBatchOutcome[TaskRunRef[In, T, E]]: ...
+    ) -> TxBatchSendOutcome[TaskRunRef[In, T, E]]: ...
     @overload
     async def start[In, T, E](
         self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta | None = None,
@@ -683,11 +701,11 @@ class AsyncCallsNow:
     @overload
     async def start_batch[In, T, E](
         self, workflow: DurableFunction[In, T, E], items: Sequence[StartItem[In]]
-    ) -> TxStartBatchOutcome[DurableRunRef[In, T, E]]: ...
+    ) -> TxBatchStartOutcome[DurableRunRef[In, T, E]]: ...
     @overload
     async def start_batch[In, T](
         self, workflow: Graph[In, T], items: Sequence[StartItem[In]]
-    ) -> TxStartBatchOutcome[GraphRunRef[In, T]]: ...
+    ) -> TxBatchStartOutcome[GraphRunRef[In, T]]: ...
     @overload
     async def rerun[In, T, E](
         self, source: TaskRunRef[In, T, E], *, reason: str
@@ -704,34 +722,34 @@ class AsyncCallsNow:
 @final
 class AsyncCallsAfterCommit:
     """`tx.after_commit`: the held calls (`...Held`). The transaction stores the call, and horsies applies it after the
-    commit. The apply can refuse the call when the transaction has already committed: `app.call_answer(held.call)` reads
+    commit. The apply can refuse the call when the transaction has already committed: `app.held_answer(held.call)` reads
     its answer. A rollback leaves no call."""
     async def send_keyed[In, T, E](
-        self, task: Task[In, T, E], input: In, *, key: Once, deadline: Deadline | None = None,
+        self, task: Task[In, T, E], input: In, *, key: Once, start_by: StartBy | None = None,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
         queue: Queue | None = None,
-    ) -> TxSendKeyedOutcome[TaskRunRef[In, T, E]]: ...
+    ) -> TxKeyedSendOutcome[TaskRunRef[In, T, E]]: ...
     async def send_batch_keyed[In, T, E](
         self, task: Task[In, T, E], items: Sequence[KeyedSendItem[In]]
-    ) -> TxSendBatchKeyedOutcome[TaskRunRef[In, T, E]]: ...
+    ) -> TxKeyedBatchSendOutcome[TaskRunRef[In, T, E]]: ...
     @overload
     async def start_keyed[In, T, E](
         self, workflow: DurableFunction[In, T, E], input: In, *, key: Once, deadline: timedelta | None = None,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
-    ) -> TxStartKeyedOutcome[DurableRunRef[In, T, E]]: ...
+    ) -> TxKeyedStartOutcome[DurableRunRef[In, T, E]]: ...
     @overload
     async def start_keyed[In, T](
         self, workflow: Graph[In, T], input: In, *, key: Once, deadline: timedelta | None = None,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
-    ) -> TxStartKeyedOutcome[GraphRunRef[In, T]]: ...
+    ) -> TxKeyedStartOutcome[GraphRunRef[In, T]]: ...
     @overload
     async def start_batch_keyed[In, T, E](
         self, workflow: DurableFunction[In, T, E], items: Sequence[KeyedStartItem[In]]
-    ) -> TxStartBatchKeyedOutcome[DurableRunRef[In, T, E]]: ...
+    ) -> TxKeyedBatchStartOutcome[DurableRunRef[In, T, E]]: ...
     @overload
     async def start_batch_keyed[In, T](
         self, workflow: Graph[In, T], items: Sequence[KeyedStartItem[In]]
-    ) -> TxStartBatchKeyedOutcome[GraphRunRef[In, T]]: ...
+    ) -> TxKeyedBatchStartOutcome[GraphRunRef[In, T]]: ...
     @overload
     async def signal(  # pyright: ignore[reportOverlappingOverload]  # SAFETY: a `Signal[Never]` fits the overload of `Signal[R]` too, with `R = Never`; the first overload wins.
         self, run: AnyWorkflowRunRef, payload: Signal[Never], *, match_key: str | None = None,
@@ -747,7 +765,7 @@ class AsyncCallsAfterCommit:
         match_key: str | None = None, dedup_key: str | None = None,
     ) -> TxSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]:
         """Held: signals the open run of `key`, or starts a new run with `key` and the signal, after the commit.
-        `dedup_key` is optional here: the commit decides whether the call exists, and `app.call_answer` reads it."""
+        `dedup_key` is optional here: the commit decides whether the call exists, and `app.held_answer` reads it."""
     @overload
     async def signal_or_start[In, T](
         self, workflow: Graph[In, T], input: In, payload: Signal[Never], *, key: Once, match_key: str | None = None,
@@ -761,15 +779,15 @@ class AsyncCallsAfterCommit:
     @overload
     async def rerun_keyed[In, T, E](
         self, source: TaskRunRef[In, T, E], *, reason: str, key: Once
-    ) -> TxRerunKeyedOutcome[TaskRunRef[In, T, E]]: ...
+    ) -> TxKeyedRerunOutcome[TaskRunRef[In, T, E]]: ...
     @overload
     async def rerun_keyed[In, T, E](
         self, source: DurableRunRef[In, T, E], *, reason: str, key: Once
-    ) -> TxRerunKeyedOutcome[DurableRunRef[In, T, E]]: ...
+    ) -> TxKeyedRerunOutcome[DurableRunRef[In, T, E]]: ...
     @overload
     async def rerun_keyed[In, T](
         self, source: GraphRunRef[In, T], *, reason: str, key: Once
-    ) -> TxRerunKeyedOutcome[GraphRunRef[In, T]]: ...
+    ) -> TxKeyedRerunOutcome[GraphRunRef[In, T]]: ...
 
 @final
 class AsyncCallerTransaction[C: AsyncDbConnection = AsyncStepConnection]:
@@ -795,23 +813,23 @@ class AsyncCallerTransaction[C: AsyncDbConnection = AsyncStepConnection]:
 class AsyncOutboxCallsAfterCommit:
     """`tx.after_commit` of a transaction on an app database: every call writes one outbox row and is held (`...Held`).
     horsies applies it on the horsies database after the commit. The apply can refuse the call:
-    `app.call_answer(held.call)` reads its answer."""
+    `app.held_answer(held.call)` reads its answer."""
     async def send[In, T, E](
-        self, task: Task[In, T, E], input: In, *, deadline: Deadline | None = None,
+        self, task: Task[In, T, E], input: In, *, start_by: StartBy | None = None,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
         queue: Queue | None = None,
     ) -> OutboxSendOutcome[TaskRunRef[In, T, E]]: ...
     async def send_keyed[In, T, E](
-        self, task: Task[In, T, E], input: In, *, key: Once, deadline: Deadline | None = None,
+        self, task: Task[In, T, E], input: In, *, key: Once, start_by: StartBy | None = None,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
         queue: Queue | None = None,
-    ) -> OutboxSendKeyedOutcome[TaskRunRef[In, T, E]]: ...
+    ) -> OutboxKeyedSendOutcome[TaskRunRef[In, T, E]]: ...
     async def send_batch[In, T, E](
         self, task: Task[In, T, E], items: Sequence[SendItem[In]]
-    ) -> OutboxSendBatchOutcome[TaskRunRef[In, T, E]]: ...
+    ) -> OutboxBatchSendOutcome[TaskRunRef[In, T, E]]: ...
     async def send_batch_keyed[In, T, E](
         self, task: Task[In, T, E], items: Sequence[KeyedSendItem[In]]
-    ) -> OutboxSendBatchKeyedOutcome[TaskRunRef[In, T, E]]: ...
+    ) -> OutboxKeyedBatchSendOutcome[TaskRunRef[In, T, E]]: ...
     @overload
     async def start[In, T, E](
         self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta | None = None,
@@ -826,28 +844,28 @@ class AsyncOutboxCallsAfterCommit:
     async def start_keyed[In, T, E](
         self, workflow: DurableFunction[In, T, E], input: In, *, key: Once, deadline: timedelta | None = None,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
-    ) -> OutboxStartKeyedOutcome[DurableRunRef[In, T, E]]: ...
+    ) -> OutboxKeyedStartOutcome[DurableRunRef[In, T, E]]: ...
     @overload
     async def start_keyed[In, T](
         self, workflow: Graph[In, T], input: In, *, key: Once, deadline: timedelta | None = None,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
-    ) -> OutboxStartKeyedOutcome[GraphRunRef[In, T]]: ...
+    ) -> OutboxKeyedStartOutcome[GraphRunRef[In, T]]: ...
     @overload
     async def start_batch[In, T, E](
         self, workflow: DurableFunction[In, T, E], items: Sequence[StartItem[In]]
-    ) -> OutboxStartBatchOutcome[DurableRunRef[In, T, E]]: ...
+    ) -> OutboxBatchStartOutcome[DurableRunRef[In, T, E]]: ...
     @overload
     async def start_batch[In, T](
         self, workflow: Graph[In, T], items: Sequence[StartItem[In]]
-    ) -> OutboxStartBatchOutcome[GraphRunRef[In, T]]: ...
+    ) -> OutboxBatchStartOutcome[GraphRunRef[In, T]]: ...
     @overload
     async def start_batch_keyed[In, T, E](
         self, workflow: DurableFunction[In, T, E], items: Sequence[KeyedStartItem[In]]
-    ) -> OutboxStartBatchKeyedOutcome[DurableRunRef[In, T, E]]: ...
+    ) -> OutboxKeyedBatchStartOutcome[DurableRunRef[In, T, E]]: ...
     @overload
     async def start_batch_keyed[In, T](
         self, workflow: Graph[In, T], items: Sequence[KeyedStartItem[In]]
-    ) -> OutboxStartBatchKeyedOutcome[GraphRunRef[In, T]]: ...
+    ) -> OutboxKeyedBatchStartOutcome[GraphRunRef[In, T]]: ...
     @overload
     async def signal(  # pyright: ignore[reportOverlappingOverload]  # SAFETY: a `Signal[Never]` fits the overload of `Signal[R]` too, with `R = Never`; the first overload wins.
         self, run: AnyWorkflowRunRef, payload: Signal[Never], *, match_key: str | None = None,
@@ -863,7 +881,7 @@ class AsyncOutboxCallsAfterCommit:
         match_key: str | None = None, dedup_key: str | None = None,
     ) -> OutboxSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]:
         """Held: signals the open run of `key`, or starts a new run with `key` and the signal, after the commit.
-        `dedup_key` is optional here: the commit decides whether the call exists, and `app.call_answer` reads it."""
+        `dedup_key` is optional here: the commit decides whether the call exists, and `app.held_answer` reads it."""
     @overload
     async def signal_or_start[In, T](
         self, workflow: Graph[In, T], input: In, payload: Signal[Never], *, key: Once, match_key: str | None = None,
@@ -885,15 +903,15 @@ class AsyncOutboxCallsAfterCommit:
     @overload
     async def rerun_keyed[In, T, E](
         self, source: TaskRunRef[In, T, E], *, reason: str, key: Once
-    ) -> OutboxRerunKeyedOutcome[TaskRunRef[In, T, E]]: ...
+    ) -> OutboxKeyedRerunOutcome[TaskRunRef[In, T, E]]: ...
     @overload
     async def rerun_keyed[In, T, E](
         self, source: DurableRunRef[In, T, E], *, reason: str, key: Once
-    ) -> OutboxRerunKeyedOutcome[DurableRunRef[In, T, E]]: ...
+    ) -> OutboxKeyedRerunOutcome[DurableRunRef[In, T, E]]: ...
     @overload
     async def rerun_keyed[In, T](
         self, source: GraphRunRef[In, T], *, reason: str, key: Once
-    ) -> OutboxRerunKeyedOutcome[GraphRunRef[In, T]]: ...
+    ) -> OutboxKeyedRerunOutcome[GraphRunRef[In, T]]: ...
 
 @final
 class AsyncOutboxTransaction[C: AsyncDbConnection = AsyncDbConnection]:
@@ -1071,7 +1089,7 @@ class AsyncSchedules:
     async def create[In, T, E](
         self, name: str, target: Task[In, T, E], input: In, *, pattern: SchedulePattern, timezone: ZoneInfo,
         catch_up: int, reason: str, retention: Retention | None = None, priority: int | None = None,
-        deadline_after: timedelta | None = None,
+        start_within: timedelta | None = None,
     ) -> ScheduleCreateOutcome: ...
     @overload
     async def create[In, T, E](
@@ -1087,7 +1105,7 @@ class AsyncSchedules:
     async def change[In, T, E](
         self, name: str, target: Task[In, T, E], input: In, *, pattern: SchedulePattern, timezone: ZoneInfo,
         catch_up: int, reason: str, retention: Retention | None = None, priority: int | None = None,
-        deadline_after: timedelta | None = None,
+        start_within: timedelta | None = None,
     ) -> ScheduleChangeOutcome: ...
     @overload
     async def change[In, T, E](
@@ -1107,30 +1125,30 @@ class AsyncSchedules:
         fire times follow the pattern."""
     async def fire(self, name: str, *, fire_time: datetime, reason: str) -> ScheduleFireOutcome:
         """Fires one fire time by hand; a fire time that fired already gives `AlreadyFired`."""
-    async def state(self, name: str) -> ScheduleStateOutcome: ...
+    async def state(self, name: str) -> ScheduleReadOutcome: ...
     async def fires(
         self, name: str, *, page_size: int, after: PageCursor | None = None, from_at: datetime | None = None,
         to_at: datetime | None = None,
-    ) -> ScheduleFiresOutcome:
+    ) -> ScheduleFiresReadOutcome:
         """The fire history (`page_size` 1 to 1,000; an optional UTC window `[from_at, to_at]`)."""
 
 @final
 class AsyncQueues:
-    async def state(self, name: str) -> QueueStateOutcome: ...
+    async def state(self, name: str) -> QueueReadOutcome: ...
     async def pause(self, name: str, *, reason: str) -> QueueCommandOutcome:
         """Stops new claims from the queue; running attempts go on."""
     async def resume(self, name: str, *, reason: str) -> QueueCommandOutcome: ...
 
 @final
 class AsyncLimits:
-    async def set_max_open(self, name: str, *, max_open: int, reason: str) -> SetMaxOpenOutcome:
+    async def set_max_open(self, name: str, *, max_open: int, reason: str) -> LimitSetMaxOpenOutcome:
         """Sets the live bound of a run limit (1 to 10,000; `initial_max_open` only seeds it)."""
-    async def state(self, name: str) -> LimitStateOutcome: ...
+    async def state(self, name: str) -> LimitReadOutcome: ...
     async def list_runs(
         self, name: str, *, role: Literal[LimitPlace.HOLDS_PLACE, LimitPlace.WAITS_FOR_PLACE] | None = None,
         key: str | int | TaskRunId | WorkflowRunId | CreatedByNoRun | None = None, page_size: int,
         after: PageCursor | None = None,
-    ) -> LimitRunsOutcome:
+    ) -> LimitRunsReadOutcome:
         """The runs under a limit (`role` none: both). `key`: a text or an int is the value of the key field of a
         `per_key` limit; a creating run id or `CreatedByNoRun.NO_RUN` selects runs of a `per_creating_run` limit."""
 
@@ -1153,7 +1171,7 @@ class AsyncOps:
     async def list_runs(self, filter: RunFilter, *, page_size: int, after: PageCursor | None = None) -> ListRunsOutcome:
         """Runs that match `filter` (`page_size` 1 to 1,000)."""
     async def health(self) -> HealthOutcome: ...
-    async def drain_worker(self, worker: WorkerId, *, reason: str) -> DrainWorkerOutcome:
+    async def drain_worker(self, worker: WorkerId, *, reason: str) -> WorkerDrainOutcome:
         """Asks `worker` to drain: no new claims, running work finishes."""
     async def registered_workflow(self, name: str, *, version: int | None = None) -> RegisteredWorkflowOutcome: ...
     async def database_time(self) -> DatabaseTimeOutcome: ...
@@ -1182,13 +1200,13 @@ class AsyncNoWaitApp:
     bound of a lost write is the `give_up_after` of the app. A call of an attempt commits only
     while the attempt holds its claim: after that it gives `AttemptLostClaim`, and nothing was written."""
     async def send[In, T, E](
-        self, task: Task[In, T, E], input: In, *, deadline: Deadline | None = None,
+        self, task: Task[In, T, E], input: In, *, start_by: StartBy | None = None,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
         queue: Queue | None = None,
     ) -> NoWaitSendOutcome[TaskRunRef[In, T, E]]:
         """A lost reply gives `MaybeSent` with `retry` `ONLY_AS_REPEAT`: only `app.repeat(maybe)` repairs it."""
     async def send_keyed[In, T, E](
-        self, task: Task[In, T, E], input: In, *, key: Once, deadline: Deadline | None = None,
+        self, task: Task[In, T, E], input: In, *, key: Once, start_by: StartBy | None = None,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
         queue: Queue | None = None,
     ) -> NoWaitKeyedSendOutcome[TaskRunRef[In, T, E]]:
@@ -1301,7 +1319,7 @@ class AsyncNoWaitApp:
     async def state(self, run: AnyWorkflowRunRef) -> StateReadOutcome[WorkflowRunFacts]: ...
     async def published[V](self, run: AnyRunRef, published: PublishedValue[V]) -> PublishedReadOutcome[V]:
         """The latest value published under this name."""
-    async def workflow_run(self, id: WorkflowRunId) -> WorkflowRunOfIdOutcome:
+    async def workflow_run(self, id: WorkflowRunId) -> WorkflowRunReadOutcome:
         """The ref of a workflow run from its id alone (a log line, an event), of the form that the run has: a
         `DurableRunRef` or a `GraphRunRef`, values left encoded. `match` it to make a call of one form."""
         # A workflow run has two ref types, one per form, so a read by id finds the form.
@@ -1330,7 +1348,7 @@ class AsyncNoWaitApp:
     ) -> NoWaitRequestEndOutcome: ...
     async def move_to_version(
         self, run: AnyDurableRunRef, *, version: int, reason: str
-    ) -> NoWaitMoveToVersionOutcome: ...
+    ) -> NoWaitVersionMoveOutcome: ...
 
 @final
 class AsyncHorsies(AsyncNoWaitApp):
@@ -1374,12 +1392,12 @@ class AsyncHorsies(AsyncNoWaitApp):
     @property
     def ops(self) -> AsyncOps: ...
     async def send[In, T, E](
-        self, task: Task[In, T, E], input: In, *, deadline: Deadline | None = None,
+        self, task: Task[In, T, E], input: In, *, start_by: StartBy | None = None,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
         queue: Queue | None = None,
     ) -> SendOutcome[TaskRunRef[In, T, E]]: ...
     async def send_keyed[In, T, E](
-        self, task: Task[In, T, E], input: In, *, key: Once, deadline: Deadline | None = None,
+        self, task: Task[In, T, E], input: In, *, key: Once, start_by: StartBy | None = None,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
         queue: Queue | None = None,
     ) -> KeyedSendOutcome[TaskRunRef[In, T, E]]: ...
@@ -1532,31 +1550,31 @@ class AsyncHorsies(AsyncNoWaitApp):
     def transaction[C: AsyncDbConnection](self, connection: C, *, database: str) -> AsyncOutboxTransaction[C]:
         """Wraps `connection`, which holds an open transaction on the app database `database`. No I/O."""
     @overload
-    async def call_answer[R](self, call: DeferredSend[R]) -> CallAnswerOutcome[SendHeldAnswer[R]]:
+    async def held_answer[R](self, call: HeldSend[R]) -> HeldAnswerOutcome[HeldSendAnswer[R]]:
         """The answer of a held call after the commit, or where it is now (not committed yet, not applied yet,
         rolled back). One overload per held verb: the answer is that verb's own."""
     @overload
-    async def call_answer[R](self, call: DeferredSendKeyed[R]) -> CallAnswerOutcome[SendKeyedHeldAnswer[R]]: ...
+    async def held_answer[R](self, call: HeldKeyedSend[R]) -> HeldAnswerOutcome[HeldKeyedSendAnswer[R]]: ...
     @overload
-    async def call_answer[R](self, call: DeferredSendBatch[R]) -> CallAnswerOutcome[SendBatchHeldAnswer[R]]: ...
+    async def held_answer[R](self, call: HeldBatchSend[R]) -> HeldAnswerOutcome[HeldBatchSendAnswer[R]]: ...
     @overload
-    async def call_answer[R](self, call: DeferredSendBatchKeyed[R]) -> CallAnswerOutcome[SendBatchKeyedHeldAnswer[R]]: ...
+    async def held_answer[R](self, call: HeldKeyedBatchSend[R]) -> HeldAnswerOutcome[HeldKeyedBatchSendAnswer[R]]: ...
     @overload
-    async def call_answer[R](self, call: DeferredStart[R]) -> CallAnswerOutcome[StartHeldAnswer[R]]: ...
+    async def held_answer[R](self, call: HeldStart[R]) -> HeldAnswerOutcome[HeldStartAnswer[R]]: ...
     @overload
-    async def call_answer[R](self, call: DeferredStartKeyed[R]) -> CallAnswerOutcome[StartKeyedHeldAnswer[R]]: ...
+    async def held_answer[R](self, call: HeldKeyedStart[R]) -> HeldAnswerOutcome[HeldKeyedStartAnswer[R]]: ...
     @overload
-    async def call_answer[R](self, call: DeferredStartBatch[R]) -> CallAnswerOutcome[StartBatchHeldAnswer[R]]: ...
+    async def held_answer[R](self, call: HeldBatchStart[R]) -> HeldAnswerOutcome[HeldBatchStartAnswer[R]]: ...
     @overload
-    async def call_answer[R](self, call: DeferredStartBatchKeyed[R]) -> CallAnswerOutcome[StartBatchKeyedHeldAnswer[R]]: ...
+    async def held_answer[R](self, call: HeldKeyedBatchStart[R]) -> HeldAnswerOutcome[HeldKeyedBatchStartAnswer[R]]: ...
     @overload
-    async def call_answer[S](self, call: DeferredSignal[S]) -> CallAnswerOutcome[SignalHeldAnswer[S]]: ...
+    async def held_answer[S](self, call: HeldSignal[S]) -> HeldAnswerOutcome[HeldSignalAnswer[S]]: ...
     @overload
-    async def call_answer[R, S](self, call: DeferredSignalOrStart[R, S]) -> CallAnswerOutcome[SignalOrStartHeldAnswer[R, S]]: ...
+    async def held_answer[R, S](self, call: HeldSignalOrStart[R, S]) -> HeldAnswerOutcome[HeldSignalOrStartAnswer[R, S]]: ...
     @overload
-    async def call_answer[R](self, call: DeferredRerun[R]) -> CallAnswerOutcome[RerunHeldAnswer[R]]: ...
+    async def held_answer[R](self, call: HeldRerun[R]) -> HeldAnswerOutcome[HeldRerunAnswer[R]]: ...
     @overload
-    async def call_answer[R](self, call: DeferredRerunKeyed[R]) -> CallAnswerOutcome[RerunKeyedHeldAnswer[R]]: ...
+    async def held_answer[R](self, call: HeldKeyedRerun[R]) -> HeldAnswerOutcome[HeldKeyedRerunAnswer[R]]: ...
     # Waits: `max_wait` 0 or more, no maximum; 0 reads the current answer once (`StillOpen`, `NoChangeYet`, ...
     # while the run is open); a pause never ends a wait.
     # zero is a length, not a sentinel; durable waits keep "above 0".
@@ -1611,7 +1629,7 @@ class AsyncHorsies(AsyncNoWaitApp):
     @overload
     async def steps(
         self, run: AnyDurableRunRef, *, page_size: int, after: PageCursor | None = None
-    ) -> StepsReadOutcome: ...
+    ) -> DurableStepsReadOutcome: ...
     @overload
     async def steps(
         self, run: GraphRunRef[object, object], *, page_size: int, after: PageCursor | None = None
@@ -1619,42 +1637,42 @@ class AsyncHorsies(AsyncNoWaitApp):
     @overload
     async def step[In, T, E](
         self, run: AnyDurableRunRef, step: int, definition: Task[In, T, E] | DatabaseStepTask[In, T, E]
-    ) -> StepReadOutcome[StepState[T, E]]:
+    ) -> DurableStepReadOutcome[StepState[T, E]]:
         """One step of a durable-function run by its 1-based number (at most 2,147,483,647)."""
     @overload
     async def step[In, T, E](
         self, run: AnyDurableRunRef, step: int, definition: DurableFunction[In, T, E]
-    ) -> StepReadOutcome[StepState[T, E, DurableFunctionStepReadEnd]]: ...
+    ) -> DurableStepReadOutcome[StepState[T, E, DurableFunctionStepReadEnd]]: ...
     @overload
     async def step[In, T](
         self, run: AnyDurableRunRef, step: int, definition: Graph[In, T]
-    ) -> StepReadOutcome[StepState[T, Never, GraphStepReadEnd]]: ...
+    ) -> DurableStepReadOutcome[StepState[T, Never, GraphStepReadEnd]]: ...
     @overload
     async def step[In, T, E](
         self, run: GraphRunRef[object, object], step: str, definition: Task[In, T, E]
-    ) -> NodeReadOutcome[StepState[T, E]]:
+    ) -> GraphStepReadOutcome[StepState[T, E]]:
         """One node of a graph run by its node id."""
     @overload
     async def step[In, T, E](
         self, run: GraphRunRef[object, object], step: str, definition: DurableFunction[In, T, E]
-    ) -> NodeReadOutcome[StepState[T, E, DurableFunctionStepReadEnd]]: ...
+    ) -> GraphStepReadOutcome[StepState[T, E, DurableFunctionStepReadEnd]]: ...
     @overload
     async def step[In, T](
         self, run: GraphRunRef[object, object], step: str, definition: Graph[In, T]
-    ) -> NodeReadOutcome[StepState[T, Never, GraphStepReadEnd]]: ...
+    ) -> GraphStepReadOutcome[StepState[T, Never, GraphStepReadEnd]]: ...
     @overload
     async def step[S: Signal[Never]](
         self, run: GraphRunRef[object, object], step: str, definition: type[S]
-    ) -> NodeReadOutcome[StepState[S, Never, SignalWaitStepReadEnd]]:
+    ) -> GraphStepReadOutcome[StepState[S, Never, SignalWaitStepReadEnd]]:
         """One signal wait node of a graph run, by the signal that it waits for: `Completed` holds the payload."""
     @overload
     async def end_hooks(self, run: AnyWorkflowRunRef, *, step: None = None) -> EndHooksReadOutcome:
         """The runs that the end hooks of `run` started."""
     @overload
-    async def end_hooks(self, run: AnyDurableRunRef, *, step: int) -> StepEndHooksReadOutcome:
+    async def end_hooks(self, run: AnyDurableRunRef, *, step: int) -> DurableStepEndHooksReadOutcome:
         """The runs that the end hooks of one step started."""
     @overload
-    async def end_hooks(self, run: GraphRunRef[object, object], *, step: str) -> NodeEndHooksReadOutcome:
+    async def end_hooks(self, run: GraphRunRef[object, object], *, step: str) -> GraphStepEndHooksReadOutcome:
         """The runs that the end hooks of one node started."""
     async def history(
         self, run: AnyWorkflowRunRef, *, page_size: int, after: PageCursor | None = None
@@ -1693,7 +1711,7 @@ class AsyncHorsies(AsyncNoWaitApp):
         error: a graceful stop of a graph is `cancel(..., running_steps=LET_RUNNING_STEPS_FINISH)` with an end hook."""
     async def move_to_version(
         self, run: AnyDurableRunRef, *, version: int, reason: str
-    ) -> MoveToVersionOutcome:
+    ) -> VersionMoveOutcome:
         """The next wake-up of the run replays on `version`. A graph run is a type error."""
     async def serve(self) -> Ok[WorkerStopped] | Err[InvalidCall[ServeInvalid] | DeployError[ServeDeploy] | TransientError[ServeTransient]]:
         """Registers the definitions and runs the worker (and the scheduler) until a stop signal or a drain. With no

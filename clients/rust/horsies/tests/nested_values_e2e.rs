@@ -7,12 +7,13 @@
 use std::time::Duration;
 
 use horsies::{
-    AllOf, AttemptStop, ChangeOf, Definitions, DurableFunction, DurableFunctionSpec, EndHook,
-    EndHooksAnswer, Execution, FirstOf1, Graph, GraphBuilder, GraphEnd, GraphSpec, HorsiesError,
-    NoError, NodeOutcome, NodeOutcomeValue, NodeValue, PublishedAnswer, PublishedValue,
-    PublishedWaitAnswer, ReplyAnswer, ReplyWaitAnswer, RunDeadline, RunEndAnswer, RunEndHookInput,
-    RunId, RunStop, SendOutcome, Signal, SignalOutcome, StartOutcome, StepError, Task, TaskSpec,
-    TestRuntime, TestRuntimeReason, TestSettings, WaitAnswer, WaitError, WorkflowContext,
+    AllOf, AttemptStop, BoundedWaitAnswer, ChangeOf, Definitions, DurableFunction,
+    DurableFunctionSpec, EndHook, EndHooksReadAnswer, Execution, Graph, GraphBuilder, GraphEnd,
+    GraphSpec, HorsiesError, NoError, NodeOutcome, NodeOutcomeValue, NodeValue,
+    PublishedReadAnswer, PublishedValue, PublishedWaitAnswer, ReplyAnswer, ReplyWaitAnswer,
+    RunDeadline, RunEndAnswer, RunEndHookInput, RunId, RunStop, SendOutcome, Signal, SignalOutcome,
+    StartOutcome, StepError, Task, TaskSpec, TestRuntime, TestRuntimeReason, TestSettings,
+    WaitAnswer, WaitError, WorkflowContext,
 };
 use horsies_test_support::database::TestDatabase;
 use serde::{Deserialize, Serialize};
@@ -111,7 +112,7 @@ impl Task for Publishes {
     async fn run(attempt: horsies::Attempt, input: Nested) -> Result<usize, AttemptStop<NoError>> {
         attempt.publish(PAGE, input).await;
         match attempt.read_published(PAGE).await {
-            Ok(PublishedAnswer::Published(page)) => Ok(levels_of(&page)),
+            Ok(PublishedReadAnswer::Published(page)) => Ok(levels_of(&page)),
             other => panic!("the attempt reads its value: {other:?}"),
         }
     }
@@ -180,13 +181,13 @@ impl DurableFunction for Turns {
     }
 
     async fn run(ctx: WorkflowContext, _input: i64) -> Result<Nested, RunStop<NoError>> {
-        match ctx.wait_first((TURN.arrival(),), DAY).await {
-            FirstOf1::First(received) => {
+        match ctx.wait(TURN.arrival(), DAY).await {
+            BoundedWaitAnswer::Member(received) => {
                 ctx.reply(&received, received.payload.clone()).await;
                 ctx.publish(PAGE, received.payload.clone()).await;
                 Ok(received.payload)
             }
-            FirstOf1::TimeReached(_) => panic!("no page came"),
+            BoundedWaitAnswer::TimeReached(_) => panic!("no page came"),
         }
     }
 }
@@ -233,23 +234,22 @@ impl DurableFunction for PassesItOn {
             .signal(&turning, TURN.with(nested(MOST)))
             .await
             .expect("the signal is sent");
-        match ctx.wait_first((ChangeOf::reply(&signaled),), DAY).await {
-            FirstOf1::First(Ok(ReplyAnswer::Replied(page))) => note("a reply", &page),
+        match ctx.wait(ChangeOf::reply(&signaled), DAY).await {
+            BoundedWaitAnswer::Member(Ok(ReplyAnswer::Replied(page))) => note("a reply", &page),
             other => panic!("the run replies: {other:?}"),
         }
-        match ctx.wait_first((ChangeOf::end(&turning),), DAY).await {
-            FirstOf1::First(Ok(RunEndAnswer::Ended(Ok(page)))) => note("a watched end", &page),
+        match ctx.wait(ChangeOf::end(&turning), DAY).await {
+            BoundedWaitAnswer::Member(Ok(RunEndAnswer::Ended(Ok(page)))) => {
+                note("a watched end", &page);
+            }
             other => panic!("the run completes: {other:?}"),
         }
-        match ctx
-            .wait_first((ChangeOf::published(&turning, PAGE),), DAY)
-            .await
-        {
-            FirstOf1::First(Ok(seen)) => note("a watched published value", &seen.value),
+        match ctx.wait(ChangeOf::published(&turning, PAGE), DAY).await {
+            BoundedWaitAnswer::Member(Ok(seen)) => note("a watched published value", &seen.value),
             other => panic!("the run published: {other:?}"),
         }
         match ctx.published(&turning, PAGE).await {
-            Ok(PublishedAnswer::Published(page)) => note("a published value", &page),
+            Ok(PublishedReadAnswer::Published(page)) => note("a published value", &page),
             other => panic!("the run published: {other:?}"),
         }
         Ok(found)
@@ -426,7 +426,7 @@ async fn a_task_run_gives_back_its_input_output_error_and_published_value_of_the
                 other => panic!("the attempt read its value: {other:?}"),
             };
             let published = match app.published(&publishing, PAGE).await {
-                Ok(PublishedAnswer::Published(page)) => page,
+                Ok(PublishedReadAnswer::Published(page)) => page,
                 other => panic!("the published value reads: {other:?}"),
             };
             let seen = match app.wait_published(&publishing, PAGE, SECOND).await {
@@ -531,11 +531,11 @@ async fn a_graph_node_and_an_end_hook_read_values_of_the_most_levels() {
                 }
             };
             let hook = match app.end_hooks(&subject).await.expect("the hooks") {
-                EndHooksAnswer::Found(runs) => match runs.as_slice() {
+                EndHooksReadAnswer::Found(runs) => match runs.as_slice() {
                     [RunId::Task(id)] => SeesThePage::ref_of(id.clone()),
                     other => panic!("one hook run: {other:?}"),
                 },
-                EndHooksAnswer::SubjectNotEnded => panic!("the run has not ended"),
+                EndHooksReadAnswer::SubjectNotEnded => panic!("the run has not ended"),
             };
             match app.wait(&hook, SECOND).await {
                 Ok(WaitAnswer::Completed(levels)) => Ok((collected, levels)),

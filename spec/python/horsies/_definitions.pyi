@@ -113,14 +113,17 @@ class Retry:
         """No retry: at most one attempt."""
 
 @final
-class Deadline:
-    """The latest time at which an attempt of a task run may begin (a `timedelta` from the due time, or a time)."""
-    @staticmethod
-    def first_attempt(start_by: timedelta | datetime) -> Deadline:
-        """Only the first attempt must begin by then."""
-    @staticmethod
-    def every_attempt(start_by: timedelta | datetime) -> Deadline:
-        """Every attempt, retries too, must begin by then."""
+class FirstAttempt:
+    """Only the first attempt of a task run must begin by `time` (a `timedelta` from the due time, or a time)."""
+    def __init__(self, time: timedelta | datetime) -> None: ...
+
+@final
+class EveryAttempt:
+    """Every attempt of a task run, retries too, must begin by `time` (a `timedelta` from the due time, or a time)."""
+    def __init__(self, time: timedelta | datetime) -> None: ...
+
+type StartBy = FirstAttempt | EveryAttempt
+"""The latest time at which an attempt of a task run may begin. A workflow run has a `deadline`: its latest end."""
 
 @final
 class Once:
@@ -173,8 +176,10 @@ class RunLimit:
     def __init__(
         self, name: str, *, initial_max_open: int, when_full: WhenFull, place_reuse_delay: PlaceReuseDelay | None = None
     ) -> None: ...
-    def per_key[In](self, key: Callable[[In], str | int], *, field: str) -> KeyedRunLimit:
-        """Per key from the input; `field` names the top-level input field that `key` reads (1 to 255 bytes)."""
+    def per_key(self, *, field: str) -> KeyedRunLimit:
+        """Per key: the value of the top-level input field `field` (1 to 255 bytes), a text or an integer in the signed 64-bit
+        range. `horsies check` refuses a field that the input does not have (`RUN_LIMIT_KEY_OF_ANOTHER_INPUT`), an
+        optional field, and a field of another type (`RUN_LIMIT_KEY_FIELD_NOT_TEXT_OR_INTEGER`)."""
     def per_creating_run(self) -> KeyedRunLimit:
         """Per creating run (a step, child, hook or recorded call); runs made by no run share one bucket."""
 
@@ -294,8 +299,9 @@ class EndHook:
     """A task or workflow that starts when a workflow run or a step ends, with `RunEndHookInput` or
     `StepEndHookInput` (`horsies check`: `END_HOOK_INPUT_TYPE_MISMATCH`)."""
     @staticmethod
-    def task[In, T, E](target: Task[In, T, E], *, deadline: timedelta | None = None) -> EndHook:
-        """`deadline`: none, or a positive length."""
+    def task[In, T, E](target: Task[In, T, E], *, start_within: timedelta | None = None) -> EndHook:
+        """`start_within`: none, or a length above 0 from the end of the run or the step, in which every
+        attempt, retries too, must begin."""
     @overload
     @staticmethod
     def workflow[In, T, E](target: DurableFunction[In, T, E]) -> EndHook: ...
@@ -436,12 +442,12 @@ class SchedulePattern:
 @final
 class Schedule:
     """A schedule owned by code, registered from the `ScheduleSet` of `Definitions.schedules`. `catch_up` 1 to 2,147,483,647; `retention`
-    none: the target's; `priority` and `deadline_after` are for a task target only."""
+    none: the target's; `priority` and `start_within` are for a task target only."""
     @overload
     def __init__[In, T, E](
         self, name: str, target: Task[In, T, E], input: In, *, pattern: SchedulePattern, timezone: ZoneInfo,
         catch_up: int, retention: Retention | None = None, priority: int | None = None,
-        deadline_after: timedelta | None = None,
+        start_within: timedelta | None = None,
     ) -> None: ...
     @overload
     def __init__[In, T, E](

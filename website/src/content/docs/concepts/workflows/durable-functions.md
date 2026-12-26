@@ -347,9 +347,9 @@ async def settle_order(ctx: AsyncWorkflowContext, order: Order) -> WorkflowResul
 
 | Call | What it does |
 |------|--------------|
-| `run_step(task, input)` | Sends a task run as a step and waits for its end. The answer is `Completed(value)`, a declared error of the task as itself, or a `NotCompleted`. A step whose `deadline` is a time that passed before the start of the step sends no task run: it ends `NotCompleted` with `DEADLINE_PASSED_BEFORE_ATTEMPT`. |
-| `start_step(task, input)` | Sends a step with no wait. It gives a `Pending`. Pass it to `wait_first`, `wait_all` or `stop_steps`. |
-| `start_steps(task, items)` | Sends one step of `task` for each `StepItem(input, deadline=, priority=, end_hooks=)`, 1 to 10,000, and gives their `Pending` in item order for `wait_all_list`. An item that a full run limit or a passed deadline refuses is a step that failed; the other items start. A list that does not fit into the segment starts nothing: raise `max_steps_per_segment` (default 1,000). A wait takes one place of the segment too, so with a wait the largest list is 9,999. |
+| `run_step(task, input)` | Sends a task run as a step and waits for its end. The answer is `Completed(value)`, a declared error of the task as itself, or a `NotCompleted`. A step whose `start_by` names a time that passed before the start of the step sends no task run: it ends `NotCompleted` with `DEADLINE_PASSED_BEFORE_ATTEMPT`. |
+| `start_step(task, input)` | Sends a step with no wait. It gives a `Pending`. Pass it to `wait`, `wait_first`, `wait_all` or `stop_steps`. |
+| `start_steps(task, items)` | Sends one step of `task` for each `StepItem(input, start_by=, priority=, end_hooks=)`, 1 to 10,000, and gives their `Pending` in item order for `wait_all_list`. An item that a full run limit or a passed start bound refuses is a step that failed; the other items start. A list that does not fit into the segment starts nothing: raise `max_steps_per_segment` (default 1,000). A wait takes one place of the segment too, so with a wait the largest list is 9,999. |
 | `run_inline_step(task, input)` | Runs a short task in the seat of the wake-up, with no queue. It takes no deadline and no priority. The retry policy of the task applies. A step that passes its timeout gets a stop request, and is cancelled when the `cancel_grace` of its task passed, or just before the time limit of its wake-up when that comes first. The step ends when its code has stopped, so a retry never starts beside it. It also gets a stop request when the run is cancelled or failed with its running steps, and when the deadline of the run passes (`WORKFLOW_RUN_ENDING`): it has the same grace, its result is dropped, it ends cancelled, and then the run ends. When its worker stops (`WORKER_DRAINING`), it gets a stop request and can run on up to the drain deadline of the worker. `check` refuses `INLINE_STEP_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT`, `INLINE_STEP_OF_LIMITED_TASK`, `INLINE_STEP_TASK_PUBLISHES_VALUE` and `INLINE_STEP_ISOLATION_REFUSED`. |
 | `run_database_step(task, input)` | Runs a `@horsies.database_step_task`. Its body writes your tables in the transaction that records the step. A body that returns after a refused call or a failed statement of its transaction stores nothing: the attempt ends with `STEP_TRANSACTION_ABORTED`, and a retry policy can name this code. A deadlock or a serialization failure (SQLSTATE class 40) uses no attempt: the next wake-up runs the step again. The body holds no lock of the run: a signal, a cancel and a pause of the run do not wait for it. When another worker took the run during the body, nothing of the step is written. See [Database Steps](#database-steps). |
 | `run_child(workflow, input)` / `start_child(...)` | Starts a durable function or a graph as a child run. See [Child Workflows](/horsies/concepts/workflows/subworkflows/). |
@@ -357,8 +357,9 @@ async def settle_order(ctx: AsyncWorkflowContext, order: Order) -> WorkflowResul
 | `state(run)`, `published(run, value)` | Reads, recorded. List the definition of the other run in `other_targets`. |
 | `publish(value, v)` | Writes a published value of this run. It gives no outcome. When the database fails during the write, the wake-up ends, and the next wake-up makes the call again. A value over the registered limit, or a name that `published=` does not list, quarantines the run. No step records such a call: after a deploy that corrects the cause, an unblock publishes the value. |
 | `reply(received, value)` | Answers a received signal that has a reply type. A second reply to one signal is a defect: it writes nothing and quarantines the run. |
-| `wait(member, until=)` | Waits for one member (a signal, the end request, a `Pending`, a `ChangeOf` member), or for `until`. The answer is the answer of the member itself, or `TimeReached`. |
-| `wait_first(m1, ..., until=, others=)` | Waits for the first of 1 to 8 members (a signal, a `Pending`, a `ChangeOf` member), or for `until`. `others` says what happens to the members that did not come first: see [Members That Did Not Come First](#members-that-did-not-come-first). The answer names the member: `First(x)`, `Second(x)`, ..., or `TimeReached`. List the definition of the run of a `ChangeOf` member in `other_targets`. |
+| `wait(member, until=, unfinished=)` | Waits for one member (a signal, the end request, a `Pending`, a `ChangeOf` member), or for `until`. The answer is the answer of the member itself, or `TimeReached`. List the definition of the run of a `ChangeOf` member in `other_targets`. |
+| `wait_first(Named("a", m1), Named("b", m2), ..., until=, unfinished=)` | Waits for the first of 2 to 8 members, or for `until`. The answer is `First(member, answer)` with the name of the member, or `TimeReached`: see [Wait for the First of Several Members](#wait-for-the-first-of-several-members). |
+| `wait_first_list(members, until=, unfinished=)` | The same for a list of 1 to 10,000 members of one answer type that the run makes. The answer is `FirstOfList(index, answer)` with the index in the list, or `TimeReached`. |
 | `wait_all(m1, ..., until=, on_signal=)` | Waits for 1 to 8 members. `wait_all_list(list)` takes 1 to 10,000. A signal in `on_signal` ends the wait early. `until` is needed with `on_signal` and with a `ChangeOf` member. Without `until` every member is a `Pending`, and the answer is the tuple of their ends: no `TimeReached` can come. |
 | `stop_steps(*pending)` | Stops 1 to 1,000 open steps or children, and waits until each one has ended. A running step has its cancel grace. A step that ended keeps its outcome. |
 | `sleep(until)` | Suspends for a `timedelta` or until a `datetime`. The length has no maximum. A sleep that ends after the deadline of the run is not refused: the run ends at its deadline. |
@@ -515,23 +516,55 @@ The `cause` of `DatabaseStatementFailed` is one of three:
 | `StatementConnectionLost()` | The connection was lost, or horsies did not send the statement. Nothing of the body commits, whatever it does next. After a lost connection the next wake-up runs the body again, and this uses no attempt of the policy. When the `timeout` of the step passed before the statement, the attempt ends with `TASK_TIMEOUT`, and the retry policy decides. |
 | `StatementRefusedByHorsies(code)` | horsies refused the statement or its answer: `TRANSACTION_CONTROL`, `TRANSACTION_ABORTED` (an earlier statement or call failed), `ANSWER_TOO_LARGE`, `COLUMN_TYPE_NOT_SUPPORTED`, `PARAMETER_REFUSED`, `TIME_ZONE_MISSING` or `NO_OPEN_STEP` (the body has ended). |
 
-## Members That Did Not Come First
+## Wait for the First of Several Members
 
-`others` of `ctx.wait_first` says what happens to the members that did not come first. When `until` passed, that is each member.
+Give each member of `ctx.wait_first` a name with `Named`. The answer carries the name of the member that came first.
 
-| `others` | Meaning |
-|----------|---------|
-| `OtherMembers.LET_RUN` (the default) | A step or a child goes on while the body runs. Wait for it later, or stop it with `ctx.stop_steps(pending)`. |
-| `OtherMembers.STOP` | The open steps and children among them are stopped, as `ctx.stop_steps` does. |
+<!-- check: skip partial -- one wait of a durable body; the page shows no body around it -->
+```python
+primary = await ctx.start_step(charge_primary, order)
+backup = await ctx.start_step(charge_backup, order)
+match await ctx.wait_first(
+    Named("primary", primary),
+    Named("backup", backup),
+    Named("override", ManualOverride.arrival()),
+    until=timedelta(minutes=10),
+):
+    case First("primary" | "backup", outcome):
+        match outcome:
+            case Completed(receipt):
+                return Ok(receipt)
+            case NotCompleted() as failure:
+                return failure
+    case First("override", received):
+        return Ok(received.payload.receipt)
+    case TimeReached():
+        return Err(NoAnswer(order_id=order.order_id))
+```
+
+- Match the name first, and then the answer in a second `match`. A type checker does not see `First("primary", Completed(receipt))` beside `First("primary", NotCompleted())` as complete.
+- A name is a text that is written in the call, and it is an identifier: an ASCII letter or `_` first, then ASCII letters, digits or `_`, and not `_` alone. `horsies check` refuses a computed name (`WAIT_MEMBER_NAME_NOT_LITERAL`), an empty name (`WAIT_MEMBER_NAME_EMPTY`), another text (`WAIT_MEMBER_NAME_NOT_IDENTIFIER`) and a name that two members have (`WAIT_MEMBER_NAME_REPEATED`).
+- The check reads each member that the body writes, in the call or in a variable. A member that a helper function builds is not read: the call itself refuses its bad name when the body runs, and the run is quarantined.
+- A call with more than 8 members is refused (`WAIT_MEMBER_COUNT_ABOVE_MAXIMUM`), and so is a call that takes its members from a list (`WAIT_MEMBER_LIST_NOT_LITERAL`). For one member, use `ctx.wait`. For members that the run makes in a loop, use `ctx.wait_first_list`.
+- The record of the run holds the position of the member, not its name. A deploy that changes the order of the members of an open wait is a change of the body: use a new version or a patch.
+
+## Members That Have Not Finished
+
+`unfinished` of `ctx.wait`, `ctx.wait_first` and `ctx.wait_first_list` says what happens to the members that have not finished when the answer comes. When `until` passed, that is each member.
+
+| `unfinished` | Meaning |
+|--------------|---------|
+| `Unfinished.LET_RUN` (the default) | A step or a child goes on while the body runs. Wait for it later, or stop it with `ctx.stop_steps(pending)`. |
+| `Unfinished.STOP` | The open steps and children among them are stopped, as `ctx.stop_steps` does. |
 
 <!-- check: skip partial -- one wait of a durable body; the page shows no body around it -->
 ```python
 charge = await ctx.start_step(charge_card, order)
-match await ctx.wait_first(charge, until=timedelta(minutes=2), others=horsies.OtherMembers.STOP):
-    case horsies.First(outcome):
-        ...
+match await ctx.wait(charge, until=timedelta(minutes=2), unfinished=horsies.Unfinished.STOP):
     case horsies.TimeReached():
         ...  # `charge_card` does not run any more
+    case outcome:
+        ...
 ```
 
 With `STOP`, the answer comes when the stopped steps have ended. A step that waits is cancelled at once. An attempt that runs gets a stop request (`STOPPED_BY_WORKFLOW_CODE`) and ends inside its cancel grace, so a wait whose `until` passed can answer that much later. The effect of an attempt before its stop is not undone. A signal and a `ChangeOf` member have nothing to stop.
@@ -589,8 +622,9 @@ async def checkout_v2(ctx: AsyncWorkflowContext, input: CheckoutInput) -> Workfl
 | Limit | Value |
 |-------|-------|
 | Nesting depth of child runs | 32 (`CHILD_DEPTH_LIMIT_REACHED`) |
-| Members of one `wait_first` or `wait_all` | 1 to 8 |
-| Members of `wait_all_list` | 1 to 10,000 |
+| Members of one `wait_first` | 2 to 8 |
+| Members of one `wait_all` | 1 to 8 |
+| Members of `wait_first_list` or `wait_all_list` | 1 to 10,000 |
 | Items of `start_steps` | 1 to 10,000 |
 | Calls in one segment | `max_steps_per_segment`, 1 to 10,000, default 1,000 |
 | `end_hooks` of a definition | 0 to 8 |

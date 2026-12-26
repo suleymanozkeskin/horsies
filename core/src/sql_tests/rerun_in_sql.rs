@@ -1231,7 +1231,7 @@ async fn held_keyed_rerun_and_separate_app_outbox_rerun_apply_through_relay_and_
     let pass3 = relay_same_db_commands(&fx.core, StatementLog::Off, None, None, 64)
         .await
         .unwrap();
-    assert_eq!(pass3.refused, 1);
+    assert_eq!(pass3.refused.len(), 1);
     assert!(matches!(
         call_answer_horsies(&fx.core, StatementLog::Off, &same_db, &conflict_call)
             .await
@@ -1374,7 +1374,7 @@ async fn held_keyed_rerun_and_separate_app_outbox_rerun_apply_through_relay_and_
     )
     .await
     .unwrap();
-    assert_eq!(bad_report.refused, 1);
+    assert_eq!(bad_report.refused.len(), 1);
     assert_eq!(
         call_answer_outbox(&fx.core, &app_pool, StatementLog::Off, &outbox, &bad_call)
             .await

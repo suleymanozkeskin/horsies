@@ -58,7 +58,7 @@ def _call_outcomes(outcomes: Sequence[Json], groups: JsonObject) -> CallOutcomes
 
 
 def outcomes_of_calls() -> dict[str, CallOutcomes]:
-    """The outcomes of every call by its id. A read of a held call has one entry per verb: `app.call_answer <verb>`."""
+    """The outcomes of every call by its id. A read of a held call has one entry per verb: `app.held_answer <verb>`."""
     found: dict[str, CallOutcomes] = {}
     held: dict[str, list[Json]] = {}
     read_of_held: list[Json] = []
@@ -75,5 +75,5 @@ def outcomes_of_calls() -> dict[str, CallOutcomes]:
                 continue
             found[text_of(call['id'])] = _call_outcomes(outcomes, groups)
     for verb, outcomes in held.items():
-        found[f'app.call_answer {verb}'] = _call_outcomes([*outcomes, *read_of_held], {})
+        found[f'app.held_answer {verb}'] = _call_outcomes([*outcomes, *read_of_held], {})
     return found

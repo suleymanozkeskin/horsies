@@ -31,23 +31,23 @@ async def _send(req: dict[str, Any]) -> dict[str, Any]:
         payload['seconds'] = float(req.get('hold_seconds', 7.0))
     else:
         task = fault_echo
-    deadline: horsies.Deadline | None = None
+    start_by: horsies.StartBy | None = None
     deadline_after = req.get('deadline_after_seconds')
     absolute_offset = req.get('absolute_deadline_offset_seconds')
     if absolute_offset is not None:
-        deadline = horsies.Deadline.first_attempt(
+        start_by = horsies.FirstAttempt(
             datetime.now(timezone.utc) + timedelta(seconds=float(absolute_offset)),
         )
     elif deadline_after is not None:
-        deadline = horsies.Deadline.first_attempt(timedelta(seconds=float(deadline_after)))
+        start_by = horsies.FirstAttempt(timedelta(seconds=float(deadline_after)))
     key_text = req.get('key')
     try:
         if key_text is None:
-            outcome = await app.send(task, payload, deadline=deadline)
+            outcome = await app.send(task, payload, start_by=start_by)
         else:
             keep = timedelta(seconds=float(req.get('keep_seconds', 60)))
             key = horsies.Once(str(key_text), keep=keep)
-            outcome = await app.send_keyed(task, payload, key=key, deadline=deadline)
+            outcome = await app.send_keyed(task, payload, key=key, start_by=start_by)
     except Exception as exc:  # noqa: BLE001 - report the error type and text to the test
         return {'kind': 'Raised', 'error': f'{type(exc).__name__}: {exc}'}
 

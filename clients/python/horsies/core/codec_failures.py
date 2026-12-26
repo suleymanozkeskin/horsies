@@ -168,6 +168,18 @@ class KeyKindNotCanonical(_FailureOfTheWhole):
 
 @final
 @dataclass(frozen=True, slots=True)
+class LimitKeyFieldMissing(_FailureOfTheWhole):
+    """The input of a run does not have the field that keys the run limit of its definition."""
+
+    field: str
+
+    @property
+    def problem(self) -> str:
+        return f'the input has no field `{self.field}`, which keys the run limit'
+
+
+@final
+@dataclass(frozen=True, slots=True)
 class CoreRefusedValue(_FailureOfAPart):
     """The core encoder refused a JSON-native value (for example a lone surrogate in a string)."""
 
@@ -222,6 +234,7 @@ type EncodeFailure = (
     | TextAboveLimit
     | ObjectKeyNotText
     | KeyKindNotCanonical
+    | LimitKeyFieldMissing
     | CoreRefusedValue
     | AboveStoredMaximum
     | MemberNotInType

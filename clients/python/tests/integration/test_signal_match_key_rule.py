@@ -45,15 +45,15 @@ class Keyed(horsies.Signal):
 )
 async def target(ctx: horsies.AsyncWorkflowContext, key: str) -> horsies.WorkflowResult[str]:
     """Takes one keyed and one plain signal, in this order."""
-    match await ctx.wait_first(Keyed.arrival(match_key=key), until=timedelta(minutes=30)):
-        case horsies.First(horsies.SignalReceived(payload=Keyed(n=keyed))):
+    match await ctx.wait(Keyed.arrival(match_key=key), until=timedelta(minutes=30)):
+        case horsies.SignalReceived(payload=Keyed(n=keyed)):
             pass
-        case horsies.First() | horsies.TimeReached():
+        case horsies.TimeReached():
             return horsies.Ok('no keyed signal')
-    match await ctx.wait_first(Plain.arrival(), until=timedelta(minutes=30)):
-        case horsies.First(horsies.SignalReceived(payload=Plain(n=plain))):
+    match await ctx.wait(Plain.arrival(), until=timedelta(minutes=30)):
+        case horsies.SignalReceived(payload=Plain(n=plain)):
             return horsies.Ok(f'{keyed} {plain}')
-        case horsies.First() | horsies.TimeReached():
+        case horsies.TimeReached():
             return horsies.Ok('no plain signal')
 
 
@@ -171,9 +171,9 @@ async def waiter(ctx: horsies.AsyncWorkflowContext, call: str) -> horsies.Workfl
     """Makes one wait whose signal member has the wrong form."""
     match call:
         case 'wait_first keyed':
-            answer: object = await ctx.wait_first(Keyed.arrival(), until=MINUTE)
+            answer: object = await ctx.wait(Keyed.arrival(), until=MINUTE)
         case 'wait_first plain':
-            answer = await ctx.wait_first(Plain.arrival(match_key='o-1'), until=MINUTE)
+            answer = await ctx.wait(Plain.arrival(match_key='o-1'), until=MINUTE)
         case 'wait_all keyed':
             step = await ctx.start_step(ok_task, Num(n=1))
             answer = await ctx.wait_all(step, on_signal=[Keyed.arrival()], until=MINUTE)

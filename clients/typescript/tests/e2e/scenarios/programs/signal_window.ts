@@ -78,12 +78,12 @@ function endedBySignal(text: string): WindowOut {
 /** The answer after a member end won the first wait: a second wait takes the signal that the first one left in the
  * buffer. */
 async function endedByMember(ctx: WorkflowContext): Promise<WindowOut> {
-  const left = await ctx.waitFirst([Nudge.arrival()], { until: BUFFERED_NUDGE_WINDOW });
+  const left = await ctx.wait(Nudge.arrival(), { until: BUFFERED_NUDGE_WINDOW });
 
   return {
     winner: "MEMBER",
     firstNudge: undefined,
-    secondNudge: left.kind === "FIRST" ? left.value.payload.value : undefined,
+    secondNudge: left.kind === "SIGNAL_RECEIVED" ? left.payload.value : undefined,
   };
 }
 
@@ -168,29 +168,33 @@ export function program(): Program {
 
   const childVsSignalBody = implement(childVsSignal, async (ctx, value) => {
     const pending = await ctx.startChild(child, value, { whenParentEnds: "CANCEL" });
-    const ended = await ctx.waitFirst([pending, Nudge.arrival()], { until: WAIT_WINDOW });
+    const ended = await ctx.waitFirst({ child: pending, nudge: Nudge.arrival() }, { until: WAIT_WINDOW });
 
-    switch (ended.kind) {
-      case "FIRST":
+    if (ended.kind === "TIME_REACHED") {
+      return ok(TIMED_OUT);
+    }
+
+    switch (ended.member) {
+      case "child":
         return ok(await endedByMember(ctx));
-      case "SECOND":
-        return ok(endedBySignal(ended.value.payload.value));
-      case "TIME_REACHED":
-        return ok(TIMED_OUT);
+      case "nudge":
+        return ok(endedBySignal(ended.answer.payload.value));
     }
   });
 
   const stepVsSignalBody = implement(stepVsSignal, async (ctx, value) => {
     const pending = await ctx.startStep(step.definition, value);
-    const ended = await ctx.waitFirst([pending, Nudge.arrival()], { until: WAIT_WINDOW });
+    const ended = await ctx.waitFirst({ step: pending, nudge: Nudge.arrival() }, { until: WAIT_WINDOW });
 
-    switch (ended.kind) {
-      case "FIRST":
+    if (ended.kind === "TIME_REACHED") {
+      return ok(TIMED_OUT);
+    }
+
+    switch (ended.member) {
+      case "step":
         return ok(await endedByMember(ctx));
-      case "SECOND":
-        return ok(endedBySignal(ended.value.payload.value));
-      case "TIME_REACHED":
-        return ok(TIMED_OUT);
+      case "nudge":
+        return ok(endedBySignal(ended.answer.payload.value));
     }
   });
 
@@ -211,9 +215,9 @@ export function program(): Program {
   });
 
   const timerVsSignalBody = implement(timerVsSignal, async (ctx, value) => {
-    const ended = await ctx.waitFirst([Nudge.arrival()], { until: Duration.milliseconds(value.timeoutMs) });
+    const ended = await ctx.wait(Nudge.arrival(), { until: Duration.milliseconds(value.timeoutMs) });
 
-    return ok(ended.kind === "FIRST" ? endedBySignal(ended.value.payload.value) : TIMED_OUT);
+    return ok(ended.kind === "SIGNAL_RECEIVED" ? endedBySignal(ended.payload.value) : TIMED_OUT);
   });
 
   built = {

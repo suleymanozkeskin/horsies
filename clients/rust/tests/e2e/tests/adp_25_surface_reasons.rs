@@ -11,21 +11,22 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use chrono_tz::UTC;
+use horsies::sets::HeldNewRunReason;
 use horsies::{
-    AnyRunRef, ApplyRefusedCause, AttemptEnd, AttemptFacts, BatchSendOutcome, BatchStartOutcome,
-    BlockingTask, BuiltInCode, CallAnswer, CallName, CancelScope, ChildProcessState, Client,
-    CommandOutcome, Config, Database, Deadline, DeferredCall, Definitions, DrainClock, DrainReason,
-    DurableFunction, DurableRunRef, DurableStepReadReason, EndRequestOutcome, ExecutionKind,
-    FeedPosition, FeedReadOutcome, FeedReadReason, FeedStart, FireOutcome, Graph,
-    GraphStepReadReason, HeldNewRunReason, KeyedRun, KeyedSendOutcome, LimitKey, LimitPlace,
-    LiveCheckAnswer, NameKind, NamedTarget, NotCompleted, Once, OpsReadReason, Origin,
-    OutboxInstallOutcome, PageRequest, PauseReason, PublishedValue, QuarantineReason, Reason,
-    ReasonCode, RegisterOutcome, ReplayAnswer, RerunOutcome, ReturnedOutcome, RunEndKind,
-    RunFilter, RunForKeyAnswer, RunId, RunKey, RunRef, RunStateCode, RunSummary, RunningSteps,
-    Schedule, ScheduleCreateOutcome, SchedulePattern, SendHeld, SendOutcome, SignalDelivery,
-    SignalOrStartOutcome, SignalOrStartReason, SignalOutcome, SignalReason, StartOutcome, StepKind,
-    Task, TaskRunOpenCode, TaskRunQueue, TaskRunState, UnblockReason, UnregisterOutcome,
-    VersionMoveOutcome, VersionMoveReason, WaitError, WorkerEntry, WorkerFacts, WorkerId,
+    AnyHeldCall, AnyRunRef, ApplyRefusedCause, AttemptEnd, AttemptFacts, BatchSendOutcome,
+    BatchStartOutcome, BlockingTask, BuiltInCode, CallName, CancelScope, ChildProcessState, Client,
+    CommandOutcome, Config, Database, Definitions, DrainClock, DurableFunction, DurableRunRef,
+    DurableStepReadReason, ExecutionKind, FeedPosition, FeedReadOutcome, FeedReadReason,
+    FeedRegisterOutcome, FeedStart, FeedUnregisterOutcome, Graph, GraphStepReadReason, HeldAnswer,
+    KeyedRun, KeyedSendOutcome, LimitKey, LimitPlace, LiveCheckAnswer, NameKind, NamedTarget,
+    NotCompleted, Once, OpsReadReason, Origin, OutboxInstallOutcome, PageRequest, PauseReason,
+    PublishedValue, QuarantineReason, Reason, ReasonCode, ReplayAnswer, RequestEndOutcome,
+    RerunOutcome, ReturnedOutcome, RunEndKind, RunFilter, RunForKeyAnswer, RunId, RunKey, RunRef,
+    RunStateCode, RunSummary, RunningSteps, Schedule, ScheduleCreateOutcome, ScheduleFireOutcome,
+    SchedulePattern, SendHeld, SendOutcome, SignalDelivery, SignalOrStartOutcome,
+    SignalOrStartReason, SignalOutcome, SignalReason, StartBy, StartOutcome, StepKind, Task,
+    TaskRunOpenCode, TaskRunQueue, TaskRunState, UnblockReason, VersionMoveOutcome,
+    VersionMoveReason, WaitError, WorkerDrainReason, WorkerEntry, WorkerFacts, WorkerId,
     WorkerStateCode, WorkflowCommand, WorkflowCommandReason, WorkflowForm, WorkflowRerunReason,
     WorkflowRunFacts, WorkflowRunOpenCode, WorkflowRunQuarantinedCode, WorkflowRunState,
     WorkflowRunStateCode,
@@ -607,7 +608,7 @@ async fn surface_02_feed_and_step_reason_refusals() {
         .register("ahead", FeedStart::Now, READER_LAG)
         .await;
     assert!(
-        matches!(registered, RegisterOutcome::ReaderRegistered { .. }),
+        matches!(registered, FeedRegisterOutcome::ReaderRegistered { .. }),
         "{registered:?}"
     );
     let ahead_position: FeedPosition = FeedPositionText::end_of_group(10_000_000)
@@ -638,7 +639,7 @@ async fn surface_02_feed_and_step_reason_refusals() {
     assert!(
         matches!(
             &not_found,
-            CommandOutcome::NotApplied(DrainReason::WorkerNotFound(reason))
+            CommandOutcome::NotApplied(WorkerDrainReason::WorkerNotFound(reason))
                 if reason.subject.call == CallName::DrainWorker
         ),
         "{not_found:?}"
@@ -789,7 +790,7 @@ async fn surface_02_a_drain_of_a_declared_dead_worker_is_refused() {
     assert!(
         matches!(
             &refused,
-            CommandOutcome::NotApplied(DrainReason::WorkerAlreadyDeclaredDead(reason))
+            CommandOutcome::NotApplied(WorkerDrainReason::WorkerAlreadyDeclaredDead(reason))
                 if reason.subject.call == CallName::DrainWorker
         ),
         "reason of the drain of a dead worker: {refused:?}"
@@ -893,7 +894,7 @@ async fn surface_02_schedule_ownership_and_fire_time_reasons() {
         .schedules()
         .fire("sr_data_sched", fire_at, "surface: fire the slot")
         .await;
-    let FireOutcome::Fired { fire_time, run, .. } = fired else {
+    let ScheduleFireOutcome::Fired { fire_time, run, .. } = fired else {
         panic!("the fire of the slot: {fired:?}");
     };
     assert_eq!(fire_time, fire_at);
@@ -918,7 +919,7 @@ async fn surface_02_schedule_ownership_and_fire_time_reasons() {
     assert!(
         matches!(
             &again,
-            FireOutcome::NotFired(horsies::ScheduleFireReason::FireTimeTakenByAnotherRun(reason))
+            ScheduleFireOutcome::NotFired(horsies::ScheduleFireReason::FireTimeTakenByAnotherRun(reason))
                 if reason.run == RunId::Task(fired_run.id().clone())
                     && reason.subject.call == CallName::FireSchedule
         ),
@@ -1100,7 +1101,7 @@ async fn surface_02_child_drain_clock_reads_running_while_a_thread_occupant_is_s
     );
     assert!(
         matches!(
-            child.mode,
+            child.execution,
             ExecutionKind::Isolated | ExecutionKind::SharedAsync | ExecutionKind::SharedThread
         ),
         "{child:?}"
@@ -1190,7 +1191,7 @@ async fn surface_02_durable_wait_and_returned_outcomes() {
         .request_end(&ending, program::END_WINDOW, "surface: graceful end")
         .await;
     assert!(
-        matches!(requested, EndRequestOutcome::EndRequestRecorded { .. }),
+        matches!(requested, RequestEndOutcome::EndRequestRecorded { .. }),
         "{requested:?}"
     );
     assert_eq!(
@@ -1356,9 +1357,7 @@ async fn committed_keyed_send(
     key: &str,
 ) -> SendHeld<
     horsies::TaskRunRef<program::Label, program::Done, horsies::NoError>,
-    horsies::DeferredSendKeyed<
-        horsies::TaskRunRef<program::Label, program::Done, horsies::NoError>,
-    >,
+    horsies::HeldKeyedSend<horsies::TaskRunRef<program::Label, program::Done, horsies::NoError>>,
 > {
     let (mut pg_client, driver) = application_connection(url).await;
     let mut pg_tx = pg_client.transaction().await.expect("begin");
@@ -1376,7 +1375,7 @@ async fn committed_keyed_send(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn surface_02_call_answer_reports_pending_rollback_apply_and_refusal() {
+async fn surface_02_held_answer_reports_pending_rollback_apply_and_refusal() {
     let (mut scenario, worker, app) = begin("surface02_answer", Program::SurfaceReasons).await;
     let url = scenario.url.clone();
     let _id = live_worker_id(&app, scenario.workers.pid(worker)).await;
@@ -1401,19 +1400,19 @@ async fn surface_02_call_answer_reports_pending_rollback_apply_and_refusal() {
             .await
             .expect("the held keyed send")
     };
-    let answer = app.call_answer(&held.call).await;
+    let answer = app.held_answer(&held.call).await;
     // guarantee: O16p
     assert!(
-        matches!(answer, Ok(CallAnswer::CallNotCommittedYet)),
+        matches!(answer, Ok(HeldAnswer::CallNotCommittedYet)),
         "answer of the open transaction: {answer:?}"
     );
     pg_tx.rollback().await.expect("rollback");
     drop(pg_client);
     driver.abort();
-    let rolled = app.call_answer(&held.call).await;
+    let rolled = app.held_answer(&held.call).await;
     // guarantee: O16p
     assert!(
-        matches!(rolled, Ok(CallAnswer::CallNotCommitted)),
+        matches!(rolled, Ok(HeldAnswer::CallNotCommitted)),
         "answer of the rolled back call: {rolled:?}"
     );
     assert_no_run(&app, &held.run, "a rolled back send made a run").await;
@@ -1440,14 +1439,14 @@ async fn surface_02_call_answer_reports_pending_rollback_apply_and_refusal() {
     let applied = answer_of(
         &app,
         &held.call,
-        |answer| matches!(answer, CallAnswer::Resolved(_)),
+        |answer| matches!(answer, HeldAnswer::Resolved(_)),
         "the answer of the committed send",
     )
     .await;
     assert!(
         matches!(
             &applied,
-            CallAnswer::Resolved(KeyedSendOutcome::Sent(sent))
+            HeldAnswer::Resolved(KeyedSendOutcome::Sent(sent))
                 if !sent.already_sent && sent.run.id() == held.run.id()
         ),
         "{applied:?}"
@@ -1537,11 +1536,11 @@ async fn surface_02_apply_refused_for_a_task_the_worker_does_not_register() {
     let answer = answer_of(
         &app,
         &held.call,
-        |answer| matches!(answer, CallAnswer::Resolved(_)),
+        |answer| matches!(answer, HeldAnswer::Resolved(_)),
         "the answer of the refused send",
     )
     .await;
-    let CallAnswer::Resolved(KeyedSendOutcome::NotSent(HeldNewRunReason::ApplyRefused(refused))) =
+    let HeldAnswer::Resolved(KeyedSendOutcome::NotSent(HeldNewRunReason::ApplyRefused(refused))) =
         answer
     else {
         panic!("reason of the refused apply: the answer of the refused send: {answer:?}");
@@ -1557,7 +1556,7 @@ async fn surface_02_apply_refused_for_a_task_the_worker_does_not_register() {
         horsies::RetryCondition::AfterDeploymentChange,
         "{refused:?}"
     );
-    assert_eq!(refused.subject().call, CallName::CallAnswer, "{refused:?}");
+    assert_eq!(refused.subject().call, CallName::HeldAnswer, "{refused:?}");
     let ApplyRefusedCause::DeployError(cause) = &*refused.cause else {
         panic!("the cause of the refused apply: {refused:?}");
     };
@@ -1577,7 +1576,7 @@ async fn surface_02_feed_outcomes_replay_test_and_live_check() {
         .feed()
         .register("feed-outcomes", FeedStart::Now, READER_LAG)
         .await;
-    let RegisterOutcome::ReaderRegistered { position: start } = registered else {
+    let FeedRegisterOutcome::ReaderRegistered { position: start } = registered else {
         panic!("the register of the reader: {registered:?}");
     };
     let again = app
@@ -1585,7 +1584,7 @@ async fn surface_02_feed_outcomes_replay_test_and_live_check() {
         .register("feed-outcomes", FeedStart::Oldest, READER_LAG)
         .await;
     assert!(
-        matches!(&again, RegisterOutcome::ReaderAlreadyRegistered { position } if *position == start),
+        matches!(&again, FeedRegisterOutcome::ReaderAlreadyRegistered { position } if *position == start),
         "{again:?}"
     );
     let empty = app.feed().read("feed-outcomes", &start, FEED_WAIT).await;
@@ -1639,12 +1638,12 @@ async fn surface_02_feed_outcomes_replay_test_and_live_check() {
     // The Python test also reads the feed with a name that is not UTF-8; a Rust `&str` is always UTF-8.
     let removed = app.feed().unregister("feed-outcomes").await;
     assert!(
-        matches!(removed, UnregisterOutcome::ReaderRemoved),
+        matches!(removed, FeedUnregisterOutcome::ReaderRemoved),
         "{removed:?}"
     );
     let absent = app.feed().unregister("feed-outcomes").await;
     assert!(
-        matches!(absent, UnregisterOutcome::ReaderAlreadyAbsent),
+        matches!(absent, FeedUnregisterOutcome::ReaderAlreadyAbsent),
         "{absent:?}"
     );
     let gone = app.feed().read("feed-outcomes", &start, FEED_WAIT).await;
@@ -1840,7 +1839,7 @@ async fn surface_02_run_states_summaries_and_keyed_open_ended() {
         send_task(&app, || {
             program::echo_call("state-task")
                 .priority(37)
-                .deadline(Deadline::every_attempt_start_by(Duration::from_secs(30)))
+                .start_by(StartBy::EveryAttempt(Duration::from_secs(30)))
         }),
     )
     .await;
@@ -1855,8 +1854,8 @@ async fn surface_02_run_states_summaries_and_keyed_open_ended() {
         "{waiting:?}"
     );
     assert_eq!(waiting.origin, Origin::SentByCaller, "{waiting:?}");
-    let deadline = waiting.deadline.expect("a deadline");
-    assert!(deadline > waiting.due_at, "{waiting:?}");
+    let start_by = waiting.start_by.expect("a start bound");
+    assert!(start_by > waiting.due_at, "{waiting:?}");
     assert_eq!(waiting.idempotency_key, RunKey::NotKeyed, "{waiting:?}");
     assert!(!waiting.operation_key.is_empty(), "{waiting:?}");
     assert_eq!(waiting.priority, 37, "{waiting:?}");
@@ -1978,7 +1977,7 @@ async fn surface_02_run_states_summaries_and_keyed_open_ended() {
         .request_end(&active_run, end_window, "surface: read end fields")
         .await;
     assert!(
-        matches!(requested, EndRequestOutcome::EndRequestRecorded { .. }),
+        matches!(requested, RequestEndOutcome::EndRequestRecorded { .. }),
         "{requested:?}"
     );
     let end_fields = workflow_state(&app, &active_run).await;
@@ -2308,27 +2307,27 @@ async fn surface_02_run_states_summaries_and_keyed_open_ended() {
 }
 
 /// The held variant of a parsed stored call and its text.
-fn held_variant(call: &DeferredCall) -> (&'static str, String) {
+fn held_variant(call: &AnyHeldCall) -> (&'static str, String) {
     match call {
-        DeferredCall::Send(held) => ("send", held.to_string()),
-        DeferredCall::SendKeyed(held) => ("send_keyed", held.to_string()),
-        DeferredCall::SendBatch(held) => ("send_batch", held.to_string()),
-        DeferredCall::SendBatchKeyed(held) => ("send_batch_keyed", held.to_string()),
-        DeferredCall::Start(held) => ("start", held.to_string()),
-        DeferredCall::StartKeyed(held) => ("start_keyed", held.to_string()),
-        DeferredCall::StartBatch(held) => ("start_batch", held.to_string()),
-        DeferredCall::StartBatchKeyed(held) => ("start_batch_keyed", held.to_string()),
-        DeferredCall::Signal(held) => ("signal", held.to_string()),
-        DeferredCall::SignalOrStart(held) => ("signal_or_start", held.to_string()),
-        DeferredCall::RerunTask(held) => ("rerun", held.to_string()),
-        DeferredCall::RerunKeyedTask(held) => ("rerun_keyed", held.to_string()),
-        DeferredCall::RerunWorkflow(held) => ("rerun_workflow", held.to_string()),
-        DeferredCall::RerunKeyedWorkflow(held) => ("rerun_keyed_workflow", held.to_string()),
+        AnyHeldCall::Send(held) => ("send", held.to_string()),
+        AnyHeldCall::SendKeyed(held) => ("send_keyed", held.to_string()),
+        AnyHeldCall::SendBatch(held) => ("send_batch", held.to_string()),
+        AnyHeldCall::SendBatchKeyed(held) => ("send_batch_keyed", held.to_string()),
+        AnyHeldCall::Start(held) => ("start", held.to_string()),
+        AnyHeldCall::StartKeyed(held) => ("start_keyed", held.to_string()),
+        AnyHeldCall::StartBatch(held) => ("start_batch", held.to_string()),
+        AnyHeldCall::StartBatchKeyed(held) => ("start_batch_keyed", held.to_string()),
+        AnyHeldCall::Signal(held) => ("signal", held.to_string()),
+        AnyHeldCall::SignalOrStart(held) => ("signal_or_start", held.to_string()),
+        AnyHeldCall::RerunTask(held) => ("rerun", held.to_string()),
+        AnyHeldCall::RerunKeyedTask(held) => ("rerun_keyed", held.to_string()),
+        AnyHeldCall::RerunWorkflow(held) => ("rerun_workflow", held.to_string()),
+        AnyHeldCall::RerunKeyedWorkflow(held) => ("rerun_keyed_workflow", held.to_string()),
     }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn surface_02_every_held_call_text_parses_to_its_deferred_variant() {
+async fn surface_02_every_held_call_text_parses_to_its_held_variant() {
     let app_database = ScratchDatabase::create("surface02texts")
         .await
         .expect("the app database");
@@ -2460,7 +2459,7 @@ async fn surface_02_every_held_call_text_parses_to_its_deferred_variant() {
     for (label, text) in &cases {
         assert!(!text.is_empty(), "{label}");
         let parsed = text
-            .parse::<DeferredCall>()
+            .parse::<AnyHeldCall>()
             .unwrap_or_else(|refused| panic!("{label}: the text did not parse: {refused}"));
         // guarantee: P8-8
         assert_eq!(
@@ -2499,7 +2498,7 @@ const CALL_NAMES: [CallName; 65] = [
     CallName::Rerun,
     CallName::Repeat,
     CallName::RunForKey,
-    CallName::CallAnswer,
+    CallName::HeldAnswer,
     CallName::Wait,
     CallName::WaitChange,
     CallName::WaitPublished,
@@ -2568,7 +2567,7 @@ fn listed(name: CallName) -> bool {
         | CallName::Rerun
         | CallName::Repeat
         | CallName::RunForKey
-        | CallName::CallAnswer
+        | CallName::HeldAnswer
         | CallName::Wait
         | CallName::WaitChange
         | CallName::WaitPublished
@@ -2821,7 +2820,7 @@ async fn surface_02_call_name_enum_and_live_subject_calls() {
     let requested = app
         .request_end(&unknown_durable, Duration::from_secs(10), "cn")
         .await;
-    let EndRequestOutcome::NotApplied(reason) = requested else {
+    let RequestEndOutcome::NotApplied(reason) = requested else {
         panic!("request_end: {requested:?}");
     };
     named(&reason, CallName::RequestWorkflowEnd);
@@ -2858,7 +2857,7 @@ async fn surface_02_call_name_enum_and_live_subject_calls() {
         CallName::ResumeSchedule,
     );
     let fired = app.schedules().fire(&bad_name, Utc::now(), "cn").await;
-    let FireOutcome::NotFired(reason) = fired else {
+    let ScheduleFireOutcome::NotFired(reason) = fired else {
         panic!("schedules.fire: {fired:?}");
     };
     named(&reason, CallName::FireSchedule);
@@ -2882,7 +2881,7 @@ async fn surface_02_call_name_enum_and_live_subject_calls() {
         CallName::ResumeQueue,
     );
     let set = app.limits().set_max_open(&bad_name, 1, "cn").await;
-    let horsies::SetMaxOpenOutcome::NotApplied(reason) = set else {
+    let horsies::LimitSetMaxOpenOutcome::NotApplied(reason) = set else {
         panic!("limits.set_max_open: {set:?}");
     };
     named(&reason, CallName::SetMaxOpen);
