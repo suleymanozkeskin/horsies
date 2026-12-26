@@ -26,14 +26,14 @@
 //! checkout. A child's main pool that keeps connections open starts the task
 //! that opens them.
 //!
-//! [`CoreHandle`] holds the pools between `Idle` and `Open`: an operation
-//! opens them when the handle is `Idle`, and [`CoreHandle::close`] returns the
-//! handle to `Idle` after the writes in flight end (bounded by
-//! [`CLOSE_WRITE_BOUND`]) and a final drain of the owed notices (bounded by
-//! [`CLOSE_NOTICE_DRAIN_BOUND`]).
+//! [`CoreHandle`] is `Idle`, `Open` or `Closed`: an operation opens the pools
+//! when the handle is `Idle`, and [`CoreHandle::close`] closes them after the
+//! writes in flight end (bounded by [`CLOSE_WRITE_BOUND`]) and a final drain
+//! of the owed notices (bounded by [`CLOSE_NOTICE_DRAIN_BOUND`]). A closed
+//! handle opens no pools again.
 //!
 //! The open pools carry the pump of the owed notices
-//! ([`crate::broker::owed_notices`]): the end of each write pokes it.
+//! ([`crate::broker::owed_notices`]): each write that owes a notice pokes it.
 
 use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex};
@@ -369,41 +369,45 @@ impl PumpPool for OpenPools {
     }
 }
 
-/// A write in flight on an open handle. [`CoreHandle::close`] waits for it,
-/// up to [`CLOSE_WRITE_BOUND`]. Dropping it ends the write and pokes the
-/// pump of the owed notices: the write has committed or rolled back by
-/// then, so a drain sends what it owes.
+/// A write in flight on an open handle, until it is dropped.
+/// [`CoreHandle::close`] waits for it, up to [`CLOSE_WRITE_BOUND`]. It sends
+/// nothing: a write that owes a notice pokes the pump itself.
 pub(crate) struct WriteInFlight {
     _token: TaskTrackerToken,
-    open: Arc<OpenPools>,
 }
 
-impl Drop for WriteInFlight {
-    fn drop(&mut self) {
-        NoticePump::poke(&self.open);
-    }
+/// Whether a close waits for the call that asked.
+pub(crate) enum CloseWaitsFor {
+    /// For this write, until the value is dropped.
+    ThisWrite(#[expect(dead_code, reason = "held for its drop")] WriteInFlight),
+    /// Not for this call: it writes nothing, or it runs on pools that its
+    /// handle did not open or that are closed.
+    NotThisCall,
 }
 
 /// The stage of a broker's core pools.
 enum HandleState {
-    /// No pools: none built yet, or closed. The next operation opens them.
+    /// No pools were built yet. The next operation opens them.
     Idle,
     /// Pools built; operations run on them.
     Open(Arc<OpenPools>),
+    /// The pools are closed, or close now. An operation gets them and fails
+    /// with `PoolClosed`; no pools open again.
+    Closed(Arc<OpenPools>),
 }
 
 /// The core pools of one broker and their stage.
 ///
-/// The handle keeps what it needs to open the pools again after a close: the
-/// config, the profile and the environment read at construction.
+/// The handle keeps what it needs to open the pools: the config, the profile
+/// and the environment read at construction.
 pub(crate) struct CoreHandle {
     config: PostgresConfig,
     profile: PoolProfile,
     loops: LoopWork,
     environment: ConnectionEnvironment,
     /// The tally of the connections that the pools of the handle took out
-    /// for a payload above the limit: every pool that the handle opens, a
-    /// reopen included, counts in it.
+    /// for a payload above the limit: every pool that the handle opens counts
+    /// in it.
     evictions: Arc<OversizedEvictions>,
     /// The process listener of the session URL of the config, with the
     /// connect purpose of the profile. It shares the one listener connection
@@ -416,7 +420,7 @@ pub(crate) struct CoreHandle {
 /// What a close found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CloseOutcome {
-    /// The handle was `Idle`: nothing to close.
+    /// The handle had no open pools: nothing to close.
     AlreadyIdle,
     /// Every write in flight ended within the bound; the pools are closed.
     Closed,
@@ -545,28 +549,24 @@ impl CoreHandle {
         self.open_in(&mut state)
     }
 
-    /// The open pools for a write, and the token that keeps the write in
-    /// the close's wait. The token is taken under the state lock, so a close
-    /// that swaps the pools out after it waits for this write. Errors as
-    /// [`CoreHandle::pools`].
-    pub(crate) fn pools_for_write(
-        &self,
-    ) -> Result<(Arc<OpenPools>, WriteInFlight), PoolSettingsError> {
-        let mut state = self.lock_state();
-        let open = self.open_in(&mut state)?;
-        let write = WriteInFlight {
-            _token: open.writes.token(),
-            open: Arc::clone(&open),
-        };
-        Ok((open, write))
+    /// Registers a write that starts now: a close waits for it. It is counted
+    /// under the state lock, so no close ends its wait between the look at the
+    /// state and the count. Opens no pools.
+    pub(crate) fn register_write(&self) -> CloseWaitsFor {
+        match &*self.lock_state() {
+            HandleState::Idle | HandleState::Closed(_) => CloseWaitsFor::NotThisCall,
+            HandleState::Open(open) => CloseWaitsFor::ThisWrite(WriteInFlight {
+                _token: open.writes.token(),
+            }),
+        }
     }
 
     /// Pokes the pump of the owed notices of the open pools: a drain run
-    /// starts, or the running one drains once more. An `Idle` handle has no
-    /// pump: nothing happens, and no pool opens.
+    /// starts, or the running one drains once more. A handle with no open
+    /// pools has no pump: nothing happens, and no pool opens.
     pub(crate) fn poke_notices(&self) {
         let open = match &*self.lock_state() {
-            HandleState::Idle => return,
+            HandleState::Idle | HandleState::Closed(_) => return,
             HandleState::Open(open) => Arc::clone(open),
         };
         NoticePump::poke(&open);
@@ -577,17 +577,17 @@ impl CoreHandle {
     /// ([`WatchStart::HandleIdle`]) and opens no pool.
     pub(crate) fn watch_commit(&self, transaction: CallerTransactionId) -> WatchStart {
         let open = match &*self.lock_state() {
-            HandleState::Idle => return WatchStart::HandleIdle,
+            HandleState::Idle | HandleState::Closed(_) => return WatchStart::HandleIdle,
             HandleState::Open(open) => Arc::clone(open),
         };
         NoticePump::watch(&open, transaction)
     }
 
-    /// The pools of an `Open` state; an `Idle` state builds them and becomes
-    /// `Open`.
+    /// The pools of an `Open` or a `Closed` state; an `Idle` state builds them
+    /// and becomes `Open`.
     fn open_in(&self, state: &mut HandleState) -> Result<Arc<OpenPools>, PoolSettingsError> {
         match state {
-            HandleState::Open(open) => Ok(Arc::clone(open)),
+            HandleState::Open(open) | HandleState::Closed(open) => Ok(Arc::clone(open)),
             HandleState::Idle => {
                 let pools = BrokerPools::open_with_loops(
                     &self.config,
@@ -603,33 +603,26 @@ impl CoreHandle {
         }
     }
 
-    /// Closes the open pools and returns the handle to `Idle`.
+    /// Closes the open pools for good.
     ///
-    /// No new operation takes the old pools: the next one opens new pools.
-    /// Writes in flight run to their end within [`CLOSE_WRITE_BOUND`]; then
+    /// Writes in flight run to their end on the open pools, within
+    /// [`CLOSE_WRITE_BOUND`], and the handle becomes `Closed`; then
     /// the watch of the caller's transactions stops, within
     /// [`COMMIT_WATCH_SPAN`], before the pools close, so no watch reads or
     /// logs after the close; then the drain that runs in the background ends, and no
-    /// other one starts; then when a write ended or a commit was watched
-    /// on the old pools (their pump was poked), one drain run sends the owed
+    /// other one starts; then when a write owed a notice or a commit was
+    /// watched (the pump was poked), one drain run sends the owed
     /// notices, within [`CLOSE_NOTICE_DRAIN_BOUND`] (a failure is logged;
-    /// the rows left wait for the next drain of any process); then the old
-    /// pools close, so a read in flight that checks out again fails with
+    /// the rows left wait for the next drain of any process); then the pools
+    /// close, so a call in flight that checks out again fails with
     /// `PoolClosed`. Connections checked out at that moment end when their
-    /// guards drop.
+    /// guards drop: a write on one of them can still commit.
     pub(crate) async fn close(&self) -> CloseOutcome {
-        let previous = std::mem::replace(&mut *self.lock_state(), HandleState::Idle);
-        let open = match previous {
-            HandleState::Idle => return CloseOutcome::AlreadyIdle,
-            HandleState::Open(open) => open,
+        let open = match &*self.lock_state() {
+            HandleState::Idle | HandleState::Closed(_) => return CloseOutcome::AlreadyIdle,
+            HandleState::Open(open) => Arc::clone(open),
         };
-        let _closed_now = open.writes.close();
-        let outcome = match tokio::time::timeout(CLOSE_WRITE_BOUND, open.writes.wait()).await {
-            Ok(()) => CloseOutcome::Closed,
-            Err(_elapsed) => CloseOutcome::ClosedWithWritesUnfinished {
-                unfinished: open.writes.len(),
-            },
-        };
+        let outcome = self.end_writes(&open).await;
         let _watch_stopped =
             tokio::time::timeout(COMMIT_WATCH_SPAN, open.notices().stop_watch()).await;
         let drains_end = WorkDeadline::caller_work(CLOSE_NOTICE_DRAIN_BOUND);
@@ -637,8 +630,8 @@ impl CoreHandle {
         let _runs_ended =
             tokio::time::timeout(CLOSE_NOTICE_DRAIN_BOUND, open.notices().finish_runs()).await;
         match open.notices().counts().pokes {
-            // No write ended and no commit was watched on these pools: they
-            // owe nothing, and a read-only role could not drain.
+            // No write on these pools owed a notice and no commit was watched:
+            // they owe nothing, and a read-only role could not drain.
             0 => {}
             _ => {
                 let drained = drain_run(open.main(), RunDeadline::Shared(drains_end)).await;
@@ -647,6 +640,41 @@ impl CoreHandle {
         }
         open.pools.close();
         outcome
+    }
+
+    /// Waits until no write runs on `open`, within [`CLOSE_WRITE_BOUND`], and
+    /// makes the handle `Closed`. A write that registers during the wait is
+    /// waited for too.
+    async fn end_writes(&self, open: &Arc<OpenPools>) -> CloseOutcome {
+        // The wait of the tracker ends only when the tracker takes no more tasks.
+        let _closed_now = open.writes.close();
+        let ended = tokio::time::timeout(CLOSE_WRITE_BOUND, async {
+            open.writes.wait().await;
+            while !self.closed_without_writes(open) {
+                open.writes.wait().await;
+            }
+        })
+        .await;
+        match ended {
+            Ok(()) => CloseOutcome::Closed,
+            Err(_elapsed) => {
+                let mut state = self.lock_state();
+                let unfinished = open.writes.len();
+                *state = HandleState::Closed(Arc::clone(open));
+                CloseOutcome::ClosedWithWritesUnfinished { unfinished }
+            }
+        }
+    }
+
+    /// Makes the handle `Closed` when no write runs on `open`, in one step
+    /// under the state lock. `false`: a write runs, and nothing changed.
+    fn closed_without_writes(&self, open: &Arc<OpenPools>) -> bool {
+        let mut state = self.lock_state();
+        let no_write = open.writes.is_empty();
+        if no_write {
+            *state = HandleState::Closed(Arc::clone(open));
+        }
+        no_write
     }
 
     fn lock_state(&self) -> std::sync::MutexGuard<'_, HandleState> {
@@ -1571,9 +1599,10 @@ mod tests {
         .expect("a handle builds without I/O")
     }
 
-    /// Python's close contract: close, then the next operation opens again.
+    /// After a close an operation gets the closed pools, and a second close
+    /// finds nothing to close.
     #[tokio::test]
-    async fn a_closed_handle_opens_new_pools_at_the_next_operation() {
+    async fn a_closed_handle_opens_no_pools_again() {
         let handle = open_handle();
         let first = handle.pools().expect("open pools");
 
@@ -1583,22 +1612,53 @@ mod tests {
             Err(CheckoutFailure::PoolClosed { .. })
         ));
 
-        let second = handle.pools().expect("pools open again");
-        assert!(!Arc::ptr_eq(&first, &second));
-        assert_eq!(handle.close().await, CloseOutcome::Closed);
+        let second = handle.pools().expect("the closed pools");
+        assert!(Arc::ptr_eq(&first, &second), "no pools open after a close");
+        assert!(matches!(
+            handle.register_write(),
+            CloseWaitsFor::NotThisCall
+        ));
         assert_eq!(handle.close().await, CloseOutcome::AlreadyIdle);
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_close_waits_for_a_write_in_flight_up_to_the_bound() {
         let handle = open_handle();
-        let (_open, write) = handle.pools_for_write().expect("open pools");
+        let _open = handle.pools().expect("open pools");
+        let write = handle.register_write();
 
         assert_eq!(
             handle.close().await,
             CloseOutcome::ClosedWithWritesUnfinished { unfinished: 1 }
         );
         drop(write);
+    }
+
+    /// A write that runs keeps its pools open, and one that starts while the
+    /// close waits is waited for too.
+    #[tokio::test(start_paused = true)]
+    async fn a_close_waits_for_a_write_that_starts_during_its_wait() {
+        let handle = open_handle();
+        let open = handle.pools().expect("open pools");
+        let first = handle.register_write();
+        let started = tokio::time::Instant::now();
+        let second_ends = Duration::from_secs(2);
+        let writes = async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let second = handle.register_write();
+            assert!(matches!(second, CloseWaitsFor::ThisWrite(_)));
+            assert!(Arc::ptr_eq(&open, &handle.pools().expect("open pools")));
+            drop(first);
+            tokio::time::sleep_until(started + second_ends).await;
+            drop(second);
+        };
+        let ((), closed) = tokio::join!(writes, async {
+            let outcome = handle.close().await;
+            (outcome, started.elapsed())
+        });
+
+        assert_eq!(closed.0, CloseOutcome::Closed);
+        assert!(closed.1 >= second_ends, "closed after {:?}", closed.1);
     }
 
     /// Python `test_broker_postgres.py::TestCloseAsyncErrorPaths::test_close_async_attempts_both_on_first_failure`:
@@ -1608,7 +1668,8 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_close_whose_write_outlives_the_bound_still_closes_the_pools() {
         let handle = open_handle();
-        let (open, write) = handle.pools_for_write().expect("open pools");
+        let open = handle.pools().expect("open pools");
+        let write = handle.register_write();
 
         assert_eq!(
             handle.close().await,
@@ -1624,8 +1685,8 @@ mod tests {
     #[tokio::test]
     async fn a_close_after_the_writes_ended_does_not_wait() {
         let handle = open_handle();
-        let (_open, write) = handle.pools_for_write().expect("open pools");
-        drop(write);
+        let _open = handle.pools().expect("open pools");
+        drop(handle.register_write());
 
         assert_eq!(handle.close().await, CloseOutcome::Closed);
     }

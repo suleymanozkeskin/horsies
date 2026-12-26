@@ -159,6 +159,8 @@ process.once("SIGTERM", () => {
 });
 ```
 
+`app.close()` waits up to 5 seconds for the calls in flight that write, so each of them ends with its answer. A write that takes longer can end with a defect, and what it wrote may be stored. A read or a wait in flight can end with a defect. A call after the close is a defect.
+
 Start the worker and the server:
 
 ```bash
