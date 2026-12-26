@@ -304,7 +304,7 @@ pub enum ReturnFault {
     /// no stored form.
     ValueNotStorable,
     /// A text that is no JSON, so no row can hold it.
-    RefusedByStorage,
+    TextNotJson,
     /// A value, or the data of a declared error, whose stored form reads back as
     /// another value.
     ReadsBackAsAnother,
@@ -407,7 +407,7 @@ pub enum QuarantineDetail {
     /// 22: the function returned a value that has no stored form.
     ReturnValueNotStorable { message: DetailText },
     /// 23: the text of the returned value is no JSON.
-    ResultRefusedByStorage { message: DetailText },
+    ReturnTextNotJson { message: DetailText },
     /// 24: the returned value reads back from its stored form as another value.
     ResultDoesNotReadBack { message: DetailText },
 }
@@ -454,7 +454,7 @@ impl QuarantineDetail {
             Self::ReturnTypeMismatch { .. } => QuarantineReason::ReturnTypeMismatch,
             Self::ReturnNotATaskResult { .. } => QuarantineReason::ReturnNotATaskResult,
             Self::ReturnValueNotStorable { .. } => QuarantineReason::ReturnValueNotStorable,
-            Self::ResultRefusedByStorage { .. } => QuarantineReason::ResultRefusedByStorage,
+            Self::ReturnTextNotJson { .. } => QuarantineReason::ReturnTextNotJson,
             Self::ResultDoesNotReadBack { .. } => QuarantineReason::ResultDoesNotReadBack,
         }
     }
@@ -475,7 +475,7 @@ impl QuarantineDetail {
             ReturnFault::TypeMismatch => Self::ReturnTypeMismatch { message },
             ReturnFault::NotAResult => Self::ReturnNotATaskResult { message },
             ReturnFault::ValueNotStorable => Self::ReturnValueNotStorable { message },
-            ReturnFault::RefusedByStorage => Self::ResultRefusedByStorage { message },
+            ReturnFault::TextNotJson => Self::ReturnTextNotJson { message },
             ReturnFault::ReadsBackAsAnother => Self::ResultDoesNotReadBack { message },
         }
     }
@@ -621,7 +621,7 @@ impl QuarantineDetail {
             Self::ReturnTypeMismatch { .. }
             | Self::ReturnNotATaskResult { .. }
             | Self::ReturnValueNotStorable { .. }
-            | Self::ResultRefusedByStorage { .. }
+            | Self::ReturnTextNotJson { .. }
             | Self::ResultDoesNotReadBack { .. } => &mut data,
         };
         data.bytes
@@ -815,7 +815,7 @@ pub fn render_quarantine_detail(detail: &QuarantineDetail) -> String {
         D::ReturnTypeMismatch { message }
         | D::ReturnNotATaskResult { message }
         | D::ReturnValueNotStorable { message }
-        | D::ResultRefusedByStorage { message }
+        | D::ReturnTextNotJson { message }
         | D::ResultDoesNotReadBack { message } => message.as_str().to_owned(),
     }
 }

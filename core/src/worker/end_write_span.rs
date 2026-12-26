@@ -96,6 +96,7 @@ use uuid::Uuid;
 
 use crate::broker::error::BrokerError;
 use crate::broker::terminalization::{EndTaskRunItem, EndTaskRunItemOutcome, EndTaskRunRetry};
+use crate::catalog::BuiltInCode;
 use crate::core::config::ByteSize;
 use crate::events::SpanEndState;
 use crate::worker::executor::slots::outcome::retry_after_refused_result;
@@ -410,18 +411,19 @@ enum AfterSend {
 pub(crate) enum RetryOfReplacedEnd<'task> {
     /// No attempt follows: the end is not the end of a body.
     NoRetry,
-    /// The retry policy of this task, for the code `RESULT_REFUSED_BY_STORAGE`. It
+    /// The retry policy of this task, checked against the replacement code
+    /// (`RESULT_REFUSED_BY_VALUE_CODEC` or `RESULT_REFUSED_BY_DATABASE`). It
     /// is read only when an end is replaced.
     ByPolicyOf(&'task ClaimedTask),
 }
 
 impl RetryOfReplacedEnd<'_> {
-    /// The retry of the end that takes the place. Pure but for the jitter of the
-    /// policy.
-    fn retry(self) -> Option<EndTaskRunRetry> {
+    /// The retry of the end that takes the place with `code`. Pure but for the
+    /// jitter of the policy.
+    fn retry(self, code: BuiltInCode) -> Option<EndTaskRunRetry> {
         match self {
             Self::NoRetry => None,
-            Self::ByPolicyOf(task) => retry_after_refused_result(task),
+            Self::ByPolicyOf(task) => retry_after_refused_result(task, code),
         }
     }
 }
@@ -636,7 +638,14 @@ impl HeldSends<'_> {
     /// The end that takes the place of `item`, which cannot be stored for
     /// `fault` (`detail`); the end of the sends when no other end can.
     fn replaced(&mut self, item: EndTaskRunItem, fault: RowFault, detail: String) -> AfterSend {
-        let Some(replacement) = storable_end(item, fault, &detail, self.retry.retry()) else {
+        let retry = match fault {
+            RowFault::ValueRefusedByCodec => {
+                self.retry.retry(BuiltInCode::ResultRefusedByValueCodec)
+            }
+            RowFault::ContentRefused => self.retry.retry(BuiltInCode::ResultRefusedByDatabase),
+            RowFault::ErrorCodeNotRegistered => None,
+        };
+        let Some(replacement) = storable_end(item, fault, &detail, retry) else {
             return self.refused(EndBatchWriteError::RowUnstorable { fault, detail });
         };
         self.so_far.sends = self.so_far.sends.saturating_add(1);

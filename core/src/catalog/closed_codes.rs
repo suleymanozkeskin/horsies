@@ -46,7 +46,7 @@ macro_rules! impl_str_code_boilerplate {
 }
 
 // ---------------------------------------------------------------------------
-// 1. BuiltInCode (36 variants) + PROCESS_LOSS_CODES (8) + TIMEOUT_CODES (2)
+// 1. BuiltInCode (38 variants) + PROCESS_LOSS_CODES (8) + TIMEOUT_CODES (2)
 // ---------------------------------------------------------------------------
 
 /// Built-in failure codes written by horsies for task runs, attempts, and steps.
@@ -63,9 +63,12 @@ pub enum BuiltInCode {
     /// declared type that has no stored form: it breaks a rule of a stored
     /// value.
     ReturnValueNotStorable,
+    /// The client's writer gave text for the returned value that is not valid
+    /// JSON.
+    ReturnTextNotJson,
     StoredInputUnreadable,
-    /// The stored record of the task run could not be read at any of its last
-    /// claims: the run ended before an attempt began.
+    /// The stored record of the task run (its row, its options, its input, or
+    /// the row of an earlier attempt) could not be read or used.
     TaskRunRecordUnreadable,
     ResultTooLarge,
     TaskTimeout,
@@ -108,10 +111,12 @@ pub enum BuiltInCode {
     /// write twice.
     UnhandledMaybeOutcome,
     WorkerResolutionError,
-    /// The result of a body, or a part of the end of its attempt, that no row can
-    /// hold: it is not valid JSON, or the value codec or the database refused it. The
-    /// message names who refused it.
-    ResultRefusedByStorage,
+    /// The body ran, and the app's value codec refused, raised, or panicked on
+    /// its result.
+    ResultRefusedByValueCodec,
+    /// The body ran, and PostgreSQL refused a field of the attempt end
+    /// (SQLSTATE class 22 or 23).
+    ResultRefusedByDatabase,
     TaskCancelled,
     ValueTooLargeToRecord,
     ValueTooLargeToPublish,
@@ -142,12 +147,13 @@ pub const TIMEOUT_CODES: [BuiltInCode; 2] = [BuiltInCode::TaskTimeout, BuiltInCo
 pub const RETIRED_BUILT_IN_CODES: [&str; 1] = ["WORKER_SERIALIZATION_ERROR"];
 
 impl BuiltInCode {
-    pub const ALL: [Self; 36] = [
+    pub const ALL: [Self; 38] = [
         Self::UnhandledException,
         Self::ReturnTypeMismatch,
         Self::ReturnNotATaskResult,
         Self::ResultDoesNotReadBack,
         Self::ReturnValueNotStorable,
+        Self::ReturnTextNotJson,
         Self::StoredInputUnreadable,
         Self::TaskRunRecordUnreadable,
         Self::ResultTooLarge,
@@ -175,7 +181,8 @@ impl BuiltInCode {
         Self::FailedOutcomeReturned,
         Self::UnhandledMaybeOutcome,
         Self::WorkerResolutionError,
-        Self::ResultRefusedByStorage,
+        Self::ResultRefusedByValueCodec,
+        Self::ResultRefusedByDatabase,
         Self::TaskCancelled,
         Self::ValueTooLargeToRecord,
         Self::ValueTooLargeToPublish,
@@ -188,6 +195,7 @@ impl BuiltInCode {
             Self::ReturnNotATaskResult => "RETURN_NOT_A_TASK_RESULT",
             Self::ResultDoesNotReadBack => "RESULT_DOES_NOT_READ_BACK",
             Self::ReturnValueNotStorable => "RETURN_VALUE_NOT_STORABLE",
+            Self::ReturnTextNotJson => "RETURN_TEXT_NOT_JSON",
             Self::StoredInputUnreadable => "STORED_INPUT_UNREADABLE",
             Self::TaskRunRecordUnreadable => "TASK_RUN_RECORD_UNREADABLE",
             Self::ResultTooLarge => "RESULT_TOO_LARGE",
@@ -217,7 +225,8 @@ impl BuiltInCode {
             Self::FailedOutcomeReturned => "FAILED_OUTCOME_RETURNED",
             Self::UnhandledMaybeOutcome => "UNHANDLED_MAYBE_OUTCOME",
             Self::WorkerResolutionError => "WORKER_RESOLUTION_ERROR",
-            Self::ResultRefusedByStorage => "RESULT_REFUSED_BY_STORAGE",
+            Self::ResultRefusedByValueCodec => "RESULT_REFUSED_BY_VALUE_CODEC",
+            Self::ResultRefusedByDatabase => "RESULT_REFUSED_BY_DATABASE",
             Self::TaskCancelled => "TASK_CANCELLED",
             Self::ValueTooLargeToRecord => "VALUE_TOO_LARGE_TO_RECORD",
             Self::ValueTooLargeToPublish => "VALUE_TOO_LARGE_TO_PUBLISH",
@@ -231,6 +240,7 @@ impl BuiltInCode {
             "RETURN_NOT_A_TASK_RESULT" => Some(Self::ReturnNotATaskResult),
             "RESULT_DOES_NOT_READ_BACK" => Some(Self::ResultDoesNotReadBack),
             "RETURN_VALUE_NOT_STORABLE" => Some(Self::ReturnValueNotStorable),
+            "RETURN_TEXT_NOT_JSON" => Some(Self::ReturnTextNotJson),
             "STORED_INPUT_UNREADABLE" => Some(Self::StoredInputUnreadable),
             "TASK_RUN_RECORD_UNREADABLE" => Some(Self::TaskRunRecordUnreadable),
             "RESULT_TOO_LARGE" => Some(Self::ResultTooLarge),
@@ -266,7 +276,8 @@ impl BuiltInCode {
             "FAILED_OUTCOME_RETURNED" => Some(Self::FailedOutcomeReturned),
             "UNHANDLED_MAYBE_OUTCOME" => Some(Self::UnhandledMaybeOutcome),
             "WORKER_RESOLUTION_ERROR" => Some(Self::WorkerResolutionError),
-            "RESULT_REFUSED_BY_STORAGE" => Some(Self::ResultRefusedByStorage),
+            "RESULT_REFUSED_BY_VALUE_CODEC" => Some(Self::ResultRefusedByValueCodec),
+            "RESULT_REFUSED_BY_DATABASE" => Some(Self::ResultRefusedByDatabase),
             "TASK_CANCELLED" => Some(Self::TaskCancelled),
             "VALUE_TOO_LARGE_TO_RECORD" => Some(Self::ValueTooLargeToRecord),
             "VALUE_TOO_LARGE_TO_PUBLISH" => Some(Self::ValueTooLargeToPublish),
@@ -602,7 +613,7 @@ pub enum QuarantineReason {
     /// The text of the returned value is no JSON, so no row can hold it. The
     /// fault is in the writer of the text, and the value of the function can be
     /// good.
-    ResultRefusedByStorage,
+    ReturnTextNotJson,
     /// The function returned a value, or the data of a declared error, whose
     /// stored form reads back as another value (a class that changes a field when
     /// it is made).
@@ -632,7 +643,7 @@ impl QuarantineReason {
         Self::ReturnTypeMismatch,
         Self::ReturnNotATaskResult,
         Self::ReturnValueNotStorable,
-        Self::ResultRefusedByStorage,
+        Self::ReturnTextNotJson,
         Self::ResultDoesNotReadBack,
     ];
 
@@ -659,7 +670,7 @@ impl QuarantineReason {
             Self::ReturnTypeMismatch => "RETURN_TYPE_MISMATCH",
             Self::ReturnNotATaskResult => "RETURN_NOT_A_TASK_RESULT",
             Self::ReturnValueNotStorable => "RETURN_VALUE_NOT_STORABLE",
-            Self::ResultRefusedByStorage => "RESULT_REFUSED_BY_STORAGE",
+            Self::ReturnTextNotJson => "RETURN_TEXT_NOT_JSON",
             Self::ResultDoesNotReadBack => "RESULT_DOES_NOT_READ_BACK",
         }
     }
@@ -687,7 +698,7 @@ impl QuarantineReason {
             "RETURN_TYPE_MISMATCH" => Some(Self::ReturnTypeMismatch),
             "RETURN_NOT_A_TASK_RESULT" => Some(Self::ReturnNotATaskResult),
             "RETURN_VALUE_NOT_STORABLE" => Some(Self::ReturnValueNotStorable),
-            "RESULT_REFUSED_BY_STORAGE" => Some(Self::ResultRefusedByStorage),
+            "RETURN_TEXT_NOT_JSON" => Some(Self::ReturnTextNotJson),
             "RESULT_DOES_NOT_READ_BACK" => Some(Self::ResultDoesNotReadBack),
             _ => None,
         }
@@ -717,7 +728,7 @@ impl QuarantineReason {
             Self::ReturnTypeMismatch => 20,
             Self::ReturnNotATaskResult => 21,
             Self::ReturnValueNotStorable => 22,
-            Self::ResultRefusedByStorage => 23,
+            Self::ReturnTextNotJson => 23,
             Self::ResultDoesNotReadBack => 24,
         }
     }
@@ -746,7 +757,7 @@ impl QuarantineReason {
             20 => Some(Self::ReturnTypeMismatch),
             21 => Some(Self::ReturnNotATaskResult),
             22 => Some(Self::ReturnValueNotStorable),
-            23 => Some(Self::ResultRefusedByStorage),
+            23 => Some(Self::ReturnTextNotJson),
             24 => Some(Self::ResultDoesNotReadBack),
             _ => None,
         }
@@ -3624,8 +3635,8 @@ mod tests {
                 // One fault in two places: a task ends with it, and it quarantines
                 // the run of a durable function.
                 ("RESULT_DOES_NOT_READ_BACK", both()),
-                ("RESULT_REFUSED_BY_STORAGE", both()),
                 ("RETURN_NOT_A_TASK_RESULT", both()),
+                ("RETURN_TEXT_NOT_JSON", both()),
                 ("RETURN_TYPE_MISMATCH", both()),
                 ("RETURN_VALUE_NOT_STORABLE", both()),
             ],
@@ -3635,7 +3646,7 @@ mod tests {
 
     #[test]
     fn exact_variant_counts_and_string_round_trips() {
-        assert_eq!(BuiltInCode::ALL.len(), 36);
+        assert_eq!(BuiltInCode::ALL.len(), 38);
         assert_eq!(PROCESS_LOSS_CODES.len(), 8);
         assert_eq!(WorkflowFailureCause::ALL.len(), 3);
         assert_eq!(CancelCause::ALL.len(), 11);
@@ -3818,7 +3829,9 @@ mod tests {
         assert!(!BuiltInCode::ResultTooLarge.is_retryable_by_policy());
         assert!(BuiltInCode::ReturnTypeMismatch.is_retryable_by_policy());
         assert!(BuiltInCode::ReturnValueNotStorable.is_retryable_by_policy());
-        assert!(BuiltInCode::ResultRefusedByStorage.is_retryable_by_policy());
+        assert!(BuiltInCode::ReturnTextNotJson.is_retryable_by_policy());
+        assert!(BuiltInCode::ResultRefusedByValueCodec.is_retryable_by_policy());
+        assert!(BuiltInCode::ResultRefusedByDatabase.is_retryable_by_policy());
         assert!(!BuiltInCode::StepInputRefused.is_retryable_by_policy());
         assert!(!BuiltInCode::RunLimitFull.is_retryable_by_policy());
         assert!(!BuiltInCode::ChildDepthLimitReached.is_retryable_by_policy());
@@ -3909,7 +3922,7 @@ mod tests {
         assert_eq!(QuarantineReason::ReturnTypeMismatch.to_db_code(), 20);
         assert_eq!(QuarantineReason::ReturnNotATaskResult.to_db_code(), 21);
         assert_eq!(QuarantineReason::ReturnValueNotStorable.to_db_code(), 22);
-        assert_eq!(QuarantineReason::ResultRefusedByStorage.to_db_code(), 23);
+        assert_eq!(QuarantineReason::ReturnTextNotJson.to_db_code(), 23);
         assert_eq!(QuarantineReason::ResultDoesNotReadBack.to_db_code(), 24);
 
         // RunEndKind: 1..=4
@@ -4107,7 +4120,9 @@ mod tests {
         for code in family_codes {
             assert!(codes.contains(&code), "{code} is not registered");
         }
-        assert!(codes.contains(&"RESULT_REFUSED_BY_STORAGE"));
+        assert!(codes.contains(&"RESULT_REFUSED_BY_VALUE_CODEC"));
+        assert!(codes.contains(&"RESULT_REFUSED_BY_DATABASE"));
+        assert!(codes.contains(&"RETURN_TEXT_NOT_JSON"));
         for code in DURABLE_STEP_ERROR_CODES {
             assert!(codes.contains(&code), "{code}");
         }
