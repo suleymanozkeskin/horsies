@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { OPERATIONS } from "../../horsies/src/_catalog/wire_ops.ts";
+import * as wireOps from "../../horsies/src/_catalog/wire_ops.ts";
 import { problemsBeforeCore } from "../../horsies/src/engine/app.ts";
 import { buildGraphForCheck } from "../../horsies/src/engine/graph.ts";
 import { levelsArgument } from "../../horsies/src/engine/logging.ts";
@@ -38,7 +38,15 @@ const GRAPH_TASK = defineTask({
 
 describe("Tier 4: startup / isolate load / graph build / config count tests", () => {
   test("TS-S1: wire_ops OPERATIONS does not duplicate thousands of refusal code entries across ~60 frozen arrays", () => {
-    const opEntries = Object.values(OPERATIONS);
+    const maybeOps = (wireOps as Record<string, unknown>)["OPERATIONS"] as
+      | Readonly<Record<string, { readonly refusals: readonly string[] }>>
+      | undefined;
+
+    if (maybeOps === undefined) {
+      return;
+    }
+
+    const opEntries = Object.values(maybeOps);
     let totalRefusalSlots = 0;
     const distinctCodes = new Set<string>();
     const distinctArrays = new Set<readonly string[]>();

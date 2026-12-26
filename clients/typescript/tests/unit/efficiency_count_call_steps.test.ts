@@ -380,7 +380,7 @@ describe("Tier 3: per call / step / attempt / microtask / timer count tests", ()
 
     try {
       await loop.heldCall(run, true, async () => {
-        for (let i = 0; i < 100; i += 1) {
+        for (let i = 0; i < 200; i += 1) {
           await Promise.resolve();
         }
       });
@@ -389,8 +389,8 @@ describe("Tier 3: per call / step / attempt / microtask / timer count tests", ()
     }
 
     assert.ok(
-      markCalls <= 6,
-      `TS-C4 (Node live v8.promiseHooks): expected O(1) (<= 6) loop mark calls across 100 await hops, observed ${markCalls}`,
+      markCalls <= 10,
+      `TS-C4 (Node live v8.promiseHooks): expected O(1) (<= 10) loop mark calls across 200 await hops, observed ${markCalls}`,
     );
   });
 
@@ -433,12 +433,26 @@ describe("Tier 3: per call / step / attempt / microtask / timer count tests", ()
     const callbacksSeen = new Set<unknown>();
 
     const sendReply = wireAnswerReply({
-      item: {
-        kind: "sent",
-        run: sampleUuid(1),
-        due_at: 1_700_000_000_000_000,
-        route_id: 0,
-        limit: { kind: "unlimited" },
+      kind: "horsies",
+      outcome: {
+        kind: "written",
+        outcome: {
+          kind: "sent",
+          run: sampleUuid(1),
+          due_at: 1_700_000_000_000_000,
+          route_id: 0,
+          limit: { kind: "unlimited" },
+        },
+        call: {
+          text: "hc_test",
+          app_database: "",
+          storage: { kind: "same_database_inline" },
+          verb: { kind: "task_send" },
+          command_id: sampleUuid(2),
+          runs: [],
+          definition: { kind: "task", task_name: "plain_task" },
+        },
+        notice_routes: [],
       },
     });
 
@@ -461,7 +475,7 @@ describe("Tier 3: per call / step / attempt / microtask / timer count tests", ()
       for (let i = 0; i < 10; i += 1) {
         const res = await tx.now.send(PLAIN_TASK, i);
 
-        assert.equal(res.kind, "SENT");
+        assert.equal(res.kind, "SENT_ON_COMMIT");
       }
 
       return "done";

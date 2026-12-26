@@ -92,8 +92,10 @@ function metadataOf(behaviour: MetadataBehaviour): () => unknown {
   }
 }
 
-/** The stored input of a task whose input is `h.none()`. */
-const NONE_INPUT = new TextEncoder().encode("null");
+/** The stored input of a task whose input is `h.none()`, fresh per invocation because `SeatPool` transfers ownership. */
+function noneInput(): Uint8Array {
+  return new TextEncoder().encode("null");
+}
 
 /** What the bridge answers to the return of a body. */
 type EndPathOf = () => unknown;
@@ -591,7 +593,7 @@ describe("the return of a body in a real seat worker", () => {
   ] as const) {
     test(`gives ${answer.kind} when the core answers ${first}`, async () => {
       const seat = realSeatPool("RETURN");
-      const run = countedRun("hold", "ANSWERS_ATTEMPT_FACTS", NONE_INPUT, () => ({ kind: "value", value: first }));
+      const run = countedRun("hold", "ANSWERS_ATTEMPT_FACTS", noneInput(), () => ({ kind: "value", value: first }));
 
       assert.deepEqual(await seat.runner.run(run.inv), answer);
       assert.equal(run.returns(), 1);
@@ -604,7 +606,7 @@ describe("the return of a body in a real seat worker", () => {
 describe("a defect of the protocol code of a real seat worker", () => {
   test("a message outside the protocol ends the seat worker, and the pool ends the child", async () => {
     const seat = realSeatPool("HOLD");
-    const answering = seat.runner.run(countedRun("hold", "ANSWERS_ATTEMPT_FACTS", NONE_INPUT).inv);
+    const answering = seat.runner.run(countedRun("hold", "ANSWERS_ATTEMPT_FACTS", noneInput()).inv);
 
     const worker = await busyWorkerOf(seat);
 
@@ -619,7 +621,7 @@ describe("a defect of the protocol code of a real seat worker", () => {
 
   test("a run posted to a busy seat ends the seat worker, and the pool ends the child", async () => {
     const seat = realSeatPool("HOLD");
-    const answering = seat.runner.run(countedRun("hold", "ANSWERS_ATTEMPT_FACTS", NONE_INPUT).inv);
+    const answering = seat.runner.run(countedRun("hold", "ANSWERS_ATTEMPT_FACTS", noneInput()).inv);
 
     const worker = await busyWorkerOf(seat);
 
@@ -641,7 +643,7 @@ describe("a defect of the protocol code of a real seat worker", () => {
 
   test("a result post that throws ends the seat worker, and the pool ends the child", async () => {
     const seat = realSeatPool("RETURN_THEN_FAIL_RESULT_POST");
-    const answering = seat.runner.run(countedRun("hold", "ANSWERS_ATTEMPT_FACTS", NONE_INPUT).inv);
+    const answering = seat.runner.run(countedRun("hold", "ANSWERS_ATTEMPT_FACTS", noneInput()).inv);
 
     await readyWorkerOf(seat);
     await untilEnded(seat.ended);

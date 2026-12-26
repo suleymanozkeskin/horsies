@@ -12,6 +12,7 @@ import { publicRecord } from "../../horsies/src/engine/logging.ts";
 import { SEND_KEYS } from "../../horsies/src/engine/option_keys.ts";
 import { firstItemRefusal } from "../../horsies/src/engine/send_option_checks.ts";
 import { decodeFeedEventRaw } from "../../horsies/src/engine/subsurfaces.ts";
+import { isInstant } from "../../horsies/src/engine/value_kinds.ts";
 import {
   Definitions,
   Duration,
@@ -83,12 +84,12 @@ describe("Tier 2: per batch item / per event / per row count tests", () => {
       },
     );
 
-    const batch = outcome as { readonly kind: string; readonly items: ReadonlyArray<{ readonly run: { readonly id: { readonly toText: () => string } } }> };
+    const batch = outcome as { readonly kind: string; readonly answers: ReadonlyArray<{ readonly run: { readonly id: { readonly toText: () => string } } }> };
 
     assert.equal(batch.kind, "BATCH_SENT");
-    assert.equal(batch.items.length, count);
+    assert.equal(batch.answers.length, count);
 
-    const sharedToTextMethod = batch.items[0]?.run.id.toText === batch.items[1]?.run.id.toText;
+    const sharedToTextMethod = batch.answers[0]?.run.id.toText === batch.answers[1]?.run.id.toText;
 
     assert.equal(
       formatTaskRunIdCalls,
@@ -376,7 +377,9 @@ describe("Tier 2: per batch item / per event / per row count tests", () => {
           return origFind.call(this, pred, thisArg);
         } as typeof Array.prototype.find),
         spyProperty(Object, "freeze", ((target: unknown) => {
-          objectFreezeCalls += 1;
+          if (!isInstant(target)) {
+            objectFreezeCalls += 1;
+          }
 
           return origFreeze(target);
         }) as typeof Object.freeze),
