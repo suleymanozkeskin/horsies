@@ -39,6 +39,21 @@ const SEND_STEPS = Array.from({ length: EMAILS }, (_, index) => index + 1);
 const ROLLUP_STEP = EMAILS + 1;
 const MARK_STEP = EMAILS + 2;
 
+/** True when no run is open, else null. The workflow runs are read first: only an open one can still send a task run. */
+async function noOpenRun(app: H.Horsies): Promise<true | null> {
+  for (const filter of [H.RunFilter.openWorkflowRuns(), H.RunFilter.openTaskRuns()]) {
+    const found = await app.ops.listRuns(filter, { pageSize: invariants.PAGE_SIZE });
+
+    assert.equal(found.kind, "FOUND", JSON.stringify(found));
+
+    if (found.kind === "FOUND" && found.value.items.length > 0) {
+      return null;
+    }
+  }
+
+  return true;
+}
+
 /** Whether the root's wake-up was running (open) in the database when the worker was killed. */
 async function rootWakeUpOpenAtKill(url: string, runId: H.WorkflowRunId): Promise<boolean> {
   const client = new Client({ connectionString: url });
@@ -491,6 +506,12 @@ describe("CMP-09 a sent run is untouched when the sender returns", () => {
             assert.deepEqual(sentEnd, { kind: "COMPLETED", value: { day, number } }, JSON.stringify(sentEnd));
           }
 
+          // The digest did not wait for its rollup, and the rollup starts a clean-up and sends an archive that nobody waits
+          // for: each ends alone.
+          await harness.waitUntil(() => noOpenRun(app), {
+            bound: harness.STEP_BOUND,
+            what: "the rollup, its clean-up and its archive ended",
+          });
           await invariants.checkNoStuckRun(app);
         });
       });

@@ -351,9 +351,11 @@ def check_attempt_starts(
             )
 
 
-async def _list_runs_every_page(app: horsies.AsyncHorsies, run_filter: horsies.RunFilter, *, subject: str) -> list[Any]:  # kein-slop: ignore[no-any-returns] -- the listed items are run refs of task or workflow kinds; the check only counts them and prints them in the failure
+async def _list_runs_every_page(
+    app: horsies.AsyncHorsies, run_filter: horsies.RunFilter, *, subject: str
+) -> list[horsies.RunSummary]:
     """Every run that `run_filter` lists, read across all pages up to `PAGE_BOUND`."""
-    items: list[Any] = []
+    items: list[horsies.RunSummary] = []
     after: horsies.PageCursor | None = None
     for _ in range(PAGE_BOUND):
         found = await app.ops.list_runs(run_filter, page_size=PAGE_SIZE, after=after)
@@ -375,7 +377,7 @@ async def every_workflow_run(app: horsies.AsyncHorsies, workflow: horsies.AnyWor
         horsies.RunFilter.ended_workflow_runs(children=horsies.ChildRuns.INCLUDED, workflow=workflow),
     ):
         for row in await _list_runs_every_page(app, run_filter, subject='the runs of one workflow'):
-            rows[row.run] = row
+            rows[row.run_id] = row
     return list(rows.values())
 
 
