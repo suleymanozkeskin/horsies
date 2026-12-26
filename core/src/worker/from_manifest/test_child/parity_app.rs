@@ -589,7 +589,7 @@ async fn make(
         Call::DatabaseStep => {
             let step = DatabaseStepCall {
                 task_name: DATABASE_STEP.to_owned(),
-                plain_input: task_input(Act::Return, log),
+                plain_input: task_input(Act::Return, log).into(),
                 config: DatabaseStepConfig::default(),
                 end_hooks: Vec::new(),
             };
@@ -627,7 +627,7 @@ fn inline_step(act: Act, log: &Path) -> InlineStepCall {
         .expect("the retry policy of the app has a stored text");
     InlineStepCall {
         task_name: INLINE_STEP.name().to_owned(),
-        plain_input: task_input(act, log),
+        plain_input: task_input(act, log).into(),
         config: InlineStepConfig {
             retry: StepRetry::from_stored_options(options.as_bytes()),
             ..InlineStepConfig::default()

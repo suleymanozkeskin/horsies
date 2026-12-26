@@ -19,12 +19,13 @@ use std::time::Duration;
 use futures::FutureExt;
 use uuid::Uuid;
 
+use super::context_wire_tests::advance_past_the_sleep;
 use super::segments::NewSegmentError;
 use super::tests::DurableFixture;
 use super::{
-    run_hosted_wake_up, DurableBodyError, DurableBodyResult, DurableHandle, DurableRunOptions,
-    DurableSleepRequest, DurableStepKind, DurableStepOutcome, DurableTaskRequest,
-    DurableTurnOutcome, DurableWakeUpReport, RecordBegun, RecordComputed,
+    run_hosted_wake_up, CallInput, DurableBodyError, DurableBodyResult, DurableHandle,
+    DurableRunOptions, DurableSleepRequest, DurableStepKind, DurableStepOutcome,
+    DurableTaskRequest, DurableTurnOutcome, DurableWakeUpReport, RecordBegun, RecordComputed,
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
@@ -820,6 +821,42 @@ async fn an_oversized_carry_is_the_answer_of_new_segment_in_the_next_wake_up() {
         1,
         "the refusal is the one step"
     );
+}
+
+/// An input above the stored maximum needs no codec to be refused: `new_segment`
+/// answers in the call, and the replay reads the same refusal.
+#[tokio::test]
+async fn a_carry_above_the_stored_maximum_is_refused_in_the_call_and_in_the_replay() {
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+    let body = |ctx: DurableContextHandle| -> DurableBodyFuture {
+        Box::pin(async move {
+            let answer = ctx.new_segment(CallInput::AboveStoredMaximum, None);
+            assert!(
+                matches!(
+                    &answer,
+                    Err(DurableBodyError::NewSegment(
+                        NewSegmentError::CarryValueAboveStoredMaximum
+                    ))
+                ),
+                "{answer:?}"
+            );
+            let _recorded = ctx.record(|| b"1".to_vec()).await?;
+            let length = Duration::from_secs(30);
+            or_pend(ctx.sleep(DurableSleepRequest::after(length)).await).await?;
+            Ok(DurableBodyResult::Completed(b"\"smaller\"".to_vec()))
+        })
+    };
+    for _wake_up in 0..2 {
+        let report = run_hosted(&fx, &begin(&fx).await, &body).await;
+        assert!(
+            !matches!(report.outcome, DurableTurnOutcome::Quarantined { .. }),
+            "{:?}",
+            report.outcome
+        );
+        advance_past_the_sleep(&fx).await;
+    }
+    assert_eq!(quarantine_of(&fx, run).await.1, None);
 }
 
 /// A call after `new_segment` takes the step that the refusal needs, so the record

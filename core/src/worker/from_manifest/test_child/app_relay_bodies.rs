@@ -91,7 +91,7 @@ fn app_relay_flow() -> Arc<dyn DurableBody> {
             let outcome = ctx
                 .run_inline_step(InlineStepCall {
                     task_name,
-                    plain_input: input,
+                    plain_input: input.into(),
                     config: InlineStepConfig::default(),
                     end_hooks: Vec::new(),
                 })
