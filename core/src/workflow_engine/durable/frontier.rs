@@ -4175,7 +4175,7 @@ impl DurableContext {
         &mut self,
         task_name: &str,
         plain_input: Vec<u8>,
-        mut config: InlineStepConfig,
+        config: InlineStepConfig,
         end_hooks: &[HookTargetSpec],
         body: F,
     ) -> Result<DurableStepOutcome, DurableBodyError>
@@ -4183,8 +4183,6 @@ impl DurableContext {
         F: FnMut(InlineAttemptFacts, Vec<u8>) -> Fut,
         Fut: Future<Output = Result<Vec<u8>, InlineStepBodyError>> + Send,
     {
-        // The limit that the cluster registered judges the output, not the one that the client declares.
-        config.stored_value_limit = self.stored_value_limit;
         let input_digest =
             compute_durable_input_digest(DurableStepKind::InlineTask, task_name, &plain_input);
         let op = DurableReplayOp::InlineStep {
@@ -4218,7 +4216,7 @@ impl DurableContext {
             Err(refused) => return Err(self.end_of_call_not_begun(step_seq, refused).await),
         };
         let at_call = open_before_this_call;
-        let limit = config.stored_value_limit;
+        let limit = self.stored_value_limit;
         let encoded_input = match self.stored_step_input(&plain_input, at_call, limit) {
             Ok(encoded) => encoded,
             Err(err) => {
@@ -4258,6 +4256,7 @@ impl DurableContext {
             encoded_input,
             input_digest,
             config,
+            stored_value_limit: self.stored_value_limit,
             trace_id: self.trace_id,
             trace_carrier: self.trace_carrier.clone(),
             root_origin: crate::core::task::RootOrigin::Known(self.root_origin().attempt_origin()),
@@ -4493,7 +4492,7 @@ impl DurableContext {
         target: &DatabaseStepTarget,
         task_name: &str,
         plain_input: Vec<u8>,
-        mut config: DatabaseStepConfig,
+        config: DatabaseStepConfig,
         end_hooks: &[HookTargetSpec],
         body: F,
     ) -> Result<DurableStepOutcome, DurableBodyError>
@@ -4504,8 +4503,6 @@ impl DurableContext {
             Box<dyn Future<Output = Result<Vec<u8>, DatabaseStepBodyError>> + Send + 'a>,
         >,
     {
-        // The limit that the cluster registered judges the output, not the one that the client declares.
-        config.stored_value_limit = self.stored_value_limit;
         let input_digest =
             compute_durable_input_digest(DurableStepKind::DatabaseTask, task_name, &plain_input);
         let op = DurableReplayOp::DatabaseStep {
@@ -4538,7 +4535,7 @@ impl DurableContext {
             Err(refused) => return Err(self.end_of_call_not_begun(step_seq, refused).await),
         };
         let at_call = open_before_this_call;
-        let limit = config.stored_value_limit;
+        let limit = self.stored_value_limit;
         let encoded_input = match self.stored_step_input(&plain_input, at_call, limit) {
             Ok(encoded) => encoded,
             Err(err) => {
@@ -4578,6 +4575,7 @@ impl DurableContext {
             encoded_input,
             input_digest,
             config,
+            stored_value_limit: self.stored_value_limit,
             trace_id: self.trace_id,
             trace_carrier: self.trace_carrier.clone(),
             end_hooks,

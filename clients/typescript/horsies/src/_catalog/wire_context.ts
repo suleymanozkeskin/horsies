@@ -282,7 +282,6 @@ export type CtxRunInlineStepReqConfigRetry =
 export interface CtxRunInlineStepReqConfig {
   readonly retry: CtxRunInlineStepReqConfigRetry;
   readonly attemptTimeout?: number | null | undefined;
-  readonly storedValueLimit: number;
 }
 
 export interface CtxRunInlineStepReqEndHooksItemTaskDeadlineAfterEnd {
@@ -371,7 +370,6 @@ export type CtxRunDatabaseStepReqConfigRetry =
 export interface CtxRunDatabaseStepReqConfig {
   readonly retry: CtxRunDatabaseStepReqConfigRetry;
   readonly stepTimeout?: number | null | undefined;
-  readonly storedValueLimit: number;
 }
 
 export interface CtxRunDatabaseStepReqEndHooksItemTaskDeadlineAfterEnd {
@@ -6006,8 +6004,6 @@ function encCtxRunInlineStepReqConfig(val: CtxRunInlineStepReqConfig, enc: WireE
     obj["attempt_timeout"] = enc.micros(vAttemptTimeout);
   }
 
-  obj["stored_value_limit"] = val.storedValueLimit;
-
   return obj;
 }
 
@@ -6202,8 +6198,6 @@ function encCtxRunDatabaseStepReqConfig(val: CtxRunDatabaseStepReqConfig, enc: W
     const vStepTimeout = val.stepTimeout;
     obj["step_timeout"] = enc.micros(vStepTimeout);
   }
-
-  obj["stored_value_limit"] = val.storedValueLimit;
 
   return obj;
 }

@@ -3,7 +3,7 @@
 
 import { isMemberName, NAMED_MEMBER_MAXIMUM, NAMED_MEMBER_MINIMUM } from "../check/member_names.ts";
 import { BuiltInCode } from "../_catalog/catalog.ts";
-import { BATCH_ITEM_MAXIMUM, STORED_VALUE_MAXIMUM } from "../_catalog/defaults.ts";
+import { BATCH_ITEM_MAXIMUM } from "../_catalog/defaults.ts";
 import { callFieldOfWire } from "./call_field.ts";
 import { contextTrace } from "./trace_context.ts";
 import { runLimitOrRefusal, stepLimitKey } from "./run_limit_key.ts";
@@ -2146,11 +2146,6 @@ export const ChangeOf: ChangeOfApi = Object.freeze(changeOfMembers) as unknown a
 /** The result of a dispatched call that may be refused at the boundary: the wire answer, or the refusal. */
 type Dispatched<T> = { readonly answered: true; readonly answer: T } | { readonly answered: false; readonly invalid: InvalidCall };
 
-/** The value limit that the call of an inline step or of a database step names: the largest value that the storage takes.
- * The core takes the smaller of it and the limit that the cluster registered (`cluster.storedValueLimitBytes`), so the
- * registered limit holds, as for a queued step. A smaller number here would be a second limit that no app declared. */
-const STEP_VALUE_LIMIT = STORED_VALUE_MAXIMUM;
-
 /** What `wait` and `waitFirst` do with a member that has not finished when the call names nothing: it goes on. */
 const DEFAULT_UNFINISHED: Unfinished = "LET_RUN";
 
@@ -2416,7 +2411,6 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
       config: {
         retry: stepRetryOfTask(def),
         attemptTimeout: durationToMicros(def._timeout, "timeout"),
-        storedValueLimit: STEP_VALUE_LIMIT,
       },
       endHooks: encodeEndHooks(options?.endHooks),
       among: namesOf(options?.among),
@@ -2449,7 +2443,6 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
       config: {
         retry: stepRetryOfTask(def),
         stepTimeout: durationToMicros(def._timeout, "timeout"),
-        storedValueLimit: STEP_VALUE_LIMIT,
       },
       endHooks: encodeEndHooks(options?.endHooks),
       among: namesOf(options?.among),

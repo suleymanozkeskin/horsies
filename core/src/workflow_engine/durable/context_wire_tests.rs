@@ -835,7 +835,7 @@ fn run_database_step_call() -> WireCall {
         "call": "run_database_step",
         "task_name": DATABASE_TASK,
         "plain_input": input,
-        "config": {"retry": {"kind": "no_retry"}, "step_timeout": null, "stored_value_limit": 8_388_608},
+        "config": {"retry": {"kind": "no_retry"}, "step_timeout": null},
         "end_hooks": [],
     }))
 }

@@ -1192,7 +1192,6 @@ type CtxRunInlineStepReqConfigRetry = CtxRunInlineStepReqConfigRetryNoRetry | Ct
 class CtxRunInlineStepReqConfig(WireRecord):
     retry: CtxRunInlineStepReqConfigRetry
     attempt_timeout: timedelta | None = None
-    stored_value_limit: int
 
 
 class CtxRunInlineStepReq(WireRecord):
@@ -1206,7 +1205,6 @@ class CtxRunInlineStepReq(WireRecord):
 class CtxRunDatabaseStepReqConfig(WireRecord):
     retry: CtxRunInlineStepReqConfigRetry
     step_timeout: timedelta | None = None
-    stored_value_limit: int
 
 
 class CtxRunDatabaseStepReq(WireRecord):
@@ -3929,7 +3927,6 @@ def _enc_CtxRunInlineStepReqConfig(val: CtxRunInlineStepReqConfig, enc: WireEnco
     obj['retry'] = _enc_CtxRunInlineStepReqConfigRetry(val.retry, enc)
     if (v := val.attempt_timeout) is not None:
         obj['attempt_timeout'] = enc.micros(v)
-    obj['stored_value_limit'] = val.stored_value_limit
     return obj
 
 
@@ -3949,7 +3946,6 @@ def _enc_CtxRunDatabaseStepReqConfig(val: CtxRunDatabaseStepReqConfig, enc: Wire
     obj['retry'] = _enc_CtxRunInlineStepReqConfigRetry(val.retry, enc)
     if (v := val.step_timeout) is not None:
         obj['step_timeout'] = enc.micros(v)
-    obj['stored_value_limit'] = val.stored_value_limit
     return obj
 
 
