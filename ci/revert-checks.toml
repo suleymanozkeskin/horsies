@@ -2931,3 +2931,54 @@ replace = '        format!("(false AND {})", stop_accepted_expression(run_leaf))
 command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::stop_in_the_begin_tests::a_stop_that_commits_while_the_call_waits_for_its_lock_is_found --exact'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "an-app-checks-its-session-url-when-it-connects"
+file = "core/src/broker/connect.rs"
+find = "            Err(SessionCheckFailure::from(refused))"
+replace = '''            note_unchecked_session(config, &refused);
+            Ok(())'''
+command = 'cargo test -p horsies-core --lib -- broker::session_url_tests::an_app_with_a_session_url_on_another_database_is_refused_as_a_worker_is --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-result-that-the-storage-refuses-is-retried-by-its-policy"
+file = "core/src/worker/end_write_span.rs"
+find = "            Self::ByPolicyOf(task) => retry_after_refused_result(task),"
+replace = "            Self::ByPolicyOf(_task) => None,"
+command = 'cargo test -p horsies-core --lib -- worker::executor::slots::outcome_tests::a_result_that_the_codec_refuses_is_retried_when_the_policy_names_its_code --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-refused-inline-output-is-retried-by-its-policy"
+file = "core/src/workflow_engine/durable/inline_step.rs"
+find = "            let after = req.config.retry.after_failure(attempt, code.as_str());"
+replace = "            let after = AfterFailure::EndStep;"
+command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::inline_end_rules_tests::an_inline_output_that_the_codec_refuses_fails_its_step --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-stored-policy-retries-no-code-that-no-policy-can-name"
+file = "core/src/worker/retry.rs"
+find = '''            && BuiltInCode::from_str_code(error_code)
+                .is_none_or(BuiltInCode::is_retryable_by_policy)
+'''
+replace = ""
+command = 'cargo test -p horsies-core --lib -- worker::retry::tests::a_stored_policy_retries_no_built_in_code_that_no_policy_can_name --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "an-app-goes-on-when-its-session-url-cannot-be-checked"
+file = "core/src/broker/connect.rs"
+find = '''            note_unchecked_session(config, &unproven);
+            Ok(())
+'''
+replace = '''            Err(SessionCheckFailure::from(unproven))
+'''
+command = 'cargo test -p horsies-core --lib -- broker::session_url_tests::an_app_connects_when_its_session_url_cannot_be_checked --exact'
+expect = "fail"
+timeout_minutes = 45
