@@ -157,6 +157,37 @@ async fn an_app_with_a_session_url_on_another_database_is_refused_as_a_worker_is
     session.drop().await;
 }
 
+/// An app goes on when its session URL proves nothing: nobody listens on the port, or a
+/// server takes the connection and never answers. The app holds no listener after it.
+#[tokio::test]
+async fn an_app_connects_when_its_session_url_cannot_be_checked() {
+    let main = TestDatabase::create().await;
+    // The system accepts connections for this socket, and no program answers them.
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").expect("bind a free port");
+    let silent_port = silent.local_addr().expect("the bound address").port();
+
+    for session_url in [
+        "postgresql://postgres@127.0.0.1:1/horsies".to_owned(),
+        format!("postgresql://postgres@127.0.0.1:{silent_port}/horsies?connect_timeout=60"),
+    ] {
+        let connection = connect_process(
+            &split_config_of(
+                main.url().to_owned(),
+                session_url.clone(),
+                PoolProfile::Producer,
+            ),
+            ClientFamily::Rust,
+            ConnectingProcess::App,
+        )
+        .await
+        .unwrap_or_else(|refused| panic!("{session_url} refused the app: {refused}"));
+
+        assert!(!connection.listener().is_started(), "{session_url}");
+        let _closed = connection.close().await;
+    }
+    main.drop().await;
+}
+
 /// The check of an app runs on a listener of its own, which closes after it: an app that
 /// only sends holds no connection on its session URL.
 #[tokio::test]

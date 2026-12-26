@@ -61,7 +61,7 @@ use crate::broker::pools::{
     CloseOutcome, CoreHandle, OpenPools, PoolProfile, PoolSettingsError, SessionPool,
 };
 use crate::broker::process_listener::{
-    probe_session_listen_capability, ProcessListener, SessionCheckFailure,
+    probe_session_listen_capability, ListenProbeFailure, ProcessListener, SessionCheckFailure,
     SESSION_CAPABILITY_TIMEOUT,
 };
 use crate::client::ConnectInputs;
@@ -437,7 +437,7 @@ pub(crate) enum ConnectEnd {
 /// the install lock wait of an install by
 /// [`crate::broker::migrations::INSTALL_LOCK_WAIT`], the shared install lock
 /// wait of a process that does not install by one caller work bound, the
-/// probe by [`SESSION_CAPABILITY_TIMEOUT`].
+/// probe by [`SESSION_CAPABILITY_TIMEOUT`], for an app three times that.
 ///
 /// The worker builder calls it with [`ConnectingProcess::Worker`] at the
 /// worker start, and the app handle with [`ConnectingProcess::App`] at its
@@ -525,9 +525,7 @@ fn listener_of(config: &PostgresConfig, plan: ProcessPlan) -> ProcessListener {
 }
 
 /// Step 2 of the connect: the session check of the process, on the listener that
-/// `plan` names. `kept` is the listener of the process. The listener of an app's
-/// check closes when this function ends. It connects with the plan of the main
-/// pool when the session URL is the URL of that pool.
+/// `plan` names. `kept` is the listener of the process.
 ///
 /// Errors: [`ProcessConnectError::SessionCheck`], or the settings that the pools
 /// refused.
@@ -541,19 +539,71 @@ async fn check_session(
     let open = core.pools().map_err(settings_error)?;
     let checked = match plan.session {
         SessionUse::CheckedOnTheKeptListener => check_worker_session(&open, kept, log).await,
-        SessionUse::CheckedOnItsOwnListener => {
-            let own = match &config.session_database {
-                SessionDatabase::SameAsDatabaseUrl => {
-                    ProcessListener::on_loaded_plan(Arc::clone(open.main().connect_plan()))
-                }
-                SessionDatabase::Separate { .. } => listener_of(config, plan),
-            };
-            probe_session_listen_capability(open.main(), &own, SESSION_CAPABILITY_TIMEOUT)
-                .await
-                .map_err(SessionCheckFailure::from)
-        }
+        SessionUse::CheckedOnItsOwnListener => check_app_session(&open, config, plan).await,
     };
     checked.map_err(ProcessConnectError::SessionCheck)
+}
+
+/// Step 2, the session check of an app: the LISTEN probe on a listener of its own,
+/// which closes when this function ends. The listener connects with the plan of the
+/// main pool when the session URL is the URL of that pool.
+///
+/// Only the proof that the session URL keeps no session state, or names another
+/// database, refuses the app: the LISTEN was accepted, the NOTIFY was sent, and it
+/// did not arrive. After every other end of the probe the app goes on, because its
+/// waits poll when their listener cannot connect. A main database that does not
+/// answer is refused by the next step.
+///
+/// Bounded: the LISTEN, the NOTIFY and the wait for it have
+/// [`SESSION_CAPABILITY_TIMEOUT`] each, and the probe ends at their sum.
+///
+/// Errors: [`SessionCheckFailure::NotCapable`].
+async fn check_app_session(
+    open: &OpenPools,
+    config: &PostgresConfig,
+    plan: ProcessPlan,
+) -> Result<(), SessionCheckFailure> {
+    let listener = match &config.session_database {
+        SessionDatabase::SameAsDatabaseUrl => {
+            ProcessListener::on_loaded_plan(Arc::clone(open.main().connect_plan()))
+        }
+        SessionDatabase::Separate { .. } => listener_of(config, plan),
+    };
+    let probe = probe_session_listen_capability(open.main(), &listener, SESSION_CAPABILITY_TIMEOUT);
+    // One bound for each of the three steps. An app that meets it goes on.
+    let bound = SESSION_CAPABILITY_TIMEOUT * 3;
+    match tokio::time::timeout(bound, probe).await {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(refused @ ListenProbeFailure::NotDelivered { .. })) => {
+            Err(SessionCheckFailure::from(refused))
+        }
+        Ok(Err(
+            unproven @ (ListenProbeFailure::Subscribe(_)
+            | ListenProbeFailure::Notify(_)
+            | ListenProbeFailure::Interrupted(_)),
+        )) => {
+            note_unchecked_session(config, &unproven);
+            Ok(())
+        }
+        Err(elapsed) => {
+            note_unchecked_session(config, &elapsed);
+            Ok(())
+        }
+    }
+}
+
+/// Logs that the session URL of an app was not checked for `cause`. It logs nothing
+/// when the session URL is the main URL: the next step of the connect uses that URL
+/// and names its fault.
+fn note_unchecked_session(config: &PostgresConfig, cause: &dyn std::fmt::Display) {
+    match &config.session_database {
+        SessionDatabase::SameAsDatabaseUrl => {}
+        SessionDatabase::Separate { .. } => tracing::warn!(
+            error = %cause,
+            "the session URL of the app could not be checked ({cause}); the app goes on, and its \
+             waits poll until their listener connects",
+        ),
+    }
 }
 
 /// Steps 3 to 5 of the connect on the pools of `core`.

@@ -62,7 +62,7 @@ Database(
 - `url` is the pooled URL for the ordinary statements.
 - `pooler_session_url` is the direct URL of the same database.
 - The two URLs must differ: `POOLER_SESSION_URL_EQUALS_DATABASE_URL`.
-- A session URL that does not keep session state, or that names another database than the main URL, is refused at the start (`SESSION_URL_KEEPS_NO_SESSION_STATE`). The worker checks the URL before it installs the schema, so a refused start writes nothing. An app that runs no worker checks the URL at its first call, with one short extra connection, and its calls answer the same code.
+- A session URL that does not keep session state, or that names another database than the main URL, is refused at the start (`SESSION_URL_KEEPS_NO_SESSION_STATE`). The worker checks the URL before it installs the schema, so a refused start writes nothing. An app that runs no worker checks the URL at its first call, with one short extra connection, and its calls answer the same code. When the session URL cannot be reached at that time, the app logs a warning and goes on: its calls work, and its waits poll.
 
 See [PgBouncer](/horsies/troubleshooting/pgbouncer/) for the pooler settings.
 
