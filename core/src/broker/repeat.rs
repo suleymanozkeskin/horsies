@@ -3014,7 +3014,7 @@ async fn removed_range_of(
     let indexes: Vec<i32> = (0..items.len()).map(item_index_i32).collect();
     let classes: Vec<i16> = items.iter().map(|item| item.retention_class_id).collect();
     let run_ids: Vec<Uuid> = items.iter().map(|item| item.run_id).collect();
-    let run_leaves: Vec<Option<String>> = items.iter().map(|item| item.run_leaf.clone()).collect();
+    let run_leaves: Vec<Option<&str>> = items.iter().map(|item| item.run_leaf.as_deref()).collect();
     let statement = &PROBE_PARTITION_RANGES_FOR_REPEAT;
     let bound = statement
         .bind()

@@ -14,9 +14,7 @@ use uuid::Uuid;
 use crate::broker::core_rows::{column, query_in, StatementLog};
 use crate::broker::BrokerError;
 use crate::core::history::partitions::lost_rows::loss_reaches;
-use crate::core::history::reads::{
-    classify_covering_ranges, RangeAbsenceObservation, TaskAbsenceReason,
-};
+use crate::core::history::reads::{absence_of_ranges, RangeAbsenceObservation, TaskAbsenceReason};
 use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
 
 /// The columns that [`RangeSeen::of_row`] reads from the range `p`: the one list for
@@ -78,9 +76,7 @@ impl RangeSeen {
 /// Why a run is absent, from ranges that a statement of its own read after the look, so
 /// in a newer snapshot. Pure.
 pub(crate) fn absence_after_the_look(ranges: &[RangeSeen]) -> TaskAbsenceReason {
-    let observations: Vec<RangeAbsenceObservation> =
-        ranges.iter().map(|range| range.observation).collect();
-    classify_covering_ranges(&observations)
+    absence_of_ranges(ranges.iter().map(|range| &range.observation))
 }
 
 /// Why a run is absent, from ranges that a statement of the open transaction `tx` read

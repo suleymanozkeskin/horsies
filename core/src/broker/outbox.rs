@@ -3650,7 +3650,7 @@ async fn first_range_with_no_leaf(
     if kept.is_empty() {
         return Ok(None);
     }
-    let leaves: Vec<String> = kept.keys().cloned().collect();
+    let leaves: Vec<&str> = kept.keys().map(String::as_str).collect();
     let bound = FIRST_MISSING_RUN_LEAF.bind().value(&leaves).finish();
     let rows = query_on(conn, log, &bound, deadline).await?;
     let Some(row) = rows.first() else {

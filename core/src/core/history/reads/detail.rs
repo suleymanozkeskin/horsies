@@ -107,7 +107,14 @@ impl RangeAbsenceObservation {
 /// 3. A range is open (`state = 1`) -> [`TaskAbsenceReason::RunNotFoundMayStillCommit`].
 /// 4. Otherwise -> [`TaskAbsenceReason::RunNotFound`].
 pub fn classify_covering_ranges(ranges: &[RangeAbsenceObservation]) -> TaskAbsenceReason {
-    let any = |holds: fn(&RangeAbsenceObservation) -> bool| ranges.iter().any(holds);
+    absence_of_ranges(ranges.iter())
+}
+
+/// [`classify_covering_ranges`] for ranges that stand in no slice of their own. Pure.
+pub(crate) fn absence_of_ranges<'a>(
+    ranges: impl Iterator<Item = &'a RangeAbsenceObservation> + Clone,
+) -> TaskAbsenceReason {
+    let any = |holds: fn(&RangeAbsenceObservation) -> bool| ranges.clone().any(holds);
     if any(RangeAbsenceObservation::lost_its_run_rows) {
         TaskAbsenceReason::RunDroppedOutsideRetention
     } else if any(RangeAbsenceObservation::is_reached_by_retention) {
