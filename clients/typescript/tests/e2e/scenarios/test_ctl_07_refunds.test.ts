@@ -133,7 +133,7 @@ async function checkListed(
   assert.equal(listed.kind, "FOUND", JSON.stringify(listed));
 
   if (listed.kind === "FOUND") {
-    const actual = listed.value.items.map((item) => item.run.toText()).sort();
+    const actual = listed.value.items.map((item) => item.runId.toText()).sort();
 
     assert.deepEqual(
       actual,
@@ -310,9 +310,9 @@ describe("CTL-07 the refund desk", () => {
             continue;
           }
 
-          const taskRun = helpers.refOfDefinition(task, facts.run.run, `${label} task run`);
+          const taskRun = helpers.refOfDefinition(task, facts.run.runId, `${label} task run`);
 
-          const origin = { kind: "SENT_BY_RUN", run: run.id, step: facts.number } as const;
+          const origin = { kind: "SENT_BY_RUN", runId: run.id, step: facts.number } as const;
           attemptOrigins.set(label, originText(origin));
           await invariants.checkOrigin(app, taskRun, origin);
           const attempts = await invariants.attempts(app, taskRun);

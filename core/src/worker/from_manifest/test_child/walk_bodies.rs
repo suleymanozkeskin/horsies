@@ -107,7 +107,7 @@ fn succeeded_or_refused(what: &str, outcome: DurableStepOutcome) -> Result<(), D
         }
         DurableStepOutcome::Succeeded(_)
         | DurableStepOutcome::Cancelled { .. }
-        | DurableStepOutcome::Released { .. } => false,
+        | DurableStepOutcome::KeptRunning { .. } => false,
     };
     match refused {
         true => Ok(()),

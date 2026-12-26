@@ -461,7 +461,7 @@ def _make_async_big(kind: str, ok_type: Any) -> Task[BigInput, Any, Never]:
     async def body(attempt: AsyncAttempt, inp: BigInput) -> Any:
         await asyncio.sleep(max(0.0, inp.return_at - time.time()))
         value = value_of(kind)
-        note_return(attempt.run, kind)
+        note_return(attempt.run_id, kind)
         return Ok(value)
 
     body.__name__ = f'big_{kind}_async'
@@ -473,7 +473,7 @@ def _make_thread_big(kind: str, ok_type: Any) -> Task[BigInput, Any, Never]:
     def body(attempt: Attempt, inp: BigInput) -> Any:
         time.sleep(max(0.0, inp.return_at - time.time()))
         value = value_of(kind)
-        note_return(attempt.run, kind)
+        note_return(attempt.run_id, kind)
         return Ok(value)
 
     body.__name__ = f'big_{kind}_thread'
@@ -486,7 +486,7 @@ def _make_isolated_big(kind: str, ok_type: Any) -> Task[BigInput, Any, Never]:
         _ = inp.return_at
         time.sleep(ISOLATED_SLEEP_S)
         value = value_of(kind)
-        note_return(attempt.run, kind)
+        note_return(attempt.run_id, kind)
         return Ok(value)
 
     body.__name__ = f'big_{kind}_isolated'
@@ -500,26 +500,26 @@ def _make_isolated_big(kind: str, ok_type: Any) -> Task[BigInput, Any, Never]:
 @task('in_str_async', execution=Execution.SHARED, timeout=BIG_TIMEOUT)
 async def in_str_async(attempt: AsyncAttempt, text: str) -> TaskResult[int, Never]:
     """The input arm: a large text input; returns its length."""
-    note_return(attempt.run, 'in_str')
+    note_return(attempt.run_id, 'in_str')
     return Ok(len(text))
 
 
 @task('in_str_thread', execution=Execution.SHARED, timeout=BIG_TIMEOUT)
 def in_str_thread(attempt: Attempt, text: str) -> TaskResult[int, Never]:
-    note_return(attempt.run, 'in_str')
+    note_return(attempt.run_id, 'in_str')
     return Ok(len(text))
 
 
 @task('in_str_isolated', execution=Execution.ISOLATED, timeout=BIG_TIMEOUT)
 def in_str_isolated(attempt: Attempt, text: str) -> TaskResult[int, Never]:
-    note_return(attempt.run, 'in_str')
+    note_return(attempt.run_id, 'in_str')
     return Ok(len(text))
 
 
 @task('short_async', execution=Execution.SHARED, timeout=SHORT_TIMEOUT)
 async def short_async(attempt: AsyncAttempt, inp: SeqInput) -> TaskResult[int, Never]:
     """Sleeps past its deadline; returns StopRequested when the deadline cancels it."""
-    note_short(attempt.run)
+    note_short(attempt.run_id)
     started = time.monotonic()
     while time.monotonic() - started < SHORT_SLEEP_S:
         stop = attempt.stop_request()
@@ -532,7 +532,7 @@ async def short_async(attempt: AsyncAttempt, inp: SeqInput) -> TaskResult[int, N
 @task('short_thread', execution=Execution.SHARED, timeout=SHORT_TIMEOUT)
 def short_thread(attempt: Attempt, inp: SeqInput) -> TaskResult[int, Never]:
     """Returns 100 ms after its deadline (a thread cannot be stopped)."""
-    note_short(attempt.run)
+    note_short(attempt.run_id)
     time.sleep(THREAD_SHORT_SLEEP_S)
     return Ok(inp.seq)
 

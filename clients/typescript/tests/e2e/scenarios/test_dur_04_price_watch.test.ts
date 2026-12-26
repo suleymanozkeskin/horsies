@@ -65,7 +65,7 @@ function endedStepRun(
     throw new Error(`${subject}: step has no run`);
   }
 
-  return facts.run.run;
+  return facts.run.runId;
 }
 
 describe("DUR-04 recorded time ids values and change waits survive a crash and an oversized publish quarantines", () => {
@@ -322,7 +322,7 @@ describe("DUR-04 recorded time ids values and change waits survive a crash and a
           assert.deepEqual(feedPublished, { kind: "PUBLISHED", value: QUOTE_COUNT }, JSON.stringify(feedPublished));
           await invariants.checkOrigin(app, feed, {
             kind: "SENT_BY_RUN",
-            run: run.id,
+            runId: run.id,
             step: feedNumber,
           });
           const feedAttempts = await invariants.attempts(app, feed);
@@ -343,12 +343,12 @@ describe("DUR-04 recorded time ids values and change waits survive a crash and a
           const peerItem = peers.kind === "FOUND" ? peers.value.items[0] : undefined;
 
           assert.ok(peerItem !== undefined, "no peer run");
-          const peer = prog.peer.ref(peerItem.run as H.WorkflowRunId);
+          const peer = prog.peer.ref(peerItem.runId as H.WorkflowRunId);
           const peerEnd = await app.wait(peer, { maxWait: H.Duration.microseconds(0) });
 
           assert.deepEqual(peerEnd, { kind: "COMPLETED", value: { sku: SKU } }, JSON.stringify(peerEnd));
           await invariants.checkWorkflowEnd(app, peer, "COMPLETED", peerEnd);
-          await invariants.checkOrigin(app, peer, { kind: "SENT_BY_RUN", run: run.id, step: 9 });
+          await invariants.checkOrigin(app, peer, { kind: "SENT_BY_RUN", runId: run.id, step: 9 });
 
           // crash_traceable: the lost try names the killed worker; no wake-up end names another worker as lost.
           const lostRunId = endedStepRun(lostStep, "lost persist step");

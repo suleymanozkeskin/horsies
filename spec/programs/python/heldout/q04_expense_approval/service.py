@@ -58,9 +58,9 @@ async def submit_expense(app: AsyncHorsies, sub: ExpenseSubmission) -> SubmitRes
 def _interpret_signal_sent(sent: SignalSent) -> DecisionResult:
     match sent.delivery:
         case SignalDelivery.DELIVERED | SignalDelivery.BUFFERED:
-            return DecisionRecorded(run_id=sent.run.to_text(), already_recorded=False)
+            return DecisionRecorded(run_id=sent.run_id.to_text(), already_recorded=False)
         case SignalDelivery.DUPLICATE:
-            return DecisionRecorded(run_id=sent.run.to_text(), already_recorded=True)
+            return DecisionRecorded(run_id=sent.run_id.to_text(), already_recorded=True)
 
 
 def _refusal_for_signal(reason: Reason) -> DecisionRefused:

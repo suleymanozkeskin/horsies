@@ -224,7 +224,7 @@ import type {
   ChangeToken,
   ChildAtParentEnd,
   ChildPending,
-  ChildStepReleased,
+  ChildStepKeptRunning,
   CodecRole,
   CommandNotAllowedInState,
   CommandOnOwnRun,
@@ -838,7 +838,7 @@ function makeSignalSentOrAwaiting<R>(
   if (replySchema !== undefined) {
     const awaiting: SignalAwaitingReplyInternal<R> = {
       [brand]: "SignalAwaitingReply",
-      run,
+      runId: run,
       delivery,
       ...(delivery === "BUFFERED" && buffered !== null ? { buffered } : {}),
       _signalSeq: signalSeq,
@@ -851,7 +851,7 @@ function makeSignalSentOrAwaiting<R>(
   }
 
   const sent: SignalSentInternal = {
-    run,
+    runId: run,
     delivery,
     ...(delivery === "BUFFERED" && buffered !== null ? { buffered } : {}),
     _signalSeq: signalSeq,
@@ -1031,19 +1031,19 @@ export function decodeStepOutcome<O, E>(
       // SAFETY: the cancelled or deadline outcome belongs to the step outcome union.
       return reviveCancelledStep("ctx.step", endedFactsOf(ans), ledger) as StepOutcome<O, E>;
 
-    case "released": {
-      const released: ChildStepReleased = {
-        kind: "CHILD_STEP_RELEASED",
-        code: "CHILD_STEP_RELEASED",
+    case "kept_running": {
+      const keptRunning: ChildStepKeptRunning = {
+        kind: "CHILD_STEP_KEPT_RUNNING",
+        code: "CHILD_STEP_KEPT_RUNNING",
         retry: "NEVER",
         subject: makeSubject("STEP"),
-        detail: "the parent run ended and released the child run of the step",
+        detail: "the parent run ended and the child run of this step kept running",
         child: makeWorkflowRunIdFromUuid(ans.childRun),
-        releasedAt: microsToInstant(ans.releasedAt),
+        parentEndedAt: microsToInstant(ans.parentEndedAt),
       };
 
-      // SAFETY: a released child step belongs to the step outcome union of a child workflow step.
-      return notCompleted(released, ledger) as unknown as StepOutcome<O, E>;
+      // SAFETY: a kept child step belongs to the step outcome union of a child workflow step.
+      return notCompleted(keptRunning, ledger) as unknown as StepOutcome<O, E>;
     }
   }
 }
@@ -1565,7 +1565,7 @@ function encodeChangeMember(
       kind: "reply",
       sent: {
         receiver: {
-          workflowRunId: workflowRunIdToUuid(sent.run),
+          workflowRunId: workflowRunIdToUuid(sent.runId),
           retention: encodeCtxLocationRetention(sent._retention),
         },
         dedupDigest: sent._dedupDigest,
@@ -1878,7 +1878,7 @@ function decodeCtxSignalOrStartRefusal(
         retry: "AFTER_TARGET_STATE_CHANGE",
         subject,
         detail: "key run ending",
-        run: makeWorkflowRunIdFromUuid(ref.workflowRunId),
+        runId: makeWorkflowRunIdFromUuid(ref.workflowRunId),
       };
     case "key_run_ended_inside_window": {
       const endedRun = makeWorkflowRunIdFromUuid(ref.workflowRunId);
@@ -2138,7 +2138,7 @@ const changeOfMembers = {
       _waitKind: "CHANGE",
       _changeKind: "REPLY",
       _isWorkflow: true,
-      _runUuid: workflowRunIdToUuid(internal.run),
+      _runUuid: workflowRunIdToUuid(internal.runId),
       _schema: /* SAFETY: schema runtime validator guarantees the value conforms to the declared type. */ internal._replySchema as Schema<unknown> | undefined,
       _declaredErrors: [],
       _isUntyped: internal._replySchema === undefined,

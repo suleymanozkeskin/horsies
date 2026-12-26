@@ -156,7 +156,7 @@ async def sent_ref(
         return next((facts for facts in await inv.steps(app, parent) if facts.number == number), None)
 
     facts = await wait_until(read, bound=STEP_BOUND, what=f'step {number} of {parent.id}')
-    return inv.ref_of_definition(definition, inv.step_has_run(facts).run)
+    return inv.ref_of_definition(definition, inv.step_has_run(facts).run_id)
 
 
 async def wait_body_started(url: str, body: str, keys: set[str], *, what: str) -> None:

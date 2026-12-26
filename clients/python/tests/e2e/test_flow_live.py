@@ -136,8 +136,8 @@ async def test_a_repeating_schedule_fires_more_than_once_and_each_later_run_is_m
             fired = await _until_fired(app, 'live_args', 2, seconds=40)
             runs = []
             for fire in sorted(fired, key=lambda item: item.fire_time):
-                assert isinstance(fire.run, horsies.TaskRunId)
-                state = await app.state(horsies.TaskRunRef.of_id(fire.run))
+                assert isinstance(fire.run_id, horsies.TaskRunId)
+                state = await app.state(horsies.TaskRunRef.of_id(fire.run_id))
                 assert isinstance(state, horsies.Found), state
                 runs.append((fire.fire_time, state.value.sent_at))
     assert len({run for run, _ in runs}) == len(runs)
@@ -153,7 +153,7 @@ async def test_a_scheduled_task_receives_the_input_of_its_schedule_and_returns_t
         async with _producer(apps.LIVE_DEFS, db_url) as app:
             await _wait_for_live_worker(app)
             fired = await _until_fired(app, 'live_args', 1, seconds=30)
-            run = fired[0].run
+            run = fired[0].run_id
             assert isinstance(run, horsies.TaskRunId)
             end = await app.wait(apps.sum_task.ref(run), max_wait=timedelta(seconds=20))
     assert end == horsies.Completed(6)
@@ -196,8 +196,8 @@ async def test_a_scheduler_that_starts_again_keeps_the_fires_it_made_and_fires_o
                 await asyncio.sleep(0.25)
             state = await app.schedules.state('live_args')
     assert len(after) > len(first_fires)
-    before_keys = {(fire.fire_time, fire.run) for fire in first_fires}
-    assert before_keys <= {(fire.fire_time, fire.run) for fire in after}
+    before_keys = {(fire.fire_time, fire.run_id) for fire in first_fires}
+    assert before_keys <= {(fire.fire_time, fire.run_id) for fire in after}
     assert len({fire.fire_time for fire in after}) == len(after)
     assert isinstance(state, horsies.Found) and state.value.next_fire_at is not None
     assert state.value.next_fire_at > max(fire.fire_time for fire in after)
@@ -211,7 +211,7 @@ async def test_a_cron_schedule_fires_when_its_minute_is_due_makes_a_run_and_move
             await _wait_for_live_worker(app)
             before = await _until_stored(app, 'live_cron')
             fired = await _until_fired(app, 'live_cron', 1, seconds=90)
-            run = fired[0].run
+            run = fired[0].run_id
             assert isinstance(run, horsies.TaskRunId)
             found = await app.state(horsies.TaskRunRef.of_id(run))
             after = await app.schedules.state('live_cron')

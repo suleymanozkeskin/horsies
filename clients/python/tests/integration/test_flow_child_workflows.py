@@ -359,8 +359,8 @@ def _failed_child_end[T](
 def _child_run_id(facts: horsies.StepFacts) -> horsies.WorkflowRunId:
     assert isinstance(facts, horsies.StepEnded), facts
     assert isinstance(facts.run, horsies.StepHasRun), facts
-    assert isinstance(facts.run.run, horsies.WorkflowRunId), facts
-    return facts.run.run
+    assert isinstance(facts.run.run_id, horsies.WorkflowRunId), facts
+    return facts.run.run_id
 
 
 def _has_no_child_run(facts: horsies.StepFacts) -> bool:
@@ -687,7 +687,7 @@ async def test_a_cancel_of_a_paused_parent_cancels_the_parent_and_its_open_child
         child_before = await node_of(runtime, run, 'child', _child_slow)
         assert isinstance(child_before.facts, horsies.StepOpen), child_before.facts
         assert isinstance(child_before.facts.run, horsies.StepHasRun), child_before.facts
-        child_run = child_before.facts.run.run
+        child_run = child_before.facts.run.run_id
         assert isinstance(child_run, horsies.WorkflowRunId)
         paused = await runtime.app.pause(run, reason='pause the parent')
         await run_idle(runtime)

@@ -729,7 +729,7 @@ async def check_completed_dispatch(
     packed = horsies.Completed(stops.Packed(order_id=dispatch_id, items=DISPATCH_ITEMS))
     await inv.check_workflow_end(app, graph, horsies.RunEndKind.COMPLETED, packed)
     await inv.check_signals_once(app, order, [(horsies.SignalDelivery.DELIVERED, inv.SignalResolution.CONSUMED)])
-    await inv.check_origin(app, order, horsies.SentByRun(run=root.id, step=node.value.facts.number))
+    await inv.check_origin(app, order, horsies.SentByRun(run_id=root.id, step=node.value.facts.number))
     await inv.check_no_stuck_run(app)
     return graph
 

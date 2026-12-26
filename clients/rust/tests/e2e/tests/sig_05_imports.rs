@@ -348,15 +348,15 @@ async fn scenario(mode: Mode) {
             }
         };
         match definition {
-            StepFacts::Released(released) => {
+            StepFacts::KeptRunning(released) => {
                 // guarantee: D16p
-                assert_eq!(&released.child, keep.id(), "{job}: released child")
+                assert_eq!(&released.child, keep.id(), "{job}: kept child")
             }
             other => panic!("{job}: keep step facts {other}"),
         }
         for role in ROLES {
             let expected = Origin::SentByRun {
-                run: RunId::Workflow(root.id().clone()),
+                run_id: RunId::Workflow(root.id().clone()),
                 step: Some(step_of_role(role)),
             };
             kids[job][role].check_origin(&app, &expected).await;

@@ -210,8 +210,8 @@ fn describe_graph_child_end(reason: GraphChildStepEndReason) -> String {
         GraphChildStepEndReason::DeadlinePassed(reason) => {
             format!("DEADLINE_PASSED {}", reason.code.text())
         }
-        GraphChildStepEndReason::ChildStepReleased(reason) => {
-            format!("OTHER CHILD_STEP_RELEASED {}", reason.child)
+        GraphChildStepEndReason::ChildStepKeptRunning(reason) => {
+            format!("OTHER CHILD_STEP_KEPT_RUNNING {}", reason.child)
         }
     }
 }
@@ -229,8 +229,8 @@ fn describe_child_step_end(reason: ChildStepEndReason) -> String {
         ChildStepEndReason::DeadlinePassed(reason) => {
             format!("DEADLINE_PASSED {}", reason.code.text())
         }
-        ChildStepEndReason::ChildStepReleased(reason) => {
-            format!("OTHER CHILD_STEP_RELEASED {}", reason.child)
+        ChildStepEndReason::ChildStepKeptRunning(reason) => {
+            format!("OTHER CHILD_STEP_KEPT_RUNNING {}", reason.child)
         }
     }
 }
@@ -641,7 +641,7 @@ async fn scenario(mode: Mode) {
         &app,
         &inner,
         &Origin::SentByRun {
-            run: RunId::Workflow(deep_id),
+            run_id: RunId::Workflow(deep_id),
             step: Some(1),
         },
     )
@@ -795,7 +795,7 @@ async fn scenario(mode: Mode) {
     for (node, child) in &children {
         let number = node_step_number(&app, &root, node).await;
         let expected = Origin::SentByRun {
-            run: RunId::Workflow(root.id().clone()),
+            run_id: RunId::Workflow(root.id().clone()),
             step: Some(number),
         };
         child.check_origin(&app, &expected).await;

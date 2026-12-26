@@ -143,6 +143,7 @@ export const QUARANTINE_REASONS = [
   'RETURN_NOT_A_TASK_RESULT',
   'RETURN_VALUE_NOT_STORABLE',
   'RETURN_TEXT_NOT_JSON',
+  'RESULT_DOES_NOT_READ_BACK',
   'RESULT_REFUSED_BY_VALUE_CODEC',
 ] as const;
 export type QuarantineReason = (typeof QUARANTINE_REASONS)[number];
@@ -202,7 +203,7 @@ export const STEP_STATES = [
   'FAILED',
   'SKIPPED',
   'CANCELLED',
-  'RELEASED',
+  'KEPT_RUNNING',
 ] as const;
 export type StepState = (typeof STEP_STATES)[number];
 

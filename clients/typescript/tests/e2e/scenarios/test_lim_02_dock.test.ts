@@ -93,7 +93,7 @@ async function holders(
     throw new Error(JSON.stringify(found));
   }
 
-  return found.value.items.map((item) => item.run);
+  return found.value.items.map((item) => item.runId);
 }
 
 async function waitPlaces(
@@ -634,7 +634,7 @@ async function runDock(app: H.Horsies, prog: Program, url: string): Promise<void
 
     await invariants.checkOrigin(app, childRun, {
       kind: "SENT_BY_RUN",
-      run: parentRun.id,
+      runId: parentRun.id,
       step: parentFacts.number,
     });
   }
@@ -682,7 +682,7 @@ async function runDock(app: H.Horsies, prog: Program, url: string): Promise<void
       throw new Error(`door step has no task run: ${JSON.stringify(step)}`);
     }
 
-    const taskRun = prog.doorHold.ref(facts.run.run as never);
+    const taskRun = prog.doorHold.ref(facts.run.runId as never);
     const doorAttempts = await invariants.attempts(app, taskRun);
 
     assert.equal(doorAttempts.length, 1, `${label}: ${JSON.stringify(doorAttempts)}`);
@@ -697,7 +697,7 @@ async function runDock(app: H.Horsies, prog: Program, url: string): Promise<void
     taskRuns.set(invariants.pairKey("door", label), taskRun);
     taskOrigins.set(invariants.pairKey("door", label), {
       kind: "SENT_BY_RUN",
-      run: run.id,
+      runId: run.id,
       step: facts.number,
     });
     const doorEnd = doorEnds[label];
@@ -721,7 +721,7 @@ async function runDock(app: H.Horsies, prog: Program, url: string): Promise<void
       throw new Error(`session step has no task run: ${JSON.stringify(step)}`);
     }
 
-    const taskRun = prog.logSession.ref(facts.run.run as never);
+    const taskRun = prog.logSession.ref(facts.run.runId as never);
     const sessionAttempts = await invariants.attempts(app, taskRun);
 
     assert.equal(sessionAttempts.length, 1, `${key}: ${JSON.stringify(sessionAttempts)}`);
@@ -739,7 +739,7 @@ async function runDock(app: H.Horsies, prog: Program, url: string): Promise<void
     taskRuns.set(invariants.pairKey("session", key), taskRun);
     taskOrigins.set(invariants.pairKey("session", key), {
       kind: "SENT_BY_RUN",
-      run: ref.id,
+      runId: ref.id,
       step: facts.number,
     });
     taskReads.push([taskRun, { kind: "COMPLETED", value: { ref: key } }]);

@@ -34,7 +34,8 @@ describe('the health page', () => {
     expect(tiles).toHaveLength(healthChecks.length);
     expect(tiles[0]?.textContent).toContain('reader audit is 900 positions behind');
     expect(screen.getByText('1 failing')).toBeTruthy();
-    expect(screen.getAllByRole('img', { name: 'passing' })).toHaveLength(7);
+    const passing = healthChecks.filter(check => check.status === 'PASSING');
+    expect(screen.getAllByRole('img', { name: 'passing' })).toHaveLength(passing.length);
   });
 
   it('has the refused held calls as a fact beside the checks, never as a failing one', async () => {

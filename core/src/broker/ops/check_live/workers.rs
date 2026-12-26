@@ -221,9 +221,10 @@ pub(super) async fn registration_findings(
     Ok(findings)
 }
 
-/// One finding for each child process that a live worker killed and whose exit
-/// it did not see.
-pub(super) async fn child_exit_findings(
+/// What the snapshots of the live workers show: one finding for each child
+/// process that a worker killed and whose exit it did not see, and one for each
+/// app database whose relay polls, because it has no LISTEN.
+pub(super) async fn snapshot_findings(
     pool: &CorePool,
     log: StatementLog,
 ) -> Result<Vec<LiveFinding>, CheckLiveError> {
@@ -246,6 +247,14 @@ pub(super) async fn child_exit_findings(
                 ChildState::Serving | ChildState::Closing | ChildState::Draining => {}
             }
         }
+        let without_listen = &worker.snapshot.app_databases_without_listen;
+        findings.extend(without_listen.iter().map(|database| {
+            LiveFinding::AppDatabaseRelayWithoutListen {
+                worker_id: worker.worker_id,
+                database: database.name.clone(),
+                since: database.since,
+            }
+        }));
     }
     Ok(findings)
 }

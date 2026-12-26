@@ -279,7 +279,7 @@ impl Task for SrOwnCommand {
     }
 
     async fn run(attempt: Attempt, _value: Label) -> Result<OwnReport, AttemptStop<NoError>> {
-        let own = SrOwnCommand::ref_of(attempt.run().clone());
+        let own = SrOwnCommand::ref_of(attempt.run_id().clone());
         let outcome = attempt
             .app()
             .cancel(&own, CancelScope::StopIfRunning, "own run")

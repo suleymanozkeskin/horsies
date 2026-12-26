@@ -38,7 +38,7 @@ pub fn fire_time(entry: &Fire) -> Timestamp {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FiredFire {
     pub fire_time: Timestamp,
-    pub run: horsies::RunId,
+    pub run_id: horsies::RunId,
     pub skipped_before: u32,
 }
 
@@ -80,11 +80,11 @@ pub async fn fires_of(app: &Client, name: &str, allowed: &[FireRefusalCode]) -> 
             ),
             Fire::Fired {
                 fire_time,
-                run,
+                run_id,
                 skipped_before,
             } => fired.push(FiredFire {
                 fire_time,
-                run,
+                run_id,
                 skipped_before,
             }),
         }
@@ -152,7 +152,7 @@ pub async fn check_catch_up<W>(
         "{subject}: {} fires after {last_before}, catch-up {catch_up}",
         fires_after.len()
     );
-    let first_run = match &fires_after[0].run {
+    let first_run = match &fires_after[0].run_id {
         horsies::RunId::Workflow(id) => id.clone(),
         horsies::RunId::Task(id) => panic!("{subject}: a fired run of a task schedule: {id}"),
     };

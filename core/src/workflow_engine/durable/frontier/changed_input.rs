@@ -191,7 +191,7 @@ impl DurableContext {
             Ok(
                 DurableStepOutcome::Failed { .. }
                 | DurableStepOutcome::Cancelled { .. }
-                | DurableStepOutcome::Released { .. },
+                | DurableStepOutcome::KeptRunning { .. },
             ) => RecordedInput::not_read("the record has no value: it was too large"),
             Err(mismatch) => RecordedInput::not_read(mismatch),
         }

@@ -204,6 +204,7 @@ pub const fn reach_of(reason: QuarantineReason) -> QuarantineReach {
         | QuarantineReason::ReturnNotATaskResult
         | QuarantineReason::ReturnValueNotStorable
         | QuarantineReason::ReturnTextNotJson
+        | QuarantineReason::ResultDoesNotReadBack
         | QuarantineReason::ResultRefusedByValueCodec
         | QuarantineReason::DurableSuspendSwallowed
         | QuarantineReason::StepStartDeploymentProblem => QuarantineReach::ActiveRunOnly,

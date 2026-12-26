@@ -75,7 +75,7 @@ from horsies._reasons import (
     BuiltInCode,
     CallName,
     CancelRefusedTaskRunning,
-    ChildStepReleased,
+    ChildStepKeptRunning,
     CommandNotAllowedInState,
     CommandOnOwnRun,
     HorsiesDefect,
@@ -124,10 +124,11 @@ from horsies._runs import (
     WorkflowRunId,
     WorkflowRunStateCode,
 )
-from horsies.core.codec_failures import AboveStoredMaximum, DecodeFailure, EncodeFailure, TextAboveLimit, has_no_stored_form
+from horsies.core.codec_failures import AboveStoredMaximum, DecodeFailure, EncodeFailure, ReadsBackAsAnother, TextAboveLimit, has_no_stored_form
 from horsies.core.start_by import bounds_first_attempt_only
 from horsies.core.declared_members import encode_as_declared, encode_as_declared_in_pieces
 from horsies.core.pieces import Pieces, at_once, in_turns
+from horsies.core.read_back import error_difference_after_read_in_pieces
 from horsies.core.retry_wire import stored_step_options
 from horsies.core.text_refusal import key_refusal, text_refusal
 from horsies.core.end_kind import run_end_kind_of
@@ -583,9 +584,9 @@ def decode_step_outcome_fields(
                     reason_subject=_subject(CallName.STEP),
                 ),
             )
-        case wc.CtxRunStepAnsReleased(child_run=child, released_at=at):
-            # SAFETY: a released child step is the released variant of a child workflow step outcome.
-            return cast('_StepOrChildOutcome', _child_step_released(WorkflowRunId._from_uuid(child), at))
+        case wc.CtxRunStepAnsKeptRunning(child_run=child, parent_ended_at=at):
+            # SAFETY: a kept child step is the kept running variant of a child workflow step outcome.
+            return cast('_StepOrChildOutcome', _child_step_kept_running(WorkflowRunId._from_uuid(child), at))
         case _:
             assert_never(ans)
 
@@ -602,13 +603,13 @@ def _completed_step(output: bytes, ok_type: object, error_map: Mapping[str, type
     )
 
 
-def _child_step_released(child: WorkflowRunId, released_at: datetime) -> NotCompleted[ChildStepReleased]:
+def _child_step_kept_running(child: WorkflowRunId, parent_ended_at: datetime) -> NotCompleted[ChildStepKeptRunning]:
     return NotCompleted(
-        ChildStepReleased(
+        ChildStepKeptRunning(
             child=child,
-            released_at=released_at,
+            parent_ended_at=parent_ended_at,
             subject=_subject(CallName.STEP),
-            detail='the parent run ended and released the child run of this step',
+            detail='the parent run ended and the child run of this step kept running',
         )
     )
 
@@ -701,8 +702,8 @@ def _decode_wait_step_outcome(
                 deadline_cause=outcome.deadline_cause,
                 reason_subject=_subject(CallName.STEP),
             )
-        case wc.CtxWaitFirstAnsStepEndedOutcomeReleased(child_run=child, released_at=at):
-            return _child_step_released(WorkflowRunId._from_uuid(child), at)
+        case wc.CtxWaitFirstAnsStepEndedOutcomeKeptRunning(child_run=child, parent_ended_at=at):
+            return _child_step_kept_running(WorkflowRunId._from_uuid(child), at)
         case _:
             assert_never(outcome)
 
@@ -1284,7 +1285,7 @@ def _encode_change_member_first(cm: _ChangeMember[Any]) -> wc.CtxWaitFirstReqMem
         return wc.CtxWaitFirstReqMembersItemChangeMemberReply(
             sent=wc.CtxWaitFirstReqMembersItemChangeMemberReplySent(
                 receiver=wc.CtxWaitFirstReqMembersItemChangeMemberReplySentReceiver(
-                    workflow_run_id=sent.run._uuid,
+                    workflow_run_id=sent.run_id._uuid,
                     retention=encode_ctx_location_retention(
                         sent._retention,
                         wc.CtxWaitFirstReqMembersItemChangeMemberReplySentReceiverRetentionDays,
@@ -1381,7 +1382,7 @@ def _encode_change_member_all(cm: _ChangeMember[Any]) -> wc.CtxWaitAllReqMembers
         return wc.CtxWaitAllReqMembersItemChangeMemberReply(
             sent=wc.CtxWaitAllReqMembersItemChangeMemberReplySent(
                 receiver=wc.CtxWaitAllReqMembersItemChangeMemberReplySentReceiver(
-                    workflow_run_id=sent.run._uuid,
+                    workflow_run_id=sent.run_id._uuid,
                     retention=encode_ctx_location_retention(
                         sent._retention,
                         wc.CtxWaitAllReqMembersItemChangeMemberReplySentReceiverRetentionDays,
@@ -2806,7 +2807,7 @@ def _decode_ctx_sos_refusal(ref: wc.CtxSignalOrStartAnsRefusedRefusal, workflow:
     subj = _subject(CallName.SIGNAL_OR_START)
     match ref:
         case wc.CtxSignalOrStartAnsRefusedRefusalKeyRunEnding(workflow_run_id=wid):
-            return NotSignaledOrStarted(KeyRunEnding(run=WorkflowRunId._from_uuid(wid), subject=subj, detail='key run ending'))
+            return NotSignaledOrStarted(KeyRunEnding(run_id=WorkflowRunId._from_uuid(wid), subject=subj, detail='key run ending'))
         case wc.CtxSignalOrStartAnsRefusedRefusalKeyRunEndedInsideWindow(workflow_run_id=wid, window_ends_at=at):
             ended = WorkflowRunId._from_uuid(wid)
             if at is None:
@@ -2910,10 +2911,10 @@ def decode_recorded_value(outcome: _RecordedOutcome, declared: object) -> Ok[obj
         case (
             wc.CtxRecordBeginAnsRecordedOutcomeFailed()
             | wc.CtxRecordBeginAnsRecordedOutcomeCancelled()
-            | wc.CtxRecordBeginAnsRecordedOutcomeReleased()
+            | wc.CtxRecordBeginAnsRecordedOutcomeKeptRunning()
             | wc.CtxRecordFinishAnsFailed()
             | wc.CtxRecordFinishAnsCancelled()
-            | wc.CtxRecordFinishAnsReleased()
+            | wc.CtxRecordFinishAnsKeptRunning()
         ):
             raise HorsiesDefect('ctx.record', f'core contract broken: a recorded value ended as {type(outcome).__name__}')
         case _:
@@ -2964,12 +2965,16 @@ def durable_end_in_pieces(
             return (yield from durable_return_in_pieces(result, ok_type, text_limit=text_limit))
 
 
-def _refused_return(failure: EncodeFailure | DecodeFailure, message: str) -> BridgeDict:
+def _refused_return(failure: EncodeFailure | DecodeFailure | ReadsBackAsAnother, message: str) -> BridgeDict:
     """The end of a durable body whose return the run cannot end with. The core quarantines the run with this reason, and its
     recorded steps stay: a corrected build completes it after an unblock."""
-    reason = (
-        QuarantineReason.RETURN_VALUE_NOT_STORABLE if has_no_stored_form(failure) else QuarantineReason.RETURN_TYPE_MISMATCH
-    )
+    match failure:
+        case ReadsBackAsAnother():
+            reason = QuarantineReason.RESULT_DOES_NOT_READ_BACK
+        case _ if has_no_stored_form(failure):
+            reason = QuarantineReason.RETURN_VALUE_NOT_STORABLE
+        case _:
+            reason = QuarantineReason.RETURN_TYPE_MISMATCH
     return {'kind': 'RETURN_REFUSED', 'error_code': reason.value, 'message': message}
 
 
@@ -2999,6 +3004,9 @@ def durable_return_in_pieces(result: object, ok_type: object, *, text_limit: int
                 return {'kind': 'ERROR_DATA_ABOVE_STORED_MAXIMUM', 'error_code': error_code}
             return _refused_return(payload.error, f'the data of the declared error cannot be stored: {payload.error.message}')
         code, message, data_bytes = payload.value
+        changed = yield from error_difference_after_read_in_pieces(err_val, data_bytes)
+        if changed is not None:
+            return _refused_return(changed, f'the data of the declared error does not read back as it was returned: {changed.message}')
         return {'kind': 'FAILED', 'error_code': code, 'error_message': message, 'error_data': data_bytes}
     if isinstance(result, NewSegment):
         return {'kind': 'NEW_SEGMENT', 'carry': result._carry, 'target_version': result._target_version}

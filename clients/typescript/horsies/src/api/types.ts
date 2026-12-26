@@ -272,11 +272,16 @@ export type InvalidCallCode =
  * `UNHANDLED_FAILED_OUTCOME`: the body never looked at a failed outcome of one of its calls.
  * `FAILED_OUTCOME_RETURNED`: the body returned the failed outcome of one of its calls.
  * `UNHANDLED_MAYBE_OUTCOME`: the body never looked at a Maybe outcome of one of its calls (the write may have
- * happened). No retry takes it; `create` refuses a `Retry.on` that names it (`RETRY_ON_UNHANDLED_MAYBE_OUTCOME`). */
+ * happened). No retry takes it; `create` refuses a `Retry.on` that names it (`RETRY_ON_UNHANDLED_MAYBE_OUTCOME`).
+ * `RESULT_DOES_NOT_READ_BACK`: the stored form of the returned value reads back as another value. The Python client
+ * gives it; nothing is stored.
+ * `TASK_STUCK_AFTER_RETURN`: the body returned, and the encode and the send of its result made no progress, so the
+ * worker ended the child process. A retry runs a body again that had returned: `Retry.on` must name this code. */
 export type BuiltInCode =
   | "UNHANDLED_EXCEPTION"
   | "RETURN_TYPE_MISMATCH"
   | "RETURN_NOT_A_TASK_RESULT"
+  | "RESULT_DOES_NOT_READ_BACK"
   /** The body returned a value, or the data of a declared error, of the declared type that has no stored form: it breaks a rule of a stored value, such as a float that is not finite. */
   | "RETURN_VALUE_NOT_STORABLE"
   /** The body ran, but the text that the client writer gave for the returned value is not valid JSON. */
@@ -287,6 +292,7 @@ export type BuiltInCode =
   | "RESULT_TOO_LARGE"
   | "TASK_TIMEOUT"
   | "TASK_STUCK"
+  | "TASK_STUCK_AFTER_RETURN"
   | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT"
   | "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE"
   | "STEP_TRANSACTION_ABORTED"
@@ -795,7 +801,7 @@ export interface RerunRefusedSourceNotEnded
 
 /** (`signalOrStart`) The run of the key is ending; the key names it until it ends. */
 export interface KeyRunEnding extends FlatReason<"KEY_RUN_ENDING", "AFTER_TARGET_STATE_CHANGE"> {
-  readonly run: WorkflowRunId;
+  readonly runId: WorkflowRunId;
 }
 /** (`signalOrStart`) The key names an ended run; a new run can start after `windowEndsAt`. */
 export interface KeyRunEndedInsideWindow extends FlatReason<"KEY_RUN_ENDED_INSIDE_WINDOW", "AFTER_TARGET_STATE_CHANGE"> {
@@ -819,7 +825,7 @@ export interface NewSegmentWithOpenSteps extends FlatReason<"NEW_SEGMENT_WITH_OP
 }
 /** (`schedules.fire`) Another run holds this fire time. */
 export interface FireTimeTakenByAnotherRun extends FlatReason<"FIRE_TIME_TAKEN_BY_ANOTHER_RUN", "AFTER_CALL_CHANGE"> {
-  readonly run: TaskRunId | WorkflowRunId;
+  readonly runId: TaskRunId | WorkflowRunId;
 }
 /** (`schedules.change`, `remove`) The schedule is owned by code; change it in code. */
 export interface ScheduleOwnedByCode extends FlatReason<"SCHEDULE_OWNED_BY_CODE", "AFTER_CALL_CHANGE"> {}
@@ -963,15 +969,15 @@ export type ReasonCode =
   | "ITEM_LIMIT_REACHED"
   | "END_JOIN_NOT_MET"
   | "NODE_SKIPPED"
-  | "CHILD_STEP_RELEASED";
+  | "CHILD_STEP_KEPT_RUNNING";
 
 // ── run ends: how a run, a step or a node ended with no output and no declared error (the reasons of NOT_COMPLETED) ─
 
 /** How a run ended. */
 export type RunEndKind = "COMPLETED" | "FAILED" | "CANCELLED" | "DEADLINE_PASSED";
-/** How a step ended, as its step end hook sees it: the run end kinds, or `CHILD_RELEASED` (the parent run ended and
- * released the child run of the step, which keeps running). */
-export type StepEndKind = RunEndKind | "CHILD_RELEASED";
+/** How a step ended, as its step end hook sees it: the run end kinds, or `CHILD_KEPT_RUNNING` (the parent run ended and
+ * the child run of the step kept running). */
+export type StepEndKind = RunEndKind | "CHILD_KEPT_RUNNING";
 
 /** The code of any reason. Each reason narrows it to its own closed list. */
 export type AnyReasonCode =
@@ -1046,11 +1052,11 @@ export interface EndJoinNotMet extends FlatReason<"END_JOIN_NOT_MET", "NEVER"> {
 export interface NodeSkipped extends FlatReason<"NODE_SKIPPED", "NEVER"> {
   readonly node: string;
 }
-/** (child step) The parent run ended and released the child run of the step (`whenParentEnds: "KEEP_RUNNING"`),
+/** (child step) The parent run ended and left the child run of the step (`whenParentEnds: "KEEP_RUNNING"`),
  * which keeps running. */
-export interface ChildStepReleased extends FlatReason<"CHILD_STEP_RELEASED", "NEVER"> {
+export interface ChildStepKeptRunning extends FlatReason<"CHILD_STEP_KEPT_RUNNING", "NEVER"> {
   readonly child: WorkflowRunId;
-  readonly releasedAt: Instant;
+  readonly parentEndedAt: Instant;
 }
 /** Every reason of `NOT_COMPLETED`. */
 export type RunEndReason =
@@ -1060,7 +1066,7 @@ export type RunEndReason =
   | DeadlinePassed
   | EndJoinNotMet
   | NodeSkipped
-  | ChildStepReleased;
+  | ChildStepKeptRunning;
 
 // =====================================================================================================================
 // States, facts and events
@@ -1130,22 +1136,22 @@ export interface ScheduledFire {
   readonly schedule: string;
   readonly fireTime: Instant;
 }
-/** A run made it: a step, a child, or a recorded send or start of a workflow run `run` (`step`: 1-based step number;
- * absent for a no-wait send), or a task run `run` whose attempt sent or started it through `attempt.app` (`step`
+/** A run made it: a step, a child, or a recorded send or start of a workflow run `runId` (`step`: 1-based step number;
+ * absent for a no-wait send), or a task run `runId` whose attempt sent or started it through `attempt.app` (`step`
  * absent). */
 export interface SentByRun {
   readonly kind: "SENT_BY_RUN";
-  readonly run: WorkflowRunId | TaskRunId;
+  readonly runId: WorkflowRunId | TaskRunId;
   readonly step?: number | undefined;
 }
 export interface RerunOf {
   readonly kind: "RERUN_OF";
   readonly source: TaskRunId | WorkflowRunId;
 }
-/** An end hook started it when `run` (or its 1-based step `step`) ended. */
+/** An end hook started it when the run `runId` (or its 1-based step `step`) ended. */
 export interface EndHookOf {
   readonly kind: "END_HOOK_OF";
-  readonly run: WorkflowRunId;
+  readonly runId: WorkflowRunId;
   readonly step?: number | undefined;
 }
 /** Where a run came from. */
@@ -1252,6 +1258,8 @@ export type QuarantineReason =
   | "RETURN_VALUE_NOT_STORABLE"
   /** The text of the returned value is no JSON, so no row can hold it: the writer of the text has a fault. A corrected build and `unblock` complete the run. */
   | "RETURN_TEXT_NOT_JSON"
+  /** The function returned a value, or the data of a declared error, that reads back from its stored form as another value: a class of it changes a field when it is made. Only the Python client gives it. A corrected build and `unblock` complete the run. */
+  | "RESULT_DOES_NOT_READ_BACK"
   /** The value codec of the app failed on the value that ends the run, in the wake-up that reached `wakeUpCrashLimit`.
    * The detail names what the codec did. `unblock` completes the run when the codec works again. */
   | "RESULT_REFUSED_BY_VALUE_CODEC";
@@ -1396,7 +1404,7 @@ export interface AttemptEnded {
 export type AttemptFacts = AttemptOpen | AttemptReleasedAtDrain | AttemptEnded;
 
 /** Closed lifecycle state of one workflow step (durable function step or graph node). */
-export type StepStateCode = "PENDING" | "READY" | "STARTED" | "SUCCEEDED" | "FAILED" | "SKIPPED" | "CANCELLED" | "RELEASED";
+export type StepStateCode = "PENDING" | "READY" | "STARTED" | "SUCCEEDED" | "FAILED" | "SKIPPED" | "CANCELLED" | "KEPT_RUNNING";
 
 export type StepKind =
   | "TASK"
@@ -1431,10 +1439,10 @@ export interface StepOpen {
   /** The text form: `OPEN` and the state (`OPEN STARTED`). */
   readonly text: string;
 }
-/** The step made a run: `run` is its task run or child workflow run. */
+/** The step made a run: `runId` is the id of its task run or child workflow run. */
 export interface StepHasRun {
   readonly kind: "RUN";
-  readonly run: TaskRunId | WorkflowRunId;
+  readonly runId: TaskRunId | WorkflowRunId;
 }
 /** The step has no run: its kind never makes one (a sleep step), or the step ended before a run was made (its run limit was full, its deadline had passed, or its call was refused). */
 export interface StepHasNoRun {
@@ -1475,25 +1483,25 @@ export interface StepSkipped {
   /** The text form: `SKIPPED`. */
   readonly text: string;
 }
-/** A child workflow step that the parent run released when it ended: `child` keeps running, so the step has no end.
- * `releasedAt`: when the parent released it. */
-export interface StepReleased {
+/** A child workflow step that the parent run left running when it ended: `child` keeps running, so the step has no end.
+ * `parentEndedAt`: when the parent run ended. */
+export interface StepKeptRunning {
   readonly number: number;
   readonly node?: string | undefined;
   readonly kind: StepKind;
-  readonly state: "RELEASED";
+  readonly state: "KEPT_RUNNING";
   readonly child: WorkflowRunId;
   readonly recordedAt: Instant;
-  readonly releasedAt: Instant;
-  /** The text form: `RELEASED`. */
+  readonly parentEndedAt: Instant;
+  /** The text form: `KEPT_RUNNING`. */
   readonly text: string;
 }
-/** One step of a workflow run: open, ended, skipped or released. */
-export type StepFacts = StepOpen | StepEnded | StepSkipped | StepReleased;
+/** One step of a workflow run: open, ended, skipped or kept running. */
+export type StepFacts = StepOpen | StepEnded | StepSkipped | StepKeptRunning;
 /** The ends of a task step or a graph node of a task that `app.step` reads (the codes of the profile `node_end`). */
 export type TaskStepReadEnd = NodeEndReason | NodeSkipped;
 /** The ends of a durable-function child that `app.step` reads (the codes of the profile `child_end`). */
-export type DurableFunctionStepReadEnd = ChildEndReason | NodeSkipped | ChildStepReleased;
+export type DurableFunctionStepReadEnd = ChildEndReason | NodeSkipped | ChildStepKeptRunning;
 /** The ends of a child graph that `app.step` reads (the codes of the profile `child_end`). */
 export type GraphStepReadEnd = DurableFunctionStepReadEnd | EndJoinNotMet;
 /** The ends of a signal wait node that `app.step` reads (the codes of the profile `signal_wait_end`). */
@@ -1513,7 +1521,7 @@ export type RunForm = "TASK" | "DURABLE_FUNCTION" | "GRAPH";
 /** One task-run row of a run list. `form` names the kind of the run, so a tool makes the ref with `TaskRunRef.ofId`. */
 export interface TaskRunSummary {
   readonly kind: "TASK";
-  readonly run: TaskRunId;
+  readonly runId: TaskRunId;
   readonly form: "TASK";
   readonly name: string;
   readonly state: TaskRunState;
@@ -1524,7 +1532,7 @@ export interface TaskRunSummary {
  * pause reason. */
 export interface WorkflowRunSummary {
   readonly kind: "WORKFLOW";
-  readonly run: WorkflowRunId;
+  readonly runId: WorkflowRunId;
   readonly form: "DURABLE_FUNCTION" | "GRAPH";
   readonly name: string;
   readonly workflowVersion: number;
@@ -1591,7 +1599,7 @@ export interface ScheduleState {
 export interface FiredRun {
   readonly kind: "FIRED_RUN";
   readonly fireTime: Instant;
-  readonly run: TaskRunId | WorkflowRunId;
+  readonly runId: TaskRunId | WorkflowRunId;
   readonly skippedBefore: number;
 }
 /** Why a fire time made no run: one of eight causes. */
@@ -1651,6 +1659,13 @@ export interface ChildProcessFacts {
   readonly stuck: number;
   readonly drain: DrainClock;
 }
+/** An app database whose relay should listen and has no LISTEN: the relay polls its outbox, and the worker tries the LISTEN again. */
+export interface AppDatabaseWithoutListen {
+  /** The name that the app declares for the database. */
+  readonly name: string;
+  /** Since when: the start of the worker, or the time at which it lost the connection. */
+  readonly since: Instant;
+}
 /** Latest typed worker snapshot. `tasksWithoutBody` and `childProcesses` hold up to 64 items each alongside their full
  * counts (`tasksWithoutBodyCount`, `childProcessCount`). */
 export interface WorkerFacts {
@@ -1684,6 +1699,8 @@ export interface WorkerFacts {
   readonly tasksWithoutBodyCount: number;
   readonly childProcesses: readonly ChildProcessFacts[];
   readonly childProcessCount: number;
+  /** The app databases whose relay should listen and has no LISTEN at the time of the snapshot, in name order. */
+  readonly appDatabasesWithoutListen: readonly AppDatabaseWithoutListen[];
 }
 /** A worker that has registered but has not written a snapshot yet (it holds no snapshot fields). */
 export interface WorkerWithoutSnapshot {
@@ -1710,7 +1727,9 @@ export type HealthCheckName =
   /** Reports workflow runs remaining in `ENDING` beyond expected drain bounds. */
   | "ENDING_RUNS"
   /** Reports due work on a queue and execution mode that no live worker serves. */
-  | "UNSERVED_ROUTES";
+  | "UNSERVED_ROUTES"
+  /** Reports a relay of an app database that should listen and polls, because it has no LISTEN. */
+  | "APP_DATABASE_RELAYS";
 export type HealthCheckStatus = "PASSING" | "FAILING";
 export interface HealthCheck {
   readonly name: HealthCheckName;
@@ -1772,26 +1791,26 @@ export type WorkerExitCode =
 
 export interface TaskRunSentEvent {
   readonly kind: "TASK_RUN_SENT_EVENT";
-  readonly run: TaskRunId;
+  readonly runId: TaskRunId;
   readonly taskName: string;
   readonly origin: Origin;
 }
 /** Emitted once when a task run reaches a terminal outcome. */
 export interface TaskRunEndedEvent {
   readonly kind: "TASK_RUN_ENDED_EVENT";
-  readonly run: TaskRunId;
+  readonly runId: TaskRunId;
   readonly ended: TaskEndFacts;
 }
 /** Emitted when a task attempt fails with a retryable code and is superseded by a retry attempt (`attempt` is 1-based). */
 export interface AttemptSupersededEvent {
   readonly kind: "ATTEMPT_SUPERSEDED_EVENT";
-  readonly run: TaskRunId;
+  readonly runId: TaskRunId;
   readonly attempt: number;
   readonly code: BuiltInCode | DeclaredErrorCode;
 }
 export interface WorkflowRunStartedEvent {
   readonly kind: "WORKFLOW_RUN_STARTED_EVENT";
-  readonly run: WorkflowRunId;
+  readonly runId: WorkflowRunId;
   readonly workflowName: string;
   readonly workflowVersion: number;
   readonly origin: Origin;
@@ -1799,24 +1818,24 @@ export interface WorkflowRunStartedEvent {
 /** Emitted once when a workflow run reaches a terminal outcome. */
 export interface WorkflowRunEndedEvent {
   readonly kind: "WORKFLOW_RUN_ENDED_EVENT";
-  readonly run: WorkflowRunId;
+  readonly runId: WorkflowRunId;
   readonly ended: WorkflowEndFacts;
 }
 export interface SignalAcceptedEvent {
   readonly kind: "SIGNAL_ACCEPTED_EVENT";
-  readonly run: WorkflowRunId;
+  readonly runId: WorkflowRunId;
   readonly signal: string;
   readonly delivery: SignalDelivery;
 }
 export interface SignalConsumedEvent {
   readonly kind: "SIGNAL_CONSUMED_EVENT";
-  readonly run: WorkflowRunId;
+  readonly runId: WorkflowRunId;
   readonly signal: string;
   readonly step: number;
 }
 export interface SignalNotConsumedAtEndEvent {
   readonly kind: "SIGNAL_NOT_CONSUMED_AT_END_EVENT";
-  readonly run: WorkflowRunId;
+  readonly runId: WorkflowRunId;
   readonly signal: string;
 }
 /** How a workflow wake-up ended. */
@@ -1880,7 +1899,7 @@ export type WakeUpEndCode =
   | "RESULT_REFUSED_BY_VALUE_CODEC";
 export interface WakeUpEndedEvent {
   readonly kind: "WAKE_UP_ENDED_EVENT";
-  readonly run: WorkflowRunId;
+  readonly runId: WorkflowRunId;
   readonly beganAt: Instant;
   readonly endedAt: Instant;
   readonly stepsRecorded: number;
@@ -1921,7 +1940,7 @@ export type StateChangeCause =
   | "QUARANTINE_LIFTED_BY_RUN_CANCEL";
 export interface WorkflowRunStateChangedEvent {
   readonly kind: "WORKFLOW_RUN_STATE_CHANGED_EVENT";
-  readonly run: WorkflowRunId;
+  readonly runId: WorkflowRunId;
   readonly state: WorkflowRunStateCode;
   readonly cause: StateChangeCause;
 }
@@ -1929,17 +1948,17 @@ export interface WorkflowRunStateChangedEvent {
  * `Quarantine` for it. */
 export interface WorkflowRunQuarantinedEvent {
   readonly kind: "WORKFLOW_RUN_QUARANTINED_EVENT";
-  readonly run: WorkflowRunId;
+  readonly runId: WorkflowRunId;
   readonly quarantineId: QuarantineId;
   readonly reason: QuarantineReason;
   readonly since: Instant;
 }
-/** A command that changed no state was applied to workflow run `run` (a `cancel` that only widened the policy of an
+/** A command that changed no state was applied to workflow run `runId` (a `cancel` that only widened the policy of an
  * ending run, or a `moveToVersion`). A command that changes state is a `WorkflowRunStateChangedEvent` or a
  * `TaskRunEndedEvent`. `issuedBy`: the run whose code issued it (absent: an operator). */
 export interface CommandAppliedEvent {
   readonly kind: "COMMAND_APPLIED_EVENT";
-  readonly run: WorkflowRunId;
+  readonly runId: WorkflowRunId;
   readonly command: WorkflowCommand;
   /** The reason of the command (absent: the command gave none). */
   readonly reason?: string | undefined;
@@ -1953,7 +1972,7 @@ export interface EndRequestReasonErased {
  * `EndRequestReasonErased`. */
 export interface EndRequestedEvent {
   readonly kind: "END_REQUESTED_EVENT";
-  readonly run: WorkflowRunId;
+  readonly runId: WorkflowRunId;
   readonly windowEndsAt: Instant;
   readonly reason: string | EndRequestReasonErased;
 }
@@ -1962,23 +1981,23 @@ export interface EndRequestedEvent {
  * 1-based position in `endHooks`. */
 export interface EndHookNotStartedEvent {
   readonly kind: "END_HOOK_NOT_STARTED_EVENT";
-  readonly run: WorkflowRunId;
+  readonly runId: WorkflowRunId;
   readonly step?: number | undefined;
   readonly hook: number;
   readonly code: "DEPTH_LIMIT_REACHED" | "RUN_LIMIT_FULL" | "TARGET_IS_NOT_A_QUEUED_TASK";
 }
 export interface StepRecordedEvent {
   readonly kind: "STEP_RECORDED_EVENT";
-  readonly run: WorkflowRunId;
+  readonly runId: WorkflowRunId;
   readonly step: number;
   readonly stepKind: StepKind;
   /** The state the step was recorded in (a step has several records: for example `STARTED` then `SUCCEEDED`). */
   readonly state: StepStateCode;
 }
-/** A parent workflow run ended and released a child step configured with `whenParentEnds: "KEEP_RUNNING"`. */
-export interface ChildStepReleasedEvent {
-  readonly kind: "CHILD_STEP_RELEASED_EVENT";
-  readonly run: WorkflowRunId;
+/** A parent workflow run ended and left a child step configured with `whenParentEnds: "KEEP_RUNNING"`. */
+export interface ChildStepKeptRunningEvent {
+  readonly kind: "CHILD_STEP_KEPT_RUNNING_EVENT";
+  readonly runId: WorkflowRunId;
   readonly step: number;
   readonly child: WorkflowRunId;
 }
@@ -1986,7 +2005,7 @@ export interface ChildStepReleasedEvent {
  * dropped when applied to the run. */
 export interface DuplicateInboxItemDroppedEvent {
   readonly kind: "DUPLICATE_INBOX_ITEM_DROPPED_EVENT";
-  readonly run: WorkflowRunId;
+  readonly runId: WorkflowRunId;
   readonly itemKind: "STEP_ENDED" | "SIGNAL_ARRIVED" | "CHILD_ENDED" | "COMMAND" | "OTHER_RUN_CHANGED" | "REPLY_ARRIVED";
 }
 /** Suspects from a child process crash incident, grouped by task name or workflow name and version. */
@@ -2075,12 +2094,12 @@ export interface HeldCallRefusedEvent {
 }
 export interface VersionMovedEvent {
   readonly kind: "VERSION_MOVED_EVENT";
-  readonly run: WorkflowRunId;
+  readonly runId: WorkflowRunId;
   readonly version: number;
 }
 export interface VersionMoveRefusedEvent {
   readonly kind: "VERSION_MOVE_REFUSED_EVENT";
-  readonly run: WorkflowRunId;
+  readonly runId: WorkflowRunId;
   readonly version: number;
   readonly detail: string;
 }
@@ -2098,7 +2117,7 @@ export type WorkflowRunEvent =
   | EndRequestedEvent
   | EndHookNotStartedEvent
   | StepRecordedEvent
-  | ChildStepReleasedEvent
+  | ChildStepKeptRunningEvent
   | DuplicateInboxItemDroppedEvent
   | VersionMovedEvent
   | VersionMoveRefusedEvent;
@@ -2193,10 +2212,10 @@ export interface BatchStarted<R = AnyWorkflowRunRef> extends Outcome<"BATCH_STAR
 /** `DELIVERED`: a waiting step took it. `BUFFERED`: the run keeps it until a wait takes it. `DUPLICATE`: the run holds
  * a signal with this dedup key and payload from an earlier request; this call wrote nothing. */
 export type SignalDelivery = "DELIVERED" | "BUFFERED" | "DUPLICATE";
-/** A signal committed: `run` took it as `delivery` says. The answer of a signal with no reply type. `buffered`: when
+/** A signal committed: the run `runId` took it as `delivery` says. The answer of a signal with no reply type. `buffered`: when
  * `delivery` is `"BUFFERED"`, the number of signals of this name in the buffer of the run. */
 export interface SignalSent {
-  readonly run: WorkflowRunId;
+  readonly runId: WorkflowRunId;
   readonly delivery: SignalDelivery;
   readonly buffered?: number | undefined;
 }
@@ -4598,7 +4617,7 @@ export interface Attempt {
   /** A number that grows with every attempt (and over a rerun chain). Give it only to a store that compares tokens. */
   readonly fencingToken: number;
   readonly app: NoWaitApp;
-  readonly run: TaskRunId;
+  readonly runId: TaskRunId;
   /** 1-based attempt number (1 to 32,767). */
   readonly number: number;
   /** The worker that claimed this attempt, or `RanOnTestRuntime` when the test runtime ran it. */
@@ -4650,8 +4669,8 @@ export interface ChildOptions<I, O, E, N extends RunEndReason> {
   readonly priority?: number | undefined;
   readonly endHooks?: readonly EndHook<StepEndHookInput<NoInfer<I>, NoInfer<O>, NoInfer<E>, N>>[] | undefined;
 }
-/** What a child step ends with: its run end, or the release of the child at the end of the parent. */
-export type ChildStepEndReason = ChildEndReason | ChildStepReleased;
+/** What a child step ends with: its run end, or the end of its parent while the child kept running. */
+export type ChildStepEndReason = ChildEndReason | ChildStepKeptRunning;
 /** What a child of the parent `ChildAtParentEnd` does when its parent ends first. */
 export type ChildAtParentEnd = "CANCEL" | "KEEP_RUNNING";
 
@@ -5008,9 +5027,9 @@ export interface RunEndHookInput<I, O, E> {
   readonly endKind: RunEndKind;
 }
 /** The input of a step end hook: the workflow run, the 1-based step number, the input of the step, and how it ended.
- * `N`: the run-end reasons of the step (a child step adds `ChildStepReleased`: the parent ended and released it). */
+ * `N`: the run-end reasons of the step (a child step adds `ChildStepKeptRunning`: the parent ended and left it). */
 export interface StepEndHookInput<I, O, E, N extends RunEndReason = StepEndReason> {
-  readonly run: WorkflowRunId;
+  readonly runId: WorkflowRunId;
   readonly step: number;
   readonly input: I;
   readonly end: Completed<O> | E | NotCompleted<N>;
@@ -5045,7 +5064,7 @@ export interface Database {
 export interface AppDatabase {
   readonly name: string;
   readonly url: string;
-  /** Required; there is no fallback. */
+  /** Required. A relay that listens polls until its LISTEN works, when the database does not answer. */
   readonly relayWake: RelayWake;
   /** The schema of the app database that holds the outbox table (1 to 63 bytes, the PostgreSQL name limit; default
    * `"public"`). */
@@ -5434,6 +5453,7 @@ export type CheckProblemCode =
   | "GRAPH_BUILDER_REMOVED_WITH_UNBUILT_RUNS"
   | "APP_DATABASE_IS_HORSIES_DATABASE"
   | "APP_DATABASE_UNREADABLE"
+  | "APP_DATABASE_RELAY_WITHOUT_LISTEN"
   | "SERVER_CONNECTION_LIMIT_UNREADABLE"
   | "BODY_SOURCE_NOT_AVAILABLE"
   | "BODY_SCAN_BOUND_REACHED"
@@ -5546,6 +5566,12 @@ export interface StatementAnswer {
  *   `SAVEPOINT`). It did not run.
  * - `TRANSACTION_ABORTED`: an earlier statement of the transaction failed, or an earlier call in it was refused, so the
  *   transaction can only roll back. The statement did not run.
+ * - `STEP_TIMEOUT_PASSED`: the `timeout` of the step passed before the statement. It did not run, and the attempt ends
+ *   with `TASK_TIMEOUT`.
+ * - `WAKE_UP_STOPPED`: the wake-up that runs the step passed its time limit, or its worker stopped it. The statement did
+ *   not run. The next wake-up runs the body again, and this uses no attempt.
+ * - `WORKFLOW_RUN_ENDING`: the run ends with its running steps (a cancel, a fail or its deadline). The statement did not
+ *   run.
  * - `ANSWER_TOO_LARGE`: the statement ran and answered more than 10,000 rows.
  * - `COLUMN_TYPE_NOT_SUPPORTED`: the statement ran and answered a column of a type that no value holds. Cast the column in
  *   the statement (`ids::text`).
@@ -5554,6 +5580,9 @@ export type StatementRefusalCode =
   | "NO_OPEN_STEP"
   | "TRANSACTION_CONTROL"
   | "TRANSACTION_ABORTED"
+  | "STEP_TIMEOUT_PASSED"
+  | "WAKE_UP_STOPPED"
+  | "WORKFLOW_RUN_ENDING"
   | "ANSWER_TOO_LARGE"
   | "COLUMN_TYPE_NOT_SUPPORTED"
   | "PARAMETER_REFUSED";
@@ -5561,7 +5590,7 @@ export type StatementRefusalCode =
 /** Why a statement of a database step failed.
  * - `REFUSED_BY_DATABASE`: the database refused the statement. The transaction of the step can only roll back. `sqlstate`:
  *   the SQLSTATE that the database gave.
- * - `CONNECTION_LOST`: the connection of the step was lost, or the statement was not sent on it. Nothing of the
+ * - `CONNECTION_LOST`: the connection of the step was lost. Nothing of the
  *   transaction of the step commits, whatever the body does next. The step is not recorded and uses no attempt of its
  *   retry policy: the next wake-up runs its body again.
  * - `REFUSED_BY_HORSIES`: horsies refused the statement, or the answer of a statement that ran. `code`: the rule that it
@@ -8747,14 +8776,15 @@ export type RecordedValueFaults = InvalidCall<RecordedValueInvalid>;
 // profile task_run_end
 export type TaskRunEndFailure =
   | "UNHANDLED_EXCEPTION" | "UNHANDLED_FAILED_OUTCOME" | "UNHANDLED_MAYBE_OUTCOME" | "RETURN_TYPE_MISMATCH"
-  | "RETURN_NOT_A_TASK_RESULT" | "RETURN_VALUE_NOT_STORABLE" | "RETURN_TEXT_NOT_JSON" | "STORED_INPUT_UNREADABLE"
-  | "TASK_RUN_RECORD_UNREADABLE" | "TASK_RUN_BEGIN_REFUSED" | "RESULT_TOO_LARGE" | "TASK_TIMEOUT" | "TASK_STUCK"
-  | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT" | "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE" | "STEP_TRANSACTION_ABORTED"
-  | "ATTEMPT_CRASHED_ITS_CHILD_PROCESS" | "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS"
-  | "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED" | "ATTEMPT_LOST_WITH_WORKER" | "ATTEMPT_LOST_AT_WORKER_SHUTDOWN"
-  | "ATTEMPT_LOST_SEAT_LEASE_EXPIRED" | "ATTEMPT_LOST_SEAT_DEFECT" | "NEIGHBOUR_BLOCKED_LOOP" | "NEIGHBOUR_STUCK"
-  | "TASK_BLOCKED_EVENT_LOOP" | "WORKER_RESOLUTION_ERROR" | "RESULT_REFUSED_BY_VALUE_CODEC"
-  | "RESULT_REFUSED_BY_DATABASE" | "TASK_CANCELLED" | "VALUE_TOO_LARGE_TO_RECORD" | "VALUE_TOO_LARGE_TO_PUBLISH";
+  | "RETURN_NOT_A_TASK_RESULT" | "RESULT_DOES_NOT_READ_BACK" | "RETURN_VALUE_NOT_STORABLE" | "RETURN_TEXT_NOT_JSON"
+  | "STORED_INPUT_UNREADABLE" | "TASK_RUN_RECORD_UNREADABLE" | "TASK_RUN_BEGIN_REFUSED" | "RESULT_TOO_LARGE"
+  | "TASK_TIMEOUT" | "TASK_STUCK" | "TASK_STUCK_AFTER_RETURN" | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT"
+  | "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE" | "STEP_TRANSACTION_ABORTED" | "ATTEMPT_CRASHED_ITS_CHILD_PROCESS"
+  | "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS" | "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED"
+  | "ATTEMPT_LOST_WITH_WORKER" | "ATTEMPT_LOST_AT_WORKER_SHUTDOWN" | "ATTEMPT_LOST_SEAT_LEASE_EXPIRED"
+  | "ATTEMPT_LOST_SEAT_DEFECT" | "NEIGHBOUR_BLOCKED_LOOP" | "NEIGHBOUR_STUCK" | "TASK_BLOCKED_EVENT_LOOP"
+  | "WORKER_RESOLUTION_ERROR" | "RESULT_REFUSED_BY_VALUE_CODEC" | "RESULT_REFUSED_BY_DATABASE" | "TASK_CANCELLED"
+  | "VALUE_TOO_LARGE_TO_RECORD" | "VALUE_TOO_LARGE_TO_PUBLISH";
 export type TaskRunEndCancel =
   | "TASK_RUN_CANCELLED_BY_OPERATOR" | "CANCELLED_BY_WORKFLOW_ENDING" | "STOPPED_BY_WORKFLOW_CODE" | "CANCELLED_BY_RUN"
   | "REFUSED_BY_RUN_LIMIT";
@@ -8767,15 +8797,15 @@ export type TaskRunEndReason =
 // profile step_end
 export type StepEndFailure =
   | "UNHANDLED_EXCEPTION" | "UNHANDLED_FAILED_OUTCOME" | "UNHANDLED_MAYBE_OUTCOME" | "RETURN_TYPE_MISMATCH"
-  | "RETURN_NOT_A_TASK_RESULT" | "RETURN_VALUE_NOT_STORABLE" | "RETURN_TEXT_NOT_JSON" | "STORED_INPUT_UNREADABLE"
-  | "TASK_RUN_RECORD_UNREADABLE" | "TASK_RUN_BEGIN_REFUSED" | "RESULT_TOO_LARGE" | "TASK_TIMEOUT" | "TASK_STUCK"
-  | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT" | "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE" | "STEP_TRANSACTION_ABORTED"
-  | "ATTEMPT_CRASHED_ITS_CHILD_PROCESS" | "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS"
-  | "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED" | "ATTEMPT_LOST_WITH_WORKER" | "ATTEMPT_LOST_AT_WORKER_SHUTDOWN"
-  | "ATTEMPT_LOST_SEAT_LEASE_EXPIRED" | "ATTEMPT_LOST_SEAT_DEFECT" | "NEIGHBOUR_BLOCKED_LOOP" | "NEIGHBOUR_STUCK"
-  | "TASK_BLOCKED_EVENT_LOOP" | "WORKER_RESOLUTION_ERROR" | "RESULT_REFUSED_BY_VALUE_CODEC"
-  | "RESULT_REFUSED_BY_DATABASE" | "TASK_CANCELLED" | "VALUE_TOO_LARGE_TO_RECORD" | "VALUE_TOO_LARGE_TO_PUBLISH"
-  | "STEP_INPUT_REFUSED" | "RUN_LIMIT_FULL";
+  | "RETURN_NOT_A_TASK_RESULT" | "RESULT_DOES_NOT_READ_BACK" | "RETURN_VALUE_NOT_STORABLE" | "RETURN_TEXT_NOT_JSON"
+  | "STORED_INPUT_UNREADABLE" | "TASK_RUN_RECORD_UNREADABLE" | "TASK_RUN_BEGIN_REFUSED" | "RESULT_TOO_LARGE"
+  | "TASK_TIMEOUT" | "TASK_STUCK" | "TASK_STUCK_AFTER_RETURN" | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT"
+  | "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE" | "STEP_TRANSACTION_ABORTED" | "ATTEMPT_CRASHED_ITS_CHILD_PROCESS"
+  | "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS" | "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED"
+  | "ATTEMPT_LOST_WITH_WORKER" | "ATTEMPT_LOST_AT_WORKER_SHUTDOWN" | "ATTEMPT_LOST_SEAT_LEASE_EXPIRED"
+  | "ATTEMPT_LOST_SEAT_DEFECT" | "NEIGHBOUR_BLOCKED_LOOP" | "NEIGHBOUR_STUCK" | "TASK_BLOCKED_EVENT_LOOP"
+  | "WORKER_RESOLUTION_ERROR" | "RESULT_REFUSED_BY_VALUE_CODEC" | "RESULT_REFUSED_BY_DATABASE" | "TASK_CANCELLED"
+  | "VALUE_TOO_LARGE_TO_RECORD" | "VALUE_TOO_LARGE_TO_PUBLISH" | "STEP_INPUT_REFUSED" | "RUN_LIMIT_FULL";
 export type StepEndCancel =
   | "TASK_RUN_CANCELLED_BY_OPERATOR" | "CANCELLED_BY_WORKFLOW_ENDING" | "STOPPED_BY_WORKFLOW_CODE" | "CANCELLED_BY_RUN"
   | "REFUSED_BY_RUN_LIMIT";
@@ -8786,7 +8816,8 @@ export type StepEndReason =
 
 // profile workflow_run_end
 export type WorkflowRunEndFailure =
-  | "RESULT_TOO_LARGE" | "UNHANDLED_FAILED_OUTCOME" | "UNHANDLED_MAYBE_OUTCOME" | "FAILED_BY_OPERATOR" | "FAILED_BY_RUN";
+  | "RESULT_TOO_LARGE" | "UNHANDLED_FAILED_OUTCOME" | "UNHANDLED_MAYBE_OUTCOME" | "FAILED_BY_OPERATOR"
+  | "FAILED_BY_RUN";
 export type WorkflowRunEndCancel =
   | "CANCELLED_BY_OPERATOR" | "CANCELLED_BY_RUN" | "CANCELLED_BY_PARENT" | "END_REQUEST_ACCEPTED_BY_CODE"
   | "END_WINDOW_PASSED" | "END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE" | "END_WINDOW_PASSED_WHILE_QUEUE_PAUSED"
@@ -8816,16 +8847,16 @@ export type ChildEndReason =
 // profile node_end
 export type NodeEndFailure =
   | "UNHANDLED_EXCEPTION" | "UNHANDLED_FAILED_OUTCOME" | "UNHANDLED_MAYBE_OUTCOME" | "RETURN_TYPE_MISMATCH"
-  | "RETURN_NOT_A_TASK_RESULT" | "RETURN_VALUE_NOT_STORABLE" | "RETURN_TEXT_NOT_JSON" | "STORED_INPUT_UNREADABLE"
-  | "TASK_RUN_RECORD_UNREADABLE" | "TASK_RUN_BEGIN_REFUSED" | "RESULT_TOO_LARGE" | "TASK_TIMEOUT" | "TASK_STUCK"
-  | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT" | "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE" | "STEP_TRANSACTION_ABORTED"
-  | "ATTEMPT_CRASHED_ITS_CHILD_PROCESS" | "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS"
-  | "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED" | "ATTEMPT_LOST_WITH_WORKER" | "ATTEMPT_LOST_AT_WORKER_SHUTDOWN"
-  | "ATTEMPT_LOST_SEAT_LEASE_EXPIRED" | "ATTEMPT_LOST_SEAT_DEFECT" | "NEIGHBOUR_BLOCKED_LOOP" | "NEIGHBOUR_STUCK"
-  | "TASK_BLOCKED_EVENT_LOOP" | "WORKER_RESOLUTION_ERROR" | "RESULT_REFUSED_BY_VALUE_CODEC"
-  | "RESULT_REFUSED_BY_DATABASE" | "TASK_CANCELLED" | "VALUE_TOO_LARGE_TO_RECORD" | "VALUE_TOO_LARGE_TO_PUBLISH"
-  | "FAILED_BY_OPERATOR" | "FAILED_BY_RUN" | "STEP_INPUT_REFUSED" | "RUN_LIMIT_FULL" | "CHILD_DEPTH_LIMIT_REACHED"
-  | "SIGNAL_WAIT_TIMED_OUT";
+  | "RETURN_NOT_A_TASK_RESULT" | "RESULT_DOES_NOT_READ_BACK" | "RETURN_VALUE_NOT_STORABLE" | "RETURN_TEXT_NOT_JSON"
+  | "STORED_INPUT_UNREADABLE" | "TASK_RUN_RECORD_UNREADABLE" | "TASK_RUN_BEGIN_REFUSED" | "RESULT_TOO_LARGE"
+  | "TASK_TIMEOUT" | "TASK_STUCK" | "TASK_STUCK_AFTER_RETURN" | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT"
+  | "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE" | "STEP_TRANSACTION_ABORTED" | "ATTEMPT_CRASHED_ITS_CHILD_PROCESS"
+  | "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS" | "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED"
+  | "ATTEMPT_LOST_WITH_WORKER" | "ATTEMPT_LOST_AT_WORKER_SHUTDOWN" | "ATTEMPT_LOST_SEAT_LEASE_EXPIRED"
+  | "ATTEMPT_LOST_SEAT_DEFECT" | "NEIGHBOUR_BLOCKED_LOOP" | "NEIGHBOUR_STUCK" | "TASK_BLOCKED_EVENT_LOOP"
+  | "WORKER_RESOLUTION_ERROR" | "RESULT_REFUSED_BY_VALUE_CODEC" | "RESULT_REFUSED_BY_DATABASE" | "TASK_CANCELLED"
+  | "VALUE_TOO_LARGE_TO_RECORD" | "VALUE_TOO_LARGE_TO_PUBLISH" | "FAILED_BY_OPERATOR" | "FAILED_BY_RUN"
+  | "STEP_INPUT_REFUSED" | "RUN_LIMIT_FULL" | "CHILD_DEPTH_LIMIT_REACHED" | "SIGNAL_WAIT_TIMED_OUT";
 export type NodeEndCancel =
   | "TASK_RUN_CANCELLED_BY_OPERATOR" | "CANCELLED_BY_WORKFLOW_ENDING" | "STOPPED_BY_WORKFLOW_CODE" | "CANCELLED_BY_RUN"
   | "REFUSED_BY_RUN_LIMIT" | "CANCELLED_BY_OPERATOR" | "CANCELLED_BY_PARENT" | "END_REQUEST_ACCEPTED_BY_CODE"

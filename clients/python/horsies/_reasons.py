@@ -287,13 +287,15 @@ class ReasonCode(StrEnum):
     ITEM_LIMIT_REACHED = 'ITEM_LIMIT_REACHED'
     END_JOIN_NOT_MET = 'END_JOIN_NOT_MET'
     NODE_SKIPPED = 'NODE_SKIPPED'
-    CHILD_STEP_RELEASED = 'CHILD_STEP_RELEASED'
+    CHILD_STEP_KEPT_RUNNING = 'CHILD_STEP_KEPT_RUNNING'
 
 class BuiltInCode(StrEnum):
     """Failure codes that horsies writes (never declared by user code)."""
     UNHANDLED_EXCEPTION = 'UNHANDLED_EXCEPTION'
     RETURN_TYPE_MISMATCH = 'RETURN_TYPE_MISMATCH'
     RETURN_NOT_A_TASK_RESULT = 'RETURN_NOT_A_TASK_RESULT'
+    RESULT_DOES_NOT_READ_BACK = 'RESULT_DOES_NOT_READ_BACK'
+    'The stored form of the returned value reads back as another value: a class of it changes a field when it is made.\n    Nothing is stored.'
     RETURN_VALUE_NOT_STORABLE = 'RETURN_VALUE_NOT_STORABLE'
     'The body returned a value, or the data of a declared error, of the declared type that has no stored form: it breaks a rule of a stored value, such as a float that is not finite.'
     RETURN_TEXT_NOT_JSON = 'RETURN_TEXT_NOT_JSON'
@@ -304,6 +306,8 @@ class BuiltInCode(StrEnum):
     RESULT_TOO_LARGE = 'RESULT_TOO_LARGE'
     TASK_TIMEOUT = 'TASK_TIMEOUT'
     TASK_STUCK = 'TASK_STUCK'
+    TASK_STUCK_AFTER_RETURN = 'TASK_STUCK_AFTER_RETURN'
+    'The body returned, and the encode and the send of its result made no progress, so the worker ended the child\n    process. A retry runs a body again that had returned: `Retry` must name this code.'
     INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT = 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT'
     INLINE_STEP_STOPPED_BY_DATABASE_FAILURE = 'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE'
     'The end of an inline step was not written, because a database call of its wake-up failed.'
@@ -398,6 +402,8 @@ class QuarantineReason(StrEnum):
     'The function returned a value, or the data of a declared error, of the declared type that has no stored form.'
     RETURN_TEXT_NOT_JSON = 'RETURN_TEXT_NOT_JSON'
     'The text of the returned value is no JSON, so no row can hold it: the writer of the text has a fault. A corrected build and `unblock` complete the run.'
+    RESULT_DOES_NOT_READ_BACK = 'RESULT_DOES_NOT_READ_BACK'
+    'The function returned a value, or the data of a declared error, that reads back from its stored form as another value: a class of it changes a field when it is made. Only the Python client gives it. A corrected build and `unblock` complete the run.'
     RESULT_REFUSED_BY_VALUE_CODEC = 'RESULT_REFUSED_BY_VALUE_CODEC'
     'The value codec of the app failed on the value that ends the run, in the wake-up that reached `wake_up_crash_limit`. The detail names what the codec did. `unblock` completes the run when the codec works again.'
 
@@ -1238,20 +1244,20 @@ class RerunRefusedSourceNotEnded(_RetryAfterTargetStateChange):
 
 @final
 class KeyRunEnding(_RetryAfterTargetStateChange):
-    """`signal_or_start`: the run of the key (`run`) is ending."""
+    """`signal_or_start`: the run of the key (`run_id`) is ending."""
 
-    __slots__ = ('_run',)
-    def __init__(self, *, run: WorkflowRunId, subject: ReasonSubject, detail: str) -> None:
+    __slots__ = ('_run_id',)
+    def __init__(self, *, run_id: WorkflowRunId, subject: ReasonSubject, detail: str) -> None:
         super().__init__(code=ReasonCode.KEY_RUN_ENDING, subject=subject, detail=detail)
-        self._run = run
+        self._run_id = run_id
 
     @property
     def code(self) -> Literal[ReasonCode.KEY_RUN_ENDING]:
         return ReasonCode.KEY_RUN_ENDING
 
     @property
-    def run(self) -> WorkflowRunId:
-        return self._run
+    def run_id(self) -> WorkflowRunId:
+        return self._run_id
 
 @final
 class KeyRunEndedInsideWindow(_RetryAfterTargetStateChange):
@@ -1336,20 +1342,20 @@ class NewSegmentWithOpenSteps(_RetryAfterCallChange):
 
 @final
 class FireTimeTakenByAnotherRun(_RetryAfterCallChange):
-    """`schedules.fire`: another run (`run`) holds this fire time."""
+    """`schedules.fire`: another run (`run_id`) holds this fire time."""
 
-    __slots__ = ('_run',)
-    def __init__(self, *, run: TaskRunId | WorkflowRunId, subject: ReasonSubject, detail: str) -> None:
+    __slots__ = ('_run_id',)
+    def __init__(self, *, run_id: TaskRunId | WorkflowRunId, subject: ReasonSubject, detail: str) -> None:
         super().__init__(code=ReasonCode.FIRE_TIME_TAKEN_BY_ANOTHER_RUN, subject=subject, detail=detail)
-        self._run = run
+        self._run_id = run_id
 
     @property
     def code(self) -> Literal[ReasonCode.FIRE_TIME_TAKEN_BY_ANOTHER_RUN]:
         return ReasonCode.FIRE_TIME_TAKEN_BY_ANOTHER_RUN
 
     @property
-    def run(self) -> TaskRunId | WorkflowRunId:
-        return self._run
+    def run_id(self) -> TaskRunId | WorkflowRunId:
+        return self._run_id
 
 @final
 class ScheduleOwnedByCode(_RetryAfterCallChange):
@@ -1649,29 +1655,29 @@ class NodeSkipped(_RetryNever):
         return self._node
 
 @final
-class ChildStepReleased(_RetryNever):
-    """Child workflow step: the parent run ended and released the child run (`ChildAtParentEnd.KEEP_RUNNING`), which
+class ChildStepKeptRunning(_RetryNever):
+    """Child workflow step: the parent run ended and left the child run (`ChildAtParentEnd.KEEP_RUNNING`), which
     keeps running."""
 
-    __slots__ = ('_child', '_released_at')
-    def __init__(self, *, child: WorkflowRunId, released_at: datetime, subject: ReasonSubject, detail: str) -> None:
-        super().__init__(code=ReasonCode.CHILD_STEP_RELEASED, subject=subject, detail=detail)
+    __slots__ = ('_child', '_parent_ended_at')
+    def __init__(self, *, child: WorkflowRunId, parent_ended_at: datetime, subject: ReasonSubject, detail: str) -> None:
+        super().__init__(code=ReasonCode.CHILD_STEP_KEPT_RUNNING, subject=subject, detail=detail)
         self._child = child
-        self._released_at = released_at
+        self._parent_ended_at = parent_ended_at
 
     @property
-    def code(self) -> Literal[ReasonCode.CHILD_STEP_RELEASED]:
-        return ReasonCode.CHILD_STEP_RELEASED
+    def code(self) -> Literal[ReasonCode.CHILD_STEP_KEPT_RUNNING]:
+        return ReasonCode.CHILD_STEP_KEPT_RUNNING
 
     @property
     def child(self) -> WorkflowRunId:
         return self._child
 
     @property
-    def released_at(self) -> datetime:
-        return self._released_at
+    def parent_ended_at(self) -> datetime:
+        return self._parent_ended_at
 
-type RunEndReason = BuiltInFailure | FailedOutcomeReturned | Cancelled | DeadlinePassed | EndJoinNotMet | NodeSkipped | ChildStepReleased
+type RunEndReason = BuiltInFailure | FailedOutcomeReturned | Cancelled | DeadlinePassed | EndJoinNotMet | NodeSkipped | ChildStepKeptRunning
 
 'The reasons that `NotCompleted` can carry.'
 
@@ -1810,6 +1816,7 @@ class CheckProblemCode(StrEnum):
     GRAPH_BUILDER_REMOVED_WITH_UNBUILT_RUNS = 'GRAPH_BUILDER_REMOVED_WITH_UNBUILT_RUNS'
     APP_DATABASE_IS_HORSIES_DATABASE = 'APP_DATABASE_IS_HORSIES_DATABASE'
     APP_DATABASE_UNREADABLE = 'APP_DATABASE_UNREADABLE'
+    APP_DATABASE_RELAY_WITHOUT_LISTEN = 'APP_DATABASE_RELAY_WITHOUT_LISTEN'
     SERVER_CONNECTION_LIMIT_UNREADABLE = 'SERVER_CONNECTION_LIMIT_UNREADABLE'
     BODY_SOURCE_NOT_AVAILABLE = 'BODY_SOURCE_NOT_AVAILABLE'
     BODY_SCAN_BOUND_REACHED = 'BODY_SCAN_BOUND_REACHED'

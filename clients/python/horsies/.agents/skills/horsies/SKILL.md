@@ -143,7 +143,7 @@ async def run_first_program(url: str) -> None:
 | `MaybeSent`, `MaybeStarted`, `MaybeSignaled`, `MaybeRerun`, `MaybeApplied` | The call may have worked. `reason.retry` says the repair. `app.repeat` does not take `MaybeApplied`: make the same command again. |
 | `Completed(value)` | A run or step ended with a value. |
 | a declared error (`CardDeclined(...)`) | A run or step ended with that error. It comes as itself. |
-| `NotCompleted(reason)` | A run or step ended with no value and no declared error. The reason is `BuiltInFailure`, `FailedOutcomeReturned`, `Cancelled`, `DeadlinePassed`, `EndJoinNotMet`, `NodeSkipped` or `ChildStepReleased`. |
+| `NotCompleted(reason)` | A run or step ended with no value and no declared error. The reason is `BuiltInFailure`, `FailedOutcomeReturned`, `Cancelled`, `DeadlinePassed`, `EndJoinNotMet`, `NodeSkipped` or `ChildStepKeptRunning`. |
 | `StillOpen(state)` | `max_wait` passed, the run is open. |
 | `KeyConflict(run)` | A keyed call named a run of another request. |
 

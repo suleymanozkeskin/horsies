@@ -348,7 +348,7 @@ Each task, child, wait or sleep that a run makes is a **step**. A durable functi
 | `STARTED` | The task run or the child run exists and is open. |
 | `SUCCEEDED`, `FAILED`, `CANCELLED` | The step ended. `app.steps` reads it as `StepEnded` with the end kind. |
 | `SKIPPED` | The node never ran: its join could no longer hold. |
-| `RELEASED` | A child run that its parent released when it ended (`ChildAtParentEnd.KEEP_RUNNING`). |
+| `KEPT_RUNNING` | A child run that its parent left running when it ended (`ChildAtParentEnd.KEEP_RUNNING`). |
 
 A task run that is a step has the state `WAITS_FOR_WORKFLOW_RUN` while its workflow run is paused. A task run that is a step cannot be cancelled on its own: `app.cancel(task_run)` gives `TASK_RUN_IS_STEP_OF_WORKFLOW_RUN`. Cancel the workflow run.
 
@@ -366,7 +366,7 @@ A task run that is a step has the state `WAITS_FOR_WORKFLOW_RUN` while its workf
 ## Rules for Both Forms
 
 - A signal is stored in the buffer of a run until a wait takes it. A signal to an ended run gives `NotSignaled(RunAlreadyEnded)`. A signal to an ending run gives `NotSignaled(SignalRefusedWorkflowRunEnding)`.
-- A child run has its own deadline and its own end. A parent that ends releases or cancels its children by `ChildAtParentEnd`.
+- A child run has its own deadline and its own end. When a parent ends, its children keep running or are cancelled, by `ChildAtParentEnd`.
 - A workflow run, its steps, its child runs and the runs of its end hooks have the retention of the root workflow run. See [Retention Config](/horsies/configuration/retention-config/#where-it-is-set).
 - A start runs the version that it names. A rerun runs the version of its source. A schedule fire runs the version that the schedule declares.
 - A durable function that returns stops its open steps. See [Open Steps When the Body Returns](/horsies/concepts/workflows/durable-functions/#open-steps-when-the-body-returns).
@@ -439,7 +439,7 @@ async def import_file(ctx: AsyncWorkflowContext, input: ImportInput) -> Workflow
 - `EndHook.task(task, start_within=)` starts a task run. `start_within` is a length above 0, from the end of the run or the step. Every attempt, retries too, must begin in that length. With no `start_within` the run has no start bound. `EndHook.workflow(workflow)` starts a run of a durable function or a graph.
 - A definition takes 0 to 8 `end_hooks`. One step, child call or node takes up to 8: `ctx.run_step(task, input, end_hooks=[...])`, `g.task(id, task, input, end_hooks=[...])`.
 - The input of the target is `RunEndHookInput[In, T, E]`, with `run`, `input`, `end` and `end_kind`. `In`, `T` and `E` are the input, the output and the declared errors of the definition. `end` is a `Completed`, a declared error or a `NotCompleted`.
-- The input of the target of a step hook is `StepEndHookInput[In, T, E]`. Its `run` is the id of the workflow run, and `step` is the number of the step. `horsies check` refuses a target with another input with `END_HOOK_INPUT_TYPE_MISMATCH`.
+- The input of the target of a step hook is `StepEndHookInput[In, T, E]`. Its `run_id` is the id of the workflow run, and `step` is the number of the step. `horsies check` refuses a target with another input with `END_HOOK_INPUT_TYPE_MISMATCH`.
 - A step or a node whose start is refused (a full run limit, a passed deadline, the nesting depth) ends as failed with no run. Its end hooks run too: they get the input of the step and the code of the refusal. A step or a node whose input is above the stored value limit (`STEP_INPUT_REFUSED`) has no stored input, so the code of its hook does not run: a task run of the hook ends as failed with `STORED_INPUT_UNREADABLE`, and a workflow run of the hook is quarantined. A node that is skipped starts no hook.
 - horsies starts the hook in the transaction that writes the end, one time for each end. The hook has the retry policy of its own task, and its result does not change the run that ended.
 - A hook that cannot start does not change the end of the run. The feed gets an `EndHookNotStartedEvent` with the code `DEPTH_LIMIT_REACHED`, `RUN_LIMIT_FULL` or `TARGET_IS_NOT_A_QUEUED_TASK`.

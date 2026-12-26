@@ -641,7 +641,7 @@ export async function inspectOnboardingState(
     case "FOUND":
       for (const item of childrenRes.value.items) {
         children.push({
-          runId: item.run.toText(),
+          runId: item.runId.toText(),
           state: stateText(item.state),
           end: item.state.kind === "ENDED" ? item.state.end : undefined,
         });

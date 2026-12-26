@@ -554,7 +554,7 @@ async fn scenario(mode: Mode) {
         run.check_origin(
             &app,
             &Origin::SentByRun {
-                run: RunId::Workflow(root.id().clone()),
+                run_id: RunId::Workflow(root.id().clone()),
                 step: Some(number),
             },
         )

@@ -299,7 +299,7 @@ fn step_text(state: i16) -> &'static str {
         5 => "failed",
         6 => "skipped",
         7 => "cancelled",
-        8 => "released",
+        8 => "kept_running",
         _ => "unknown",
     }
 }

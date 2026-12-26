@@ -197,8 +197,8 @@ async def _child_ref[In, T](
     step = await node_of(runtime, run, node, definition)
     assert isinstance(step.facts, horsies.StepEnded | horsies.StepOpen), step.facts
     assert isinstance(step.facts.run, horsies.StepHasRun), step.facts
-    assert isinstance(step.facts.run.run, horsies.WorkflowRunId), step.facts
-    found = await runtime.app.workflow_run(step.facts.run.run)
+    assert isinstance(step.facts.run.run_id, horsies.WorkflowRunId), step.facts
+    found = await runtime.app.workflow_run(step.facts.run.run_id)
     assert isinstance(found, horsies.Found) and isinstance(found.value, horsies.GraphRunRef), found
     return found.value
 
@@ -267,8 +267,8 @@ async def _task_state(runtime: horsies.TestRuntime, ref: horsies.AnyTaskRunRef) 
 def _task_run_ref[In, T, E](step: horsies.StepState[T, E], definition: horsies.Task[In, T, E]) -> horsies.TaskRunRef[In, T, E]:
     assert isinstance(step.facts, horsies.StepEnded | horsies.StepOpen), step.facts
     assert isinstance(step.facts.run, horsies.StepHasRun), step.facts
-    assert isinstance(step.facts.run.run, horsies.TaskRunId), step.facts
-    return definition.ref(step.facts.run.run)
+    assert isinstance(step.facts.run.run_id, horsies.TaskRunId), step.facts
+    return definition.ref(step.facts.run.run_id)
 
 
 @pytest.mark.integration

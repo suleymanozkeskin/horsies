@@ -32,7 +32,7 @@ def _origin_text(origin: horsies.Origin) -> str:
     match origin:
         case horsies.SentByCaller():
             return 'caller'
-        case horsies.SentByRun(run=run, step=step):
+        case horsies.SentByRun(run_id=run, step=step):
             return f'run {run.to_text()} step {step}'
         case horsies.RerunOf(source=source):
             return f'rerun of {source.to_text()}'

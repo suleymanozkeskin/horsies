@@ -265,7 +265,7 @@ async def test_lim_03_once_keys_replay_conflict_expire_and_name_the_newest_run_o
                     events = await inv.history(app, run)
                     assert len(inv.events_of(events, horsies.WorkflowRunStartedEvent)) == 1, (form.name, run, events)
                 listed = await inv.every_workflow_run(app, form.definition)
-                assert {item.run for item in listed} == {run.id for _suffix, run in made_runs}, (form.name, listed)
+                assert {item.run_id for item in listed} == {run.id for _suffix, run in made_runs}, (form.name, listed)
         # One TaskRunSent event per task run made; no replay, conflict or concurrent repeat wrote another.
         feed_items = await read_feed(app, 'lim03', feed_start)
         task_sent = [
@@ -274,7 +274,7 @@ async def test_lim_03_once_keys_replay_conflict_expire_and_name_the_newest_run_o
         ]
         expected_task_runs = {run.id for _suffix, run in made_by_form['task']}
         assert len(task_sent) == len(expected_task_runs), f'TaskRunSent events: {task_sent}'
-        assert {event.run for event in task_sent} == expected_task_runs, (task_sent, expected_task_runs)
+        assert {event.run_id for event in task_sent} == expected_task_runs, (task_sent, expected_task_runs)
 
         # Every run that was made applied one effect of its own; a replayed or conflicting call made none.
         for effect, keys in expected.items():

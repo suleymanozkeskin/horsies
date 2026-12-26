@@ -24,7 +24,7 @@ use crate::catalog::SeatEndCode;
 use crate::events::LostClaimEnd;
 use crate::worker::cancel_router::StopCause;
 use crate::worker::executor::protocol::{
-    BlockedWhere, BodyEnd, CancelGraceMicros, ProcessId, RunRef, TaskTimeoutMicros,
+    BlockedWhere, BodyEnd, CancelGraceMicros, EndWork, ProcessId, RunRef, TaskTimeoutMicros,
 };
 use crate::worker::executor::slots::dispatch::{AttemptEnd, AttemptLog, BodyReturn};
 use crate::worker::executor::slots::scripted::{
@@ -37,6 +37,7 @@ use crate::worker::executor::slots::ExecutionMode;
 use crate::worker::executor::supervisor::{
     ChildExit, ChildLost, LossCause, PartialFrame, ReapedExit,
 };
+use crate::worker::probation::AttemptStuck;
 
 fn returned() -> BodyReturn {
     BodyReturn {
@@ -190,16 +191,24 @@ fn slot_occupant_reports_time_left_stuck_and_stop_request_facts() {
     let pending = occupant_at(1, RunStopReport::NotReported, past_deadlines());
     assert_eq!(pending.task_run_id, run.task_id);
     assert!(!pending.own_timeout_passed);
-    assert!(!pending.is_stuck);
+    assert_eq!(pending.stuck, AttemptStuck::NotStuck);
     assert!(!pending.is_stop_requested);
 
     let past = occupant_at(15, RunStopReport::NotReported, past_deadlines());
     assert!(past.own_timeout_passed);
-    assert!(!past.is_stuck);
+    assert_eq!(past.stuck, AttemptStuck::NotStuck);
 
     let backstop = killed_for(KillReason::Backstop { run });
     let stuck = occupant_at(1, RunStopReport::NotReported, backstop);
-    assert!(stuck.is_stuck);
+    assert_eq!(stuck.stuck, AttemptStuck::InBody);
+
+    let work = EndWork::new(10).expect("a work count");
+    let returned = occupant_at(
+        1,
+        RunStopReport::EndPathReported { work },
+        killed_for(KillReason::Backstop { run }),
+    );
+    assert_eq!(returned.stuck, AttemptStuck::AfterReturn);
 
     let cancelled = RunStopReport::CancelRequested {
         cause: StopCause::OperatorCancel,

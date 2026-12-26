@@ -1,5 +1,5 @@
 {
-  "contract_version": 28,
+  "contract_version": 29,
   "vectors": [
     {
       "name": "task_run_sent_by_caller",
@@ -650,13 +650,13 @@
       ]
     },
     {
-      "name": "workflow_child_step_released",
+      "name": "workflow_child_step_kept_running",
       "wire": [
         "FeedNotice",
         [
           "WorkflowRun",
           [
-            "ChildStepReleased",
+            "ChildStepKeptRunning",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
             14,
             2,
@@ -2370,6 +2370,23 @@
       ]
     },
     {
+      "name": "form_StepStateNotice_KEPT_RUNNING",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "StepRecorded",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            1,
+            "QUEUED_TASK",
+            "KEPT_RUNNING"
+          ]
+        ]
+      ]
+    },
+    {
       "name": "form_StepStateNotice_READY",
       "wire": [
         "FeedNotice",
@@ -2382,23 +2399,6 @@
             1,
             "QUEUED_TASK",
             "READY"
-          ]
-        ]
-      ]
-    },
-    {
-      "name": "form_StepStateNotice_RELEASED",
-      "wire": [
-        "FeedNotice",
-        [
-          "WorkflowRun",
-          [
-            "StepRecorded",
-            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            1,
-            1,
-            "QUEUED_TASK",
-            "RELEASED"
           ]
         ]
       ]
@@ -2697,6 +2697,24 @@
       ]
     },
     {
+      "name": "code_BuiltInCode_RESULT_DOES_NOT_READ_BACK",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "FAILED",
+            [
+              "BuiltIn",
+              "RESULT_DOES_NOT_READ_BACK"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
       "name": "code_BuiltInCode_RESULT_REFUSED_BY_DATABASE",
       "wire": [
         "FeedNotice",
@@ -2979,6 +2997,24 @@
             [
               "BuiltIn",
               "TASK_RUN_RECORD_UNREADABLE"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_BuiltInCode_TASK_STUCK_AFTER_RETURN",
+      "wire": [
+        "FeedNotice",
+        [
+          "TaskRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            "FAILED",
+            [
+              "BuiltIn",
+              "TASK_STUCK_AFTER_RETURN"
             ]
           ]
         ]
@@ -7437,6 +7473,22 @@
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
             1,
             "RECORD_UNREADABLE",
+            1700000000123456789
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "code_QuarantineReason_RESULT_DOES_NOT_READ_BACK",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "Quarantined",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1,
+            "RESULT_DOES_NOT_READ_BACK",
             1700000000123456789
           ]
         ]

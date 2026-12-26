@@ -99,7 +99,7 @@ describe("CMP-07 a recursive family unwinds typed at the depth limit and an end 
           if (level > 0) {
             const parent = helpersH.must(walkRuns[level - 1], `missing parent of level ${String(level)}`);
 
-            await invariants.checkOrigin(app, run, { kind: "SENT_BY_RUN", run: parent.id, step: 2 });
+            await invariants.checkOrigin(app, run, { kind: "SENT_BY_RUN", runId: parent.id, step: 2 });
           }
         }
 
@@ -152,7 +152,7 @@ describe("CMP-07 a recursive family unwinds typed at the depth limit and an end 
         assert.equal(notStarted.length, 1, JSON.stringify(notStarted));
         const notStartedEvent = helpersH.must(notStarted[0], "missing end hook not started event");
 
-        assert.ok(invariants.isSameId(notStartedEvent.run, lastChain.id), JSON.stringify(notStartedEvent));
+        assert.ok(invariants.isSameId(notStartedEvent.runId, lastChain.id), JSON.stringify(notStartedEvent));
         assert.equal(notStartedEvent.step, undefined, JSON.stringify(notStartedEvent));
         assert.equal(notStartedEvent.code, "DEPTH_LIMIT_REACHED", JSON.stringify(notStartedEvent));
 
@@ -169,7 +169,7 @@ describe("CMP-07 a recursive family unwinds typed at the depth limit and an end 
           if (level > 0) {
             const parent = helpersH.must(chainRuns[level - 1], `missing chain parent at level ${String(level - 1)}`);
 
-            await invariants.checkOrigin(app, run, { kind: "END_HOOK_OF", run: parent.id });
+            await invariants.checkOrigin(app, run, { kind: "END_HOOK_OF", runId: parent.id });
           }
         }
 

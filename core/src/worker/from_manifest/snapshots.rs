@@ -43,8 +43,9 @@ use crate::worker::liveness::LivenessState;
 use crate::worker::metrics_endpoint::WorkerEndpoint;
 use crate::worker::worker::WorkerCoordinator;
 use crate::worker::worker_state::{
-    collect_resource_metrics, write_worker_state_snapshot, ChildrenRss, ClassCounts,
-    HandlerChildSnapshotState, ParentRss, ResourceMetrics, TelemetryState, WorkerStateSnapshot,
+    collect_resource_metrics, write_worker_state_snapshot, AppDatabaseWithoutListen, ChildrenRss,
+    ClassCounts, HandlerChildSnapshotState, ParentRss, ResourceMetrics, TelemetryState,
+    WorkerStateSnapshot,
 };
 
 /// What the snapshot loop of a worker holds.
@@ -139,6 +140,8 @@ pub(super) async fn write_first_snapshot(
         ServiceStates {
             telemetry: telemetry_state,
             handler_child: handler_child_state,
+            // The relays start after the first snapshot.
+            app_databases_without_listen: Vec::new(),
         },
     );
     if let Err(error) = write_worker_state_snapshot(pool, log, &snapshot).await {
@@ -217,10 +220,12 @@ pub(super) fn handler_child_snapshot_state(state: &HandlerChildState) -> Handler
 }
 
 /// The states of the services of a worker that its snapshot stores.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ServiceStates {
     pub(super) telemetry: TelemetryState,
     pub(super) handler_child: HandlerChildSnapshotState,
+    /// The app databases whose relay should listen and has no LISTEN now.
+    pub(super) app_databases_without_listen: Vec<AppDatabaseWithoutListen>,
 }
 
 /// The snapshot of the worker `worker_id` from what one round read. Pure.
@@ -259,6 +264,7 @@ pub(super) fn snapshot_of(
         tasks_without_body: without_body.ids.clone(),
         hostname: facts.hostname.clone(),
         profile_name: facts.profile_name.clone(),
+        app_databases_without_listen: services.app_databases_without_listen,
     }
 }
 
@@ -350,6 +356,7 @@ impl SnapshotLoop {
             ServiceStates {
                 telemetry: self.endpoint.telemetry_state(),
                 handler_child: handler_child_snapshot_state(&self.handler_child.state()),
+                app_databases_without_listen: self.coordinator.app_databases_without_listen(),
             },
         );
         if let Err(error) = self.coordinator.write_worker_state(&snapshot).await {
@@ -477,6 +484,10 @@ mod tests {
             claimed_ahead: 2,
         };
 
+        let without_listen = vec![AppDatabaseWithoutListen {
+            name: "orders".to_owned(),
+            since: Utc::now(),
+        }];
         let snapshot = snapshot_of(
             9,
             &facts(),
@@ -495,6 +506,7 @@ mod tests {
             ServiceStates {
                 telemetry: TelemetryState::Serving,
                 handler_child: HandlerChildSnapshotState::Up,
+                app_databases_without_listen: without_listen.clone(),
             },
         );
 
@@ -504,6 +516,7 @@ mod tests {
         assert_eq!(snapshot.attempts_claimed, 2);
         assert_eq!(snapshot.tasks_without_body_count, 2);
         assert_eq!(snapshot.tasks_without_body, vec![7, 9]);
+        assert_eq!(snapshot.app_databases_without_listen, without_listen);
         assert_eq!(snapshot.seats_isolated, 2);
         assert_eq!(snapshot.seats_shared_async, 8);
         assert_eq!(snapshot.seats_down, 1);

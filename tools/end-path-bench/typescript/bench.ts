@@ -465,7 +465,7 @@ function registerBig<O>(kind: Kind, output: Schema<O>, mode: BenchMode): void {
       value = valueOf(kind);
     }
 
-    noteReturn(attempt.run.toText(), kind, valueKb);
+    noteReturn(attempt.runId.toText(), kind, valueKb);
     return ok(value as O);
   });
   TASKS.set(name, { def, impl, mode });
@@ -489,7 +489,7 @@ function registerInStr(mode: BenchMode): void {
     timeout: BIG_TIMEOUT,
   });
   const impl = implement(def, async (attempt, input: TextInput) => {
-    noteReturn(attempt.run.toText(), "in_str", 0);
+    noteReturn(attempt.runId.toText(), "in_str", 0);
     return ok(input.text.length);
   });
   TASKS.set(name, { def, impl, mode });
@@ -507,7 +507,7 @@ const shortAsyncDef = defineTask({
   timeout: SHORT_TIMEOUT,
 });
 const shortAsyncImpl = implement(shortAsyncDef, async (attempt, input: SeqInput) => {
-  noteShort(attempt.run.toText());
+  noteShort(attempt.runId.toText());
   const started = performance.now();
 
   while (performance.now() - started < SHORT_SLEEP_MS) {
@@ -532,7 +532,7 @@ const shortThreadDef = defineTask({
   timeout: SHORT_TIMEOUT,
 });
 const shortThreadImpl = implement(shortThreadDef, async (attempt, input: SeqInput) => {
-  noteShort(attempt.run.toText());
+  noteShort(attempt.runId.toText());
   await sleep(THREAD_SHORT_SLEEP_MS);
   return ok(input.seq);
 });
@@ -639,7 +639,7 @@ function installNoticeHandler(app: HorsiesApp): void {
         const endKind = event.ended.end;
         const decided = endKind === "DEADLINE_PASSED" || endKind === "CANCELLED";
         const endText = decided ? "DecidedByWorker" : JSON.stringify(event.ended).slice(0, 300);
-        appendEvent({ ev: "ended", task_id: event.run.toText(), at: Date.now() / 1000, end: endText });
+        appendEvent({ ev: "ended", task_id: event.runId.toText(), at: Date.now() / 1000, end: endText });
         break;
       }
       case "CHILD_PROCESS_INCIDENT_EVENT":

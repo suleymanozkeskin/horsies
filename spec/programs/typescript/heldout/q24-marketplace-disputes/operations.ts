@@ -93,17 +93,17 @@ export async function requestDisputeEnd(
   }
 }
 
-/** The run that a step started, when it has one: the child of a released step, the run of an open or ended step that has
+/** The run that a step started, when it has one: the child of a kept step, the run of an open or ended step that has
  * one. A skipped step ran nothing. */
 function startedRunOf(step: Exclude<StepFacts, StepSkipped>): TaskRunId | WorkflowRunId | undefined {
   switch (step.state) {
-    case "RELEASED":
+    case "KEPT_RUNNING":
       return step.child;
     case "ENDED":
     case "PENDING":
     case "READY":
     case "STARTED":
-      return step.run.kind === "RUN" ? step.run.run : undefined;
+      return step.run.kind === "RUN" ? step.run.runId : undefined;
     default:
       return step satisfies never;
   }
