@@ -43,14 +43,13 @@ def _counts(url: str) -> dict[str, int]:
         return counts
 
 
-def _deploy_error[T](outcome: T, code: horsies.DeployCode, subject: str) -> None:
+def _deploy_error(outcome: horsies.AnyOutcome, code: horsies.DeployCode, subject: str) -> None:
     assert isinstance(outcome, horsies.NotSent | horsies.NotStarted | horsies.NotApplied | horsies.NotRead | horsies.ScheduleNotCreated), (
         subject,
         outcome,
     )
-    reason = getattr(outcome, 'reason', None)
-    assert isinstance(reason, horsies.DeployError), (subject, outcome)
-    assert reason.code is code, (subject, reason)
+    assert outcome.reason.code is code, (subject, outcome.reason)
+    assert isinstance(outcome.reason, horsies.DeployError), (subject, outcome)
 
 
 @pytest.mark.e2e

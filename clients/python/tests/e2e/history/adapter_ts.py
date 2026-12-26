@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Final
 
 from tests.e2e.history.adapter import adapt_scenario
-from tests.e2e.history.form import RawRecord, RawValue, Record, write_history_file
+from tests.e2e.history.form import RawRecord, RawValue, Record, is_raw_list, is_raw_record, write_history_file
 
 EVENT_NAMES: Final[dict[str, str]] = {
     'WORKFLOW_RUN_STARTED_EVENT': 'WorkflowRunStartedEvent',
@@ -39,13 +39,13 @@ EVENT_NAMES: Final[dict[str, str]] = {
 
 
 def _object(value: RawValue, subject: str) -> RawRecord:
-    if not isinstance(value, dict):
+    if not is_raw_record(value):
         raise ValueError(f'{subject}: expected object, got {type(value).__name__}')
     return value
 
 
 def _list(value: RawValue, subject: str) -> list[RawValue]:
-    if not isinstance(value, list):
+    if not is_raw_list(value):
         raise ValueError(f'{subject}: expected list, got {type(value).__name__}')
     return value
 
@@ -59,7 +59,7 @@ def _text(value: RawValue, subject: str) -> str:
 def _cause_text(value: RawValue) -> str | None:
     if value is None or isinstance(value, str):
         return value
-    if isinstance(value, dict):
+    if is_raw_record(value):
         code = value.get('code')
         if isinstance(code, str):
             return code
@@ -154,15 +154,17 @@ def _history_event(raw: RawRecord) -> RawRecord:
                 'event': activity, 'run': run_id, 'version': raw.get('version'),
                 'detail': _text(raw.get('detail'), 'detail'),
             }
-    raise AssertionError(kind)
+        case _:
+            raise AssertionError(kind)
 
 
 def _step(raw: RawRecord) -> RawRecord:
     state = _text(raw.get('state'), 'step.state')
     run = raw.get('run')
     linked_run: str | None = None
-    if isinstance(run, dict) and run.get('kind') == 'RUN' and isinstance(run.get('run'), str):
-        linked_run = run['run']
+    if is_raw_record(run) and run.get('kind') == 'RUN':
+        named = run.get('run')
+        linked_run = named if isinstance(named, str) else None
     match state:
         case 'ENDED':
             return {
@@ -255,7 +257,7 @@ def _ledger(raw: RawValue) -> RawRecord:
         }
         for item in _list(ledger.get('effects', []), 'ledger.effects')
     ]
-    repeated = []
+    repeated: list[tuple[str, RawRecord]] = []
     for kind in ('repeats', 'refusals'):
         for item in _list(ledger.get(kind, []), f'ledger.{kind}'):
             row = _object(item, kind)

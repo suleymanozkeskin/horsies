@@ -11,7 +11,7 @@ wakes once and no member ends twice or applies its effect twice.
 from __future__ import annotations
 
 from datetime import timedelta
-from typing import Any, Final
+from typing import Final
 
 import pytest
 
