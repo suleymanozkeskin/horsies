@@ -325,7 +325,7 @@ async fn a_blocking_inline_step_past_its_timeout_ends_after_its_body_returned() 
             let reply = ctx
                 .dispatch_wire(ContextCall::RunInlineStep(InlineStepCall {
                     task_name: INLINE_TASK.to_owned(),
-                    plain_input: b"{}".to_vec(),
+                    plain_input: b"{}".to_vec().into(),
                     config: InlineStepConfig {
                         attempt_timeout: Some(Duration::from_millis(50)),
                         ..InlineStepConfig::default()
@@ -386,7 +386,7 @@ fn inline_then_echo(run: Uuid) -> impl DurableBody {
             let reply = ctx
                 .dispatch_wire(ContextCall::RunInlineStep(InlineStepCall {
                     task_name: INLINE_TASK.to_owned(),
-                    plain_input: input,
+                    plain_input: input.into(),
                     config: InlineStepConfig::default(),
                     end_hooks: Vec::new(),
                 }))
@@ -471,7 +471,7 @@ async fn an_inline_step_with_no_registered_body_quarantines_the_run() {
         Box::pin(async move {
             ctx.run_inline_step(InlineStepCall {
                 task_name: INLINE_TASK.to_owned(),
-                plain_input: b"{}".to_vec(),
+                plain_input: b"{}".to_vec().into(),
                 config: InlineStepConfig::default(),
                 end_hooks: Vec::new(),
             })
@@ -532,7 +532,7 @@ async fn an_inline_step_with_a_result_above_the_bound_is_recorded_with_the_seria
             let outcome = ctx
                 .run_inline_step(InlineStepCall {
                     task_name: INLINE_TASK.to_owned(),
-                    plain_input: b"{}".to_vec(),
+                    plain_input: b"{}".to_vec().into(),
                     config: InlineStepConfig::default(),
                     end_hooks: Vec::new(),
                 })
@@ -642,7 +642,7 @@ fn database_body(script: &Arc<HostScript>) -> impl DurableBody {
             let reply = ctx
                 .dispatch_wire(ContextCall::RunDatabaseStep(DatabaseStepCall {
                     task_name: DATABASE_TASK.to_owned(),
-                    plain_input: b"{}".to_vec(),
+                    plain_input: b"{}".to_vec().into(),
                     config: DatabaseStepConfig::default(),
                     end_hooks: Vec::new(),
                 }))
@@ -1151,7 +1151,7 @@ fn db_step_run_body(input: Vec<u8>) -> impl DurableBody {
             let outcome = ctx
                 .run_database_step(DatabaseStepCall {
                     task_name: DATABASE_TASK.to_owned(),
-                    plain_input: input,
+                    plain_input: input.into(),
                     config: DatabaseStepConfig::default(),
                     end_hooks: Vec::new(),
                 })
@@ -1702,7 +1702,7 @@ fn wire_caller_durable_body(stale_check: Arc<Mutex<Option<StepTxToken>>>) -> imp
             let outcome = ctx
                 .run_database_step(DatabaseStepCall {
                     task_name: DATABASE_TASK.to_owned(),
-                    plain_input: b"{}".to_vec(),
+                    plain_input: b"{}".to_vec().into(),
                     config: DatabaseStepConfig::default(),
                     end_hooks: Vec::new(),
                 })

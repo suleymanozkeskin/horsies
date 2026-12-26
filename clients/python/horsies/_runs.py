@@ -779,6 +779,42 @@ class WorkerId:
 
 
 @final
+class ChildProcessIncidentId:
+    """Opaque id of one incident of a shared child process that died without a known culprit."""
+
+    __slots__ = ('_value',)
+    _value: int
+
+    def __init__(self, value: int) -> None:
+        self._value = value
+
+    @classmethod
+    def _from_int(cls, value: int) -> ChildProcessIncidentId:
+        return cls(value)
+
+    def to_text(self) -> str:
+        return _core.format_child_process_incident_id(self._value)
+
+    @staticmethod
+    def parse(text: str) -> Ok[ChildProcessIncidentId] | Err[InvalidCall[ParseInvalid]]:
+        try:
+            parsed = _core.parse_child_process_incident_id(text)
+        except ValueError as err:
+            return Err(stored_text_refusal(err))
+        return Ok(ChildProcessIncidentId(parsed))
+
+    # SAFETY: the signature of `object.__eq__`; the body narrows with `isinstance`.
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, ChildProcessIncidentId) and self._value == other._value
+
+    def __hash__(self) -> int:
+        return hash(('ChildProcessIncidentId', self._value))
+
+    def __repr__(self) -> str:
+        return f'ChildProcessIncidentId({self.to_text()!r})'
+
+
+@final
 @dataclass(frozen=True, slots=True)
 class RanOnTestRuntime:
     """The attempt ran on the test runtime: no worker process claimed it, so it has no `WorkerId`."""
@@ -786,7 +822,7 @@ class RanOnTestRuntime:
 
 @final
 class FeedPosition:
-    """Position of one event in the event feed: a (group, index) pair that the user never builds or reads, only saves and passes back. Positions order the events of the feed, one position per event. `to_text()` serializes it.
+    """Position of one event in the event feed: a (group, index) pair that the user never builds or reads, only saves and passes back. It marks the place to resume from, one position per event. `to_text()` serializes it.
     """
 
     __slots__ = ('_kind', '_group', '_index')
@@ -2006,7 +2042,7 @@ class ChildProcessIncidentEvent:
     policy lists that code. `suspects` is `DroppedByRetention` after the incident record window.
     """
 
-    incident_id: int
+    incident_id: ChildProcessIncidentId
     worker: WorkerId
     execution: ExecutionKind
     exit_kind: ChildProcessExitKind

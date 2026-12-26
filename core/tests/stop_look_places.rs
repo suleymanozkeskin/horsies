@@ -40,13 +40,14 @@ const READS_THE_CHECK: [&str; 3] = [
 ];
 
 /// The functions whose transaction looks after its last lock.
-const LOOKS_WITH_THE_LOCK: [&str; 9] = [
+const LOOKS_WITH_THE_LOCK: [&str; 10] = [
     "frontier.rs::database_step",
     "frontier.rs::inline_step_attempt",
     "frontier.rs::listed_step_task",
     "frontier.rs::persist_record_of_a_call",
     "frontier.rs::start_child",
     "frontier.rs::start_task",
+    "frontier/refused_input.rs::end_step_above_stored_maximum",
     "frontier/refused_input.rs::end_wake_up_step_without_stored_input",
     "frontier/step_batch.rs::prepare_steps",
     "frontier/step_batch.rs::write_group_in",

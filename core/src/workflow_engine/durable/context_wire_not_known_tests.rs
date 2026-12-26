@@ -853,7 +853,7 @@ async fn the_start_of_a_refused_child_tells_the_refusal_and_a_replay_tells_the_s
                     meta: serde_json::to_vec(&json!({
                         "call": "start_child",
                         "workflow_name": "dur.child",
-                        "plain_input": input,
+                        "plain_input": {"kind": "json", "value": input},
                         "when_parent_ends": "CANCEL",
                         "end_hooks": [],
                     }))
