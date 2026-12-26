@@ -39,7 +39,7 @@ async def read_feed(
     """Every feed item after `after`, window by window, until the feed answers empty."""
     items: list[horsies.EventAtPosition[horsies.FeedEvent]] = []
     while True:
-        window = await app.feed.read(name, after=after, max_wait=FEED_WAIT)
+        window = await app.feed.acknowledge_and_read(name, acknowledge_to=after, max_wait=FEED_WAIT)
         if isinstance(window, horsies.FeedEmpty):
             return items
         # guarantee: S4

@@ -830,7 +830,7 @@ class FeedEmpty:
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True)
 class MaybeAcknowledged:
-    """`feed.read` acknowledges `after`; its reply was lost, so the acknowledgment may have happened and no events
+    """`feed.acknowledge_and_read` acknowledges `acknowledge_to`; its reply was lost, so the acknowledgment may have happened and no events
     came back. The same call again is safe."""
     __match_args__ = ('reason',)
     reason: LostReplyCallAgain

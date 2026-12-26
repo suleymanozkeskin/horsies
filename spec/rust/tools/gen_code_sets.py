@@ -169,7 +169,7 @@ NAMES: dict[str, str] = {
     "limits.list_runs:NotRead": "LimitRunsReadReason",
     "feed.register:ReaderNotRegistered": "FeedRegisterReason",
     "feed.unregister:ReaderNotRemoved": "FeedUnregisterReason",
-    "feed.read:NotRead": "FeedReadReason",
+    "feed.acknowledge_and_read:NotRead": "FeedReadReason",
     "feed.current_position:NotRead": "OpsReadReason",
     "ops.drain_worker:NotApplied": "WorkerDrainReason",
     "ops.registered_workflow:NotRead": "RegisteredWorkflowReason",

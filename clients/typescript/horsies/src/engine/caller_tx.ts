@@ -76,7 +76,7 @@ import { makeOutcome } from "../api/outcomes.ts";
 import type { LedgerSlot } from "../api/outcomes.ts";
 import { DatabaseStatementFailed } from "../statement_failure.ts";
 import { HorsiesDefect, makeBatchItemRefused, makeInvalidCall, refusalFromWireMeta } from "./results.ts";
-import { encodeSchemaBytes, schemaOk } from "./schema.ts";
+import { encodeRefusalCode, encodeSchemaBytes, schemaOk } from "./schema.ts";
 import type { SchemaResult } from "./schema.ts";
 import type {
   AnyRunRef,
@@ -1338,7 +1338,7 @@ class TransactionCalls {
     }
 
     if (!built.ok) {
-      return this.#refusedHere("NOT_SENT", subject, makeInvalidCall("INPUT_REFUSED", "SEND", built.error.message, "input"));
+      return this.#refusedHere("NOT_SENT", subject, makeInvalidCall(encodeRefusalCode(built.error, "INPUT_REFUSED"), "SEND", built.error.message, "input"));
     }
 
     const item = built.value;
@@ -1407,7 +1407,7 @@ class TransactionCalls {
     }
 
     if (!built.ok) {
-      return this.#refusedHere("NOT_STARTED", subject, makeInvalidCall("INPUT_REFUSED", "START", built.error.message, "input"));
+      return this.#refusedHere("NOT_STARTED", subject, makeInvalidCall(encodeRefusalCode(built.error, "INPUT_REFUSED"), "START", built.error.message, "input"));
     }
 
     const item = built.value;
@@ -1473,7 +1473,7 @@ class TransactionCalls {
     const encodedPayload = encodeSchemaBytes(sigDef._payloadSchema, payload);
 
     if (!encodedPayload.ok) {
-      return this.#refusedHere("NOT_SIGNALED", subject, makeInvalidCall("PAYLOAD_REFUSED", "SIGNAL", encodedPayload.error.message, "payload"));
+      return this.#refusedHere("NOT_SIGNALED", subject, makeInvalidCall(encodeRefusalCode(encodedPayload.error, "PAYLOAD_REFUSED"), "SIGNAL", encodedPayload.error.message, "payload"));
     }
 
     const payloadBytes = encodedPayload.value;
@@ -1551,7 +1551,7 @@ class TransactionCalls {
       return this.#refusedHere(
         "NOT_SIGNALED_OR_STARTED",
         subject,
-        makeInvalidCall("INPUT_REFUSED", "SIGNAL_OR_START", built.error.message, "input"),
+        makeInvalidCall(encodeRefusalCode(built.error, "INPUT_REFUSED"), "SIGNAL_OR_START", built.error.message, "input"),
       );
     }
 
@@ -1561,7 +1561,7 @@ class TransactionCalls {
       return this.#refusedHere(
         "NOT_SIGNALED_OR_STARTED",
         subject,
-        makeInvalidCall("PAYLOAD_REFUSED", "SIGNAL_OR_START", encodedPayload.error.message, "payload"),
+        makeInvalidCall(encodeRefusalCode(encodedPayload.error, "PAYLOAD_REFUSED"), "SIGNAL_OR_START", encodedPayload.error.message, "payload"),
       );
     }
 
@@ -1817,7 +1817,7 @@ class TransactionCalls {
       }
 
       if (!built.ok) {
-        return this.#itemRefusedHere("NOT_SENT", subject, i, makeInvalidCall("INPUT_REFUSED", "SEND_BATCH", built.error.message, "input"));
+        return this.#itemRefusedHere("NOT_SENT", subject, i, makeInvalidCall(encodeRefusalCode(built.error, "INPUT_REFUSED"), "SEND_BATCH", built.error.message, "input"));
       }
 
       encodedItems.push(built.value);
@@ -1895,7 +1895,7 @@ class TransactionCalls {
       }
 
       if (!built.ok) {
-        return this.#itemRefusedHere("NOT_STARTED", subject, i, makeInvalidCall("INPUT_REFUSED", "START_BATCH", built.error.message, "input"));
+        return this.#itemRefusedHere("NOT_STARTED", subject, i, makeInvalidCall(encodeRefusalCode(built.error, "INPUT_REFUSED"), "START_BATCH", built.error.message, "input"));
       }
 
       encodedItems.push(built.value);

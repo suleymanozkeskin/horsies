@@ -131,7 +131,7 @@ import type { CheckedArguments } from "./call_arguments.ts";
 import { firstTextNotUtf8 } from "./text_utf8.ts";
 import { HorsiesDefect, isWireReason, makeInvalidCall, refusalFromWireMeta } from "./results.ts";
 import type { WireRefusal } from "./results.ts";
-import { encodeSchemaBytes } from "./schema.ts";
+import { encodeRefusalCode, encodeSchemaBytes } from "./schema.ts";
 import { Duration, DurationNotWholeMicroseconds, waitBoundMicros, wholeMicrosOrRefusal } from "./units.ts";
 import { convertDrainClock, convertFeedEventNotice, convertWorkflowRunNotice, microsToInstant, taskRunStatus, workflowRunStatus } from "./wire_convert.ts";
 import { brand } from "./types.ts";
@@ -864,7 +864,7 @@ export function createSchedules(
         "SCHEDULE_NOT_CREATED",
           {
             reason: makeInvalidCall(
-              "INPUT_REFUSED",
+              encodeRefusalCode(encodedInput.error, "INPUT_REFUSED"),
               "CREATE_SCHEDULE",
               encodedInput.error.message,
               "input",
@@ -978,7 +978,7 @@ export function createSchedules(
         "NOT_APPLIED",
           {
             reason: makeInvalidCall(
-              "INPUT_REFUSED",
+              encodeRefusalCode(encodedInput.error, "INPUT_REFUSED"),
               "CHANGE_SCHEDULE",
               encodedInput.error.message,
               "input",
@@ -1717,7 +1717,7 @@ export function createFeed(client: NativeCoreClient, ledger: LedgerSlot): Feed {
         : makeOutcome("READER_REMOVED", {}, ledger, "feed.unregister");
     },
 
-    async read(name, options) {
+    async acknowledgeAndRead(name, options) {
       const unknown = unknownOption(options, FEED_READ_KEYS);
 
       if (unknown !== undefined) {
@@ -1726,7 +1726,7 @@ export function createFeed(client: NativeCoreClient, ledger: LedgerSlot): Feed {
           "NOT_READ",
           "MAYBE_ACKNOWLEDGED",
           ledger,
-          "feed.read",
+          "feed.acknowledgeAndRead",
         );
       }
 
@@ -1738,7 +1738,7 @@ export function createFeed(client: NativeCoreClient, ledger: LedgerSlot): Feed {
           "NOT_READ",
           "MAYBE_ACKNOWLEDGED",
           ledger,
-          "feed.read",
+          "feed.acknowledgeAndRead",
         );
       }
 
@@ -1746,17 +1746,17 @@ export function createFeed(client: NativeCoreClient, ledger: LedgerSlot): Feed {
 
       const call = encodeReadFeed({
         name,
-        after: options.after.toText(),
+        after: options.acknowledgeTo.toText(),
         maxWait,
       });
 
-      const reply = await unwrapAsync("feed.read", () =>
+      const reply = await unwrapAsync("feed.acknowledgeAndRead", () =>
         client.runWire(call.meta, call.values),
       );
 
       if (!reply.answered) {
         // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-        return failedOutcome(decodeWireRefusal(reply.meta), "NOT_READ", "MAYBE_ACKNOWLEDGED", ledger, "feed.read");
+        return failedOutcome(decodeWireRefusal(reply.meta), "NOT_READ", "MAYBE_ACKNOWLEDGED", ledger, "feed.acknowledgeAndRead");
       }
 
       const ans = decodeReadFeedAnswer(reply.meta, reply.values);
@@ -1766,7 +1766,7 @@ export function createFeed(client: NativeCoreClient, ledger: LedgerSlot): Feed {
           "FEED_EMPTY",
           { position: parseFeedPositionTrusted(ans.position) },
           ledger,
-          "feed.read",
+          "feed.acknowledgeAndRead",
         );
       }
 
@@ -1780,7 +1780,7 @@ export function createFeed(client: NativeCoreClient, ledger: LedgerSlot): Feed {
         "FEED_WINDOW",
         { events, lastPosition: parseFeedPositionTrusted(ans.lastPosition) },
         ledger,
-        "feed.read",
+        "feed.acknowledgeAndRead",
       );
     },
 
