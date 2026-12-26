@@ -16,11 +16,12 @@ import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
 
 import type { NativeEnvelope } from "../native/call/envelope.ts";
-import { getAddon } from "./bridge.ts";
+import { getAddon, unwrapSync } from "./bridge.ts";
 import type {
   NativeAttemptMeta,
   NativeEndPathAnswer,
   NativeStopRequested,
+  NativeSeatStartAnswer,
   NativeTaskAnswer,
   NativeTaskInvocation,
   NativeWireReply,
@@ -182,6 +183,8 @@ interface SeatSlot {
   readonly stopCell: SeatStopCell;
   state: "booting" | "ready" | "dead";
   current: ActiveJob | undefined;
+  /** Settles the wait for the start of a slot that the core asked for. `undefined`: nobody waits for the start. */
+  startAsked: ((answer: NativeSeatStartAnswer) => void) | undefined;
 }
 
 /** What a seat worker thread starts with. */
@@ -209,14 +212,16 @@ class SeatPool {
   readonly #targetOf: () => SeatTarget;
   readonly #endChild: (message: string) => void;
   readonly #startWorker: SeatWorkerStarter;
+  readonly #idleSeatLost: () => void;
   #closed = false;
   #nextSeatIndex = 0;
   #nextJobId = 1;
 
-  constructor(targetOf: () => SeatTarget, endChild: (message: string) => void, startWorker: SeatWorkerStarter) {
+  constructor(targetOf: () => SeatTarget, parts: Required<SeatRunnerParts>) {
     this.#targetOf = targetOf;
-    this.#endChild = endChild;
-    this.#startWorker = startWorker;
+    this.#endChild = parts.endChild;
+    this.#startWorker = parts.startWorker;
+    this.#idleSeatLost = parts.idleSeatLost;
   }
 
   run(inv: NativeTaskInvocation): Promise<NativeTaskAnswer> {
@@ -231,6 +236,30 @@ class SeatPool {
     }
 
     return this.#startOnNewSlot(inv);
+  }
+
+  /** Starts one more seat worker, and settles when it is ready or lost. The core asks for it when a run finds no free
+   * seat, before the time limit of the run starts. Never rejects. */
+  start(): Promise<NativeSeatStartAnswer> {
+    if (this.#closed) {
+      return Promise.resolve({ refused: "the seat pool of the child ended" });
+    }
+
+    const check = checkSeatSetup(this.#targetOf);
+
+    if (check.kind === "REFUSED") {
+      return Promise.resolve({ refused: check.message });
+    }
+
+    try {
+      const slot = this.#spawnSlot(check.setup);
+
+      return new Promise<NativeSeatStartAnswer>((resolve) => {
+        slot.startAsked = resolve;
+      });
+    } catch (cause) {
+      return Promise.resolve({ refused: seatFailureText(cause) });
+    }
   }
 
   #startOnReadySlot(slot: SeatSlot, inv: NativeTaskInvocation): Promise<NativeTaskAnswer> {
@@ -302,7 +331,7 @@ class SeatPool {
     };
 
     const worker = this.#startWorker(SEAT_WORKER_ENTRY, init);
-    const slot: SeatSlot = { worker, stopCell, state: "booting", current: undefined };
+    const slot: SeatSlot = { worker, stopCell, state: "booting", current: undefined, startAsked: undefined };
 
     this.#slots.add(slot);
 
@@ -490,6 +519,8 @@ class SeatPool {
       this.#dispatch(slot, job);
     } else {
       this.#idle.push(slot);
+      slot.startAsked?.({});
+      slot.startAsked = undefined;
     }
   }
 
@@ -587,8 +618,15 @@ class SeatPool {
     }
 
     const job = slot.current;
+    const wasIdle = slot.state === "ready" && job === undefined;
 
     this.#retire(slot);
+    slot.startAsked?.({ refused: message });
+    slot.startAsked = undefined;
+
+    if (wasIdle) {
+      this.#idleSeatLost();
+    }
 
     if (job !== undefined) {
       // The run is lost with its seat. The child ends, so the core ends the attempts of the child as lost; no answer
@@ -622,6 +660,8 @@ class SeatPool {
       const job = slot.current;
 
       this.#retire(slot);
+      slot.startAsked?.({ refused: "the seat pool of the child ended" });
+      slot.startAsked = undefined;
 
       if (job !== undefined) {
         this.#finishJob(job, unhandledAnswer("the child host ended while the seat held the run"));
@@ -641,6 +681,9 @@ function startThreadWorker(entry: string, init: SeatWorkerInit): SeatWorkerHandl
 export interface SeatRunner {
   /** Runs one task body in a seat worker. Never rejects: its answer names the cause when the body did not run. */
   readonly run: (inv: NativeTaskInvocation) => Promise<NativeTaskAnswer>;
+  /** Starts one more seat worker for a run that waits. Never rejects: its answer names the cause when the seat cannot
+   * start. */
+  readonly start: () => Promise<NativeSeatStartAnswer>;
   /** Ends every seat worker and run; the later runs end unhandled. Call it when the child host ends. */
   readonly close: () => void;
 }
@@ -652,22 +695,34 @@ function endChildProcess(message: string): void {
   getAddon().endAtSeatLoss(message);
 }
 
+/** Takes a lost idle seat out of the count of the ready seats in the core. */
+function tellIdleSeatLost(): void {
+  unwrapSync("idleSeatLost", () => getAddon().idleSeatLost());
+}
+
 /** What a seat runner takes from its caller besides the target. */
 export interface SeatRunnerParts {
   /** Called when a seat worker cannot start or ends while it holds a run. Default: ends this process. */
   readonly endChild?: (message: string) => void;
   /** Starts a seat worker thread. Default: a `worker_threads` worker. */
   readonly startWorker?: SeatWorkerStarter;
+  /** Called when a ready seat worker that holds no run is lost. Default: tells the core, which counts the ready seats. */
+  readonly idleSeatLost?: () => void;
 }
 
 /** The seat runner of one child host: it loads the target of `targetOf` in each seat worker thread of this child. The
  * target is read when the first worker starts, so a child with no thread task needs none. A worker that cannot start or
  * ends while it holds a run calls `parts.endChild`, and the run's answer then names the cause. */
 export function createSeatRunner(targetOf: () => SeatTarget, parts: SeatRunnerParts = {}): SeatRunner {
-  const pool = new SeatPool(targetOf, parts.endChild ?? endChildProcess, parts.startWorker ?? startThreadWorker);
+  const pool = new SeatPool(targetOf, {
+    endChild: parts.endChild ?? endChildProcess,
+    startWorker: parts.startWorker ?? startThreadWorker,
+    idleSeatLost: parts.idleSeatLost ?? tellIdleSeatLost,
+  });
 
   return {
     run: (inv: NativeTaskInvocation): Promise<NativeTaskAnswer> => pool.run(inv),
+    start: (): Promise<NativeSeatStartAnswer> => pool.start(),
     close: (): void => {
       pool.close();
     },

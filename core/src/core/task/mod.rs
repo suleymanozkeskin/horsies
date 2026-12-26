@@ -31,7 +31,10 @@ pub use fencing::{
     AttemptPlace, ClaimedPlace, FencingToken, FencingTokenRefused, TaskAttempt, TaskAttemptRefused,
     TestRunPlace,
 };
-pub use fn_trait::{AsyncTaskFn, BlockingTaskFn, RawTaskResult, RegisteredTask};
+pub use fn_trait::{
+    AsyncTaskFn, BlockingTaskFn, HostSeat, HostSeatRefused, HostSeatStart, RawTaskResult,
+    RegisteredTask,
+};
 pub use info::{
     AttemptStopCause, InvocationKind, ResultSlot, SupersededAttemptFacts, TaskAttemptInfo,
     TaskEndFacts, TaskInfo, TaskRunOrigin,
@@ -214,6 +217,6 @@ mod model_tests {
         let cov = ProcessLossRetryCoverage::of_codes(&all_loss);
         assert!(!cov.own_crash_retried);
         assert!(cov.all_process_losses_retried);
-        assert_eq!(cov.retried_process_loss_count, 8);
+        assert_eq!(cov.retried_process_loss_count, 10);
     }
 }

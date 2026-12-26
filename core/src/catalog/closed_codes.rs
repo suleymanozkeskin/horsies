@@ -46,7 +46,7 @@ macro_rules! impl_str_code_boilerplate {
 }
 
 // ---------------------------------------------------------------------------
-// 1. BuiltInCode (33 variants) + PROCESS_LOSS_CODES (8) + TIMEOUT_CODES (2)
+// 1. BuiltInCode (35 variants) + PROCESS_LOSS_CODES (10) + TIMEOUT_CODES (2)
 // ---------------------------------------------------------------------------
 
 /// Built-in failure codes written by horsies for task runs, attempts, and steps.
@@ -77,6 +77,10 @@ pub enum BuiltInCode {
     AttemptLostAtWorkerShutdown,
     AttemptLostSeatLeaseExpired,
     AttemptLostSeatDefect,
+    /// The seat of the run did not start within its bound: no body ran.
+    AttemptLostSeatStartTimedOut,
+    /// The seat of the run cannot start: no body ran.
+    AttemptLostSeatStartFailed,
     NeighbourBlockedLoop,
     NeighbourStuck,
     TaskBlockedEventLoop,
@@ -102,15 +106,17 @@ pub enum BuiltInCode {
     ValueTooLargeToPublish,
 }
 
-/// The 8 codes of an attempt that a process loss ended and that the attempt did
+/// The 10 codes of an attempt that a process loss ended and that the attempt did
 /// not cause.
-pub const PROCESS_LOSS_CODES: [BuiltInCode; 8] = [
+pub const PROCESS_LOSS_CODES: [BuiltInCode; 10] = [
     BuiltInCode::AttemptLostWithSharedChildProcess,
     BuiltInCode::AttemptLostWhenReusedChildProcessDied,
     BuiltInCode::AttemptLostWithWorker,
     BuiltInCode::AttemptLostAtWorkerShutdown,
     BuiltInCode::AttemptLostSeatLeaseExpired,
     BuiltInCode::AttemptLostSeatDefect,
+    BuiltInCode::AttemptLostSeatStartTimedOut,
+    BuiltInCode::AttemptLostSeatStartFailed,
     BuiltInCode::NeighbourBlockedLoop,
     BuiltInCode::NeighbourStuck,
 ];
@@ -121,7 +127,7 @@ pub const PROCESS_LOSS_CODES: [BuiltInCode; 8] = [
 pub const TIMEOUT_CODES: [BuiltInCode; 2] = [BuiltInCode::TaskTimeout, BuiltInCode::TaskStuck];
 
 impl BuiltInCode {
-    pub const ALL: [Self; 33] = [
+    pub const ALL: [Self; 35] = [
         Self::UnhandledException,
         Self::ReturnTypeMismatch,
         Self::ReturnNotATaskResult,
@@ -140,6 +146,8 @@ impl BuiltInCode {
         Self::AttemptLostAtWorkerShutdown,
         Self::AttemptLostSeatLeaseExpired,
         Self::AttemptLostSeatDefect,
+        Self::AttemptLostSeatStartTimedOut,
+        Self::AttemptLostSeatStartFailed,
         Self::NeighbourBlockedLoop,
         Self::NeighbourStuck,
         Self::TaskBlockedEventLoop,
@@ -179,6 +187,8 @@ impl BuiltInCode {
             Self::AttemptLostAtWorkerShutdown => "ATTEMPT_LOST_AT_WORKER_SHUTDOWN",
             Self::AttemptLostSeatLeaseExpired => "ATTEMPT_LOST_SEAT_LEASE_EXPIRED",
             Self::AttemptLostSeatDefect => "ATTEMPT_LOST_SEAT_DEFECT",
+            Self::AttemptLostSeatStartTimedOut => "ATTEMPT_LOST_SEAT_START_TIMED_OUT",
+            Self::AttemptLostSeatStartFailed => "ATTEMPT_LOST_SEAT_START_FAILED",
             Self::NeighbourBlockedLoop => "NEIGHBOUR_BLOCKED_LOOP",
             Self::NeighbourStuck => "NEIGHBOUR_STUCK",
             Self::TaskBlockedEventLoop => "TASK_BLOCKED_EVENT_LOOP",
@@ -225,6 +235,8 @@ impl BuiltInCode {
             "ATTEMPT_LOST_AT_WORKER_SHUTDOWN" => Some(Self::AttemptLostAtWorkerShutdown),
             "ATTEMPT_LOST_SEAT_LEASE_EXPIRED" => Some(Self::AttemptLostSeatLeaseExpired),
             "ATTEMPT_LOST_SEAT_DEFECT" => Some(Self::AttemptLostSeatDefect),
+            "ATTEMPT_LOST_SEAT_START_TIMED_OUT" => Some(Self::AttemptLostSeatStartTimedOut),
+            "ATTEMPT_LOST_SEAT_START_FAILED" => Some(Self::AttemptLostSeatStartFailed),
             "NEIGHBOUR_BLOCKED_LOOP" => Some(Self::NeighbourBlockedLoop),
             "NEIGHBOUR_STUCK" => Some(Self::NeighbourStuck),
             "TASK_BLOCKED_EVENT_LOOP" => Some(Self::TaskBlockedEventLoop),
@@ -255,6 +267,8 @@ impl BuiltInCode {
                 | Self::AttemptLostAtWorkerShutdown
                 | Self::AttemptLostSeatLeaseExpired
                 | Self::AttemptLostSeatDefect
+                | Self::AttemptLostSeatStartTimedOut
+                | Self::AttemptLostSeatStartFailed
                 | Self::NeighbourBlockedLoop
                 | Self::NeighbourStuck
         )
@@ -3533,8 +3547,8 @@ mod tests {
 
     #[test]
     fn exact_variant_counts_and_string_round_trips() {
-        assert_eq!(BuiltInCode::ALL.len(), 33);
-        assert_eq!(PROCESS_LOSS_CODES.len(), 8);
+        assert_eq!(BuiltInCode::ALL.len(), 35);
+        assert_eq!(PROCESS_LOSS_CODES.len(), 10);
         assert_eq!(WorkflowFailureCause::ALL.len(), 3);
         assert_eq!(CancelCause::ALL.len(), 11);
         assert_eq!(DeadlineCause::ALL.len(), 6);

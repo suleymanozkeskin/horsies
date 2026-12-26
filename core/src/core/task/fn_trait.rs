@@ -48,12 +48,44 @@ pub trait AsyncTaskFn: Send + Sync + 'static {
     fn execute(&self, args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>>;
 }
 
+/// Why a seat of the host cannot start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostSeatRefused {
+    pub cause: String,
+}
+
+/// The start of a seat of the host: it ends when the seat is ready and belongs
+/// to the run that waits, or when the seat cannot start. The core may drop it
+/// at a cancel or at the bound of a start. The host then keeps a seat that
+/// becomes ready later for the next run.
+pub type HostSeatStart = Pin<Box<dyn Future<Output = Result<(), HostSeatRefused>> + Send>>;
+
+/// The seat of the host that a run of a blocking body needs.
+pub enum HostSeat {
+    /// The body runs on the thread that calls it.
+    NotNeeded,
+    /// A seat was ready, and it belongs to the run now.
+    Ready,
+    /// No seat was ready: the run waits for this start.
+    Starting(HostSeatStart),
+}
+
 /// The body of a blocking task: as [`AsyncTaskFn`], for a body that blocks
 /// its thread. The core runs it on a blocking thread of the child
 /// (`spawn_blocking`), or on the thread of its seat in a shared thread child.
 pub trait BlockingTaskFn: Send + Sync + 'static {
     /// Runs one attempt with the plain input `args`.
     fn execute(&self, args: &[u8]) -> RawTaskResult;
+
+    /// Takes the seat of the host for one run, before its body starts. The time
+    /// limit of the run does not count the start of a seat.
+    fn take_host_seat(&self) -> HostSeat {
+        HostSeat::NotNeeded
+    }
+
+    /// Gives back the seat that a run took with [`Self::take_host_seat`]. The
+    /// core calls it once for each seat that a run held, after the body ended.
+    fn return_host_seat(&self) {}
 }
 
 /// What the core reads of a registered task besides its body.

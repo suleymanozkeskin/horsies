@@ -529,6 +529,8 @@ pub const WORKER_LIVED_ON_CODES: [BuiltInCode; 9] = [
     BuiltInCode::AttemptLostWithSharedChildProcess,
     BuiltInCode::AttemptLostWhenReusedChildProcessDied,
     BuiltInCode::AttemptLostSeatDefect,
+    BuiltInCode::AttemptLostSeatStartTimedOut,
+    BuiltInCode::AttemptLostSeatStartFailed,
     BuiltInCode::NeighbourBlockedLoop,
     BuiltInCode::NeighbourStuck,
     BuiltInCode::TaskBlockedEventLoop,

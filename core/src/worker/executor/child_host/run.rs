@@ -165,7 +165,7 @@ fn error_envelope_text(error: TaskError) -> String {
 }
 
 /// The envelope of a task error.
-fn error_envelope(error: TaskError) -> RunEnd {
+pub(super) fn error_envelope(error: TaskError) -> RunEnd {
     RunEnd::Result(ResultEnvelopeText::new(error_envelope_text(error)))
 }
 

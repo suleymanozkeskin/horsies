@@ -20,10 +20,11 @@ use horsies_core::host::{
     DurableBodyResult, DurableContextHandle, EndAboveStoredMaximum, EndRunCancelled,
     EventHandlerRefused, EventHandlerSet, GraphBuildContext, GraphBuildUserError,
     GraphInputUnreadable, GraphTextBuilder, GraphTextFailure, GraphTextFuture, HandlerError,
-    HostBodyEnd, NamedChildStartHook, OperationalCode, RawTaskResult, RegisteredTask, ResultBlocks,
-    ReturnedFailedOutcome, StoredValueOwner, StoredValueTypeCheck, TaskError, TaskErrorCode,
-    TaskErrorKind, TaskMetadata, TaskRegistrationRefused, TaskRegistry, TextGraphBuilder,
-    UnhandledFailedOutcome, UnhandledMaybeOutcome, UnreadableRecord, WorkflowCode, WorkflowCodeKey,
+    HostBodyEnd, HostSeat, NamedChildStartHook, OperationalCode, RawTaskResult, RegisteredTask,
+    ResultBlocks, ReturnedFailedOutcome, StoredValueOwner, StoredValueTypeCheck, TaskError,
+    TaskErrorCode, TaskErrorKind, TaskMetadata, TaskRegistrationRefused, TaskRegistry,
+    TextGraphBuilder, UnhandledFailedOutcome, UnhandledMaybeOutcome, UnreadableRecord,
+    WorkflowCode, WorkflowCodeKey,
 };
 use horsies_core::refusal::{BoundedText, RegisteredName};
 use horsies_core::testing::{
@@ -39,6 +40,7 @@ use uuid::Uuid;
 
 use crate::attempt::CoreAttempt;
 use crate::call::callback::{CallbackWait, JsCallback};
+use crate::child::host_seats::{return_seat, take_seat, SeatStarter};
 use crate::child::loop_watch::LoopOccupant;
 use crate::declared_number::{code_key_version, WideNumber};
 use crate::durable_context::{workflow_origin_json, CoreDurableContext, CoreStepTx, StepTxMsg};
@@ -292,6 +294,8 @@ pub struct RegisteredHostCallbacks {
     pub durable_body: Option<Arc<JsCallback<NativeDurableInvocation, NativeDurableAnswer>>>,
     pub graph_builder: Option<Arc<JsCallback<NativeGraphInvocation, NativeGraphAnswer>>>,
     pub child_start_hook: Option<Arc<JsCallback<NativeChildHookInvocation, NativeChildHookAnswer>>>,
+    /// Starts one worker-thread seat. None where thread tasks run without seats (the test runtime).
+    pub start_seat: Option<Arc<SeatStarter>>,
     pub value_codec: Option<Arc<JsValueCodec>>,
     pub type_checker: Option<Arc<JsStoredValueTypeChecker>>,
 }
@@ -307,6 +311,7 @@ pub struct NativeHostCallbacks<'env> {
     pub durable_body: Option<Function<'env, FnArgs<(BigInt, NativeDurableInvocation)>, ()>>,
     pub graph_builder: Option<Function<'env, FnArgs<(BigInt, NativeGraphInvocation)>, ()>>,
     pub child_start_hook: Option<Function<'env, FnArgs<(BigInt, NativeChildHookInvocation)>, ()>>,
+    pub start_seat: Option<Function<'env, FnArgs<(BigInt, ())>, ()>>,
     pub value_codec: Option<Function<'env, FnArgs<(BigInt, NativeCodecArg)>, ()>>,
     pub type_check: Option<Function<'env, FnArgs<(BigInt, NativeTypeCheckArg)>, ()>>,
 }
@@ -320,6 +325,7 @@ impl RegisteredHostCallbacks {
                 durable_body: None,
                 graph_builder: None,
                 child_start_hook: None,
+                start_seat: None,
                 value_codec: None,
                 type_checker: None,
             });
@@ -355,6 +361,12 @@ impl RegisteredHostCallbacks {
                 .map(JsCallback::register)
                 .transpose()?
                 .map(Arc::new),
+            start_seat: cb
+                .start_seat
+                .as_ref()
+                .map(JsCallback::register)
+                .transpose()?
+                .map(Arc::new),
             value_codec: cb
                 .value_codec
                 .as_ref()
@@ -383,6 +395,7 @@ fn build_task_registry(
     names: Vec<String>,
     blocking_names: &[String],
     dispatcher: Option<&Arc<JsCallback<NativeTaskInvocation, NativeTaskAnswer>>>,
+    seat_starter: Option<&Arc<SeatStarter>>,
 ) -> Result<TaskRegistry, String> {
     let blocking: BTreeSet<&str> = blocking_names.iter().map(String::as_str).collect();
     let mut tasks = TaskRegistry::new();
@@ -394,6 +407,7 @@ fn build_task_registry(
                 task: Arc::new(JsBlockingTask {
                     task_name: name.clone(),
                     dispatcher: Arc::clone(dispatcher),
+                    seat_starter: seat_starter.map(Arc::clone),
                 }),
                 metadata: TaskMetadata::default(),
             }
@@ -460,7 +474,12 @@ pub fn build_app_code_parts(
     let dto: CodeManifestDto = serde_json::from_str(manifest_json)
         .map_err(|err| format!("invalid code manifest JSON: {err}"))?;
 
-    let tasks = build_task_registry(dto.tasks, &dto.blocking_tasks, callbacks.task_body.as_ref())?;
+    let tasks = build_task_registry(
+        dto.tasks,
+        &dto.blocking_tasks,
+        callbacks.task_body.as_ref(),
+        callbacks.start_seat.as_ref(),
+    )?;
     let database_steps = build_database_steps(dto.database_steps, callbacks.db_step_body.as_ref())?;
 
     let workflows = build_workflow_code(
@@ -805,6 +824,8 @@ impl AsyncTaskFn for JsAsyncTask {
 struct JsBlockingTask {
     task_name: String,
     dispatcher: Arc<JsCallback<NativeTaskInvocation, NativeTaskAnswer>>,
+    /// None: JavaScript runs the body with no worker-thread seat.
+    seat_starter: Option<Arc<SeatStarter>>,
 }
 
 impl BlockingTaskFn for JsBlockingTask {
@@ -833,6 +854,19 @@ impl BlockingTaskFn for JsBlockingTask {
         match self.dispatcher.call_sync(inv) {
             Ok(ans) => decode_raw_task_answer(ans),
             Err(failure) => task_unhandled(&format!("task callback failed: {failure:?}")),
+        }
+    }
+
+    fn take_host_seat(&self) -> HostSeat {
+        match &self.seat_starter {
+            Some(starter) => take_seat(starter),
+            None => HostSeat::NotNeeded,
+        }
+    }
+
+    fn return_host_seat(&self) {
+        if self.seat_starter.is_some() {
+            return_seat();
         }
     }
 }

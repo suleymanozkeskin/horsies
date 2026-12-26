@@ -366,6 +366,11 @@ export interface NativeChildHookAnswer {
   readonly cause?: string | null;
 }
 
+/** The answer to the ask for one more thread seat. `refused`: why it cannot start; absent when it is ready. */
+export interface NativeSeatStartAnswer {
+  readonly refused?: string;
+}
+
 export interface NativeCodecArg {
   readonly op: string;
   readonly data: Uint8Array;
@@ -406,6 +411,8 @@ export interface NativeHostCallbacks {
   readonly childStartHook?: (callId: bigint, arg: NativeChildHookInvocation) => void;
   readonly valueCodec?: (callId: bigint, arg: NativeCodecArg) => void;
   readonly typeCheck?: (callId: bigint, arg: NativeTypeCheckArg) => void;
+  /** Starts one worker-thread seat; its answer comes when the seat is ready or cannot start. */
+  readonly startSeat?: (callId: bigint, arg: undefined) => void;
 }
 
 /** What came first for an attempt whose body returned. `ENTERED`: the return, so the timeout of the attempt no longer
@@ -760,6 +767,8 @@ export interface BridgeAddon {
   endAtMemoryLimit(boundMb: number, measuredMb: number): never;
   /** Ends this child at once with the core's code `SEAT_LOST` (85): a seat was lost while the child held runs. */
   endAtSeatLoss(cause: string): never;
+  /** Takes a lost idle seat out of the count of the ready seats. */
+  idleSeatLost(): NativeEnvelope<undefined>;
   /** Ends this child at once, before it is ready, with the core's code `BAD_ARGUMENTS` (73): its seats cannot start. */
   endAtSeatSetupRefused(cause: string): never;
 }

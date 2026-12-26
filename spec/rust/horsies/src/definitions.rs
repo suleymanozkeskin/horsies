@@ -263,6 +263,8 @@ pub enum BuiltInCode {
     AttemptLostAtWorkerShutdown,
     AttemptLostSeatLeaseExpired,
     AttemptLostSeatDefect,
+    AttemptLostSeatStartTimedOut,
+    AttemptLostSeatStartFailed,
     NeighbourBlockedLoop,
     NeighbourStuck,
     TaskBlockedEventLoop,
@@ -303,6 +305,8 @@ pub const PROCESS_LOSS_CODES: &[BuiltInCode] = &[
     BuiltInCode::AttemptLostAtWorkerShutdown,
     BuiltInCode::AttemptLostSeatLeaseExpired,
     BuiltInCode::AttemptLostSeatDefect,
+    BuiltInCode::AttemptLostSeatStartTimedOut,
+    BuiltInCode::AttemptLostSeatStartFailed,
     BuiltInCode::NeighbourBlockedLoop,
     BuiltInCode::NeighbourStuck,
 ];

@@ -1086,6 +1086,8 @@ def fault_l7_blackhole(
         horsies.BuiltInCode.ATTEMPT_LOST_AT_WORKER_SHUTDOWN,
         horsies.BuiltInCode.ATTEMPT_LOST_SEAT_LEASE_EXPIRED,
         horsies.BuiltInCode.ATTEMPT_LOST_SEAT_DEFECT,
+        horsies.BuiltInCode.ATTEMPT_LOST_SEAT_START_TIMED_OUT,
+        horsies.BuiltInCode.ATTEMPT_LOST_SEAT_START_FAILED,
         horsies.BuiltInCode.NEIGHBOUR_BLOCKED_LOOP,
         horsies.BuiltInCode.NEIGHBOUR_STUCK,
     ),

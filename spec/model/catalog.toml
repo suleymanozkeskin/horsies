@@ -229,6 +229,8 @@ members = [
   "ATTEMPT_LOST_AT_WORKER_SHUTDOWN",
   "ATTEMPT_LOST_SEAT_LEASE_EXPIRED",
   "ATTEMPT_LOST_SEAT_DEFECT",
+  "ATTEMPT_LOST_SEAT_START_TIMED_OUT",
+  "ATTEMPT_LOST_SEAT_START_FAILED",
   "NEIGHBOUR_BLOCKED_LOOP",
   "NEIGHBOUR_STUCK",
   "TASK_BLOCKED_EVENT_LOOP",
@@ -847,6 +849,7 @@ codes = [
   "ATTEMPT_CRASHED_ITS_CHILD_PROCESS",
   "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS", "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED", "ATTEMPT_LOST_WITH_WORKER",
   "ATTEMPT_LOST_AT_WORKER_SHUTDOWN", "ATTEMPT_LOST_SEAT_LEASE_EXPIRED", "ATTEMPT_LOST_SEAT_DEFECT",
+  "ATTEMPT_LOST_SEAT_START_TIMED_OUT", "ATTEMPT_LOST_SEAT_START_FAILED",
   "NEIGHBOUR_BLOCKED_LOOP", "NEIGHBOUR_STUCK", "TASK_BLOCKED_EVENT_LOOP",
 ]
 
@@ -1053,6 +1056,12 @@ from = "signal"
 drop = ["InvalidCall", "TransientError"]
 DeployError = ["d_store_value", "d_key_compare"]
 InvalidCall = ["i_signal_name"]
+
+[profile.repeat_signal_or_start]
+from = "signal_or_start"
+drop = ["InvalidCall", "TransientError"]
+DeployError = ["d_workflow_target", "d_store_value", "d_new_runs", "d_key_compare"]
+InvalidCall = ["i_due", "i_signal_name"]
 
 [profile.repeat_task_rerun]
 from = "task_rerun"

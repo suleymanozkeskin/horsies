@@ -65,6 +65,7 @@ clients/typescript/bridge/src/child/exit.rs	CHILD_READY_TIMEOUT	Duration	Duratio
 clients/typescript/bridge/src/child/exit.rs	CHILD_STOP_TIMEOUT	Duration	Duration::from_secs(10)	no
 clients/typescript/bridge/src/child/exit.rs	FIRST_DUPLICATE_DESCRIPTOR	RawFd	libc::STDERR_FILENO + 1	no
 clients/typescript/bridge/src/child/exit.rs	MAX_CHILD_EXIT_FLUSH_BOUND	Duration	Duration::from_secs(8)	no
+clients/typescript/bridge/src/child/host_seats.rs	FREE_SEATS	AtomicUsize	AtomicUsize::new(0)	no
 clients/typescript/bridge/src/declared_number.rs	FLOAT_ABOVE_64_BITS	f64	9_223_372_036_854_775_808.0	no
 clients/typescript/bridge/src/declared_number.rs	JAVASCRIPT_FIXED_NOTATION	std::ops::Range<f64>	1e-6..1e21	no
 clients/typescript/bridge/src/logging/bridge.rs	DRAIN_POLL_PAUSE	Duration	Duration::from_millis(5)	no
@@ -773,6 +774,7 @@ core/src/worker/executor/child_host/host.rs	SMALL_RUNTIME_THREADS	usize	2	no
 core/src/worker/executor/child_host/host_core.rs	CORE_STOPPED_FLUSH_BOUND	Duration	Duration::from_secs(1)	no
 core/src/worker/executor/child_host/host_link.rs	HANDLER_LINK_FRAME_BOUND	usize	1	no
 core/src/worker/executor/child_host/host_link.rs	HOST_LINK_FRAME_BOUND	usize	4 * MAX_SEATS_PER_SHARED_ASYNC_CHILD as usize + 3	no
+core/src/worker/executor/child_host/host_seat.rs	SEAT_START_BOUND	Duration	Duration::from_secs(30)	no
 core/src/worker/executor/child_host/in_process.rs	IN_PROCESS_PID	i32	4242	no
 core/src/worker/executor/child_host/in_process_child.rs	PARENT_FRAMES	usize	4	no
 core/src/worker/executor/child_host/rss.rs	BYTES_PER_MIB	f64	1024.0 * 1024.0	no
@@ -999,6 +1001,11 @@ core/src/worker_manifest/config_sections.rs	NANOS_PER_MICRO	u128	1_000	no
 core/src/worker_manifest/sections.rs	MAX_PAYLOAD_BYTES	u64	u64::MAX	no
 core/src/workflow_engine/args_merge.rs	STEP_ERROR_ENVELOPE_MAGIC	&[u8; 5]	b"HSTE\x01"	no
 core/src/workflow_engine/child_cascade.rs	CHILDREN_PER_DELIVERY	usize	FRONTIER_TARGETS_MAXIMUM / 2	no
+core/src/workflow_engine/durable/expected_run.rs	DEFINITION_NAMED	u8	1	no
+core/src/workflow_engine/durable/expected_run.rs	DEFINITION_NOT_KNOWN	u8	0	no
+core/src/workflow_engine/durable/expected_run.rs	FORM_ANY	u8	0	no
+core/src/workflow_engine/durable/expected_run.rs	FORM_DURABLE_FUNCTION	u8	2	no
+core/src/workflow_engine/durable/expected_run.rs	FORM_GRAPH	u8	1	no
 core/src/workflow_engine/durable/frontier/dry_replay.rs	DRY_REPLAY_TIME_LIMIT	std::time::Duration	std::time::Duration::from_secs(60)	no
 core/src/workflow_engine/durable/input_change.rs	COMPARED_INPUT_MAXIMUM	usize	1024 * 1024	no
 core/src/workflow_engine/durable/input_change.rs	NAMED_PLACES_MAXIMUM	usize	8	no

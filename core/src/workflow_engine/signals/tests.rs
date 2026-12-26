@@ -14,9 +14,11 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::registries::WorkflowForm;
 use crate::catalog::WorkflowRunState;
 use crate::core::history::identity::uuid7::mint_workflow_id;
+use crate::operations::reads::ExpectedForm;
 use crate::workflow_engine::change_waiters::{
     run_change_waiter_pass, ObservedFact, SeenToken, WatchedFact, WorkflowRunFact,
 };
+use crate::workflow_engine::durable::expected_run::{ExpectedWorkflowRun, RefDefinition};
 use crate::workflow_engine::durable::waits::{
     ChangeAnswer, ChangeOfMember, SignalArrival, WaitAllAnswer, WaitAllMemberAnswer,
     WaitFirstAnswer, WaitMember, WaitUntil,
@@ -93,7 +95,9 @@ pub(super) fn request(
 ) -> SignalSendRequest {
     SignalSendRequest {
         target: at(h, run),
-        expected_workflow_name: Some(workflow.to_owned()),
+        expected: crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun::named(
+            workflow.to_owned(),
+        ),
         signal_name: name.to_owned(),
         payload: payload.to_vec(),
         match_key: SignalMatchKey::NoKey,
@@ -304,6 +308,25 @@ async fn an_undeclared_name_another_definition_and_the_reserved_name_are_refused
         ),
         "the refusal names the workflow that the run has: {other:?}"
     );
+    let of_form = |form| SignalSendRequest {
+        expected: ExpectedWorkflowRun {
+            definition: RefDefinition::NotKnown,
+            form,
+        },
+        ..request(&h, run, "dur.sig", "ask", b"1")
+    };
+    let other_form = send(&h, of_form(ExpectedForm::Graph)).await;
+    assert!(
+        matches!(
+            &other_form,
+            Err(SignalSendError::Refused(
+                SignalRefusal::RunOfAnotherDefinition { found }
+            )) if found.as_str() == "dur.sig"
+        ),
+        "a run of a durable function is no graph run: {other_form:?}"
+    );
+    let own_form = send(&h, of_form(ExpectedForm::DurableFunction)).await;
+    assert!(own_form.is_ok(), "{own_form:?}");
     let reserved = prepare_signal(
         request(&h, run, "dur.sig", "horsies.end_request", b"1"),
         SignalSender::Caller,
@@ -1141,7 +1164,9 @@ async fn sender_asks(
 ) -> Result<DurableBodyResult, DurableBodyError> {
     let ask = SignalSendRequest {
         target: peer_at,
-        expected_workflow_name: Some("dur.peer".to_owned()),
+        expected: crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun::named(
+            "dur.peer".to_owned(),
+        ),
         signal_name: "ask".to_owned(),
         payload: b"\"ping\"".to_vec(),
         match_key: SignalMatchKey::NoKey,

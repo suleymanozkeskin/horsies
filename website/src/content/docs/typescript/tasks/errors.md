@@ -39,6 +39,8 @@ A run ends in one of four kinds: `COMPLETED`, `FAILED`, `CANCELLED` and `DEADLIN
 | `ATTEMPT_LOST_AT_WORKER_SHUTDOWN` | The drain of the worker at its stop ended the attempt. |
 | `ATTEMPT_LOST_SEAT_LEASE_EXPIRED` | The seat lease of the attempt expired. |
 | `ATTEMPT_LOST_SEAT_DEFECT` | A defect of the seat ended the attempt. The attempt is not blamed. |
+| `ATTEMPT_LOST_SEAT_START_TIMED_OUT` | The thread seat of the run did not start within 30 seconds. No body ran, and the attempt is not blamed. |
+| `ATTEMPT_LOST_SEAT_START_FAILED` | The thread seat of the run cannot start. No body ran, and the attempt is not blamed. |
 | `NEIGHBOUR_BLOCKED_LOOP` | Another run, of a task or of a workflow, held the event loop of the shared async child process, and the child was killed with this run in it. |
 | `NEIGHBOUR_STUCK` | The child process was killed at `maxDrainTime` because another run was stuck. This run is not blamed. |
 | `TASK_BLOCKED_EVENT_LOOP` | The body held the event loop of its shared async child process for too long. The task is blamed. |
@@ -131,7 +133,7 @@ Every `NOT_...` outcome and `NOT_READ` carries a reason with the facts `code`, `
 | `DeployError` | from a call catalog | `AFTER_DEPLOYMENT_CHANGE` | The call is valid and the deployment is not ready. Nothing was written. |
 | `InvalidCall` | from a call catalog | `AFTER_CALL_CHANGE` | An argument failed the check at the boundary. Nothing was written. `field` names the argument. |
 | `InvalidConfig` | `INVALID_CONFIG` | `AFTER_CALL_CHANGE` | create or check found problems in the configuration or the definitions. |
-| `LostReply` | `LOST_REPLY` | `SAME_CALL_AGAIN`, `ONLY_AS_REPEAT` or `SAME_CALL_READS_THE_STATE` | The reply of a write was lost after every repeat inside giveUpAfter; the write may have happened. SAME_CALL_AGAIN when the call had a key (a key, a dedup key, a feed reader name); ONLY_AS_REPEAT for a send, a start, a signal or a rerun with none; SAME_CALL_READS_THE_STATE for a command, a schedule write and a schedule fire. |
+| `LostReply` | `LOST_REPLY` | `SAME_CALL_AGAIN`, `ONLY_AS_REPEAT` or `SAME_CALL_READS_THE_STATE` | The reply of a write was lost after every repeat inside giveUpAfter; the write may have happened. SAME_CALL_AGAIN when the call had a key (a key, a dedup key, a feed reader name); ONLY_AS_REPEAT for a send, a start, a signal, a signal_or_start or a rerun with none; SAME_CALL_READS_THE_STATE for a command, a schedule write and a schedule fire. |
 | `OutcomeUnknowable` | `OUTCOME_UNKNOWABLE` | `RECONCILE_BY_IDS` | No call can tell whether the call committed. From `app.repeat` and `app.heldAnswer`: retention removed the record of the first call. From `app.inTransaction` (`MAYBE_COMMITTED`): the reply of the `COMMIT` was lost. Reconcile by `runIds`. |
 | `CallerTransactionFailed` | `CALLER_TRANSACTION_FAILED` | `AFTER_CALLER_TRANSACTION_RESTART` | A statement failed on the caller connection; the caller transaction can only roll back. |
 | `ApplyRefused` | `APPLY_REFUSED` | `AFTER_DEPLOYMENT_CHANGE` | The caller transaction committed a held call, and its apply was refused. The call never applies. |

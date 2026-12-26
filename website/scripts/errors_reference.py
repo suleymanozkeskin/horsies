@@ -73,6 +73,8 @@ BUILT_IN = {
     "ATTEMPT_LOST_AT_WORKER_SHUTDOWN": "The drain of the worker at its stop ended the attempt.",
     "ATTEMPT_LOST_SEAT_LEASE_EXPIRED": "The seat lease of the attempt expired.",
     "ATTEMPT_LOST_SEAT_DEFECT": "A defect of the seat ended the attempt. The attempt is not blamed.",
+    "ATTEMPT_LOST_SEAT_START_TIMED_OUT": "TypeScript: the thread seat of the run did not start within 30 seconds. No body ran, and the attempt is not blamed.",
+    "ATTEMPT_LOST_SEAT_START_FAILED": "TypeScript: the thread seat of the run cannot start. No body ran, and the attempt is not blamed.",
     "NEIGHBOUR_BLOCKED_LOOP": "Another task held the event loop of the shared async child process, and the child was killed with this run in it.",
     "NEIGHBOUR_STUCK": "The child process was killed at `max_drain_time` because another run was stuck. This run is not blamed.",
     "TASK_BLOCKED_EVENT_LOOP": "The body held the event loop of its shared async child process for too long. The task is blamed.",
@@ -285,7 +287,7 @@ When the reply of a command, a schedule write or a schedule fire is lost, the ca
 | pause, resume of a schedule | `AlreadyInTargetState` | `Applied` |
 | schedule fire | `AlreadyFired` with the run of the first fire; `NotFired(FireTimeTakenByAnotherRun)` with that run when the input or the target of the schedule changed since | `Fired` |
 
-A `signal_or_start` of an app takes a required `dedup_key`, so its lost reply has `retry` `SAME_CALL_AGAIN`: after an applied first call the same call again answers `SignaledOpenRun` with delivery `DUPLICATE`.
+A `signal_or_start` with a `dedup_key` has `retry` `SAME_CALL_AGAIN`: after an applied first call the same call again answers `SignaledOpenRun` with delivery `DUPLICATE`. With no `dedup_key` it has `ONLY_AS_REPEAT`: `app.repeat` repairs it.
 
 ### The Coded Reasons
 

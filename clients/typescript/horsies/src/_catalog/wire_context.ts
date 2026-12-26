@@ -1465,6 +1465,24 @@ export interface CtxSignalReqTarget {
   readonly retention: CtxSignalReqTargetRetention;
 }
 
+export interface CtxSignalReqExpectedDefinitionNamed {
+  readonly kind: "named";
+  readonly name: string;
+}
+
+export interface CtxSignalReqExpectedDefinitionNotKnown {
+  readonly kind: "not_known";
+}
+
+export type CtxSignalReqExpectedDefinition =
+  | CtxSignalReqExpectedDefinitionNamed
+  | CtxSignalReqExpectedDefinitionNotKnown;
+
+export interface CtxSignalReqExpected {
+  readonly definition: CtxSignalReqExpectedDefinition;
+  readonly form: "GRAPH" | "DURABLE_FUNCTION";
+}
+
 export interface CtxSignalReqMatchKey {
   readonly declared: "NOT_TAKEN" | "REQUIRED";
   readonly key?: string | null | undefined;
@@ -1485,7 +1503,7 @@ export type CtxSignalReqDedup =
 
 export interface CtxSignalReq {
   readonly target: CtxSignalReqTarget;
-  readonly expectedWorkflowName?: string | null | undefined;
+  readonly expected: CtxSignalReqExpected;
   readonly signalName: string;
   readonly payload: Uint8Array;
   readonly matchKey: CtxSignalReqMatchKey;
@@ -8942,6 +8960,34 @@ function encCtxSignalReqTarget(val: CtxSignalReqTarget, enc: WireEncoder): Recor
   return obj;
 }
 
+function encCtxSignalReqExpectedDefinitionNamed(val: CtxSignalReqExpectedDefinitionNamed, _enc: WireEncoder): Record<string, WireJson> {
+  const obj: Record<string, WireJson> = {};
+  obj["name"] = val.name;
+
+  return obj;
+}
+
+function encCtxSignalReqExpectedDefinitionNotKnown(_val: CtxSignalReqExpectedDefinitionNotKnown, _enc: WireEncoder): Record<string, WireJson> {
+  return {};
+}
+
+function encCtxSignalReqExpectedDefinition(val: CtxSignalReqExpectedDefinition, enc: WireEncoder): Record<string, WireJson> {
+  switch (val.kind) {
+    case "named":
+      return { kind: "named", ...encCtxSignalReqExpectedDefinitionNamed(val, enc) };
+    case "not_known":
+      return { kind: "not_known", ...encCtxSignalReqExpectedDefinitionNotKnown(val, enc) };
+  }
+}
+
+function encCtxSignalReqExpected(val: CtxSignalReqExpected, enc: WireEncoder): Record<string, WireJson> {
+  const obj: Record<string, WireJson> = {};
+  obj["definition"] = encCtxSignalReqExpectedDefinition(val.definition, enc);
+  obj["form"] = val.form;
+
+  return obj;
+}
+
 function encCtxSignalReqMatchKey(val: CtxSignalReqMatchKey, _enc: WireEncoder): Record<string, WireJson> {
   const obj: Record<string, WireJson> = {};
   obj["declared"] = val.declared;
@@ -8977,12 +9023,7 @@ function encCtxSignalReqDedup(val: CtxSignalReqDedup, enc: WireEncoder): Record<
 function encCtxSignalReq(val: CtxSignalReq, enc: WireEncoder): Record<string, WireJson> {
   const obj: Record<string, WireJson> = {};
   obj["target"] = encCtxSignalReqTarget(val.target, enc);
-
-  if (val.expectedWorkflowName !== undefined && val.expectedWorkflowName !== null) {
-    const vExpectedWorkflowName = val.expectedWorkflowName;
-    obj["expected_workflow_name"] = vExpectedWorkflowName;
-  }
-
+  obj["expected"] = encCtxSignalReqExpected(val.expected, enc);
   obj["signal_name"] = val.signalName;
   obj["payload"] = enc.slot(val.payload);
   obj["match_key"] = encCtxSignalReqMatchKey(val.matchKey, enc);

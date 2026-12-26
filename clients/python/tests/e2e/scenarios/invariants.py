@@ -286,6 +286,8 @@ WORKER_LIVED_ON_CODES: Final = frozenset({
     horsies.BuiltInCode.ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS,
     horsies.BuiltInCode.ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED,
     horsies.BuiltInCode.ATTEMPT_LOST_SEAT_DEFECT,
+    horsies.BuiltInCode.ATTEMPT_LOST_SEAT_START_TIMED_OUT,
+    horsies.BuiltInCode.ATTEMPT_LOST_SEAT_START_FAILED,
     horsies.BuiltInCode.NEIGHBOUR_BLOCKED_LOOP,
     horsies.BuiltInCode.NEIGHBOUR_STUCK,
     horsies.BuiltInCode.TASK_BLOCKED_EVENT_LOOP,

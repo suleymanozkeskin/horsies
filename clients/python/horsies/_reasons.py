@@ -307,6 +307,8 @@ class BuiltInCode(StrEnum):
     ATTEMPT_LOST_AT_WORKER_SHUTDOWN = 'ATTEMPT_LOST_AT_WORKER_SHUTDOWN'
     ATTEMPT_LOST_SEAT_LEASE_EXPIRED = 'ATTEMPT_LOST_SEAT_LEASE_EXPIRED'
     ATTEMPT_LOST_SEAT_DEFECT = 'ATTEMPT_LOST_SEAT_DEFECT'
+    ATTEMPT_LOST_SEAT_START_TIMED_OUT = 'ATTEMPT_LOST_SEAT_START_TIMED_OUT'
+    ATTEMPT_LOST_SEAT_START_FAILED = 'ATTEMPT_LOST_SEAT_START_FAILED'
     NEIGHBOUR_BLOCKED_LOOP = 'NEIGHBOUR_BLOCKED_LOOP'
     NEIGHBOUR_STUCK = 'NEIGHBOUR_STUCK'
     TASK_BLOCKED_EVENT_LOOP = 'TASK_BLOCKED_EVENT_LOOP'
@@ -717,7 +719,7 @@ class LostReply[Y: _LostReplyRetry = _LostReplyRetry](_ReasonWithDetail):
 
 type LostReplyOnlyAsRepeat = LostReply[Literal[RetryCondition.ONLY_AS_REPEAT]]
 
-'The lost reply of a send, a batch send, a start, a batch start, a signal or a rerun with no key. Only `app.repeat(maybe)` repairs it, with the ids of the first call.'
+'The lost reply of a send, a batch send, a start, a batch start, a signal, a `signal_or_start` or a rerun with no key. Only `app.repeat(maybe)` repairs it, with the ids of the first call.'
 
 type LostReplyReadsTheState = LostReply[Literal[RetryCondition.SAME_CALL_READS_THE_STATE]]
 

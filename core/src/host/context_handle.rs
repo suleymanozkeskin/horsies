@@ -606,8 +606,29 @@ impl DurableContextHandle {
         declared_type: &BoundedText,
         cause: &BoundedText,
     ) {
-        let detail =
-            unreadable_record_detail(record, self.place_of_the_last_call(), declared_type, cause);
+        self.keep_quarantine(unreadable_record_detail(
+            record,
+            self.place_of_the_last_call(),
+            declared_type,
+            cause,
+        ));
+    }
+
+    /// Keeps the refusal of a call that the client refused before the core got
+    /// it: a value that does not encode, or that does not fit its declared
+    /// type. `cause` is the text of what the client raised in the body. The run
+    /// quarantines with `WORKFLOW_CODE_RAISED`, whatever the body does next, as
+    /// for a call that the core refuses, and a later call records nothing.
+    pub fn keep_refused_call(&self, cause: &BoundedText) {
+        self.keep_quarantine(QuarantineDetail::code_raised(
+            CodePlace::DurableFunctionBody,
+            cause.as_str(),
+        ));
+    }
+
+    /// Keeps `detail` as what ends the wake-up, when it is the first end and
+    /// the body still runs. Arms the suspend, so a pending body ends.
+    fn keep_quarantine(&self, detail: QuarantineDetail) {
         let mut seal = self.inner.seal_record();
         match seal.body {
             BodyState::Ended => return,

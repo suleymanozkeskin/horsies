@@ -251,6 +251,8 @@ pub enum ReasonCode {
     AttemptLostAtWorkerShutdown,
     AttemptLostSeatLeaseExpired,
     AttemptLostSeatDefect,
+    AttemptLostSeatStartTimedOut,
+    AttemptLostSeatStartFailed,
     NeighbourBlockedLoop,
     NeighbourStuck,
     TaskBlockedEventLoop,
@@ -519,6 +521,8 @@ impl ReasonCode {
         ReasonCode::AttemptLostAtWorkerShutdown,
         ReasonCode::AttemptLostSeatLeaseExpired,
         ReasonCode::AttemptLostSeatDefect,
+        ReasonCode::AttemptLostSeatStartTimedOut,
+        ReasonCode::AttemptLostSeatStartFailed,
         ReasonCode::NeighbourBlockedLoop,
         ReasonCode::NeighbourStuck,
         ReasonCode::TaskBlockedEventLoop,
@@ -821,6 +825,8 @@ impl ReasonCode {
             ReasonCode::AttemptLostAtWorkerShutdown => "ATTEMPT_LOST_AT_WORKER_SHUTDOWN",
             ReasonCode::AttemptLostSeatLeaseExpired => "ATTEMPT_LOST_SEAT_LEASE_EXPIRED",
             ReasonCode::AttemptLostSeatDefect => "ATTEMPT_LOST_SEAT_DEFECT",
+            ReasonCode::AttemptLostSeatStartTimedOut => "ATTEMPT_LOST_SEAT_START_TIMED_OUT",
+            ReasonCode::AttemptLostSeatStartFailed => "ATTEMPT_LOST_SEAT_START_FAILED",
             ReasonCode::NeighbourBlockedLoop => "NEIGHBOUR_BLOCKED_LOOP",
             ReasonCode::NeighbourStuck => "NEIGHBOUR_STUCK",
             ReasonCode::TaskBlockedEventLoop => "TASK_BLOCKED_EVENT_LOOP",
@@ -894,6 +900,8 @@ pub enum FailureCause {
     AttemptLostAtWorkerShutdown,
     AttemptLostSeatLeaseExpired,
     AttemptLostSeatDefect,
+    AttemptLostSeatStartTimedOut,
+    AttemptLostSeatStartFailed,
     NeighbourBlockedLoop,
     NeighbourStuck,
     TaskBlockedEventLoop,
@@ -1221,6 +1229,8 @@ into_reason_code!(BuiltInCode {
     AttemptLostAtWorkerShutdown,
     AttemptLostSeatLeaseExpired,
     AttemptLostSeatDefect,
+    AttemptLostSeatStartTimedOut,
+    AttemptLostSeatStartFailed,
     NeighbourBlockedLoop,
     NeighbourStuck,
     TaskBlockedEventLoop,
@@ -1261,6 +1271,8 @@ into_reason_code!(FailureCause {
     AttemptLostAtWorkerShutdown,
     AttemptLostSeatLeaseExpired,
     AttemptLostSeatDefect,
+    AttemptLostSeatStartTimedOut,
+    AttemptLostSeatStartFailed,
     NeighbourBlockedLoop,
     NeighbourStuck,
     TaskBlockedEventLoop,
@@ -1466,10 +1478,10 @@ code_parts!(BuiltInCode => FailureCause {
     ResultTooLarge, TaskTimeout, TaskStuck, InlineStepStoppedByWakeUpTimeLimit, InlineStepStoppedByDatabaseFailure,
     StepTransactionAborted, AttemptCrashedItsChildProcess, AttemptLostWithSharedChildProcess,
     AttemptLostWhenReusedChildProcessDied, AttemptLostWithWorker, AttemptLostAtWorkerShutdown,
-    AttemptLostSeatLeaseExpired, AttemptLostSeatDefect, NeighbourBlockedLoop, NeighbourStuck, TaskBlockedEventLoop,
-    StepInputRefused, RunLimitFull, ChildDepthLimitReached, SignalWaitTimedOut, UnhandledFailedOutcome,
-    FailedOutcomeReturned, UnhandledMaybeOutcome, WorkerResolutionError, WorkerSerializationError, TaskCancelled,
-    ValueTooLargeToRecord, ValueTooLargeToPublish,
+    AttemptLostSeatLeaseExpired, AttemptLostSeatDefect, AttemptLostSeatStartTimedOut, AttemptLostSeatStartFailed,
+    NeighbourBlockedLoop, NeighbourStuck, TaskBlockedEventLoop, StepInputRefused, RunLimitFull, ChildDepthLimitReached,
+    SignalWaitTimedOut, UnhandledFailedOutcome, FailedOutcomeReturned, UnhandledMaybeOutcome, WorkerResolutionError,
+    WorkerSerializationError, TaskCancelled, ValueTooLargeToRecord, ValueTooLargeToPublish,
 });
 code_parts!(WorkflowFailureCause => FailureCause {
     FailedByOperator, FailedByRun, EndJoinNotMet,
@@ -4101,6 +4113,8 @@ pub enum NodeEndFailure {
     AttemptLostAtWorkerShutdown,
     AttemptLostSeatLeaseExpired,
     AttemptLostSeatDefect,
+    AttemptLostSeatStartTimedOut,
+    AttemptLostSeatStartFailed,
     NeighbourBlockedLoop,
     NeighbourStuck,
     TaskBlockedEventLoop,
@@ -4124,10 +4138,10 @@ code_set!(NodeEndFailure => FailureCause {
     ResultTooLarge, TaskTimeout, TaskStuck, InlineStepStoppedByWakeUpTimeLimit, InlineStepStoppedByDatabaseFailure,
     StepTransactionAborted, AttemptCrashedItsChildProcess, AttemptLostWithSharedChildProcess,
     AttemptLostWhenReusedChildProcessDied, AttemptLostWithWorker, AttemptLostAtWorkerShutdown,
-    AttemptLostSeatLeaseExpired, AttemptLostSeatDefect, NeighbourBlockedLoop, NeighbourStuck, TaskBlockedEventLoop,
-    StepInputRefused, RunLimitFull, ChildDepthLimitReached, SignalWaitTimedOut, UnhandledFailedOutcome,
-    UnhandledMaybeOutcome, WorkerResolutionError, WorkerSerializationError, TaskCancelled, ValueTooLargeToRecord,
-    ValueTooLargeToPublish, FailedByOperator, FailedByRun,
+    AttemptLostSeatLeaseExpired, AttemptLostSeatDefect, AttemptLostSeatStartTimedOut, AttemptLostSeatStartFailed,
+    NeighbourBlockedLoop, NeighbourStuck, TaskBlockedEventLoop, StepInputRefused, RunLimitFull, ChildDepthLimitReached,
+    SignalWaitTimedOut, UnhandledFailedOutcome, UnhandledMaybeOutcome, WorkerResolutionError, WorkerSerializationError,
+    TaskCancelled, ValueTooLargeToRecord, ValueTooLargeToPublish, FailedByOperator, FailedByRun,
 });
 
 /// The `DeployError` codes of the calls of profile `ops_read`.
@@ -5500,6 +5514,40 @@ pub enum RepeatSignalInvalid {
 
 code_set!(RepeatSignalInvalid => InvalidCallCode {
     SignalNotDeclared,
+});
+
+/// The `DeployError` codes of the calls of profile `repeat_signal_or_start`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RepeatSignalOrStartDeploy {
+    WorkflowVersionNotRegistered,
+    RetentionClassNotRegistered,
+    RunLimitNotRegistered,
+    RunLimitOfDefinitionDiffers,
+    ClusterSettingsNotRegistered,
+    SendsAndStartsTurnedOff,
+    ClientClockSkewTooLarge,
+    ValueOverRegisteredLimit,
+    RunValueUnreadable,
+    ValueCodecRefused,
+    WakeUpRouteNotRegistered,
+}
+
+code_set!(RepeatSignalOrStartDeploy => DeployCode {
+    WorkflowVersionNotRegistered, RetentionClassNotRegistered, RunLimitNotRegistered, RunLimitOfDefinitionDiffers,
+    ClusterSettingsNotRegistered, SendsAndStartsTurnedOff, ClientClockSkewTooLarge, ValueOverRegisteredLimit,
+    RunValueUnreadable, ValueCodecRefused, WakeUpRouteNotRegistered,
+});
+
+/// The `InvalidCall` codes of the calls of profile `repeat_signal_or_start`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RepeatSignalOrStartInvalid {
+    DeadlineNotAfterDueTime,
+    DueTimeOverMaximum,
+    SignalNotDeclared,
+}
+
+code_set!(RepeatSignalOrStartInvalid => InvalidCallCode {
+    DeadlineNotAfterDueTime, DueTimeOverMaximum, SignalNotDeclared,
 });
 
 /// The `DeployError` codes of the calls of profile `repeat_start`.
@@ -7332,6 +7380,8 @@ pub enum StepEndFailure {
     AttemptLostAtWorkerShutdown,
     AttemptLostSeatLeaseExpired,
     AttemptLostSeatDefect,
+    AttemptLostSeatStartTimedOut,
+    AttemptLostSeatStartFailed,
     NeighbourBlockedLoop,
     NeighbourStuck,
     TaskBlockedEventLoop,
@@ -7351,9 +7401,10 @@ code_set!(StepEndFailure => FailureCause {
     ResultTooLarge, TaskTimeout, TaskStuck, InlineStepStoppedByWakeUpTimeLimit, InlineStepStoppedByDatabaseFailure,
     StepTransactionAborted, AttemptCrashedItsChildProcess, AttemptLostWithSharedChildProcess,
     AttemptLostWhenReusedChildProcessDied, AttemptLostWithWorker, AttemptLostAtWorkerShutdown,
-    AttemptLostSeatLeaseExpired, AttemptLostSeatDefect, NeighbourBlockedLoop, NeighbourStuck, TaskBlockedEventLoop,
-    StepInputRefused, RunLimitFull, UnhandledFailedOutcome, UnhandledMaybeOutcome, WorkerResolutionError,
-    WorkerSerializationError, TaskCancelled, ValueTooLargeToRecord, ValueTooLargeToPublish,
+    AttemptLostSeatLeaseExpired, AttemptLostSeatDefect, AttemptLostSeatStartTimedOut, AttemptLostSeatStartFailed,
+    NeighbourBlockedLoop, NeighbourStuck, TaskBlockedEventLoop, StepInputRefused, RunLimitFull, UnhandledFailedOutcome,
+    UnhandledMaybeOutcome, WorkerResolutionError, WorkerSerializationError, TaskCancelled, ValueTooLargeToRecord,
+    ValueTooLargeToPublish,
 });
 
 /// The `DeployError` codes of the calls of profile `task_rerun`.
@@ -7512,6 +7563,8 @@ pub enum TaskRunEndFailure {
     AttemptLostAtWorkerShutdown,
     AttemptLostSeatLeaseExpired,
     AttemptLostSeatDefect,
+    AttemptLostSeatStartTimedOut,
+    AttemptLostSeatStartFailed,
     NeighbourBlockedLoop,
     NeighbourStuck,
     TaskBlockedEventLoop,
@@ -7529,9 +7582,9 @@ code_set!(TaskRunEndFailure => FailureCause {
     ResultTooLarge, TaskTimeout, TaskStuck, InlineStepStoppedByWakeUpTimeLimit, InlineStepStoppedByDatabaseFailure,
     StepTransactionAborted, AttemptCrashedItsChildProcess, AttemptLostWithSharedChildProcess,
     AttemptLostWhenReusedChildProcessDied, AttemptLostWithWorker, AttemptLostAtWorkerShutdown,
-    AttemptLostSeatLeaseExpired, AttemptLostSeatDefect, NeighbourBlockedLoop, NeighbourStuck, TaskBlockedEventLoop,
-    UnhandledFailedOutcome, UnhandledMaybeOutcome, WorkerResolutionError, WorkerSerializationError, TaskCancelled,
-    ValueTooLargeToRecord, ValueTooLargeToPublish,
+    AttemptLostSeatLeaseExpired, AttemptLostSeatDefect, AttemptLostSeatStartTimedOut, AttemptLostSeatStartFailed,
+    NeighbourBlockedLoop, NeighbourStuck, TaskBlockedEventLoop, UnhandledFailedOutcome, UnhandledMaybeOutcome,
+    WorkerResolutionError, WorkerSerializationError, TaskCancelled, ValueTooLargeToRecord, ValueTooLargeToPublish,
 });
 
 /// The `DeployError` codes of the calls of profile `test_clock_advance`.
@@ -12326,7 +12379,7 @@ impl FromAnyRefusal for RepeatSendReason {
     }
 }
 
-/// The reasons of `app.repeat.send:MaybeSent`, `no_wait_app.repeat.send:MaybeSent`, `app.repeat.send_batch:MaybeBatchSent`, `no_wait_app.repeat.send_batch:MaybeBatchSent`, `app.repeat.start:MaybeStarted`, `no_wait_app.repeat.start:MaybeStarted`, `app.repeat.start_batch:MaybeBatchStarted`, `no_wait_app.repeat.start_batch:MaybeBatchStarted`, `app.repeat.signal:MaybeSignaled`, `no_wait_app.repeat.signal:MaybeSignaled`, `app.repeat.rerun_task:MaybeRerun`, `app.repeat.rerun_workflow:MaybeRerun`.
+/// The reasons of `app.repeat.send:MaybeSent`, `no_wait_app.repeat.send:MaybeSent`, `app.repeat.send_batch:MaybeBatchSent`, `no_wait_app.repeat.send_batch:MaybeBatchSent`, `app.repeat.start:MaybeStarted`, `no_wait_app.repeat.start:MaybeStarted`, `app.repeat.start_batch:MaybeBatchStarted`, `no_wait_app.repeat.start_batch:MaybeBatchStarted`, `app.repeat.signal:MaybeSignaled`, `app.repeat.signal_or_start:MaybeSignaledOrStarted`, `no_wait_app.repeat.signal:MaybeSignaled`, `no_wait_app.repeat.signal_or_start:MaybeSignaledOrStarted`, `app.repeat.rerun_task:MaybeRerun`, `app.repeat.rerun_workflow:MaybeRerun`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum MaybeReason {
     LostReply(LostReply),
@@ -13170,6 +13223,112 @@ impl FromAnyRefusal for RepeatSignalReason {
     }
 }
 
+/// The reasons of `app.repeat.signal_or_start:NotSignaledOrStarted`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum RepeatSignalOrStartReason {
+    RepeatRefusedFirstCallNotCommitted(RepeatRefusedFirstCallNotCommitted),
+    KeyRunEnding(KeyRunEnding),
+    KeyRunEndedInsideWindow(KeyRunEndedInsideWindow),
+    KeyRunEndedKeyKeptForever(KeyRunEndedKeyKeptForever),
+    RunLimitFull(RunLimitFull),
+    SignalBufferFull(SignalBufferFull),
+    SignalDedupKeyConflict(SignalDedupKeyConflict),
+    InvalidCall(InvalidCall<RepeatSignalOrStartInvalid>),
+    DeployError(DeployError<RepeatSignalOrStartDeploy>),
+}
+
+reason_set!(RepeatSignalOrStartReason {
+    RepeatRefusedFirstCallNotCommitted,
+    KeyRunEnding,
+    KeyRunEndedInsideWindow,
+    KeyRunEndedKeyKeptForever,
+    RunLimitFull,
+    SignalBufferFull,
+    SignalDedupKeyConflict,
+    InvalidCall,
+    DeployError
+});
+
+impl FromAnyRefusal for RepeatSignalOrStartReason {
+    fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
+        match any {
+            AnyRefusal::RepeatRefusedFirstCallNotCommitted(found) => {
+                Ok(RepeatSignalOrStartReason::RepeatRefusedFirstCallNotCommitted(found))
+            }
+            AnyRefusal::KeyRunEnding(found) => Ok(RepeatSignalOrStartReason::KeyRunEnding(found)),
+            AnyRefusal::KeyRunEndedInsideWindow(found) => {
+                Ok(RepeatSignalOrStartReason::KeyRunEndedInsideWindow(found))
+            }
+            AnyRefusal::KeyRunEndedKeyKeptForever(found) => {
+                Ok(RepeatSignalOrStartReason::KeyRunEndedKeyKeptForever(found))
+            }
+            AnyRefusal::RunLimitFull(found) => Ok(RepeatSignalOrStartReason::RunLimitFull(found)),
+            AnyRefusal::SignalBufferFull(found) => {
+                Ok(RepeatSignalOrStartReason::SignalBufferFull(found))
+            }
+            AnyRefusal::SignalDedupKeyConflict(found) => {
+                Ok(RepeatSignalOrStartReason::SignalDedupKeyConflict(found))
+            }
+            AnyRefusal::InvalidCall(found) => found
+                .narrow()
+                .map(RepeatSignalOrStartReason::InvalidCall)
+                .map_err(AnyRefusal::InvalidCall),
+            AnyRefusal::DeployError(found) => found
+                .narrow()
+                .map(RepeatSignalOrStartReason::DeployError)
+                .map_err(AnyRefusal::DeployError),
+            other @ (AnyRefusal::TransientError(_)
+            | AnyRefusal::KeyConflict { .. }
+            | AnyRefusal::ScheduleNameTaken
+            | AnyRefusal::LostReplyRepeatable { .. }
+            | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
+            | AnyRefusal::CoreOnly(_)
+            | AnyRefusal::RunOfAnotherDefinition(_)
+            | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
+            | AnyRefusal::ItemLimitReached(_)
+            | AnyRefusal::RerunSourceIsChild(_)
+            | AnyRefusal::TokenOfAnotherRun(_)
+            | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
+            | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
+            | AnyRefusal::NewSegmentWithOpenSteps(_)
+            | AnyRefusal::VersionMoveChangesRunLimit(_)
+            | AnyRefusal::VersionMoveDropsBufferedSignal(_)
+            | AnyRefusal::FireTimeTakenByAnotherRun(_)
+            | AnyRefusal::FeedPositionAheadOfReader(_)
+            | AnyRefusal::ScheduleOwnedByCode(_)
+            | AnyRefusal::BatchItemRefused(_)
+            | AnyRefusal::BatchItemKeyConflict(_)
+            | AnyRefusal::RunNotFound(_)
+            | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunAlreadyEnded(_)
+            | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
+            | AnyRefusal::ScheduleWasRemoved(_)
+            | AnyRefusal::NotQuarantined(_)
+            | AnyRefusal::QuarantineNotCurrent(_)
+            | AnyRefusal::RerunRefusedSourceCompleted(_)
+            | AnyRefusal::StepNotInGraph(_)
+            | AnyRefusal::FeedGap(_)
+            | AnyRefusal::IdRangeClosed(_)
+            | AnyRefusal::WorkerNotFound(_)
+            | AnyRefusal::WorkerAlreadyDeclaredDead(_)
+            | AnyRefusal::ValueErased(_)
+            | AnyRefusal::RunNotFoundMayStillCommit(_)
+            | AnyRefusal::CommandNotAllowedInState(_)
+            | AnyRefusal::CancelRefusedTaskRunning(_)
+            | AnyRefusal::BatchItemRunLimitFull(_)
+            | AnyRefusal::RerunRefusedSourceNotEnded(_)
+            | AnyRefusal::StepNotRecordedYet(_)
+            | AnyRefusal::GraphNotBuiltYet(_)
+            | AnyRefusal::FeedReaderNotRegistered(_)
+            | AnyRefusal::ApplyRefused(_)
+            | AnyRefusal::OutcomeUnknowable(_)
+            | AnyRefusal::CallerTransactionFailed(_)) => Err(other),
+        }
+    }
+}
+
 /// The reasons of `no_wait_app.repeat.signal:NotSignaled`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum NoWaitRepeatSignalReason {
@@ -13280,6 +13439,120 @@ impl FromAnyRefusal for NoWaitRepeatSignalReason {
             | AnyRefusal::KeyRunEnding(_)
             | AnyRefusal::KeyRunEndedInsideWindow(_)
             | AnyRefusal::KeyRunEndedKeyKeptForever(_)
+            | AnyRefusal::StepNotRecordedYet(_)
+            | AnyRefusal::GraphNotBuiltYet(_)
+            | AnyRefusal::FeedReaderNotRegistered(_)
+            | AnyRefusal::ApplyRefused(_)
+            | AnyRefusal::OutcomeUnknowable(_)
+            | AnyRefusal::CallerTransactionFailed(_)) => Err(other),
+        }
+    }
+}
+
+/// The reasons of `no_wait_app.repeat.signal_or_start:NotSignaledOrStarted`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum NoWaitRepeatSignalOrStartReason {
+    RepeatRefusedFirstCallNotCommitted(RepeatRefusedFirstCallNotCommitted),
+    KeyRunEnding(KeyRunEnding),
+    KeyRunEndedInsideWindow(KeyRunEndedInsideWindow),
+    KeyRunEndedKeyKeptForever(KeyRunEndedKeyKeptForever),
+    RunLimitFull(RunLimitFull),
+    SignalBufferFull(SignalBufferFull),
+    SignalDedupKeyConflict(SignalDedupKeyConflict),
+    AttemptLostClaim(AttemptLostClaim),
+    InvalidCall(InvalidCall<RepeatSignalOrStartInvalid>),
+    DeployError(DeployError<RepeatSignalOrStartDeploy>),
+}
+
+reason_set!(NoWaitRepeatSignalOrStartReason {
+    RepeatRefusedFirstCallNotCommitted,
+    KeyRunEnding,
+    KeyRunEndedInsideWindow,
+    KeyRunEndedKeyKeptForever,
+    RunLimitFull,
+    SignalBufferFull,
+    SignalDedupKeyConflict,
+    AttemptLostClaim,
+    InvalidCall,
+    DeployError
+});
+
+impl FromAnyRefusal for NoWaitRepeatSignalOrStartReason {
+    fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
+        match any {
+            AnyRefusal::RepeatRefusedFirstCallNotCommitted(found) => {
+                Ok(NoWaitRepeatSignalOrStartReason::RepeatRefusedFirstCallNotCommitted(found))
+            }
+            AnyRefusal::KeyRunEnding(found) => {
+                Ok(NoWaitRepeatSignalOrStartReason::KeyRunEnding(found))
+            }
+            AnyRefusal::KeyRunEndedInsideWindow(found) => Ok(
+                NoWaitRepeatSignalOrStartReason::KeyRunEndedInsideWindow(found),
+            ),
+            AnyRefusal::KeyRunEndedKeyKeptForever(found) => Ok(
+                NoWaitRepeatSignalOrStartReason::KeyRunEndedKeyKeptForever(found),
+            ),
+            AnyRefusal::RunLimitFull(found) => {
+                Ok(NoWaitRepeatSignalOrStartReason::RunLimitFull(found))
+            }
+            AnyRefusal::SignalBufferFull(found) => {
+                Ok(NoWaitRepeatSignalOrStartReason::SignalBufferFull(found))
+            }
+            AnyRefusal::SignalDedupKeyConflict(found) => Ok(
+                NoWaitRepeatSignalOrStartReason::SignalDedupKeyConflict(found),
+            ),
+            AnyRefusal::AttemptLostClaim(found) => {
+                Ok(NoWaitRepeatSignalOrStartReason::AttemptLostClaim(found))
+            }
+            AnyRefusal::InvalidCall(found) => found
+                .narrow()
+                .map(NoWaitRepeatSignalOrStartReason::InvalidCall)
+                .map_err(AnyRefusal::InvalidCall),
+            AnyRefusal::DeployError(found) => found
+                .narrow()
+                .map(NoWaitRepeatSignalOrStartReason::DeployError)
+                .map_err(AnyRefusal::DeployError),
+            other @ (AnyRefusal::TransientError(_)
+            | AnyRefusal::KeyConflict { .. }
+            | AnyRefusal::ScheduleNameTaken
+            | AnyRefusal::LostReplyRepeatable { .. }
+            | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::LostReplyReadsTheState(_)
+            | AnyRefusal::CoreOnly(_)
+            | AnyRefusal::RunOfAnotherDefinition(_)
+            | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
+            | AnyRefusal::ItemLimitReached(_)
+            | AnyRefusal::RerunSourceIsChild(_)
+            | AnyRefusal::TokenOfAnotherRun(_)
+            | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
+            | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::NewSegmentWithOpenSteps(_)
+            | AnyRefusal::VersionMoveChangesRunLimit(_)
+            | AnyRefusal::VersionMoveDropsBufferedSignal(_)
+            | AnyRefusal::FireTimeTakenByAnotherRun(_)
+            | AnyRefusal::FeedPositionAheadOfReader(_)
+            | AnyRefusal::ScheduleOwnedByCode(_)
+            | AnyRefusal::BatchItemRefused(_)
+            | AnyRefusal::BatchItemKeyConflict(_)
+            | AnyRefusal::RunNotFound(_)
+            | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunAlreadyEnded(_)
+            | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
+            | AnyRefusal::ScheduleWasRemoved(_)
+            | AnyRefusal::NotQuarantined(_)
+            | AnyRefusal::QuarantineNotCurrent(_)
+            | AnyRefusal::RerunRefusedSourceCompleted(_)
+            | AnyRefusal::StepNotInGraph(_)
+            | AnyRefusal::FeedGap(_)
+            | AnyRefusal::IdRangeClosed(_)
+            | AnyRefusal::WorkerNotFound(_)
+            | AnyRefusal::WorkerAlreadyDeclaredDead(_)
+            | AnyRefusal::ValueErased(_)
+            | AnyRefusal::RunNotFoundMayStillCommit(_)
+            | AnyRefusal::CommandNotAllowedInState(_)
+            | AnyRefusal::CancelRefusedTaskRunning(_)
+            | AnyRefusal::BatchItemRunLimitFull(_)
+            | AnyRefusal::RerunRefusedSourceNotEnded(_)
             | AnyRefusal::StepNotRecordedYet(_)
             | AnyRefusal::GraphNotBuiltYet(_)
             | AnyRefusal::FeedReaderNotRegistered(_)
@@ -23003,7 +23276,9 @@ pub(crate) const REASON_SET_USES: &[(&str, &[&str])] = &[
             "app.repeat.start_batch:MaybeBatchStarted",
             "no_wait_app.repeat.start_batch:MaybeBatchStarted",
             "app.repeat.signal:MaybeSignaled",
+            "app.repeat.signal_or_start:MaybeSignaledOrStarted",
             "no_wait_app.repeat.signal:MaybeSignaled",
+            "no_wait_app.repeat.signal_or_start:MaybeSignaledOrStarted",
             "app.repeat.rerun_task:MaybeRerun",
             "app.repeat.rerun_workflow:MaybeRerun",
         ],
@@ -23032,8 +23307,16 @@ pub(crate) const REASON_SET_USES: &[(&str, &[&str])] = &[
     ),
     ("RepeatSignalReason", &["app.repeat.signal:NotSignaled"]),
     (
+        "RepeatSignalOrStartReason",
+        &["app.repeat.signal_or_start:NotSignaledOrStarted"],
+    ),
+    (
         "NoWaitRepeatSignalReason",
         &["no_wait_app.repeat.signal:NotSignaled"],
+    ),
+    (
+        "NoWaitRepeatSignalOrStartReason",
+        &["no_wait_app.repeat.signal_or_start:NotSignaledOrStarted"],
     ),
     ("RepeatTaskRerunReason", &["app.repeat.rerun_task:NotRerun"]),
     (
@@ -24306,6 +24589,20 @@ pub(crate) fn exact_code_sets() -> Vec<(&'static str, Vec<ReasonCode>)> {
                 .collect(),
         ),
         (
+            "RepeatSignalOrStartDeploy",
+            RepeatSignalOrStartDeploy::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "RepeatSignalOrStartInvalid",
+            RepeatSignalOrStartInvalid::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
             "RepeatStartDeploy",
             RepeatStartDeploy::ALL
                 .iter()
@@ -25231,63 +25528,64 @@ pub mod in_root {
         ListRunsReason, ListRunsTransient, MaybeReason, NewSegmentReason, NoWaitBatchSendReason,
         NoWaitBatchStartReason, NoWaitKeyedBatchSendReason, NoWaitKeyedBatchStartReason,
         NoWaitKeyedSendReason, NoWaitKeyedStartReason, NoWaitRepeatBatchSendReason,
-        NoWaitRepeatBatchStartReason, NoWaitRepeatSendReason, NoWaitRepeatSignalReason,
-        NoWaitRepeatStartReason, NoWaitRequestEndReason, NoWaitSendReason,
-        NoWaitSignalOrStartReason, NoWaitSignalReason, NoWaitStartReason, NoWaitTaskCancelReason,
-        NoWaitUnblockReason, NoWaitVersionMoveReason, NoWaitWorkflowCommandReason, NodeEndCancel,
-        NodeEndDeadline, NodeEndFailure, NodeEndReason, OpsReadDeploy, OpsReadReason,
-        OpsReadTransient, OpsRegisteredWorkflowDeploy, OpsRegisteredWorkflowInvalid,
-        OpsRegisteredWorkflowTransient, OutboxInstallDeploy, OutboxInstallInvalid,
-        OutboxInstallReason, OutboxInstallTransient, OutputWaitDeploy, OutputWaitInvalid,
-        OutputWaitReason, OutputWaitTransient, PageReadReason, ParseHeldCallInvalid, ParseInvalid,
-        ParseLostInvalid, PublishedReadDeploy, PublishedReadInvalid, PublishedReadReason,
-        PublishedReadTransient, PublishedWaitDeploy, PublishedWaitInvalid, PublishedWaitReason,
-        PublishedWaitTransient, QueueCommandDeploy, QueueCommandInvalid, QueueCommandReason,
-        QueueCommandTransient, QueueReadDeploy, QueueReadInvalid, QueueReadReason,
-        QueueReadTransient, ReadByIdDeploy, ReadByIdTransient, ReadPagesDeploy, ReadPagesInvalid,
-        ReadPagesTransient, ReadReason, ReasonCode, RecordedCommandInvalid,
-        RecordedKeyedNewRunReason, RecordedKeyedSendInvalid, RecordedNewRunReason,
-        RecordedPublishedReadInvalid, RecordedPublishedReadReason, RecordedReadInvalid,
-        RecordedReadReason, RecordedRequestEndInvalid, RecordedRequestEndReason,
-        RecordedSendInvalid, RecordedSignalInvalid, RecordedSignalOrStartInvalid,
-        RecordedSignalOrStartReason, RecordedSignalReason, RecordedTaskCancelReason,
-        RecordedUnblockReason, RecordedValueInvalid, RecordedVersionMoveInvalid,
-        RecordedVersionMoveReason, RecordedWorkflowCommandReason, RegisteredWorkflowReason,
-        RepeatBatchSendDeploy, RepeatBatchSendInvalid, RepeatBatchSendReason,
-        RepeatBatchStartDeploy, RepeatBatchStartInvalid, RepeatBatchStartReason, RepeatSendDeploy,
-        RepeatSendInvalid, RepeatSendReason, RepeatSignalDeploy, RepeatSignalInvalid,
-        RepeatSignalReason, RepeatStartDeploy, RepeatStartInvalid, RepeatStartReason,
-        RepeatTaskRerunDeploy, RepeatTaskRerunReason, RepeatWorkflowRerunDeploy,
-        RepeatWorkflowRerunReason, ReplayTestDeploy, ReplayTestInvalid, ReplayTestReason,
-        ReplayTestTransient, ReplyWaitDeploy, ReplyWaitInvalid, ReplyWaitReason,
-        ReplyWaitTransient, RequestEndReason, RunForKeyDeploy, RunForKeyInvalid, RunForKeyReason,
-        RunForKeyTransient, RunUntilIdleReason, RunWaitDeploy, RunWaitInvalid, RunWaitTransient,
-        ScheduleChangeDeploy, ScheduleChangeInvalid, ScheduleChangeReason, ScheduleChangeTransient,
-        ScheduleCreateDeploy, ScheduleCreateInvalid, ScheduleCreateReason, ScheduleCreateTransient,
-        ScheduleFireDeploy, ScheduleFireInvalid, ScheduleFireReason, ScheduleFireTransient,
-        ScheduleFiresDeploy, ScheduleFiresInvalid, ScheduleFiresReadReason, ScheduleFiresTransient,
-        SchedulePauseDeploy, SchedulePauseInvalid, SchedulePauseReason, SchedulePauseTransient,
-        ScheduleReadDeploy, ScheduleReadInvalid, ScheduleReadReason, ScheduleReadTransient,
-        ScheduleRemoveReason, SendDeploy, SendInvalid, SendReason, SendTransient, ServeDeploy,
-        ServeInvalid, ServeReason, ServeTransient, SignalDeploy, SignalInvalid,
-        SignalOrStartDeploy, SignalOrStartInvalid, SignalOrStartReason, SignalOrStartTransient,
-        SignalReason, SignalTransient, SignalWaitEndCancel, SignalWaitEndFailure,
-        SignalWaitEndReason, StartDeploy, StartInvalid, StartReason, StartTransient,
-        StateReadDeploy, StateReadInvalid, StateReadTransient, StepEndCancel, StepEndDeadline,
-        StepEndFailure, StepEndReason, TaskCancelReason, TaskRerunDeploy, TaskRerunInvalid,
-        TaskRerunReason, TaskRerunTransient, TaskRunEndCancel, TaskRunEndDeadline,
-        TaskRunEndFailure, TaskRunEndReason, TestClockAdvanceDeploy, TestClockAdvanceInvalid,
-        TestClockAdvanceTransient, TestClockNowDeploy, TestClockNowTransient, TestCreateDeploy,
-        TestCreateInvalid, TestCreateTransient, TestRunDeploy, TestRunTransient,
-        TestRunUntilIdleDeploy, TestRunUntilIdleInvalid, TestRunUntilIdleTransient,
-        TestRuntimeReason, TestServiceReason, TokenChangeWaitDeploy, TokenChangeWaitInvalid,
-        TokenChangeWaitReason, TokenChangeWaitTransient, TokenPublishedWaitDeploy,
-        TokenPublishedWaitInvalid, TokenPublishedWaitReason, TokenPublishedWaitTransient,
-        UnblockReason, VersionMoveDeploy, VersionMoveInvalid, VersionMoveReason,
-        VersionMoveTransient, WaitReadReason, WorkerDrainDeploy, WorkerDrainInvalid,
-        WorkerDrainReason, WorkerDrainTransient, WorkflowCommandReason, WorkflowRerunDeploy,
-        WorkflowRerunInvalid, WorkflowRerunReason, WorkflowRerunTransient, WorkflowRunEndCancel,
-        WorkflowRunEndDeadline, WorkflowRunEndFailure, WorkflowRunReadReason,
+        NoWaitRepeatBatchStartReason, NoWaitRepeatSendReason, NoWaitRepeatSignalOrStartReason,
+        NoWaitRepeatSignalReason, NoWaitRepeatStartReason, NoWaitRequestEndReason,
+        NoWaitSendReason, NoWaitSignalOrStartReason, NoWaitSignalReason, NoWaitStartReason,
+        NoWaitTaskCancelReason, NoWaitUnblockReason, NoWaitVersionMoveReason,
+        NoWaitWorkflowCommandReason, NodeEndCancel, NodeEndDeadline, NodeEndFailure, NodeEndReason,
+        OpsReadDeploy, OpsReadReason, OpsReadTransient, OpsRegisteredWorkflowDeploy,
+        OpsRegisteredWorkflowInvalid, OpsRegisteredWorkflowTransient, OutboxInstallDeploy,
+        OutboxInstallInvalid, OutboxInstallReason, OutboxInstallTransient, OutputWaitDeploy,
+        OutputWaitInvalid, OutputWaitReason, OutputWaitTransient, PageReadReason,
+        ParseHeldCallInvalid, ParseInvalid, ParseLostInvalid, PublishedReadDeploy,
+        PublishedReadInvalid, PublishedReadReason, PublishedReadTransient, PublishedWaitDeploy,
+        PublishedWaitInvalid, PublishedWaitReason, PublishedWaitTransient, QueueCommandDeploy,
+        QueueCommandInvalid, QueueCommandReason, QueueCommandTransient, QueueReadDeploy,
+        QueueReadInvalid, QueueReadReason, QueueReadTransient, ReadByIdDeploy, ReadByIdTransient,
+        ReadPagesDeploy, ReadPagesInvalid, ReadPagesTransient, ReadReason, ReasonCode,
+        RecordedCommandInvalid, RecordedKeyedNewRunReason, RecordedKeyedSendInvalid,
+        RecordedNewRunReason, RecordedPublishedReadInvalid, RecordedPublishedReadReason,
+        RecordedReadInvalid, RecordedReadReason, RecordedRequestEndInvalid,
+        RecordedRequestEndReason, RecordedSendInvalid, RecordedSignalInvalid,
+        RecordedSignalOrStartInvalid, RecordedSignalOrStartReason, RecordedSignalReason,
+        RecordedTaskCancelReason, RecordedUnblockReason, RecordedValueInvalid,
+        RecordedVersionMoveInvalid, RecordedVersionMoveReason, RecordedWorkflowCommandReason,
+        RegisteredWorkflowReason, RepeatBatchSendDeploy, RepeatBatchSendInvalid,
+        RepeatBatchSendReason, RepeatBatchStartDeploy, RepeatBatchStartInvalid,
+        RepeatBatchStartReason, RepeatSendDeploy, RepeatSendInvalid, RepeatSendReason,
+        RepeatSignalDeploy, RepeatSignalInvalid, RepeatSignalOrStartDeploy,
+        RepeatSignalOrStartInvalid, RepeatSignalOrStartReason, RepeatSignalReason,
+        RepeatStartDeploy, RepeatStartInvalid, RepeatStartReason, RepeatTaskRerunDeploy,
+        RepeatTaskRerunReason, RepeatWorkflowRerunDeploy, RepeatWorkflowRerunReason,
+        ReplayTestDeploy, ReplayTestInvalid, ReplayTestReason, ReplayTestTransient,
+        ReplyWaitDeploy, ReplyWaitInvalid, ReplyWaitReason, ReplyWaitTransient, RequestEndReason,
+        RunForKeyDeploy, RunForKeyInvalid, RunForKeyReason, RunForKeyTransient, RunUntilIdleReason,
+        RunWaitDeploy, RunWaitInvalid, RunWaitTransient, ScheduleChangeDeploy,
+        ScheduleChangeInvalid, ScheduleChangeReason, ScheduleChangeTransient, ScheduleCreateDeploy,
+        ScheduleCreateInvalid, ScheduleCreateReason, ScheduleCreateTransient, ScheduleFireDeploy,
+        ScheduleFireInvalid, ScheduleFireReason, ScheduleFireTransient, ScheduleFiresDeploy,
+        ScheduleFiresInvalid, ScheduleFiresReadReason, ScheduleFiresTransient, SchedulePauseDeploy,
+        SchedulePauseInvalid, SchedulePauseReason, SchedulePauseTransient, ScheduleReadDeploy,
+        ScheduleReadInvalid, ScheduleReadReason, ScheduleReadTransient, ScheduleRemoveReason,
+        SendDeploy, SendInvalid, SendReason, SendTransient, ServeDeploy, ServeInvalid, ServeReason,
+        ServeTransient, SignalDeploy, SignalInvalid, SignalOrStartDeploy, SignalOrStartInvalid,
+        SignalOrStartReason, SignalOrStartTransient, SignalReason, SignalTransient,
+        SignalWaitEndCancel, SignalWaitEndFailure, SignalWaitEndReason, StartDeploy, StartInvalid,
+        StartReason, StartTransient, StateReadDeploy, StateReadInvalid, StateReadTransient,
+        StepEndCancel, StepEndDeadline, StepEndFailure, StepEndReason, TaskCancelReason,
+        TaskRerunDeploy, TaskRerunInvalid, TaskRerunReason, TaskRerunTransient, TaskRunEndCancel,
+        TaskRunEndDeadline, TaskRunEndFailure, TaskRunEndReason, TestClockAdvanceDeploy,
+        TestClockAdvanceInvalid, TestClockAdvanceTransient, TestClockNowDeploy,
+        TestClockNowTransient, TestCreateDeploy, TestCreateInvalid, TestCreateTransient,
+        TestRunDeploy, TestRunTransient, TestRunUntilIdleDeploy, TestRunUntilIdleInvalid,
+        TestRunUntilIdleTransient, TestRuntimeReason, TestServiceReason, TokenChangeWaitDeploy,
+        TokenChangeWaitInvalid, TokenChangeWaitReason, TokenChangeWaitTransient,
+        TokenPublishedWaitDeploy, TokenPublishedWaitInvalid, TokenPublishedWaitReason,
+        TokenPublishedWaitTransient, UnblockReason, VersionMoveDeploy, VersionMoveInvalid,
+        VersionMoveReason, VersionMoveTransient, WaitReadReason, WorkerDrainDeploy,
+        WorkerDrainInvalid, WorkerDrainReason, WorkerDrainTransient, WorkflowCommandReason,
+        WorkflowRerunDeploy, WorkflowRerunInvalid, WorkflowRerunReason, WorkflowRerunTransient,
+        WorkflowRunEndCancel, WorkflowRunEndDeadline, WorkflowRunEndFailure, WorkflowRunReadReason,
     };
 }
 

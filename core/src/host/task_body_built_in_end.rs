@@ -51,6 +51,8 @@ pub fn task_body_built_in_end(code: BuiltInCode, message: String) -> RawTaskResu
         | BuiltInCode::AttemptLostAtWorkerShutdown
         | BuiltInCode::AttemptLostSeatLeaseExpired
         | BuiltInCode::AttemptLostSeatDefect
+        | BuiltInCode::AttemptLostSeatStartTimedOut
+        | BuiltInCode::AttemptLostSeatStartFailed
         | BuiltInCode::NeighbourBlockedLoop
         | BuiltInCode::NeighbourStuck
         | BuiltInCode::TaskBlockedEventLoop

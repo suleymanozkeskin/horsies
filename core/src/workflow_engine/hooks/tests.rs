@@ -949,7 +949,9 @@ async fn signal_answer(
     };
     let request = SignalSendRequest {
         target: at(h, absent),
-        expected_workflow_name: Some("wf.plain".to_owned()),
+        expected: crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun::named(
+            "wf.plain".to_owned(),
+        ),
         signal_name: "ping".to_owned(),
         payload: b"1".to_vec(),
         match_key: SignalMatchKey::NoKey,

@@ -13,7 +13,7 @@
 // - A lost reply: horsies repeats a lost write inside `giveUpAfter`, always with the same run id. After that the
 //   outcome is `MAYBE_…` with the reason `LostReply`. Its `retry` says the repair. `"SAME_CALL_AGAIN"`: the call
 //   had a key (a key, a dedup key, a feed reader name), and the same call again is safe. `"ONLY_AS_REPEAT"`: a send, a
-//   start, a signal or a rerun without a key, and only `app.repeat` is safe. `"SAME_CALL_READS_THE_STATE"`: a command,
+//   start, a signal, a signal-or-start or a rerun without a key, and only `app.repeat` is safe. `"SAME_CALL_READS_THE_STATE"`: a command,
 //   a schedule create or a schedule fire, and the same call again is safe, because it acts on the state that it finds.
 // - A failed outcome that a task or durable body never looked at ends the run as failed
 //   (`UNHANDLED_FAILED_OUTCOME`; a Maybe outcome that it never looked at: `UNHANDLED_MAYBE_OUTCOME`). A task body can
@@ -354,6 +354,8 @@ export type BuiltInCode =
   | "ATTEMPT_LOST_AT_WORKER_SHUTDOWN"
   | "ATTEMPT_LOST_SEAT_LEASE_EXPIRED"
   | "ATTEMPT_LOST_SEAT_DEFECT"
+  | "ATTEMPT_LOST_SEAT_START_TIMED_OUT"
+  | "ATTEMPT_LOST_SEAT_START_FAILED"
   | "NEIGHBOUR_BLOCKED_LOOP"
   | "NEIGHBOUR_STUCK"
   | "TASK_BLOCKED_EVENT_LOOP"
@@ -702,7 +704,7 @@ export interface InvalidConfig extends FlatReason<"INVALID_CONFIG", "AFTER_CALL_
 
 /** The reply of a write was lost after every repeat inside `giveUpAfter`; the write may have happened. `R` says the
  * repair: `"SAME_CALL_AGAIN"` for a call with a key (a key, a dedup key, a feed reader name), `"ONLY_AS_REPEAT"` for a
- * send, a start, a signal or a rerun without one, `"SAME_CALL_READS_THE_STATE"` for a command, a schedule create and a
+ * send, a start, a signal, a signal-or-start or a rerun without one, `"SAME_CALL_READS_THE_STATE"` for a command, a schedule create and a
  * schedule fire. */
 export interface LostReply<R extends LostReplyRetry = LostReplyRetry> extends ReasonShape<"LOST_REPLY", "LOST_REPLY", R> {
   /** What is unknown: after a refused repeat it holds the refusal, and from when a repeat gives a final answer. */
@@ -2253,13 +2255,19 @@ export interface StartedWithSignal<R = AnyWorkflowRunRef, S = SignalSent> extend
 export interface NotSignaledOrStarted<Why extends Reason = SignalOrStartReason> extends Outcome<"NOT_SIGNALED_OR_STARTED"> {
   readonly reason: Why;
 }
-/** The call may have committed. `run`: the run that a start would make. After a lost reply (`SAME_CALL_AGAIN`) the same
- * call again is safe: its dedup key stops a second signal, and a signal that was written answers `delivery`
- * `"DUPLICATE"`. */
-export interface MaybeSignaledOrStarted<R = AnyWorkflowRunRef, S = SignalSent, Why extends MaybeReason = MaybeReason>
-  extends Outcome<"MAYBE_SIGNALED_OR_STARTED"> {
+/** The call may have committed. `run`: the run that a start would make. With a dedup key (`SAME_CALL_AGAIN`) the same
+ * call again is safe, and a signal that was written answers `delivery` `"DUPLICATE"`. With no dedup key
+ * (`ONLY_AS_REPEAT`) `app.repeat` repairs it. */
+export interface MaybeSignaledOrStarted<
+  R = AnyWorkflowRunRef,
+  S = SignalSent,
+  Why extends MaybeReason = MaybeReason,
+  Rep = RepeatSignalOrStartOutcome<R, S>,
+> extends Outcome<"MAYBE_SIGNALED_OR_STARTED"> {
   readonly run: R;
   readonly reason: Why;
+  readonly toText: LostCallText<Why>;
+  readonly [repeatOutcome]: Rep;
   readonly [phantom]?: (sent: S) => S;
 }
 
@@ -3011,14 +3019,28 @@ export type RecordedSignalOutcome<S = SignalSent> = Signaled<S> | NotSignaled<Re
 // ── signalOrStart ────────────────────────────────────────────────────────────────────────────────────────────────────
 
 export type SignalOrStartReason = SignalOrStartTargetReason | SignalOrStartFaults;
+export type RepeatSignalOrStartReason =
+  | RepeatRefusedFirstCallNotCommitted
+  | SignalOrStartTargetReason
+  | RepeatSignalOrStartFaults;
 export type RecordedSignalOrStartReason = SignalOrStartTargetReason | RecordedSignalOrStartFaults;
 
-export type SignalOrStartOutcome<R = AnyWorkflowRunRef, S = SignalSent> =
+/** The outcome type that `app.repeat` gives for a lost signal-or-start: only one with no dedup key has a repeat. */
+export type SignalOrStartRepeat<R, S, L extends LostReply> =
+  L extends LostReply<"ONLY_AS_REPEAT"> ? RepeatSignalOrStartOutcome<R, S> : never;
+export type SignalOrStartOutcome<R = AnyWorkflowRunRef, S = SignalSent, L extends LostReply = LostReply> =
   | SignaledOpenRun<R, S>
   | StartedWithSignal<R, S>
   | KeyConflict<R>
   | NotSignaledOrStarted<SignalOrStartReason>
-  | MaybeSignaledOrStarted<R, S, LostReply<"SAME_CALL_AGAIN">>;
+  | MaybeSignaledOrStarted<R, S, L, SignalOrStartRepeat<R, S, L>>;
+export type RepeatSignalOrStartOutcome<R = AnyWorkflowRunRef, S = SignalSent> =
+  | SignaledOpenRun<R, S>
+  | StartedWithSignal<R, S>
+  | KeyConflict<R>
+  | NotSignaledOrStarted<RepeatSignalOrStartReason>
+  | MaybeSignaledOrStarted<R, S, LostReply<"ONLY_AS_REPEAT">, RepeatSignalOrStartOutcome<R, S>>
+  | MaybeSignaledOrStarted<R, S, OutcomeUnknowable, never>;
 export type RecordedSignalOrStartOutcome<R = AnyWorkflowRunRef, S = SignalSent> =
   | SignaledOpenRun<R, S>
   | StartedWithSignal<R, S>
@@ -3258,7 +3280,7 @@ export type AttemptCallFailure =
   | NotSignaled
   | MaybeSignaled<unknown, LostReply<"SAME_CALL_AGAIN">, unknown>
   | NotSignaledOrStarted
-  | MaybeSignaledOrStarted<AnyWorkflowRunRef, unknown, LostReply<"SAME_CALL_AGAIN">>
+  | MaybeSignaledOrStarted<AnyWorkflowRunRef, unknown, LostReply<"SAME_CALL_AGAIN">, unknown>
   | NotApplied
   | NotRead;
 /** What a task body returns: its value, a declared error (`E`, absent: none), the failure of one of its calls, or the
@@ -3791,6 +3813,7 @@ export type LostCall =
   | MaybeStarted<EncodedWorkflowRunRef, LostReply<"ONLY_AS_REPEAT">>
   | MaybeBatchStarted<EncodedWorkflowRunRef, LostReply<"ONLY_AS_REPEAT">>
   | MaybeSignaled<SignalSent, LostReply<"ONLY_AS_REPEAT">>
+  | MaybeSignaledOrStarted<EncodedWorkflowRunRef, SignalSent, LostReply<"ONLY_AS_REPEAT">>
   | MaybeRerun<TaskRunRef<EncodedValue, EncodedValue, EncodedError> | EncodedWorkflowRunRef, LostReply<"ONLY_AS_REPEAT">>;
 /** Reads a stored lost write of any call (`toText()` of a `MAYBE_…` outcome that `app.repeat` takes), with its values
  * left encoded. Switch on `kind`, then repeat it. */
@@ -4352,14 +4375,8 @@ export type SignalOptions<M extends MatchKey = MatchKey> = { readonly dedupKey?:
 type SignalArguments<M extends MatchKey, Opt extends SignalOptions = SignalOptions> = M extends "REQUIRED"
   ? [options: Opt & MatchKeyOption<M>]
   : [options?: Opt & MatchKeyOption<M>];
-/** The options of a signal-or-start in a caller transaction or a durable body: the start, the key, and the signal.
- * `dedupKey` is optional there: the commit, or the record of the run, decides whether the call exists. */
+/** The options of a signal-or-start: the start, the key, and the signal. */
 export type SignalOrStartOptions<M extends MatchKey = MatchKey> = KeyedStartOptions & SignalOptions<M>;
-/** The options of a signal-or-start whose reply can be lost (`app`, `attempt.app`). `dedupKey` is required: it makes the
- * same call again safe, and the signal is delivered once. */
-export type DedupedSignalOrStartOptions<M extends MatchKey = MatchKey> = SignalOrStartOptions<M> & {
-  readonly dedupKey: string;
-};
 
 /** Who makes a write call: the app (`"APP"`) or `attempt.app` (`"NO_WAIT"`). */
 type WriteCaller = "APP" | "NO_WAIT";
@@ -4372,7 +4389,9 @@ type LostClaimOfRepeat<O> = O extends { readonly kind: "NOT_SENT" }
     ? NotStarted<AttemptLostClaim>
     : O extends { readonly kind: "NOT_SIGNALED" }
       ? NotSignaled<AttemptLostClaim>
-      : never;
+      : O extends { readonly kind: "NOT_SIGNALED_OR_STARTED" }
+        ? NotSignaledOrStarted<AttemptLostClaim>
+        : never;
 
 /** The outcomes that `repeat` can give to the caller `Self`. A rerun is no call of `attempt.app`, so its `repeat` refuses
  * a `MAYBE_RERUN` by type. */
@@ -4458,22 +4477,22 @@ interface WriteCalls<Self extends WriteCaller> {
     payload: NoInfer<P>,
     ...options: SignalArguments<M, Opt>
   ): Promise<SignalOutcome<SentAnswer<R>, SignalLostReply<Opt>> | LostClaimOf<Self, NotSignaled<AttemptLostClaim>>>;
-  /** In one transaction: signals the open run of the key, or starts a run with the key and the signal. After a lost
-   * reply the same call again is safe: the dedup key stops a second signal. */
-  signalOrStart<I, O, E, N extends string, P, R, M extends MatchKey>(
+  /** In one transaction: signals the open run of the key, or starts a run with the key and the signal. The lost
+   * reply follows the dedup key. */
+  signalOrStart<I, O, E, N extends string, P, R, M extends MatchKey, const Opt extends SignalOrStartOptions = SignalOrStartOptions>(
     workflow: DurableFunctionDefinition<I, O, E>,
     input: NoInfer<I>,
     signal: SignalDefinition<N, P, R, M>,
     payload: NoInfer<P>,
-    options: DedupedSignalOrStartOptions<M>,
-  ): Promise<SignalOrStartOutcome<DurableRunRef<I, O, E>, SentAnswer<R>> | LostClaimOf<Self, NotSignaledOrStarted<AttemptLostClaim>>>;
-  signalOrStart<I, O, N extends string, P, M extends MatchKey>(
+    options: Opt & SignalOrStartOptions<M>,
+  ): Promise<SignalOrStartOutcome<DurableRunRef<I, O, E>, SentAnswer<R>, SignalLostReply<Opt>> | LostClaimOf<Self, NotSignaledOrStarted<AttemptLostClaim>>>;
+  signalOrStart<I, O, N extends string, P, M extends MatchKey, const Opt extends SignalOrStartOptions = SignalOrStartOptions>(
     workflow: GraphDefinition<I, O>,
     input: NoInfer<I>,
     signal: SignalDefinition<N, P, never, M>,
     payload: NoInfer<P>,
-    options: DedupedSignalOrStartOptions<M>,
-  ): Promise<SignalOrStartOutcome<GraphRunRef<I, O>, SignalSent> | LostClaimOf<Self, NotSignaledOrStarted<AttemptLostClaim>>>;
+    options: Opt & SignalOrStartOptions<M>,
+  ): Promise<SignalOrStartOutcome<GraphRunRef<I, O>, SignalSent, SignalLostReply<Opt>> | LostClaimOf<Self, NotSignaledOrStarted<AttemptLostClaim>>>;
   /** One read of the state of another run (not for polling loops in a task body). */
   state(run: AnyTaskRunRef): Promise<StateReadOutcome<TaskRunFacts>>;
   state(run: AnyWorkflowRunRef): Promise<StateReadOutcome<WorkflowRunFacts>>;
@@ -4483,10 +4502,10 @@ interface WriteCalls<Self extends WriteCaller> {
   workflowRun(id: WorkflowRunId): Promise<Found<EncodedWorkflowRunRef> | NotRead<WorkflowRunReadReason>>;
   /** One read of the latest value that another run published under this name. */
   published<V>(run: AnyRunRef, published: PublishedValue<V>): Promise<PublishedReadOutcome<V>>;
-  /** Repairs a lost send, start, signal or rerun that had no key (`LostReply<"ONLY_AS_REPEAT">`): it gives the first
-   * call if it committed, else it applies the same request now, with the same run id. A lost write with a key is
-   * repaired by the same call again, so the type refuses it here; so is the `MAYBE_…` of a command, a schedule create,
-   * a schedule fire and a `signalOrStart` (see each outcome). */
+  /** Repairs a lost send, start, signal or rerun that had no key, and a lost `signalOrStart` that had no `dedupKey`
+   * (`LostReply<"ONLY_AS_REPEAT">`): it gives the first call if it committed, else it applies the same request now, with
+   * the same run id. A lost write with a key, or with a `dedupKey`, is repaired by the same call again, so the type
+   * refuses it here; so is the `MAYBE_…` of a command, a schedule create and a schedule fire (see each outcome). */
   repeat<O extends RepeatOutcomeFor<Self>>(maybe: Repeatable<O>): Promise<O | LostClaimOf<Self, LostClaimOfRepeat<O>>>;
 }
 
@@ -6751,6 +6770,17 @@ export type RepeatSignalDeploy =
 export type RepeatSignalInvalid = "SIGNAL_NOT_DECLARED";
 export type RepeatSignalFaults = DeployError<RepeatSignalDeploy> | InvalidCall<RepeatSignalInvalid>;
 
+// profile repeat_signal_or_start
+export type RepeatSignalOrStartDeploy =
+  | "WORKFLOW_VERSION_NOT_REGISTERED" | "WAKE_UP_ROUTE_NOT_REGISTERED" | "RETENTION_CLASS_NOT_REGISTERED"
+  | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "CLUSTER_SETTINGS_NOT_REGISTERED"
+  | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED"
+  | "SENDS_AND_STARTS_TURNED_OFF" | "RUN_VALUE_UNREADABLE";
+export type RepeatSignalOrStartInvalid =
+  | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM" | "SIGNAL_NOT_DECLARED";
+export type RepeatSignalOrStartFaults =
+  | DeployError<RepeatSignalOrStartDeploy> | InvalidCall<RepeatSignalOrStartInvalid>;
+
 // profile repeat_task_rerun
 export type RepeatTaskRerunDeploy =
   | "TASK_NOT_REGISTERED" | "TASK_NOT_QUEUED" | "QUEUE_NOT_REGISTERED" | "QUEUE_NOT_SERVED_FOR_TASK_MODE"
@@ -8075,9 +8105,9 @@ export type TaskRunEndFailure =
   | "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE" | "STEP_TRANSACTION_ABORTED" | "ATTEMPT_CRASHED_ITS_CHILD_PROCESS"
   | "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS" | "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED"
   | "ATTEMPT_LOST_WITH_WORKER" | "ATTEMPT_LOST_AT_WORKER_SHUTDOWN" | "ATTEMPT_LOST_SEAT_LEASE_EXPIRED"
-  | "ATTEMPT_LOST_SEAT_DEFECT" | "NEIGHBOUR_BLOCKED_LOOP" | "NEIGHBOUR_STUCK" | "TASK_BLOCKED_EVENT_LOOP"
-  | "WORKER_RESOLUTION_ERROR" | "WORKER_SERIALIZATION_ERROR" | "TASK_CANCELLED" | "VALUE_TOO_LARGE_TO_RECORD"
-  | "VALUE_TOO_LARGE_TO_PUBLISH";
+  | "ATTEMPT_LOST_SEAT_DEFECT" | "ATTEMPT_LOST_SEAT_START_TIMED_OUT" | "ATTEMPT_LOST_SEAT_START_FAILED"
+  | "NEIGHBOUR_BLOCKED_LOOP" | "NEIGHBOUR_STUCK" | "TASK_BLOCKED_EVENT_LOOP" | "WORKER_RESOLUTION_ERROR"
+  | "WORKER_SERIALIZATION_ERROR" | "TASK_CANCELLED" | "VALUE_TOO_LARGE_TO_RECORD" | "VALUE_TOO_LARGE_TO_PUBLISH";
 export type TaskRunEndCancel =
   | "TASK_RUN_CANCELLED_BY_OPERATOR" | "CANCELLED_BY_WORKFLOW_ENDING" | "STOPPED_BY_WORKFLOW_CODE" | "CANCELLED_BY_RUN"
   | "REFUSED_BY_RUN_LIMIT";
@@ -8095,9 +8125,10 @@ export type StepEndFailure =
   | "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE" | "STEP_TRANSACTION_ABORTED" | "ATTEMPT_CRASHED_ITS_CHILD_PROCESS"
   | "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS" | "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED"
   | "ATTEMPT_LOST_WITH_WORKER" | "ATTEMPT_LOST_AT_WORKER_SHUTDOWN" | "ATTEMPT_LOST_SEAT_LEASE_EXPIRED"
-  | "ATTEMPT_LOST_SEAT_DEFECT" | "NEIGHBOUR_BLOCKED_LOOP" | "NEIGHBOUR_STUCK" | "TASK_BLOCKED_EVENT_LOOP"
-  | "WORKER_RESOLUTION_ERROR" | "WORKER_SERIALIZATION_ERROR" | "TASK_CANCELLED" | "VALUE_TOO_LARGE_TO_RECORD"
-  | "VALUE_TOO_LARGE_TO_PUBLISH" | "STEP_INPUT_REFUSED" | "RUN_LIMIT_FULL";
+  | "ATTEMPT_LOST_SEAT_DEFECT" | "ATTEMPT_LOST_SEAT_START_TIMED_OUT" | "ATTEMPT_LOST_SEAT_START_FAILED"
+  | "NEIGHBOUR_BLOCKED_LOOP" | "NEIGHBOUR_STUCK" | "TASK_BLOCKED_EVENT_LOOP" | "WORKER_RESOLUTION_ERROR"
+  | "WORKER_SERIALIZATION_ERROR" | "TASK_CANCELLED" | "VALUE_TOO_LARGE_TO_RECORD" | "VALUE_TOO_LARGE_TO_PUBLISH"
+  | "STEP_INPUT_REFUSED" | "RUN_LIMIT_FULL";
 export type StepEndCancel =
   | "TASK_RUN_CANCELLED_BY_OPERATOR" | "CANCELLED_BY_WORKFLOW_ENDING" | "STOPPED_BY_WORKFLOW_CODE" | "CANCELLED_BY_RUN"
   | "REFUSED_BY_RUN_LIMIT";
@@ -8143,10 +8174,11 @@ export type NodeEndFailure =
   | "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE" | "STEP_TRANSACTION_ABORTED" | "ATTEMPT_CRASHED_ITS_CHILD_PROCESS"
   | "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS" | "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED"
   | "ATTEMPT_LOST_WITH_WORKER" | "ATTEMPT_LOST_AT_WORKER_SHUTDOWN" | "ATTEMPT_LOST_SEAT_LEASE_EXPIRED"
-  | "ATTEMPT_LOST_SEAT_DEFECT" | "NEIGHBOUR_BLOCKED_LOOP" | "NEIGHBOUR_STUCK" | "TASK_BLOCKED_EVENT_LOOP"
-  | "WORKER_RESOLUTION_ERROR" | "WORKER_SERIALIZATION_ERROR" | "TASK_CANCELLED" | "VALUE_TOO_LARGE_TO_RECORD"
-  | "VALUE_TOO_LARGE_TO_PUBLISH" | "FAILED_BY_OPERATOR" | "FAILED_BY_RUN" | "STEP_INPUT_REFUSED" | "RUN_LIMIT_FULL"
-  | "CHILD_DEPTH_LIMIT_REACHED" | "SIGNAL_WAIT_TIMED_OUT";
+  | "ATTEMPT_LOST_SEAT_DEFECT" | "ATTEMPT_LOST_SEAT_START_TIMED_OUT" | "ATTEMPT_LOST_SEAT_START_FAILED"
+  | "NEIGHBOUR_BLOCKED_LOOP" | "NEIGHBOUR_STUCK" | "TASK_BLOCKED_EVENT_LOOP" | "WORKER_RESOLUTION_ERROR"
+  | "WORKER_SERIALIZATION_ERROR" | "TASK_CANCELLED" | "VALUE_TOO_LARGE_TO_RECORD" | "VALUE_TOO_LARGE_TO_PUBLISH"
+  | "FAILED_BY_OPERATOR" | "FAILED_BY_RUN" | "STEP_INPUT_REFUSED" | "RUN_LIMIT_FULL" | "CHILD_DEPTH_LIMIT_REACHED"
+  | "SIGNAL_WAIT_TIMED_OUT";
 export type NodeEndCancel =
   | "TASK_RUN_CANCELLED_BY_OPERATOR" | "CANCELLED_BY_WORKFLOW_ENDING" | "STOPPED_BY_WORKFLOW_CODE" | "CANCELLED_BY_RUN"
   | "REFUSED_BY_RUN_LIMIT" | "CANCELLED_BY_OPERATOR" | "CANCELLED_BY_PARENT" | "END_REQUEST_ACCEPTED_BY_CODE"

@@ -85,7 +85,8 @@ pub use unhandled_maybe_outcome::{
 pub use crate::core::defaults::{BATCH_ITEM_MAXIMUM, START_STEPS_ITEM_MAXIMUM};
 pub use crate::core::registry::task::{TaskRegistrationRefused, TaskRegistry};
 pub use crate::core::task::fn_trait::{
-    AsyncTaskFn, BlockingTaskFn, RawTaskResult, RegisteredTask, TaskMetadata, TaskModule,
+    AsyncTaskFn, BlockingTaskFn, HostSeat, HostSeatRefused, HostSeatStart, RawTaskResult,
+    RegisteredTask, TaskMetadata, TaskModule,
 };
 pub use crate::core::task::{
     BuiltInTaskCode, CatalogOnlyCode, ContractCode, CustomCode, CustomCodeRefused, ExceptionRecord,

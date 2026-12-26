@@ -66,6 +66,7 @@ names = [
   "NoWaitUnblockReason", "RecordedUnblockOutcome", "RecordedUnblockReason", "OutboxInstallOutcome",
   "OutboxInstallReason", "ReplayTestOutcome", "ReplayTestReason", "ReplayAnswer", "DatabaseTimeOutcome",
   "HealthOutcome", "FeedPositionOutcome", "DedupSignalOutcome", "NoWaitDedupSignalOutcome",
+  "DedupSignalOrStartOutcome", "NoWaitDedupSignalOrStartOutcome",
   "RegisteredWorkflowOutcome", "RegisteredWorkflowReason", "ScheduleCreateOutcome", "ScheduleCreateReason",
   "ScheduleChangeOutcome", "ScheduleChangeReason", "ScheduleRemoveOutcome", "ScheduleRemoveReason",
   "AttemptPublishedReadOutcome", "AttemptReadReason", "NewSegmentReason",

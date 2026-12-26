@@ -143,7 +143,9 @@ pub(super) async fn command(
 async fn signal(url: &str, begun: &BegunWakeUp) -> Outcome {
     let request = SignalSendRequest {
         target: location(begun),
-        expected_workflow_name: Some(FLOW.to_owned()),
+        expected: crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun::named(
+            FLOW.to_owned(),
+        ),
         signal_name: SIGNAL.to_owned(),
         payload: b"1".to_vec(),
         match_key: SignalMatchKey::NoKey,

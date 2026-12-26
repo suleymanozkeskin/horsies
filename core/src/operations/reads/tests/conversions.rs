@@ -370,17 +370,18 @@ fn each_change_wait_error_has_its_own_answer() {
 #[test]
 fn each_reply_wait_error_has_its_own_answer() {
     let call = CallName::WaitReply;
-    assert_eq!(
-        refused_kind(read_failure(
-            call,
-            ReplyWaitError::ReceiverAbsent(WorkflowAbsenceReason::RunDroppedByRetention)
-        )),
-        RefusalKind::RunDroppedByRetention
-    );
+    for dropped in [
+        ReplyWaitError::ReceiverAbsent(WorkflowAbsenceReason::RunDroppedByRetention),
+        ReplyWaitError::SignalNotFound,
+    ] {
+        assert_eq!(
+            refused_kind(read_failure(call, dropped)),
+            RefusalKind::RunDroppedByRetention
+        );
+    }
     for contract in [
         ReplyWaitError::ReceiverAbsent(WorkflowAbsenceReason::RunNotFound),
         ReplyWaitError::ReceiverAbsent(WorkflowAbsenceReason::RunNotFoundMayStillCommit),
-        ReplyWaitError::SignalNotFound,
     ] {
         assert!(matches!(
             defect_cause(read_failure(call, contract)),

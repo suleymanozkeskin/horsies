@@ -83,6 +83,7 @@ describe("the parse of any stored lost call", () => {
     ["WORKFLOW_START_BATCH", OF_WORKFLOW, "MAYBE_BATCH_STARTED"],
     ["WORKFLOW_RERUN", OF_WORKFLOW, "MAYBE_RERUN"],
     ["SIGNAL", OF_SIGNAL, "MAYBE_SIGNALED"],
+    ["SIGNAL_OR_START", OF_WORKFLOW, "MAYBE_SIGNALED_OR_STARTED"],
   ];
 
   for (const [operation, named, answer] of ANSWERS) {
@@ -90,10 +91,6 @@ describe("the parse of any stored lost call", () => {
       assert.equal(answerFor(operation, named, parseLostCall), answer);
     });
   }
-
-  it("refuses a lost signal-or-start, which `app.repeat` does not take", () => {
-    assert.equal(answerFor("SIGNAL_OR_START", OF_WORKFLOW, parseLostCall), "TEXT_OF_ANOTHER_KIND");
-  });
 
   it("an operation that the client does not know is a defect that names it", () => {
     assert.throws(() => answerFor("TASK_COPY", OF_TASK, parseLostCall), { name: "HorsiesDefect", message: /TASK_COPY/u });
