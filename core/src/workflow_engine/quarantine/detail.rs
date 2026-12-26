@@ -304,7 +304,7 @@ pub enum ReturnFault {
     /// no stored form.
     ValueNotStorable,
     /// A text that is no JSON, so no row can hold it.
-    RefusedByStorage,
+    TextNotJson,
 }
 
 /// The detail of a quarantine: one variant per reason.
@@ -404,7 +404,7 @@ pub enum QuarantineDetail {
     /// 22: the function returned a value that has no stored form.
     ReturnValueNotStorable { message: DetailText },
     /// 23: the text of the returned value is no JSON.
-    ResultRefusedByStorage { message: DetailText },
+    ReturnTextNotJson { message: DetailText },
 }
 
 /// A stored detail that does not decode: a defect of its writer or a row that
@@ -449,7 +449,7 @@ impl QuarantineDetail {
             Self::ReturnTypeMismatch { .. } => QuarantineReason::ReturnTypeMismatch,
             Self::ReturnNotATaskResult { .. } => QuarantineReason::ReturnNotATaskResult,
             Self::ReturnValueNotStorable { .. } => QuarantineReason::ReturnValueNotStorable,
-            Self::ResultRefusedByStorage { .. } => QuarantineReason::ResultRefusedByStorage,
+            Self::ReturnTextNotJson { .. } => QuarantineReason::ReturnTextNotJson,
         }
     }
 
@@ -469,7 +469,7 @@ impl QuarantineDetail {
             ReturnFault::TypeMismatch => Self::ReturnTypeMismatch { message },
             ReturnFault::NotAResult => Self::ReturnNotATaskResult { message },
             ReturnFault::ValueNotStorable => Self::ReturnValueNotStorable { message },
-            ReturnFault::RefusedByStorage => Self::ResultRefusedByStorage { message },
+            ReturnFault::TextNotJson => Self::ReturnTextNotJson { message },
         }
     }
 
@@ -614,7 +614,7 @@ impl QuarantineDetail {
             Self::ReturnTypeMismatch { .. }
             | Self::ReturnNotATaskResult { .. }
             | Self::ReturnValueNotStorable { .. }
-            | Self::ResultRefusedByStorage { .. } => &mut data,
+            | Self::ReturnTextNotJson { .. } => &mut data,
         };
         data.bytes
     }
@@ -807,7 +807,7 @@ pub fn render_quarantine_detail(detail: &QuarantineDetail) -> String {
         D::ReturnTypeMismatch { message }
         | D::ReturnNotATaskResult { message }
         | D::ReturnValueNotStorable { message }
-        | D::ResultRefusedByStorage { message } => message.as_str().to_owned(),
+        | D::ReturnTextNotJson { message } => message.as_str().to_owned(),
     }
 }
 

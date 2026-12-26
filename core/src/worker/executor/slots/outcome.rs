@@ -274,13 +274,16 @@ pub(crate) fn compute_retry_delay(
 }
 
 /// The retry that the policy of `task` admits after its body ended and the value
-/// codec or the database refused what the body returned. The attempt has no
-/// suspect facts, so the next one keeps its declared route. Pure but for the
-/// jitter of the policy.
-pub(crate) fn retry_after_refused_result(task: &ClaimedTask) -> Option<EndTaskRunRetry> {
-    let code = BuiltInCode::ResultRefusedByStorage.as_str();
+/// codec or the database refused what the body returned (`code` is
+/// `RESULT_REFUSED_BY_VALUE_CODEC` or `RESULT_REFUSED_BY_DATABASE`). The attempt
+/// has no suspect facts, so the next one keeps its declared route. Pure but for
+/// the jitter of the policy.
+pub(crate) fn retry_after_refused_result(
+    task: &ClaimedTask,
+    code: BuiltInCode,
+) -> Option<EndTaskRunRetry> {
     let probation = decide_solo_probation(0, SeatEndCode::BodyEnded);
-    compute_retry_delay(task, Some(code)).map(|delay| EndTaskRunRetry {
+    compute_retry_delay(task, Some(code.as_str())).map(|delay| EndTaskRunRetry {
         delay,
         retry_route_id: None,
         next_suspect_count: Some(i16::from(probation.next_suspect_count())),

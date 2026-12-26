@@ -88,8 +88,8 @@ fn a_refused_return_quarantines_with_the_reason_of_its_fault() {
             QuarantineReason::ReturnValueNotStorable,
         ),
         (
-            ReturnFault::RefusedByStorage,
-            QuarantineReason::ResultRefusedByStorage,
+            ReturnFault::TextNotJson,
+            QuarantineReason::ReturnTextNotJson,
         ),
     ] {
         let end = HostBodyEnd::ReturnRefused {

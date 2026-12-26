@@ -156,7 +156,7 @@ impl ValueCodec for RefusingOneValue {
 /// the function gets the failure and goes on.
 #[tokio::test]
 async fn an_inline_output_that_the_codec_refuses_fails_its_step() {
-    let code = BuiltInCode::ResultRefusedByStorage.as_str();
+    let code = BuiltInCode::ResultRefusedByValueCodec.as_str();
     let ends = Attempts {
         end: Some((Some(code.to_owned()), Some(1))),
         superseded: 0,

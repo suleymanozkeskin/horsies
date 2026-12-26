@@ -148,7 +148,8 @@ impl ValueCodec for RefusingCodec {
 
 /// The body returned, and the value codec refuses its result for one half of
 /// the self-stop time. The run gets another attempt when its policy names
-/// `RESULT_REFUSED_BY_STORAGE`, and ends failed when it does not.
+/// `RESULT_REFUSED_BY_VALUE_CODEC`, and ends failed when it does not (even if
+/// the policy names `RESULT_REFUSED_BY_DATABASE`).
 #[tokio::test]
 async fn a_result_that_the_codec_refuses_is_retried_when_the_policy_names_its_code() {
     let fx = TaskSendFixture::new().await;
@@ -183,7 +184,8 @@ async fn a_result_that_the_codec_refuses_is_retried_when_the_policy_names_its_co
         writer.settle(&task, end).await
     };
 
-    let retried = settle(BuiltInCode::ResultRefusedByStorage.as_str()).await;
+    let retried = settle(BuiltInCode::ResultRefusedByValueCodec.as_str()).await;
+    let ended_db_only = settle(BuiltInCode::ResultRefusedByDatabase.as_str()).await;
     let ended = settle("CUSTOM_ERR").await;
 
     assert!(
@@ -192,6 +194,10 @@ async fn a_result_that_the_codec_refuses_is_retried_when_the_policy_names_its_co
             Settlement::Written(WrittenEnd::RetryScheduled { retry_count: 1, .. })
         ),
         "{retried:?}"
+    );
+    assert_eq!(
+        ended_db_only,
+        Settlement::Written(WrittenEnd::Terminal(TerminalState::Failed))
     );
     assert_eq!(
         ended,

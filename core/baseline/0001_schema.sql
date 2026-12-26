@@ -1882,7 +1882,7 @@ CREATE TABLE horsies_workflow_runs (
                                           -- for this run, in the wake-up that reached the crash limit), 18
                                           -- NEW_SEGMENT_DROPS_BUFFERED_SIGNAL, 19 NEW_SEGMENT_CHANGES_RUN_LIMIT, 20
                                           -- RETURN_TYPE_MISMATCH, 21 RETURN_NOT_A_TASK_RESULT, 22
-                                          -- RETURN_VALUE_NOT_STORABLE, 23 RESULT_REFUSED_BY_STORAGE.
+                                          -- RETURN_VALUE_NOT_STORABLE, 23 RETURN_TEXT_NOT_JSON.
                                           -- States 5 and 6: 4, 7, 9 and 17 only
     intended_end smallint NULL,           -- states 4, 5: 7 completed (a durable Ok that waits for its cleanup), 8
                                           -- failed, 9 cancelled, 10 expired

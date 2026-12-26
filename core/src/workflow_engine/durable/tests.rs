@@ -158,7 +158,9 @@ fn durable_registration() -> RegistrationRequest {
                 .as_str()
                 .to_owned(),
             BuiltInCode::ResultTooLarge.as_str().to_owned(),
-            BuiltInCode::ResultRefusedByStorage.as_str().to_owned(),
+            BuiltInCode::ResultRefusedByValueCodec.as_str().to_owned(),
+            BuiltInCode::ResultRefusedByDatabase.as_str().to_owned(),
+            BuiltInCode::ReturnTextNotJson.as_str().to_owned(),
             "APP_DECLARED_ERR".to_owned(),
         ],
         queues: vec![QueueDeclaration {

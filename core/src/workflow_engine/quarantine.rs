@@ -203,7 +203,7 @@ pub const fn reach_of(reason: QuarantineReason) -> QuarantineReach {
         | QuarantineReason::ReturnTypeMismatch
         | QuarantineReason::ReturnNotATaskResult
         | QuarantineReason::ReturnValueNotStorable
-        | QuarantineReason::ResultRefusedByStorage
+        | QuarantineReason::ReturnTextNotJson
         | QuarantineReason::DurableSuspendSwallowed
         | QuarantineReason::StepStartDeploymentProblem => QuarantineReach::ActiveRunOnly,
     }

@@ -135,8 +135,12 @@ impl EndBatchWriter for CoreEndBatchWriter {
 }
 
 /// Maps a [`TerminalizationError`] to a retry-classified [`EndBatchWriteError`].
-/// A value or a field that the core refuses before the send is the fault of
-/// one row.
+/// A value refused by the app's value codec is the fault of one row. The seven
+/// engine invariants (`MissingFence`, `FenceTaskRunIdMismatch`, `MissingSeatEnd`,
+/// `ExitFacts`, `InvalidErrorCode`, `RetryDelayOverflow`, `SuspectCountOutOfRange`)
+/// cannot come from user input, a stored row, or a child frame: they are
+/// programmer defects and crash loud with subject and cause instead of being
+/// disguised as a database refusal.
 pub(crate) fn classify_terminalization_error(err: TerminalizationError) -> EndBatchWriteError {
     match err {
         TerminalizationError::Broker(BrokerError::Statement(failure)) => {
@@ -146,17 +150,14 @@ pub(crate) fn classify_terminalization_error(err: TerminalizationError) -> EndBa
             fault: RowFault::ValueRefusedByCodec,
             detail: refused.to_string(),
         },
-        refused @ (TerminalizationError::MissingFence { .. }
+        defect @ (TerminalizationError::MissingFence { .. }
         | TerminalizationError::FenceTaskRunIdMismatch { .. }
         | TerminalizationError::MissingSeatEnd { .. }
         | TerminalizationError::ExitFacts { .. }
         | TerminalizationError::InvalidErrorCode { .. }
         | TerminalizationError::RetryDelayOverflow { .. }
         | TerminalizationError::SuspectCountOutOfRange { .. }) => {
-            EndBatchWriteError::RowUnstorable {
-                fault: RowFault::ContentRefused,
-                detail: refused.to_string(),
-            }
+            panic!("engine invariant violated while preparing an end batch: {defect}")
         }
         other @ (TerminalizationError::Broker(
             BrokerError::InvalidWorkflowNodeStatus

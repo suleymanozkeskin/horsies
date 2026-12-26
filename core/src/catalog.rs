@@ -305,12 +305,14 @@ mod tests {
         assert_python_members::<OperationalCode>(&[
             "UNHANDLED_EXCEPTION",
             "WORKER_RESOLUTION_ERROR",
-            "RESULT_REFUSED_BY_STORAGE",
+            "RESULT_REFUSED_BY_VALUE_CODEC",
+            "RESULT_REFUSED_BY_DATABASE",
             "NEIGHBOUR_BLOCKED_LOOP",
         ]);
         assert_python_members::<ContractCode>(&[
             "RETURN_TYPE_MISMATCH",
             "RETURN_VALUE_NOT_STORABLE",
+            "RETURN_TEXT_NOT_JSON",
         ]);
         assert_python_members::<OutcomeCode>(&["TASK_CANCELLED", "TASK_TIMEOUT"]);
     }
