@@ -116,6 +116,9 @@ pub(super) enum StopRest {
     Nothing,
     /// The slice had no room, or no limit key lock, for the first of them.
     Steps,
+    /// A task run's end leaf is not made yet: maintenance creates it and the
+    /// caller tries again after a delay.
+    LeafNotMade { task_run_id: Uuid },
 }
 
 /// What a stop did.
@@ -197,7 +200,8 @@ impl TaskStop<'_> {
     ///
     /// Effects: ends task runs, takes their items out of the inbox of the run, asks
     /// begun attempts to stop, and owes notices. It ends no step. It does not
-    /// commit.
+    /// commit. [`LeafAnswer::LeafGone`]: an item's end leaf is gone from an
+    /// uncovered window, so the caller rolls back and answers that the run is absent.
     ///
     /// Errors: a statement failed; the caller rolls back.
     pub(super) async fn stop_in(
@@ -206,9 +210,9 @@ impl TaskStop<'_> {
         steps: &[StartedTaskStep],
         hook_keys: &[(i32, Uuid)],
         bound: StopBound<'_>,
-    ) -> Result<StoppedTaskSteps, BrokerError> {
+    ) -> Result<LeafAnswer<StoppedTaskSteps>, BrokerError> {
         let FoundSteps { not_begun, begun } = self.find_in(tx, steps).await?;
-        let (not_begun, rest) = first_steps(not_begun, bound);
+        let (not_begun, slice_rest) = first_steps(not_begun, bound);
         if !not_begun.is_empty() {
             // The registration of the code can wait for another writer, so it comes
             // before the limit key locks.
@@ -222,8 +226,13 @@ impl TaskStop<'_> {
             .chain(hook_keys.iter().copied())
             .collect();
         lock_limit_key_pairs_in(tx, self.log, &keys, self.deadline).await?;
-        let mut stopped = self.cancel_in(tx, &not_begun).await?;
-        stopped.rest = rest;
+        let mut stopped = match self.cancel_in(tx, &not_begun).await? {
+            LeafAnswer::Answered(stopped) => stopped,
+            LeafAnswer::LeafGone => return Ok(LeafAnswer::LeafGone),
+        };
+        if slice_rest == StopRest::Steps {
+            stopped.rest = StopRest::Steps;
+        }
         match self.begun_attempts {
             BegunAttempts::AskedToStop if !begun.is_empty() => {
                 self.ask_to_stop_in(tx, &begun).await?;
@@ -231,7 +240,7 @@ impl TaskStop<'_> {
             }
             BegunAttempts::AskedToStop | BegunAttempts::GoOn => {}
         }
-        Ok(stopped)
+        Ok(LeafAnswer::Answered(stopped))
     }
 
     /// Reads the queue entries of `steps`. Reads only.
@@ -278,9 +287,9 @@ impl TaskStop<'_> {
         &self,
         tx: &mut Transaction<'_>,
         not_begun: &[NotBegunStep],
-    ) -> Result<StoppedTaskSteps, BrokerError> {
+    ) -> Result<LeafAnswer<StoppedTaskSteps>, BrokerError> {
         if not_begun.is_empty() {
-            return Ok(StoppedTaskSteps::default());
+            return Ok(LeafAnswer::Answered(StoppedTaskSteps::default()));
         }
         let class_id = self.run.retention_class_id;
         let (ended_by, code) = (self.stopper.ended_by(), self.stopper.error_code());
@@ -301,18 +310,23 @@ impl TaskStop<'_> {
             self.deadline,
         );
         let ended = end.await?;
-        let applied: BTreeSet<Uuid> = ended
-            .results
-            .iter()
-            .filter(|(_task_run, outcome)| {
-                matches!(
-                    outcome,
-                    EndTaskRunItemOutcome::Applied { .. }
-                        | EndTaskRunItemOutcome::AlreadyApplied { .. }
-                )
-            })
-            .map(|(task_run, _outcome)| *task_run)
-            .collect();
+        let mut applied: BTreeSet<Uuid> = BTreeSet::new();
+        let mut leaf_not_made: Option<Uuid> = None;
+        for (task_run, outcome) in ended.results {
+            match outcome {
+                EndTaskRunItemOutcome::Applied { .. }
+                | EndTaskRunItemOutcome::AlreadyApplied { .. } => {
+                    let _ = applied.insert(task_run);
+                }
+                EndTaskRunItemOutcome::LeafGone { .. } => return Ok(LeafAnswer::LeafGone),
+                EndTaskRunItemOutcome::LeafNotMade { .. } => {
+                    let _ = leaf_not_made.get_or_insert(task_run);
+                }
+                EndTaskRunItemOutcome::LostClaim { .. }
+                | EndTaskRunItemOutcome::SourceStateConflict { .. }
+                | EndTaskRunItemOutcome::TaskAbsent => {}
+            }
+        }
         let cancelled: Vec<StartedTaskStep> = not_begun
             .iter()
             .map(|found| found.step)
@@ -327,11 +341,15 @@ impl TaskStop<'_> {
                 .finish();
             let _deleted: u64 = execute_in(tx, self.log, &delete, self.deadline).await?;
         }
-        Ok(StoppedTaskSteps {
+        let rest = match leaf_not_made {
+            Some(task_run_id) => StopRest::LeafNotMade { task_run_id },
+            None => StopRest::Nothing,
+        };
+        Ok(LeafAnswer::Answered(StoppedTaskSteps {
             cancelled,
             owes_notices: ended.emitted_notices,
-            rest: StopRest::Nothing,
-        })
+            rest,
+        }))
     }
 
     /// Asks the attempts of the task runs `begun` to stop, with a notice for each.

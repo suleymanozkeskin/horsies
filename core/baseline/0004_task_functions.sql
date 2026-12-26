@@ -1086,6 +1086,15 @@ DECLARE
     v_retry_wf_id uuid;
     v_error_code_ids integer[];
     v_leaf text;
+    v_rc_kind smallint;
+    v_rc_leaf_days smallint;
+    v_birth_date date;
+    v_leaf_width integer;
+    v_lower_date date;
+    v_upper_date date;
+    v_today date;
+    v_range_state smallint;
+    v_range_purged_at timestamptz;
     v_ma smallint;
     v_kd uuid;
     v_ord integer;
@@ -1469,8 +1478,10 @@ BEGIN
         END LOOP;
     END IF;
 
-    -- An insert into a missing leaf fails the whole batch. So an entry whose leaf is missing is not ended: its item
-    -- answers MISSING_LEAF with the name of the leaf, and the other items of the batch are written.
+    -- An insert into a missing leaf fails the whole batch. So an entry whose leaf is missing is not ended, and the
+    -- other items of the batch are written. The answer tells apart a leaf of a window that maintenance covers
+    -- (LEAF_NOT_MADE: try again later) from a leaf of a window that maintenance does not cover (LEAF_GONE: upper date
+    -- at or before today, or range closed-purged, detaching, or dropped).
     FOR v_i, v_leaf IN
         SELECT DISTINCT ON (u.ord) u.ord::integer, leaf.leaf_name
         FROM unnest(p_task_run_ids, p_retention_class_ids)
@@ -1488,11 +1499,48 @@ BEGIN
                    )
             WHERE p_retries IS NOT NULL AND p_retries[u.ord] IS TRUE
         ) leaf
-        WHERE leaf.leaf_name IS NOT NULL
+        WHERE v_out_statuses[u.ord] IS NULL
+          AND leaf.leaf_name IS NOT NULL
           AND to_regclass(format('horsies.%I', leaf.leaf_name)) IS NULL
         ORDER BY u.ord, leaf.place
     LOOP
-        v_out_statuses[v_i] := 'MISSING_LEAF';
+        v_tid := p_task_run_ids[v_i];
+        v_cls := p_retention_class_ids[v_i];
+        SELECT rc.kind, rc.leaf_days
+        INTO v_rc_kind, v_rc_leaf_days
+        FROM horsies_retention_classes rc
+        WHERE rc.retention_class_id = v_cls;
+
+        IF v_rc_kind = 2 THEN
+            v_out_statuses[v_i] := 'LEAF_NOT_MADE';
+        ELSIF v_rc_kind = 1 THEN
+            v_birth_date := (horsies_uuid_time(v_tid) AT TIME ZONE 'UTC')::date;
+            v_leaf_width := greatest(coalesce(v_rc_leaf_days, 1)::integer, 1);
+            v_lower_date := DATE '1970-01-01'
+                + ((floor((v_birth_date - DATE '1970-01-01')::numeric / v_leaf_width)::integer) * v_leaf_width);
+            v_upper_date := v_lower_date + v_leaf_width;
+            v_today := (horsies_now() AT TIME ZONE 'UTC')::date;
+
+            SELECT r.state, r.purged_at
+            INTO v_range_state, v_range_purged_at
+            FROM horsies_partition_ranges r
+            WHERE r.retention_class_id = v_cls
+              AND r.lower_id <= v_tid
+              AND r.upper_id > v_tid;
+
+            IF v_upper_date > v_today
+               AND (
+                   NOT FOUND
+                   OR v_range_state IN (1, 5)
+                   OR (v_range_state = 2 AND v_range_purged_at IS NULL)
+               ) THEN
+                v_out_statuses[v_i] := 'LEAF_NOT_MADE';
+            ELSE
+                v_out_statuses[v_i] := 'LEAF_GONE';
+            END IF;
+        ELSE
+            v_out_statuses[v_i] := 'LEAF_GONE';
+        END IF;
         v_out_missing_leaves[v_i] := v_leaf;
     END LOOP;
 
@@ -2662,8 +2710,8 @@ END;
 $horsies$;
 
 -- The end of one item over `horsies_end_task_run_batch`, for the SQL functions and the statements that end one run.
--- It raises where the batch answers MISSING_LEAF or NEEDS_TRANSACTION: these callers have written rows of the same
--- transaction or do not read the answer, and an end that was not written must undo them.
+-- It raises where the batch answers LEAF_NOT_MADE, LEAF_GONE, or NEEDS_TRANSACTION: these callers have written rows of
+-- the same transaction or do not read the answer, and an end that was not written must undo them.
 CREATE FUNCTION horsies_end_task_run(
     p_task_run_id uuid,
     p_retention_class_id smallint,
@@ -2727,9 +2775,9 @@ BEGIN
         p_lookup_key_digests => ARRAY[p_key_digest IS NULL]
     ) b;
 
-    IF v_end.write_status = 'MISSING_LEAF' THEN
-        RAISE EXCEPTION 'horsies_end_task_run: task run % is not ended, its leaf % is missing',
-            p_task_run_id, v_end.missing_leaf
+    IF v_end.write_status IN ('LEAF_NOT_MADE', 'LEAF_GONE') THEN
+        RAISE EXCEPTION 'horsies_end_task_run: task run % is not ended, its leaf % is missing (%)',
+            p_task_run_id, v_end.missing_leaf, v_end.write_status
             USING ERRCODE = 'check_violation';
     ELSIF v_end.write_status = 'NEEDS_TRANSACTION' THEN
         RAISE EXCEPTION 'horsies_end_task_run: task run % is not ended, the transaction is not READ COMMITTED',

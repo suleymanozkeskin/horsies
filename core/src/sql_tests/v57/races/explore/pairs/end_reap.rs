@@ -184,7 +184,8 @@ fn worker_failures(end: &SessionEnd<Outcome>) -> Vec<String> {
             EndTaskRunItemOutcome::AlreadyApplied { .. }
             | EndTaskRunItemOutcome::SourceStateConflict { .. }
             | EndTaskRunItemOutcome::TaskAbsent
-            | EndTaskRunItemOutcome::MissingLeaf { .. } => {
+            | EndTaskRunItemOutcome::LeafNotMade { .. }
+            | EndTaskRunItemOutcome::LeafGone { .. } => {
                 Some(format!("worker: item {index} answered {outcome:?}"))
             }
         })

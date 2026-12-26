@@ -29,7 +29,7 @@ use crate::broker::terminalization::{
 use crate::catalog::{AttemptEndedBy, RunEndKind, SeatEndCode};
 use crate::db::{CorePool, IsolationLevel, ParameterType, Transaction, WorkDeadline};
 use crate::workflow_engine::durable::{
-    lookup_engine_error_code_id_in, DurableBodyError, DurableStepState,
+    lookup_engine_error_code_id_in, DeferredCallCause, DurableBodyError, DurableStepState,
     ERROR_CODE_CANCELLED_BY_WORKFLOW_ENDING,
 };
 
@@ -51,13 +51,17 @@ pub(super) async fn end_attempt_stopped_by_its_run_tx(
         .await
         .map_err(BrokerError::from)?;
     match end_attempt_in(&mut tx, log, begun, deadline).await {
+        Ok(InlineStepOutcome::RunAbsent) => {
+            let _ = roll_back(tx, deadline).await;
+            Ok(InlineStepOutcome::RunAbsent)
+        }
         Ok(ended) => {
             tx.commit(deadline).await.map_err(BrokerError::from)?;
             Ok(ended)
         }
         Err(error) => {
             let _ = roll_back(tx, deadline).await;
-            Err(error.into())
+            Err(error)
         }
     }
 }
@@ -69,7 +73,7 @@ async fn end_attempt_in(
     log: StatementLog,
     begun: &BegunInlineAttempt<'_>,
     deadline: WorkDeadline,
-) -> Result<InlineStepOutcome, BrokerError> {
+) -> Result<InlineStepOutcome, DurableBodyError> {
     let req = begun.req;
     let Some(next_rank) = lock_claimed_run_in(tx, log, begun, deadline).await? else {
         return Ok(InlineStepOutcome::LostClaim);
@@ -91,7 +95,15 @@ async fn end_attempt_in(
         EndTaskRunItemOutcome::LostClaim { .. }
         | EndTaskRunItemOutcome::SourceStateConflict { .. }
         | EndTaskRunItemOutcome::TaskAbsent => return Ok(InlineStepOutcome::LostClaim),
-        EndTaskRunItemOutcome::MissingLeaf { .. } => return Ok(InlineStepOutcome::RunAbsent),
+        EndTaskRunItemOutcome::LeafGone { .. } => return Ok(InlineStepOutcome::RunAbsent),
+        EndTaskRunItemOutcome::LeafNotMade { .. } => {
+            return Err(DurableBodyError::CallDeferred {
+                step_seq: req.step_seq,
+                cause: DeferredCallCause::TaskRunEndLeafMissing {
+                    task_run_id: begun.task_run_id,
+                },
+            });
+        }
     };
     tx.watch_spans(req.workflow_run_id, req.retention_class_id);
     cancel_step_in(tx, log, begun, (ended_at, next_rank), deadline).await?;

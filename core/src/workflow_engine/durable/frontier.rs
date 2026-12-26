@@ -218,7 +218,7 @@ mod task_stops;
 
 use refused_input::{RefusedInput, RefusedTarget};
 use segment_input::{CheckedEnd, SegmentCall};
-use task_stops::{BegunAttempts, StartedTaskStep, StopBound, TaskStop, TaskStopper};
+use task_stops::{BegunAttempts, StartedTaskStep, StopBound, StopRest, TaskStop, TaskStopper};
 
 // ---------------------------------------------------------------------------
 // Prepared SQL Statements
@@ -3399,9 +3399,23 @@ impl DurableContext {
                 deadline,
             };
             let hook_keys = stop_hooks.limit_keys();
-            let stopped =
-                Box::pin(stop.stop_in(&mut tx, &open_task_members, &hook_keys, StopBound::EachStep))
-                    .await?;
+            let stopped = match Box::pin(stop.stop_in(
+                &mut tx,
+                &open_task_members,
+                &hook_keys,
+                StopBound::EachStep,
+            ))
+            .await?
+            {
+                LeafAnswer::Answered(stopped) => stopped,
+                LeafAnswer::LeafGone => return Err(DurableBodyError::RunAbsent),
+            };
+            if let StopRest::LeafNotMade { task_run_id } = stopped.rest {
+                return Err(DurableBodyError::CallDeferred {
+                    step_seq,
+                    cause: DeferredCallCause::TaskRunEndLeafMissing { task_run_id },
+                });
+            }
             owes_notices |= stopped.owes_notices;
 
             // Cancel open sleeps directly.

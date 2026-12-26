@@ -144,7 +144,8 @@ use crate::workflow_engine::durable::step_hooks::{
 use crate::workflow_engine::durable::step_retry::{AfterFailure, StepRetry};
 use crate::workflow_engine::durable::{
     declared_error_code_of, lookup_engine_error_code_id_in, lookup_error_code_id_in,
-    DurableBodyError, DurableStepKind, DurableStepMetadata, DurableStepState, HeldRunNotActive,
+    DeferredCallCause, DurableBodyError, DurableStepKind, DurableStepMetadata, DurableStepState,
+    HeldRunNotActive,
 };
 use crate::workflow_engine::graph_runtime::mint_step_task_run_id;
 use crate::workflow_engine::hooks::model::DeclaredEndHooks;
@@ -2354,7 +2355,10 @@ async fn finish_inline_success_tx(
             EndTaskRunItemOutcome::LostClaim { .. }
             | EndTaskRunItemOutcome::SourceStateConflict { .. }
             | EndTaskRunItemOutcome::TaskAbsent => return Ok(InlineStepOutcome::LostClaim),
-            EndTaskRunItemOutcome::MissingLeaf { .. } => return Ok(InlineStepOutcome::RunAbsent),
+            EndTaskRunItemOutcome::LeafGone { .. } => return Ok(InlineStepOutcome::RunAbsent),
+            EndTaskRunItemOutcome::LeafNotMade { .. } => {
+                return Err(defer_end_leaf(req.step_seq, begun.task_run_id));
+            }
         };
 
         let ended = (req.step_seq, ended_at);
@@ -2880,7 +2884,7 @@ async fn end_success_in(
         {
             Ok(rows) => rows,
             Err(err) if is_undefined_table(&err) => {
-                return Ok(EndTaskRunItemOutcome::MissingLeaf {
+                return Ok(EndTaskRunItemOutcome::LeafGone {
                     leaf_name: begun.ends_leaf.to_owned(),
                 });
             }
@@ -3152,7 +3156,10 @@ async fn finish_inline_failure_tx(
             EndTaskRunItemOutcome::LostClaim { .. }
             | EndTaskRunItemOutcome::SourceStateConflict { .. }
             | EndTaskRunItemOutcome::TaskAbsent => return Ok(InlineStepOutcome::LostClaim),
-            EndTaskRunItemOutcome::MissingLeaf { .. } => return Ok(InlineStepOutcome::RunAbsent),
+            EndTaskRunItemOutcome::LeafGone { .. } => return Ok(InlineStepOutcome::RunAbsent),
+            EndTaskRunItemOutcome::LeafNotMade { .. } => {
+                return Err(defer_end_leaf(req.step_seq, begun.task_run_id));
+            }
         };
 
         // A superseded attempt: the statement cleared the live facts, and the step stays started.
@@ -3170,6 +3177,10 @@ async fn finish_inline_failure_tx(
     .await;
 
     match res {
+        Ok(InlineStepOutcome::RunAbsent) => {
+            let _ = roll_back(tx, deadline).await;
+            Ok(InlineStepOutcome::RunAbsent)
+        }
         Ok(out) => {
             tx.commit(deadline).await.map_err(BrokerError::from)?;
             Ok(out)
@@ -3178,6 +3189,14 @@ async fn finish_inline_failure_tx(
             let _ = roll_back(tx, deadline).await;
             Err(err)
         }
+    }
+}
+
+/// Defers a direct step end whose retention leaf is not made yet. Pure.
+const fn defer_end_leaf(step_seq: i32, task_run_id: Uuid) -> DurableBodyError {
+    DurableBodyError::CallDeferred {
+        step_seq,
+        cause: DeferredCallCause::TaskRunEndLeafMissing { task_run_id },
     }
 }
 
@@ -3619,10 +3638,11 @@ async fn end_lost_attempt(
             Some(_) => LostAttemptWrite::RetryWaits,
             None => LostAttemptWrite::Ended { ended_at },
         },
+        EndTaskRunItemOutcome::LeafGone { .. } => return Ok(LeafAnswer::LeafGone),
         EndTaskRunItemOutcome::LostClaim { .. }
         | EndTaskRunItemOutcome::SourceStateConflict { .. }
         | EndTaskRunItemOutcome::TaskAbsent
-        | EndTaskRunItemOutcome::MissingLeaf { .. } => LostAttemptWrite::NotApplied,
+        | EndTaskRunItemOutcome::LeafNotMade { .. } => LostAttemptWrite::NotApplied,
     }))
 }
 

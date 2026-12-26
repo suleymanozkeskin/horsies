@@ -1691,7 +1691,8 @@ impl WorkerCoordinator {
                     | EndTaskRunItemOutcome::LostClaim { .. }
                     | EndTaskRunItemOutcome::SourceStateConflict { .. }
                     | EndTaskRunItemOutcome::TaskAbsent => attempt.hold.settled(),
-                    EndTaskRunItemOutcome::MissingLeaf { .. } => {}
+                    EndTaskRunItemOutcome::LeafNotMade { .. }
+                    | EndTaskRunItemOutcome::LeafGone { .. } => {}
                 }
             }
             HeldEndWrite::Refused { .. }

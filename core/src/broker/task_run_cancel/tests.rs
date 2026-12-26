@@ -5,6 +5,7 @@ use super::test_cancels::cancel_of;
 use super::*;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
 use crate::broker::terminalization::{end_task_run, EndTaskRunRetry};
+use crate::core::history::ddl::runtime_names::period_leaf_name;
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::core::history::identity::uuid7::mint_task_id;
 use crate::core::lifecycle::AttemptFence;
@@ -691,77 +692,6 @@ async fn a_broken_entry_or_end_refuses_the_cancel_with_the_task_run() {
         change_one_row(&client, change, &[&task_run]).await;
         assert_eq!(refused_cancel(&fx, task_run).await, refusal);
     }
-}
-
-#[test]
-fn window_coverage_decision_matches_maintenance_for_every_date_and_range_state() {
-    let today = NaiveDate::from_ymd_opt(2026, 6, 10).expect("valid date");
-    let earlier = NaiveDate::from_ymd_opt(2026, 6, 9).expect("valid date");
-    let ahead = NaiveDate::from_ymd_opt(2026, 6, 11).expect("valid date");
-    let ts = DateTime::<Utc>::UNIX_EPOCH;
-
-    assert!(!is_window_covered_by_maintenance(earlier, today, None));
-    assert!(!is_window_covered_by_maintenance(
-        earlier,
-        today,
-        Some(RangeState::Open)
-    ));
-    assert!(!is_window_covered_by_maintenance(
-        today,
-        today,
-        Some(RangeState::Open)
-    ));
-    assert!(!is_window_covered_by_maintenance(
-        today,
-        today,
-        Some(RangeState::Pinned { purged_at: ts })
-    ));
-
-    assert!(is_window_covered_by_maintenance(ahead, today, None));
-    assert!(is_window_covered_by_maintenance(
-        ahead,
-        today,
-        Some(RangeState::Open)
-    ));
-    assert!(is_window_covered_by_maintenance(
-        ahead,
-        today,
-        Some(RangeState::Pinned { purged_at: ts })
-    ));
-    assert!(is_window_covered_by_maintenance(
-        ahead,
-        today,
-        Some(RangeState::Closed {
-            closed_at: ts,
-            purged_at: None,
-        })
-    ));
-
-    assert!(!is_window_covered_by_maintenance(
-        ahead,
-        today,
-        Some(RangeState::Closed {
-            closed_at: ts,
-            purged_at: Some(ts),
-        })
-    ));
-    assert!(!is_window_covered_by_maintenance(
-        ahead,
-        today,
-        Some(RangeState::Detaching {
-            closed_at: ts,
-            purged_at: None,
-        })
-    ));
-    assert!(!is_window_covered_by_maintenance(
-        ahead,
-        today,
-        Some(RangeState::Dropped {
-            closed_at: ts,
-            purged_at: None,
-            dropped_at: ts,
-        })
-    ));
 }
 
 /// Drops the `horsies_task_run_ends` leaf partition of `task_run_id` and
