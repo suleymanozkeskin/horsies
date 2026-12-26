@@ -1128,6 +1128,7 @@ const VALUES_SEAT_END_CODE: ReadonlyArray<SeatEndCode> = Object.freeze([
   "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE",
   "DATABASE_STATEMENT_REFUSED",
   "RECORD_UNREADABLE",
+  "RESULT_REFUSED_BY_VALUE_CODEC",
 ]);
 
 function readSeatEndCode(value: EventWireValue | undefined): FieldResult<SeatEndCode> {
@@ -1159,6 +1160,7 @@ const VALUES_WAKE_UP_END_CODE: ReadonlyArray<WakeUpEndCode> = Object.freeze([
   "DATABASE_CALL_FAILED",
   "DATABASE_STATEMENT_REFUSED",
   "RECORD_UNREADABLE",
+  "RESULT_REFUSED_BY_VALUE_CODEC",
 ]);
 
 function readWakeUpEndCode(value: EventWireValue | undefined): FieldResult<WakeUpEndCode> {
@@ -1234,6 +1236,7 @@ const VALUES_QUARANTINE_REASON: ReadonlyArray<QuarantineReason> = Object.freeze(
   "RETURN_NOT_A_TASK_RESULT",
   "RETURN_VALUE_NOT_STORABLE",
   "RESULT_REFUSED_BY_STORAGE",
+  "RESULT_REFUSED_BY_VALUE_CODEC",
 ]);
 
 function readQuarantineReason(value: EventWireValue | undefined): FieldResult<QuarantineReason> {

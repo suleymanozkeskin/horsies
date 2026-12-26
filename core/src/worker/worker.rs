@@ -387,6 +387,7 @@ fn child_exit_error_message(
         | SeatEndCode::DatabaseCallFailed
         | SeatEndCode::DatabaseStatementRefused
         | SeatEndCode::RecordUnreadable
+        | SeatEndCode::ResultRefusedByValueCodec
         | SeatEndCode::InlineStepStoppedByDatabaseFailure => loss.to_owned(),
     }
 }

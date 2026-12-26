@@ -3,6 +3,7 @@
 
 use super::super::live_call::{CodeAtStep, LiveCall, LiveCallNames, LIVE_CALL_STEPS_KEPT};
 use super::*;
+use crate::core::value_codec::{CodecOperation, CodecRole, CodecRoot};
 use crate::workflow_engine::durable::DurableStepKind;
 
 /// A detail of each reason, with facts that differ per field.
@@ -58,7 +59,8 @@ pub(crate) fn sample_detail(reason: QuarantineReason) -> QuarantineDetail {
         | QuarantineReason::ReturnTypeMismatch
         | QuarantineReason::ReturnNotATaskResult
         | QuarantineReason::ReturnValueNotStorable
-        | QuarantineReason::ResultRefusedByStorage => later_sample_detail(reason),
+        | QuarantineReason::ResultRefusedByStorage
+        | QuarantineReason::ResultRefusedByValueCodec => later_sample_detail(reason),
     }
 }
 
@@ -73,7 +75,17 @@ fn refused_return(fault: ReturnFault) -> QuarantineDetail {
     QuarantineDetail::return_refused(fault, message)
 }
 
-/// A detail of each of the reasons 11 to 23.
+/// A detail of an end that the value codec of the app did not encode.
+fn refused_end() -> QuarantineDetail {
+    QuarantineDetail::end_not_encoded(&ValueCodecError::CodecReturnedFailure {
+        role: CodecRole::Output,
+        root: CodecRoot::workflow_run(uuid::Uuid::nil()),
+        operation: CodecOperation::Encode,
+        message: "the key service is away".to_owned(),
+    })
+}
+
+/// A detail of each of the reasons 11 to 23, and of 25.
 ///
 /// Panics (a defect of the test): a reason 1 to 10.
 fn later_sample_detail(reason: QuarantineReason) -> QuarantineDetail {
@@ -133,6 +145,7 @@ fn later_sample_detail(reason: QuarantineReason) -> QuarantineDetail {
         QuarantineReason::ReturnNotATaskResult => refused_return(ReturnFault::NotAResult),
         QuarantineReason::ReturnValueNotStorable => refused_return(ReturnFault::ValueNotStorable),
         QuarantineReason::ResultRefusedByStorage => refused_return(ReturnFault::RefusedByStorage),
+        QuarantineReason::ResultRefusedByValueCodec => refused_end(),
         earlier @ (QuarantineReason::WorkflowCodeRaised
         | QuarantineReason::JournalMismatch
         | QuarantineReason::StepInputChanged
@@ -379,6 +392,21 @@ fn reasons_20_to_23_store_the_text_of_the_return_and_their_events_hold_none() {
     ] {
         assert_three_forms(&sample_detail(reason), &[], text);
     }
+}
+
+/// The detail of a refused end holds the cause as the codec gave it, and its event
+/// holds none of it.
+#[test]
+fn reason_25_stores_what_the_value_codec_did() {
+    assert_three_forms(
+        &sample_detail(QuarantineReason::ResultRefusedByValueCodec),
+        &[],
+        &format!(
+            "the result is not stored: the value codec refused it: value codec returned a failure \
+             during encode for role OUTPUT in run tree {}: the key service is away",
+            CodecRoot::workflow_run(uuid::Uuid::nil()),
+        ),
+    );
 }
 
 #[test]

@@ -103,6 +103,7 @@ impl FailedRead {
             | BrokerError::TerminalizationContract(_)
             | BrokerError::ClaimContract(_)
             | BrokerError::EndingCauseMissing { .. }
+            | BrokerError::EndNotEncoded(_)
             | BrokerError::PoolSettings(_)
             | BrokerError::ProcessRuntime(_) => Self::OtherCause,
         }

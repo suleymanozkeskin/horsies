@@ -6,7 +6,8 @@
 //! the write that fails.
 //!
 //! The crash count of the run decides at the limit: a refused statement, an
-//! unreadable record and a blamed crash count, a deadlock does not, and an end
+//! unreadable record, a value codec that failed on the end of the run and a
+//! blamed crash count, a deadlock does not, and an end
 //! that ran well starts the count again.
 
 #![deny(
@@ -36,6 +37,7 @@ use crate::broker::workflow_start::WorkflowStartItem;
 use crate::catalog::{QuarantineReason, SeatEndCode, WorkflowRunState};
 use crate::core::history::enqueue::TaskSendItem;
 use crate::core::history::identity::uuid7::mint_workflow_id;
+use crate::core::value_codec::{CodecContext, CodecRaised, CodecRole, ValueCodec};
 use crate::worker::executor::wake_up_host::{
     PostgresWakeUpCommitter, WakeUpCommitOutcome, WakeUpCommitRequest, WakeUpCommitter,
 };
@@ -470,7 +472,7 @@ async fn a_refused_write_outside_the_body_quarantines_the_run_in_the_state_that_
 
 /// Writes the end `ended_how` of `begun` as its host does, with [`CRASH_LIMIT`].
 /// Gives the answer of the release.
-async fn release_as(
+pub(super) async fn release_as(
     fx: &DurableFixture,
     begun: &BegunWakeUp,
     ended_how: SeatEndCode,
@@ -542,17 +544,58 @@ enum Stop {
     RefusedStatement,
     /// A row breaks the contract of its reader. The test gives this error itself.
     UnreadableRecord,
+    /// The value codec of the app raises for the output of the run.
+    RefusedEnd,
+}
+
+/// The type of the exception of [`KeyServiceIsAway`].
+const CODEC_EXCEPTION: &str = "KeyServiceDown";
+
+/// A codec of a host language whose key service is away: it raises for each output.
+struct KeyServiceIsAway;
+
+impl ValueCodec for KeyServiceIsAway {
+    fn encode(&self, data: &[u8], context: &CodecContext) -> Vec<u8> {
+        match context.role == CodecRole::Output {
+            true => std::panic::resume_unwind(Box::new(CodecRaised {
+                error_type: CODEC_EXCEPTION.to_owned(),
+            })),
+            false => data.to_vec(),
+        }
+    }
+
+    fn decode(&self, data: &[u8], _context: &CodecContext) -> Option<Vec<u8>> {
+        Some(data.to_vec())
+    }
+}
+
+/// The error of the engine of `begun`, whose body returns while the key service is away.
+async fn error_of_a_refused_end(fx: &DurableFixture, begun: &BegunWakeUp) -> BrokerError {
+    let options = DurableRunOptions {
+        codec: Arc::new(KeyServiceIsAway),
+        ..DurableRunOptions::for_test_url(fx.db.url())
+    };
+    turn_of(fx, begun, &options, |_ctx| {
+        Box::pin(async move { Ok(DurableBodyResult::Completed(b"1".to_vec())) })
+    })
+    .await
+    .expect_err("the codec stops the engine")
 }
 
 impl Stop {
-    /// The two causes that count toward the crash limit.
-    const THAT_COUNT: [Self; 2] = [Self::RefusedStatement, Self::UnreadableRecord];
+    /// The causes that count toward the crash limit.
+    const THAT_COUNT: [Self; 3] = [
+        Self::RefusedStatement,
+        Self::UnreadableRecord,
+        Self::RefusedEnd,
+    ];
 
     const fn cause(self) -> EngineStopCause {
         match self {
             Self::Deadlock => EngineStopCause::DatabaseCallFailed,
             Self::RefusedStatement => EngineStopCause::DatabaseStatementRefused,
             Self::UnreadableRecord => EngineStopCause::RecordUnreadable,
+            Self::RefusedEnd => EngineStopCause::ResultRefusedByValueCodec,
         }
     }
 
@@ -562,6 +605,7 @@ impl Stop {
             Self::Deadlock => DEADLOCK,
             Self::RefusedStatement => CHECK_VIOLATION,
             Self::UnreadableRecord => return a_broken_row(),
+            Self::RefusedEnd => return error_of_a_refused_end(fx, begun).await,
         };
         let call = RefusedCall::RecordedTime;
         call.write().refuse_with(fx, sqlstate).await;
@@ -657,6 +701,31 @@ async fn the_run_is_due_again_below_the_crash_limit_and_goes_on_after_the_repair
         matches!(ended, Ok(DurableTurnOutcome::Completed { .. })),
         "{ended:?}"
     );
+}
+
+/// A codec that fails twice and then works ends the run with its value, and one that fails
+/// up to the limit quarantines it. An unblock after the repair completes the run then.
+#[tokio::test]
+async fn a_run_whose_end_the_codec_refused_completes_after_the_repair_of_the_codec() {
+    for failures in [CRASH_LIMIT - 1, CRASH_LIMIT] {
+        let fx = DurableFixture::new().await;
+        let run = fx.start_parent(b"{}").await;
+        for _failure in 0..failures {
+            let _end = wake_up_that_meets(&fx, Stop::RefusedEnd).await;
+        }
+        if failures == CRASH_LIMIT {
+            let quarantine = current_quarantine(&fx, run).await;
+            command(&fx, run, WorkflowRunCommandAction::Unblock { quarantine }).await;
+        }
+
+        let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+        let ended = run_turn(&fx, &begun, RefusedCall::RecordedTime).await;
+
+        assert!(
+            matches!(ended, Ok(DurableTurnOutcome::Completed { .. })),
+            "after {failures} failures: {ended:?}"
+        );
+    }
 }
 
 /// When the quarantine itself is refused, the wake-up ends as a failed database
@@ -760,6 +829,11 @@ async fn the_third_failure_that_stays_quarantines_the_run_with_its_cause() {
             Stop::UnreadableRecord,
             QuarantineReason::RecordUnreadable,
             "the test breaks it",
+        ),
+        (
+            Stop::RefusedEnd,
+            QuarantineReason::ResultRefusedByValueCodec,
+            "value codec raised KeyServiceDown during encode for role OUTPUT",
         ),
     ] {
         let fx = DurableFixture::new().await;

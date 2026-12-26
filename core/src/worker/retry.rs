@@ -828,6 +828,7 @@ pub fn evaluate_retry_with_jitter(
         | SeatEndCode::DatabaseCallFailed
         | SeatEndCode::DatabaseStatementRefused
         | SeatEndCode::RecordUnreadable
+        | SeatEndCode::ResultRefusedByValueCodec
         | SeatEndCode::InlineStepStoppedByDatabaseFailure => {}
     }
 

@@ -433,6 +433,7 @@ impl StepsRecorded {
             | SeatEndCode::DatabaseCallFailed
             | SeatEndCode::DatabaseStatementRefused
             | SeatEndCode::RecordUnreadable
+            | SeatEndCode::ResultRefusedByValueCodec
             | SeatEndCode::InlineStepStoppedByDatabaseFailure => Self::CountFromJournal,
         }
     }
@@ -632,6 +633,9 @@ pub enum EngineStopCause {
     /// A stored row, or an answer of the database, broke the contract of its
     /// reader. It increments `wake_up_crash_count`.
     RecordUnreadable,
+    /// The value codec of the app failed on the value that ends the run. It
+    /// increments `wake_up_crash_count`.
+    ResultRefusedByValueCodec,
 }
 
 impl EngineStopCause {
@@ -641,6 +645,7 @@ impl EngineStopCause {
             Self::DatabaseCallFailed => SeatEndCode::DatabaseCallFailed,
             Self::DatabaseStatementRefused => SeatEndCode::DatabaseStatementRefused,
             Self::RecordUnreadable => SeatEndCode::RecordUnreadable,
+            Self::ResultRefusedByValueCodec => SeatEndCode::ResultRefusedByValueCodec,
         }
     }
 }
@@ -670,7 +675,7 @@ pub enum WakeUpFailureKind {
         next_route_id: Option<i32>,
     },
     /// The engine stopped with an error, and the run is due again: recorded with
-    /// the seat end of `cause` (`26`, `28` or `29`). The next wake-up is due after
+    /// the seat end of `cause` (`26`, `28`, `29` or `30`). The next wake-up is due after
     /// the delay of `horsies_database_failure_delay`. It moves no run to another
     /// route and quarantines none. A time limit that fires inside a database call
     /// is an unblamed seat end of its own (`18`).

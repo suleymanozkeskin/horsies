@@ -535,7 +535,7 @@ impl DeadlineCause {
 impl_str_code_boilerplate!(DeadlineCause, "DeadlineCause");
 
 // ---------------------------------------------------------------------------
-// 5. QuarantineReason (22 variants, explicit DB smallint 1..=23 bijection; 8 is unused)
+// 5. QuarantineReason (23 variants, explicit DB smallint 1..=23 and 25 bijection; 8 is unused, 24 is reserved)
 // ---------------------------------------------------------------------------
 
 /// Why the engine quarantined a workflow run.
@@ -588,10 +588,14 @@ pub enum QuarantineReason {
     /// fault is in the writer of the text, and the value of the function can be
     /// good.
     ResultRefusedByStorage,
+    /// The value codec of the app failed on the value that ends the run, in the
+    /// wake-up that reached `wake_up_crash_limit`. The detail names what the codec
+    /// did.
+    ResultRefusedByValueCodec,
 }
 
 impl QuarantineReason {
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 23] = [
         Self::WorkflowCodeRaised,
         Self::JournalMismatch,
         Self::StepInputChanged,
@@ -614,6 +618,7 @@ impl QuarantineReason {
         Self::ReturnNotATaskResult,
         Self::ReturnValueNotStorable,
         Self::ResultRefusedByStorage,
+        Self::ResultRefusedByValueCodec,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -640,6 +645,7 @@ impl QuarantineReason {
             Self::ReturnNotATaskResult => "RETURN_NOT_A_TASK_RESULT",
             Self::ReturnValueNotStorable => "RETURN_VALUE_NOT_STORABLE",
             Self::ResultRefusedByStorage => "RESULT_REFUSED_BY_STORAGE",
+            Self::ResultRefusedByValueCodec => "RESULT_REFUSED_BY_VALUE_CODEC",
         }
     }
 
@@ -667,11 +673,12 @@ impl QuarantineReason {
             "RETURN_NOT_A_TASK_RESULT" => Some(Self::ReturnNotATaskResult),
             "RETURN_VALUE_NOT_STORABLE" => Some(Self::ReturnValueNotStorable),
             "RESULT_REFUSED_BY_STORAGE" => Some(Self::ResultRefusedByStorage),
+            "RESULT_REFUSED_BY_VALUE_CODEC" => Some(Self::ResultRefusedByValueCodec),
             _ => None,
         }
     }
 
-    /// Explicit database `smallint` code (`1..=23`; 8 is unused) matching `horsies_workflow_runs.quarantine_reason`.
+    /// Explicit database `smallint` code (`1..=23` and 25; 8 is unused) matching `horsies_workflow_runs.quarantine_reason`.
     pub const fn to_db_code(self) -> i16 {
         match self {
             Self::WorkflowCodeRaised => 1,
@@ -696,10 +703,11 @@ impl QuarantineReason {
             Self::ReturnNotATaskResult => 21,
             Self::ReturnValueNotStorable => 22,
             Self::ResultRefusedByStorage => 23,
+            Self::ResultRefusedByValueCodec => 25,
         }
     }
 
-    /// Decode a database `smallint` code (`1..=23`) into [`QuarantineReason`].
+    /// Decode a database `smallint` code (`1..=23` and 25) into [`QuarantineReason`].
     pub const fn from_db_code(code: i16) -> Option<Self> {
         match code {
             1 => Some(Self::WorkflowCodeRaised),
@@ -724,6 +732,7 @@ impl QuarantineReason {
             21 => Some(Self::ReturnNotATaskResult),
             22 => Some(Self::ReturnValueNotStorable),
             23 => Some(Self::ResultRefusedByStorage),
+            25 => Some(Self::ResultRefusedByValueCodec),
             _ => None,
         }
     }
@@ -1902,7 +1911,7 @@ impl EndedBy {
 impl_str_code_boilerplate!(EndedBy, "EndedBy");
 
 // ---------------------------------------------------------------------------
-// 14. SeatEndCode (29 variants, DB smallint 1..=29)
+// 14. SeatEndCode (30 variants, DB smallint 1..=30)
 // ---------------------------------------------------------------------------
 
 /// How a seat occupant (attempt or wake-up) ended on its seat (`ended_how`).
@@ -1956,10 +1965,16 @@ pub enum SeatEndCode {
     /// counts toward `wake_up_crash_limit`. At the limit the run is quarantined
     /// with this reason.
     RecordUnreadable,
+    /// The value codec of the app failed on the value that ends the run: its
+    /// output, or the data of its error. The run does not end, and it is due again
+    /// after the longest delay of a failed wake-up, because a key service can be
+    /// away for a while. This end counts toward `wake_up_crash_limit`. At the limit
+    /// the run is quarantined with this reason.
+    ResultRefusedByValueCodec,
 }
 
 impl SeatEndCode {
-    pub const ALL: [Self; 29] = [
+    pub const ALL: [Self; 30] = [
         Self::Suspended,
         Self::ReArmed,
         Self::Yielded,
@@ -1989,6 +2004,7 @@ impl SeatEndCode {
         Self::InlineStepStoppedByDatabaseFailure,
         Self::DatabaseStatementRefused,
         Self::RecordUnreadable,
+        Self::ResultRefusedByValueCodec,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -2022,6 +2038,7 @@ impl SeatEndCode {
             Self::InlineStepStoppedByDatabaseFailure => "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE",
             Self::DatabaseStatementRefused => "DATABASE_STATEMENT_REFUSED",
             Self::RecordUnreadable => "RECORD_UNREADABLE",
+            Self::ResultRefusedByValueCodec => "RESULT_REFUSED_BY_VALUE_CODEC",
         }
     }
 
@@ -2060,6 +2077,7 @@ impl SeatEndCode {
             }
             "DATABASE_STATEMENT_REFUSED" => Some(Self::DatabaseStatementRefused),
             "RECORD_UNREADABLE" => Some(Self::RecordUnreadable),
+            "RESULT_REFUSED_BY_VALUE_CODEC" => Some(Self::ResultRefusedByValueCodec),
             _ => None,
         }
     }
@@ -2095,6 +2113,7 @@ impl SeatEndCode {
             Self::InlineStepStoppedByDatabaseFailure => 27,
             Self::DatabaseStatementRefused => 28,
             Self::RecordUnreadable => 29,
+            Self::ResultRefusedByValueCodec => 30,
         }
     }
 
@@ -2129,6 +2148,7 @@ impl SeatEndCode {
             27 => Some(Self::InlineStepStoppedByDatabaseFailure),
             28 => Some(Self::DatabaseStatementRefused),
             29 => Some(Self::RecordUnreadable),
+            30 => Some(Self::ResultRefusedByValueCodec),
             _ => None,
         }
     }
@@ -2168,7 +2188,7 @@ impl SeatEndCode {
     }
 
     /// Valid for `horsies_workflow_run_wake_ups.ended_how` (codes 1..=18, 21, 24..=26,
-    /// 28, 29).
+    /// 28, 29, 30).
     pub const fn is_wake_up_code(self) -> bool {
         matches!(
             self,
@@ -2196,12 +2216,13 @@ impl SeatEndCode {
                 | Self::DatabaseCallFailed
                 | Self::DatabaseStatementRefused
                 | Self::RecordUnreadable
+                | Self::ResultRefusedByValueCodec
         )
     }
 
     /// Whether this seat end counts as a blamed culprit verdict (codes 8, 9, 13, 14
     /// on wake-ups; see [`Self::is_blamed_attempt`] for attempts). A blamed wake-up
-    /// moves its run to the `ISOLATED` route. Codes 28 and 29 count toward
+    /// moves its run to the `ISOLATED` route. Codes 28, 29 and 30 count toward
     /// `wake_up_crash_limit` too, but no child process is their culprit, so they
     /// are not blamed.
     pub const fn is_blamed(self) -> bool {
@@ -2297,6 +2318,7 @@ impl SeatEndCode {
             | Self::DatabaseCallFailed
             | Self::DatabaseStatementRefused
             | Self::RecordUnreadable
+            | Self::ResultRefusedByValueCodec
             | Self::BodyEnded
             | Self::StoppedAtStopRequest => None,
         }
@@ -2353,10 +2375,16 @@ pub enum WakeUpEndCode {
     /// counts toward `wake_up_crash_limit`. At the limit the run is quarantined
     /// with this reason.
     RecordUnreadable,
+    /// The value codec of the app failed on the value that ends the run: its
+    /// output, or the data of its error. The run does not end, and it is due again
+    /// after the longest delay of a failed wake-up, because a key service can be
+    /// away for a while. This end counts toward `wake_up_crash_limit`. At the limit
+    /// the run is quarantined with this reason.
+    ResultRefusedByValueCodec,
 }
 
 impl WakeUpEndCode {
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 25] = [
         Self::Suspended,
         Self::ReArmed,
         Self::Yielded,
@@ -2381,6 +2409,7 @@ impl WakeUpEndCode {
         Self::DatabaseCallFailed,
         Self::DatabaseStatementRefused,
         Self::RecordUnreadable,
+        Self::ResultRefusedByValueCodec,
     ];
 
     /// The seat end code of this wake-up end code.
@@ -2410,6 +2439,7 @@ impl WakeUpEndCode {
             Self::DatabaseCallFailed => SeatEndCode::DatabaseCallFailed,
             Self::DatabaseStatementRefused => SeatEndCode::DatabaseStatementRefused,
             Self::RecordUnreadable => SeatEndCode::RecordUnreadable,
+            Self::ResultRefusedByValueCodec => SeatEndCode::ResultRefusedByValueCodec,
         }
     }
 
@@ -2446,6 +2476,7 @@ impl WakeUpEndCode {
             SeatEndCode::DatabaseCallFailed => Some(Self::DatabaseCallFailed),
             SeatEndCode::DatabaseStatementRefused => Some(Self::DatabaseStatementRefused),
             SeatEndCode::RecordUnreadable => Some(Self::RecordUnreadable),
+            SeatEndCode::ResultRefusedByValueCodec => Some(Self::ResultRefusedByValueCodec),
             SeatEndCode::BodyEnded
             | SeatEndCode::StoppedAtStopRequest
             | SeatEndCode::InlineStepStoppedByWakeUpTimeLimit
@@ -3613,7 +3644,7 @@ mod tests {
         assert_eq!(WorkflowFailureCause::ALL.len(), 3);
         assert_eq!(CancelCause::ALL.len(), 11);
         assert_eq!(DeadlineCause::ALL.len(), 6);
-        assert_eq!(QuarantineReason::ALL.len(), 22);
+        assert_eq!(QuarantineReason::ALL.len(), 23);
         assert_eq!(TransientCode::ALL.len(), 30);
         assert_eq!(DeployCode::ALL.len(), 78);
         assert_eq!(InvalidCallCode::ALL.len(), 52);
@@ -3622,7 +3653,7 @@ mod tests {
         assert_eq!(TaskRunStateCode::ALL.len(), 6);
         assert_eq!(LimitPlace::ALL.len(), 5);
         assert_eq!(AttemptEndedBy::ALL.len(), 9);
-        assert_eq!(SeatEndCode::ALL.len(), 29);
+        assert_eq!(SeatEndCode::ALL.len(), 30);
         assert_eq!(ChildProcessExitKind::ALL.len(), 5);
         assert_eq!(WorkflowCommand::ALL.len(), 7);
         assert_eq!(WorkflowRunStateCode::ALL.len(), 7);
@@ -3804,9 +3835,9 @@ mod tests {
 
     #[test]
     fn db_code_bijections_are_contiguous_and_exact() {
-        // QuarantineReason: 1..=23 with 8 unused (explicit schema mapping, not variant order).
-        for code in (1..=23_i16).filter(|code| *code != 8) {
-            let reason = QuarantineReason::from_db_code(code).expect("valid 1..=23 but 8");
+        // QuarantineReason: 1..=23 and 25, with 8 unused (explicit schema mapping, not variant order).
+        for code in (1..=25_i16).filter(|code| ![8, 24].contains(code)) {
+            let reason = QuarantineReason::from_db_code(code).expect("valid 1..=25 but 8 and 24");
             assert_eq!(reason.to_db_code(), code);
         }
         assert_eq!(QuarantineReason::from_db_code(0), None);
@@ -3827,6 +3858,7 @@ mod tests {
         assert_eq!(QuarantineReason::ReturnNotATaskResult.to_db_code(), 21);
         assert_eq!(QuarantineReason::ReturnValueNotStorable.to_db_code(), 22);
         assert_eq!(QuarantineReason::ResultRefusedByStorage.to_db_code(), 23);
+        assert_eq!(QuarantineReason::ResultRefusedByValueCodec.to_db_code(), 25);
 
         // RunEndKind: 1..=4
         for code in 1..=4_i16 {
@@ -3844,12 +3876,12 @@ mod tests {
         assert_eq!(AttemptEndedBy::from_db_code(0), None);
         assert_eq!(AttemptEndedBy::from_db_code(10), None);
 
-        // SeatEndCode: 1..=29
+        // SeatEndCode: 1..=30
         let mut attempt_codes = Vec::new();
         let mut wake_up_codes = Vec::new();
         let mut blamed_codes = Vec::new();
-        for code in 1..=29_i16 {
-            let seat = SeatEndCode::from_db_code(code).expect("valid 1..=29");
+        for code in 1..=30_i16 {
+            let seat = SeatEndCode::from_db_code(code).expect("valid 1..=30");
             assert_eq!(seat.to_db_code(), code);
             if seat.is_attempt_code() {
                 attempt_codes.push(code);
@@ -3862,7 +3894,7 @@ mod tests {
             }
         }
         assert_eq!(SeatEndCode::from_db_code(0), None);
-        assert_eq!(SeatEndCode::from_db_code(30), None);
+        assert_eq!(SeatEndCode::from_db_code(31), None);
         assert_eq!(
             attempt_codes,
             vec![7, 8, 9, 10, 11, 12, 13, 14, 16, 19, 20, 21, 22, 23, 24, 25, 27]
@@ -3871,7 +3903,7 @@ mod tests {
             wake_up_codes,
             vec![
                 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 21, 24, 25, 26, 28,
-                29
+                29, 30
             ]
         );
         assert_eq!(blamed_codes, vec![8, 9, 13, 14]);
@@ -3882,6 +3914,11 @@ mod tests {
                 "DATABASE_STATEMENT_REFUSED",
             ),
             (SeatEndCode::RecordUnreadable, 29, "RECORD_UNREADABLE"),
+            (
+                SeatEndCode::ResultRefusedByValueCodec,
+                30,
+                "RESULT_REFUSED_BY_VALUE_CODEC",
+            ),
         ] {
             assert_eq!(code.to_db_code(), number);
             assert_eq!(SeatEndCode::from_db_code(number), Some(code));

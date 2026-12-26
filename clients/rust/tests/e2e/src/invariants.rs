@@ -1636,7 +1636,8 @@ pub fn is_wake_up_loss(code: WakeUpEndCode) -> bool {
         | WakeUpEndCode::SeatDefect
         | WakeUpEndCode::DatabaseCallFailed
         | WakeUpEndCode::DatabaseStatementRefused
-        | WakeUpEndCode::RecordUnreadable => true,
+        | WakeUpEndCode::RecordUnreadable
+        | WakeUpEndCode::ResultRefusedByValueCodec => true,
     }
 }
 
@@ -1672,7 +1673,8 @@ pub fn attempt_code_for_wake_up(code: WakeUpEndCode) -> Option<BuiltInCode> {
         | WakeUpEndCode::SeatDefect
         | WakeUpEndCode::DatabaseCallFailed
         | WakeUpEndCode::DatabaseStatementRefused
-        | WakeUpEndCode::RecordUnreadable => None,
+        | WakeUpEndCode::RecordUnreadable
+        | WakeUpEndCode::ResultRefusedByValueCodec => None,
     }
 }
 

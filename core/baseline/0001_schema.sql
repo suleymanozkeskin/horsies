@@ -1208,7 +1208,7 @@ CREATE TABLE horsies_workflow_run_quarantines (
     CONSTRAINT horsies_workflow_run_quarantines_pkey PRIMARY KEY (quarantine_reason, workflow_version_id,
         quarantined_at, workflow_run_id),
     -- the reasons of horsies_workflow_runs.quarantine_reason
-    CONSTRAINT horsies_workflow_run_quarantines_reason_known CHECK (quarantine_reason BETWEEN 1 AND 23)
+    CONSTRAINT horsies_workflow_run_quarantines_reason_known CHECK (quarantine_reason BETWEEN 1 AND 23 OR quarantine_reason = 25)
 ) WITH (fillfactor = 100, autovacuum_vacuum_scale_factor = 0, autovacuum_vacuum_threshold = 1000);
 
 -- One graph step whose join rule is met and that has not started: its workflow run is paused or quarantined, or the
@@ -1882,7 +1882,8 @@ CREATE TABLE horsies_workflow_runs (
                                           -- for this run, in the wake-up that reached the crash limit), 18
                                           -- NEW_SEGMENT_DROPS_BUFFERED_SIGNAL, 19 NEW_SEGMENT_CHANGES_RUN_LIMIT, 20
                                           -- RETURN_TYPE_MISMATCH, 21 RETURN_NOT_A_TASK_RESULT, 22
-                                          -- RETURN_VALUE_NOT_STORABLE, 23 RESULT_REFUSED_BY_STORAGE.
+                                          -- RETURN_VALUE_NOT_STORABLE, 23 RESULT_REFUSED_BY_STORAGE, 25
+                                          -- RESULT_REFUSED_BY_VALUE_CODEC.
                                           -- States 5 and 6: 4, 7, 9 and 17 only
     intended_end smallint NULL,           -- states 4, 5: 7 completed (a durable Ok that waits for its cleanup), 8
                                           -- failed, 9 cancelled, 10 expired
@@ -1945,7 +1946,7 @@ CREATE TABLE horsies_workflow_runs (
     -- the reasons that stop a paused or an ending run: the crash limit (4), an unreadable record (7), a wake-up end not
     -- recorded (9) and a refused statement (17); every other reason stops an active run only
     CONSTRAINT horsies_workflow_runs_quarantine_by_state CHECK (
-        ((state = 3 AND quarantine_reason IS NOT NULL AND quarantine_reason BETWEEN 1 AND 23)
+        ((state = 3 AND quarantine_reason IS NOT NULL AND (quarantine_reason BETWEEN 1 AND 23 OR quarantine_reason = 25))
          OR (state IN (5, 6) AND quarantine_reason IS NOT NULL AND quarantine_reason IN (4, 7, 9, 17))
          OR (state NOT IN (3, 5, 6) AND quarantine_reason IS NULL))
         AND (quarantine_reason IS NULL) = (quarantine_detail IS NULL)
@@ -2002,7 +2003,7 @@ CREATE TABLE horsies_workflow_runs (
     ),
     -- The placement rule: a blamed wake-up and a suspect count of 2 move the run to the ISOLATED route for the rest of
     -- the run. A suspect count of 2 and a quarantine at the crash limit (4) show it, so they have wake_up_placement 2. The
-    -- crash count does not show it: it counts the ends 28 and 29 too, which keep the route.
+    -- crash count does not show it: it counts the ends 28, 29 and 30 too, which keep the route.
     CONSTRAINT horsies_workflow_runs_placement CHECK (
         wake_up_placement IN (1, 2)
         AND (wake_up_placement = 2 OR (wake_up_suspect_count < 2 AND quarantine_reason IS DISTINCT FROM 4))
@@ -2453,8 +2454,9 @@ CREATE TABLE horsies_workflow_run_published_values (
 -- reaper after a worker death; or by the begin of the next wake-up, which reports a defect when no release recorded
 -- the wake-up (then ended_how 15 and ended_at = greatest(the run-locked time, began_at) of that begin). ended_how and the
 -- crash count: two kinds of ends count. A crash counts only with a certain culprit (8, 9, 13, 14: blamed), and it moves
--- the run to the ISOLATED route. A failure that the next wake-up meets again counts too (28, 29): a refused statement or
--- an unreadable record. Its culprit is no child process, so the run keeps its route. A death of a reused child process
+-- the run to the ISOLATED route. A failure that the next wake-up can meet again counts too (28, 29, 30): a refused
+-- statement, an unreadable record, or a value codec that failed on the end of the run. Its culprit is no child process, so
+-- the run keeps its route. A death of a reused child process
 -- that held only this wake-up is not a certain culprit (16): the next wake-up runs alone in a fresh child process,
 -- and only a crash there counts (the fresh-process confirmation). A time limit is blamed only on a seat alone and
 -- outside a horsies database call (9); else 17 or 18. A horsies database call that failed for a cause that can clear is
@@ -2502,7 +2504,10 @@ CREATE TABLE horsies_workflow_run_wake_ups (
                                           -- contract of its reader (28 and 29: the transaction that met the cause
                                           -- writes nothing; not blamed, but the end counts toward the crash limit; the
                                           -- wake-up is due again after the delay of 26; the wake-up that reaches the
-                                          -- limit quarantines the run with the reason of the same name).
+                                          -- limit quarantines the run with the reason of the same name), 30
+                                          -- RESULT_REFUSED_BY_VALUE_CODEC: the value codec of the app failed on the value
+                                          -- that ends the run (as 28 and 29, but the wake-up is due again after the
+                                          -- longest delay of 26, from the first such end on).
                                           -- When the worker process is gone, the reaper writes 10
     exit_kind smallint NULL,              -- how the child process ended, by the list of
                                           -- horsies_child_process_incidents.exit_kind: 1 an OS signal, 2 the core
@@ -2513,12 +2518,12 @@ CREATE TABLE horsies_workflow_run_wake_ups (
     CONSTRAINT horsies_workflow_run_wake_ups_pkey PRIMARY KEY (workflow_run_id, wake_up_generation, retention_class_id),
     CONSTRAINT horsies_workflow_run_wake_ups_span_id_nonzero CHECK (span_id <> 0),
     CONSTRAINT horsies_workflow_run_wake_ups_how_known CHECK (
-        ended_how BETWEEN 1 AND 18 OR ended_how IN (21, 24, 25, 26, 28, 29)
+        ended_how BETWEEN 1 AND 18 OR ended_how IN (21, 24, 25, 26, 28, 29, 30)
     ),
     -- Codes 19, 20, 22, 23 and 27 of the seat end list are attempt codes (22: an inline step stopped by its wake-up's
     -- time limit; 23: the stored input of an attempt does not decode; 27: the end of an inline step was not written,
-    -- because a database call of its wake-up failed); codes 21, 24 and 25 are for attempts and wake-ups; codes 26, 28
-    -- and 29 are for wake-ups only.
+    -- because a database call of its wake-up failed); codes 21, 24 and 25 are for attempts and wake-ups; codes 26, 28,
+    -- 29 and 30 are for wake-ups only.
     CONSTRAINT horsies_workflow_run_wake_ups_times CHECK (began_at <= ended_at AND steps_recorded >= 0),
     -- how the child process of the seat occupant ended, exactly for the seat ends that follow a child process exit (a
     -- kill whose exit the worker did not see: exit_kind 5); admitted on 9 and 17 (an occupant past its own time limit or
@@ -2572,7 +2577,7 @@ CREATE TABLE horsies_workflow_run_events (
     -- target that a later deploy made a database step task
     CONSTRAINT horsies_workflow_run_events_code_by_kind CHECK (
         (kind <> 1 OR (code IS NOT NULL AND code BETWEEN 1 AND 25))
-        AND (kind <> 2 OR (code IS NOT NULL AND code BETWEEN 1 AND 23))
+        AND (kind <> 2 OR (code IS NOT NULL AND (code BETWEEN 1 AND 23 OR code = 25)))
         AND (kind <> 10 OR (code IS NOT NULL AND code IN (1, 2, 3)))
         AND (kind <> 11 OR (code IS NULL AND step_seq IS NOT NULL))
     ),

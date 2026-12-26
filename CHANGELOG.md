@@ -616,6 +616,11 @@ before you upgrade a 0.8 deployment.
   `RETURN_NOT_A_TASK_RESULT` and `RESULT_REFUSED_BY_STORAGE`. The last one is
   for a text that is no JSON. The run keeps its recorded steps, so a corrected
   build and an unblock complete it.
+- **A value codec that keeps failing on the end of a workflow holds the run.**
+  Such a wake-up counts toward `wake_up_crash_limit`, and the next one is due
+  after 30 seconds. At the limit the run is quarantined with
+  `RESULT_REFUSED_BY_VALUE_CODEC`, and its steps stay. Before, a run with no
+  deadline tried every 5 seconds without end.
 
 ### Changed
 - **TypeScript logs.** A worker process writes INFO and above, as its children

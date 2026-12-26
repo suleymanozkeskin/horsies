@@ -28,7 +28,7 @@ This page lists the 69 metrics of the metric catalog of the core, in catalog ord
 
 ## Series Bounds
 
-A counter whose labels are all closed sets has each of its series at 0 from the start of the worker. Any other series exists from its first sample. The 41 worker metrics whose labels are all closed sets hold at most 706 series together. The other worker metrics have labels whose values the app declares, so the app decides their count:
+A counter whose labels are all closed sets has each of its series at 0 from the start of the worker. Any other series exists from its first sample. The 41 worker metrics whose labels are all closed sets hold at most 707 series together. The other worker metrics have labels whose values the app declares, so the app decides their count:
 
 - [`horsies.task.attempts`](#horsiestaskattempts): `task`, `error_code`
 - [`horsies.task.attempts.end_not_known`](#horsiestaskattemptsend_not_known): `task`, `queue`
@@ -334,7 +334,7 @@ Wake-ups of workflow runs whose end this worker saw, by workflow and seat end. T
 | Label and attribute | Values |
 | ------------------- | ------ |
 | `workflow` / `horsies.workflow.name` | the declared workflow names; any other value is `(unregistered)` |
-| `seat_end` / `horsies.workflow.seat_end` | `SUSPENDED`, `RE_ARMED`, `YIELDED`, `WORKFLOW_RUN_ENDED`, `QUARANTINED_WORKFLOW_RUN`, `NEW_SEGMENT`, `WORKER_SHUTDOWN_DRAIN_BOUND`, `CRASHED_ALONE_IN_FRESH_CHILD_PROCESS`, `TIME_LIMIT_ALONE_IN_OWN_CODE`, `WORKER_LOST`, `LOST_WITH_SHARED_CHILD_PROCESS`, `KILLED_AS_NEIGHBOUR_OF_BLOCKED_LOOP`, `BLOCKED_SHARED_EVENT_LOOP`, `STUCK_CHILD_KILLED`, `END_NOT_RECORDED`, `LOST_IN_REUSED_CHILD_PROCESS`, `TIME_LIMIT_ON_SHARED_SEAT`, `TIME_LIMIT_IN_DATABASE_CALL`, `BODY_ENDED`, `STOPPED_AT_STOP_REQUEST`, `KILLED_AS_NEIGHBOUR_OF_STUCK_OCCUPANT`, `INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT`, `STORED_INPUT_UNREADABLE`, `SEAT_OCCUPANT_LEASE_EXPIRED`, `SEAT_DEFECT`, `DATABASE_CALL_FAILED`, `INLINE_STEP_STOPPED_BY_DATABASE_FAILURE`, `DATABASE_STATEMENT_REFUSED`, `RECORD_UNREADABLE` |
+| `seat_end` / `horsies.workflow.seat_end` | `SUSPENDED`, `RE_ARMED`, `YIELDED`, `WORKFLOW_RUN_ENDED`, `QUARANTINED_WORKFLOW_RUN`, `NEW_SEGMENT`, `WORKER_SHUTDOWN_DRAIN_BOUND`, `CRASHED_ALONE_IN_FRESH_CHILD_PROCESS`, `TIME_LIMIT_ALONE_IN_OWN_CODE`, `WORKER_LOST`, `LOST_WITH_SHARED_CHILD_PROCESS`, `KILLED_AS_NEIGHBOUR_OF_BLOCKED_LOOP`, `BLOCKED_SHARED_EVENT_LOOP`, `STUCK_CHILD_KILLED`, `END_NOT_RECORDED`, `LOST_IN_REUSED_CHILD_PROCESS`, `TIME_LIMIT_ON_SHARED_SEAT`, `TIME_LIMIT_IN_DATABASE_CALL`, `BODY_ENDED`, `STOPPED_AT_STOP_REQUEST`, `KILLED_AS_NEIGHBOUR_OF_STUCK_OCCUPANT`, `INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT`, `STORED_INPUT_UNREADABLE`, `SEAT_OCCUPANT_LEASE_EXPIRED`, `SEAT_DEFECT`, `DATABASE_CALL_FAILED`, `INLINE_STEP_STOPPED_BY_DATABASE_FAILURE`, `DATABASE_STATEMENT_REFUSED`, `RECORD_UNREADABLE`, `RESULT_REFUSED_BY_VALUE_CODEC` |
 
 ### horsies.workflow.wake_ups.unwritten
 
@@ -669,11 +669,11 @@ Workflow runs that were quarantined, by reason, counted by the worker whose sequ
 | Prometheus name | `horsies_workflow_quarantines_total` |
 | Kind | counter |
 | Unit | `1` (a count) |
-| Series | At most 22 |
+| Series | At most 23 |
 
 | Label and attribute | Values |
 | ------------------- | ------ |
-| `reason` / `horsies.reason` | `WORKFLOW_CODE_RAISED`, `JOURNAL_MISMATCH`, `STEP_INPUT_CHANGED`, `WAKE_UP_CRASH_LIMIT_REACHED`, `STEP_NOT_IN_DEFINITIONS`, `SENT_RUN_NOT_IN_DEFINITIONS`, `OBSERVED_RUN_NOT_IN_DEFINITIONS`, `SEGMENT_FULL`, `RECORD_UNREADABLE`, `GRAPH_BUILD_REFUSED`, `WAKE_UP_END_NOT_RECORDED`, `END_HOOK_TARGET_NOT_IN_DEFINITIONS`, `NEW_SEGMENT_VERSION_NOT_REGISTERED`, `DURABLE_SUSPEND_SWALLOWED`, `STEP_START_DEPLOYMENT_PROBLEM`, `DATABASE_STATEMENT_REFUSED`, `NEW_SEGMENT_DROPS_BUFFERED_SIGNAL`, `NEW_SEGMENT_CHANGES_RUN_LIMIT`, `RETURN_TYPE_MISMATCH`, `RETURN_NOT_A_TASK_RESULT`, `RETURN_VALUE_NOT_STORABLE`, `RESULT_REFUSED_BY_STORAGE` |
+| `reason` / `horsies.reason` | `WORKFLOW_CODE_RAISED`, `JOURNAL_MISMATCH`, `STEP_INPUT_CHANGED`, `WAKE_UP_CRASH_LIMIT_REACHED`, `STEP_NOT_IN_DEFINITIONS`, `SENT_RUN_NOT_IN_DEFINITIONS`, `OBSERVED_RUN_NOT_IN_DEFINITIONS`, `SEGMENT_FULL`, `RECORD_UNREADABLE`, `GRAPH_BUILD_REFUSED`, `WAKE_UP_END_NOT_RECORDED`, `END_HOOK_TARGET_NOT_IN_DEFINITIONS`, `NEW_SEGMENT_VERSION_NOT_REGISTERED`, `DURABLE_SUSPEND_SWALLOWED`, `STEP_START_DEPLOYMENT_PROBLEM`, `DATABASE_STATEMENT_REFUSED`, `NEW_SEGMENT_DROPS_BUFFERED_SIGNAL`, `NEW_SEGMENT_CHANGES_RUN_LIMIT`, `RETURN_TYPE_MISMATCH`, `RETURN_NOT_A_TASK_RESULT`, `RETURN_VALUE_NOT_STORABLE`, `RESULT_REFUSED_BY_STORAGE`, `RESULT_REFUSED_BY_VALUE_CODEC` |
 
 ### horsies.workflow.hooks.started
 

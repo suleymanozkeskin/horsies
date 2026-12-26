@@ -7452,15 +7452,7 @@ async fn settle_durable_terminal_return(
         Err(cause) if meets == ReturnMeets::OpenRun => {
             roll_back(tx, deadline).await?;
             drop(conn);
-            tracing::warn!(
-                workflow_run_id = %begun.workflow_run_id,
-                wake_up_generation = begun.claim_generation,
-                error = %cause,
-                "the value codec of this worker failed on the value that a durable run returned \
-                 ({cause})"
-            );
-            let cause = DeferredCallCause::ValueCodecRefused;
-            return end_wake_up_of_deferred_call(pool, log, begun, cause, steps_recorded).await;
+            return Err(BrokerError::EndNotEncoded(cause));
         }
         // The run is not open: it drops the return, and with it the value.
         Err(_) => None,

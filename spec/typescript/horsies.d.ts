@@ -1288,7 +1288,10 @@ export type QuarantineReason =
   /** The function returned a value, or the data of a declared error, of the declared type that has no stored form. */
   | "RETURN_VALUE_NOT_STORABLE"
   /** The text of the returned value is no JSON, so no row can hold it: the writer of the text has a fault. A corrected build and `unblock` complete the run. */
-  | "RESULT_REFUSED_BY_STORAGE";
+  | "RESULT_REFUSED_BY_STORAGE"
+  /** The value codec of the app failed on the value that ends the run, in the wake-up that reached `wakeUpCrashLimit`.
+   * The detail names what the codec did. `unblock` completes the run when the codec works again. */
+  | "RESULT_REFUSED_BY_VALUE_CODEC";
 
 /** Why the engine stopped the run, and what is needed to fix it. */
 export interface Quarantine {
@@ -1907,7 +1910,11 @@ export type WakeUpEndCode =
   /** A stored record of the run, or an answer of the database, broke the contract of its reader. The transaction that
    * met it writes nothing. The run is due again after a delay that grows with each failure in a row. This end counts
    * toward `wakeUpCrashLimit`. At the limit the run is quarantined with this reason. */
-  | "RECORD_UNREADABLE";
+  | "RECORD_UNREADABLE"
+  /** The value codec of the app failed on the value that ends the run: its output, or the data of its error. The run is
+   * due again after 30 seconds. This end counts toward `wakeUpCrashLimit`. At the limit the run is quarantined with this
+   * reason. */
+  | "RESULT_REFUSED_BY_VALUE_CODEC";
 export interface WakeUpEndedEvent {
   readonly kind: "WAKE_UP_ENDED_EVENT";
   readonly run: WorkflowRunId;

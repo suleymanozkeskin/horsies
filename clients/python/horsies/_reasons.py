@@ -391,6 +391,8 @@ class QuarantineReason(StrEnum):
     'The function returned a value, or the data of a declared error, of the declared type that has no stored form.'
     RESULT_REFUSED_BY_STORAGE = 'RESULT_REFUSED_BY_STORAGE'
     'The text of the returned value is no JSON, so no row can hold it: the writer of the text has a fault. A corrected build and `unblock` complete the run.'
+    RESULT_REFUSED_BY_VALUE_CODEC = 'RESULT_REFUSED_BY_VALUE_CODEC'
+    'The value codec of the app failed on the value that ends the run, in the wake-up that reached `wake_up_crash_limit`. The detail names what the codec did. `unblock` completes the run when the codec works again.'
 
 class CallName(Enum):
     """The call named by a reason subject, or targeted by `TestRuntime.lose_next_reply`. A refusal of `create` or

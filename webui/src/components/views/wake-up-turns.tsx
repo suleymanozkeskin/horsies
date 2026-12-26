@@ -68,6 +68,7 @@ export function turnOutcome(end: WakeUpEnd): TurnOutcome {
       return 'blamed';
     case 'DATABASE_STATEMENT_REFUSED':
     case 'RECORD_UNREADABLE':
+    case 'RESULT_REFUSED_BY_VALUE_CODEC':
       return 'cannot_go_on';
     case 'WORKER_SHUTDOWN_DRAIN_BOUND':
     case 'WORKER_LOST':

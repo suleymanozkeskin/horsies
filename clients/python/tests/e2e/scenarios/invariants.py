@@ -887,6 +887,7 @@ def _attempt_code_for_wake_up(code: horsies.WakeUpEndCode) -> horsies.BuiltInCod
             | horsies.WakeUpEndCode.DATABASE_CALL_FAILED
             | horsies.WakeUpEndCode.DATABASE_STATEMENT_REFUSED
             | horsies.WakeUpEndCode.RECORD_UNREADABLE
+            | horsies.WakeUpEndCode.RESULT_REFUSED_BY_VALUE_CODEC
         ):
             return None
 

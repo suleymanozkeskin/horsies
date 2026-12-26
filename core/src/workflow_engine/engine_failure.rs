@@ -1,17 +1,21 @@
 //! The end of a wake-up whose engine stopped with an error, for both engines.
 //!
-//! An engine stops a wake-up with a [`BrokerError`] in two cases
+//! An engine stops a wake-up with a [`BrokerError`] in three cases
 //! ([`EngineFailure::of`]):
 //! - the database failed: its cause can clear, or no statement could be sent
 //!   at all. The run is due again, for as long as the failure lasts;
 //! - this run cannot go on: the server refuses a statement for a cause that
-//!   stays, or a stored row or an answer breaks the contract of its reader.
+//!   stays, or a stored row or an answer breaks the contract of its reader;
+//! - this run cannot end: the value codec of the app failed on its output or on
+//!   the data of its error. The codec does not say whether the cause can clear.
 //!
 //! Each cause has its own end code of the wake-up ([`EngineStopCause`]). The
-//! first case never counts toward the crash limit. The second case counts: the
+//! first case never counts toward the crash limit. The other two count: the
 //! release adds one to the crash count of the run, as it does for a blamed
 //! crash. A race of two reads can give the second case once, and it clears by
-//! itself, so below the limit the run is due again.
+//! itself, so below the limit the run is due again. After the third case it is due
+//! after the longest delay of a failed wake-up, from the first one on: a key
+//! service can be away for some time.
 //!
 //! The begin of the wake-up gave the crash count of the run. Below the limit by
 //! that count the decision sends no statement. At the limit the database decides
@@ -69,6 +73,9 @@ pub(crate) enum EngineFailure {
     /// This run cannot go on: a stored row, or an answer of the database, broke
     /// the contract of its reader. The detail names it for the quarantine.
     RecordUnreadable(QuarantineDetail),
+    /// This run cannot end: the value codec of the app failed on its last value.
+    /// The detail names what the codec did for the quarantine.
+    EndNotEncoded(QuarantineDetail),
 }
 
 impl EngineFailure {
@@ -76,6 +83,9 @@ impl EngineFailure {
     pub(crate) fn of(error: &BrokerError) -> Self {
         match error {
             BrokerError::Statement(failure) => Self::of_statement(failure),
+            BrokerError::EndNotEncoded(cause) => {
+                Self::EndNotEncoded(QuarantineDetail::end_not_encoded(cause))
+            }
             // The connection or the settings of this process: every run meets them alike.
             BrokerError::ConnectionFailed(_)
             | BrokerError::ListenerClosed
@@ -232,6 +242,9 @@ pub(crate) async fn end_failed_wake_up(
             (EngineStopCause::DatabaseStatementRefused, detail)
         }
         EngineFailure::RecordUnreadable(detail) => (EngineStopCause::RecordUnreadable, detail),
+        EngineFailure::EndNotEncoded(detail) => {
+            (EngineStopCause::ResultRefusedByValueCodec, detail)
+        }
     };
     let cause = render_quarantine_detail(&detail);
     let crash_count = failed.begun.wake_up_crash_count.saturating_add(1);
@@ -439,7 +452,9 @@ mod tests {
                     "{detail:?}"
                 );
             }
-            other @ (EngineFailure::DatabaseFailed | EngineFailure::StatementRefused(_)) => {
+            other @ (EngineFailure::DatabaseFailed
+            | EngineFailure::StatementRefused(_)
+            | EngineFailure::EndNotEncoded(_)) => {
                 panic!("a broken row is a fact about the run: {other:?}")
             }
         }

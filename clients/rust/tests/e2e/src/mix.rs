@@ -237,6 +237,7 @@ fn is_process_loss(code: WakeUpEndCode) -> bool {
         | WakeUpEndCode::SeatDefect
         | WakeUpEndCode::DatabaseCallFailed
         | WakeUpEndCode::DatabaseStatementRefused
-        | WakeUpEndCode::RecordUnreadable => false,
+        | WakeUpEndCode::RecordUnreadable
+        | WakeUpEndCode::ResultRefusedByValueCodec => false,
     }
 }

@@ -142,6 +142,7 @@ export const QUARANTINE_REASONS = [
   'RETURN_NOT_A_TASK_RESULT',
   'RETURN_VALUE_NOT_STORABLE',
   'RESULT_REFUSED_BY_STORAGE',
+  'RESULT_REFUSED_BY_VALUE_CODEC',
 ] as const;
 export type QuarantineReason = (typeof QUARANTINE_REASONS)[number];
 
@@ -237,6 +238,7 @@ export const WAKE_UP_ENDS = [
   'DATABASE_CALL_FAILED',
   'DATABASE_STATEMENT_REFUSED',
   'RECORD_UNREADABLE',
+  'RESULT_REFUSED_BY_VALUE_CODEC',
 ] as const;
 export type WakeUpEnd = (typeof WAKE_UP_ENDS)[number];
 

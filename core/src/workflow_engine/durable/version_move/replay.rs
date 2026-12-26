@@ -143,6 +143,7 @@ pub(crate) const fn mismatch_in_replay(
         | QuarantineReason::ReturnNotATaskResult
         | QuarantineReason::ReturnValueNotStorable
         | QuarantineReason::ResultRefusedByStorage
+        | QuarantineReason::ResultRefusedByValueCodec
         | QuarantineReason::GraphBuildRefused
         | QuarantineReason::DurableSuspendSwallowed
         | QuarantineReason::EndHookTargetNotInDefinitions

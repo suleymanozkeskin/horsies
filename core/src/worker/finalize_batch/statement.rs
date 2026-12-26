@@ -173,6 +173,7 @@ pub(crate) fn classify_terminalization_error(err: TerminalizationError) -> EndBa
             | BrokerError::ReadContract(_)
             | BrokerError::ClaimContract(_)
             | BrokerError::EndingCauseMissing { .. }
+            | BrokerError::EndNotEncoded(_)
             | BrokerError::PoolSettings(_)
             | BrokerError::RowDecode(_)
             | BrokerError::ProcessRuntime(_),

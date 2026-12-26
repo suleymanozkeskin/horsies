@@ -139,6 +139,7 @@ QUARANTINE = {
     "RETURN_NOT_A_TASK_RESULT": "The function returned a value that is no result of a workflow. The recorded steps stay: a corrected build and an unblock complete the run.",
     "RETURN_VALUE_NOT_STORABLE": "The function returned a value, or the data of a declared error, of the declared type that breaks a rule of a stored value, such as a float that is not finite. The recorded steps stay: a corrected build and an unblock complete the run.",
     "RESULT_REFUSED_BY_STORAGE": "The text of the value that the function returned is no JSON, so no row can hold it. The value of the function can be good: the writer of the text has a fault. The recorded steps stay: a corrected build and an unblock complete the run.",
+    "RESULT_REFUSED_BY_VALUE_CODEC": "The value codec of the app failed on the value that ends the run, its output or the data of its error, up to `wake_up_crash_limit` times. The run tries again every 30 s, so a limit of `n` gives `(n - 1) x 30 s` before the quarantine. Set a higher limit when an outage of your key service can last longer. The detail names what the codec did. The recorded steps stay. After the repair, list the held runs with `ops.list_runs(RunFilter.quarantined_workflow_runs(reasons=...))` and unblock each one with `app.unblock`.",
 }
 
 
