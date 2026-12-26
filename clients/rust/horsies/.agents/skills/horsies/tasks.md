@@ -71,7 +71,7 @@ Rules of a definition:
 - A declared error is an enum with `#[derive(HorsiesError, Serialize, Deserialize)]`.
   Each variant has `#[horsies(code = "CODE")]`, and the code is unique in the enum.
   The code uses `A-Z`, `0-9` and `_`, starts with a letter, and has 1 to 64 bytes.
-  A code that is a built-in code, `WORKFLOW_STOPPED`, an outcome kind, or a reason name or code is refused by `check` and `create` (`ERROR_CODE_RESERVED`). The derive also makes one constant per variant: `ChargeError::CARD_DECLINED`.
+  A code that is a built-in code, `WORKFLOW_STOPPED`, another end code of a run (such as `CANCELLED_BY_RUN`), an outcome kind, or a reason name or code is refused by `check` and `create` (`ERROR_CODE_RESERVED`). The derive also makes one constant per variant: `ChargeError::CARD_DECLINED`.
   A task with no declared error has `type Error = NoError`.
 - `Err(AttemptStop::Failed(error))` and `Err(error.into())` are the same. `AttemptStop` also holds the failed outcome of a call (`CallFailed`) and a stop (`Stopped`).
 - A returned value belongs to horsies until the end of the run is stored. Other code must not change it. This matters for a value that shares its content, such as an `Arc<Mutex<T>>`: return a copy of the content.

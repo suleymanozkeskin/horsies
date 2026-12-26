@@ -4250,7 +4250,7 @@ impl DurableContext {
             stored_value_limit: self.stored_value_limit,
             trace_id: self.trace_id,
             trace_carrier: self.trace_carrier.clone(),
-            root_origin: crate::core::task::RootOrigin::Known(self.root_origin().attempt_origin()),
+            root_origin: self.root_origin().attempt_origin(),
             end_hooks,
         };
 

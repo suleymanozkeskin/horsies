@@ -532,6 +532,68 @@ async fn a_statement_timeout_inside_the_body_rolls_back_the_business_write_and_r
     .await;
 }
 
+/// A body that goes on after its timeout learns that the timeout stopped it, and
+/// not that its connection was lost. The attempt ends with `TASK_TIMEOUT`.
+#[tokio::test]
+async fn a_statement_after_the_timeout_of_the_step_is_refused_with_the_timeout_as_its_cause() {
+    let fx = DurableFixture::new().await;
+    create_ledger(&fx).await;
+    let run = fx.start_parent(b"{}").await;
+    let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let (told, heard) = oneshot::channel();
+    let mut told = Some(told);
+    let config = DatabaseStepConfig {
+        step_timeout: Some(Duration::from_millis(200)),
+        ..DatabaseStepConfig::default()
+    };
+    let report = step_turn(
+        Arc::clone(&fx.pool),
+        &begun,
+        &DurableRunOptions::for_test_url(fx.db.url()),
+        database_target(&fx),
+        config,
+        move |mut db_tx| {
+            let told = told.take().expect("one run of the body");
+            Box::pin(async move {
+                insert_ledger_row(&mut db_tx).await?;
+                while db_tx.stopped_by().is_none() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                let late = crate::host::StepStatement {
+                    sql: "SELECT 1".to_owned(),
+                    params: Vec::new(),
+                };
+                let answer = crate::host::answer_step_statement(&mut db_tx, &late).await?;
+                told.send(answer).expect("the test waits for the answer");
+                Ok(b"\"done\"".to_vec())
+            })
+        },
+    )
+    .await
+    .expect("the timeout turn records the failure");
+    assert!(
+        matches!(report.outcome, DurableTurnOutcome::Completed { .. }),
+        "{:?}",
+        report.outcome
+    );
+    assert_eq!(
+        heard.await.expect("the body ran its late statement"),
+        crate::host::StepStatementOutcome::Refused(
+            crate::host::StepStatementRefusal::StepStopped {
+                by: StepStopCause::StepTimeout,
+            }
+        )
+    );
+    assert_failed_step(
+        &fx,
+        run,
+        BuiltInCode::TaskTimeout.as_str(),
+        SeatEndCode::TimeLimitAloneInOwnCode,
+    )
+    .await;
+    assert_eq!(ledger_rows(&fx).await, 0, "nothing committed");
+}
+
 /// Sets the stored value limit that the cluster registered to 1 KiB.
 async fn register_a_limit_of_one_kibibyte(fx: &DurableFixture) {
     fx.db

@@ -29,7 +29,7 @@ use crate::db::{
     starts_with_words, AbortedBy, CommandCount, FirstRows, NotSentCause, ParameterType,
     StatementFailure,
 };
-use crate::workflow_engine::durable::database_step::DatabaseStepTx;
+use crate::workflow_engine::durable::database_step::{DatabaseStepTx, StepStopCause};
 
 /// The most rows that one statement answers over the wire. Reason: the
 /// answer crosses to a host thread whole. The core holds no more rows of an
@@ -120,6 +120,10 @@ pub enum StepStatementRefusal {
     /// does not send the statement.
     #[error("the transaction is aborted: {by}")]
     TransactionAborted { by: AbortedBy },
+    /// The step was stopped before the statement, and its body went on. The
+    /// core does not send the statement.
+    #[error("the statement was not sent: {by}")]
+    StepStopped { by: StepStopCause },
     /// The statement answered more than [`STEP_STATEMENT_ROWS_MAXIMUM`] rows.
     #[error("the statement answered {rows} rows, above {STEP_STATEMENT_ROWS_MAXIMUM}")]
     AnswerTooLarge { rows: usize },
@@ -398,6 +402,14 @@ pub async fn answer_step_statement(
             return Ok(StepStatementOutcome::Refused(
                 StepStatementRefusal::TransactionAborted { by },
             ));
+        }
+        Err(failure @ StatementFailure::NotSent { .. }) => {
+            return match tx.stopped_by() {
+                Some(by) => Ok(StepStatementOutcome::Refused(
+                    StepStatementRefusal::StepStopped { by },
+                )),
+                None => Err(failure),
+            };
         }
         Err(failure) => return Err(failure),
     };

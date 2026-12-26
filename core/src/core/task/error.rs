@@ -3,7 +3,7 @@ use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::value::RawValue;
 
-use crate::catalog::CodeEnum;
+use crate::catalog::{each_engine_written_error_code, CodeEnum};
 use crate::core::codec::user_value::{
     check_user_value_text, UserValueRefused, MAX_VALUE_JSON_DEPTH,
 };
@@ -287,7 +287,8 @@ pub enum CustomCodeRefused {
     #[error("'{0}' is a reserved built-in error code; pass the built-in code instead")]
     BuiltInName(BuiltInTaskCode),
     /// The text is a reserved name that is not a task code
-    /// ([`RESERVED_NON_TASK_CODES`] or [`RESERVED_DECLARED_ERROR_CODES`]).
+    /// ([`RESERVED_NON_TASK_CODES`] or [`RESERVED_DECLARED_ERROR_CODES`]), or an end code that only the engine
+    /// writes ([`crate::catalog::engine_written_error_codes`]).
     #[error("'{0}' is a reserved error code name and is not a task code")]
     ReservedName(&'static str),
 }
@@ -304,6 +305,7 @@ impl CustomCode {
         match RESERVED_NON_TASK_CODES
             .into_iter()
             .chain(RESERVED_DECLARED_ERROR_CODES)
+            .chain(each_engine_written_error_code())
             .find(|reserved| *reserved == text)
         {
             Some(reserved) => Err(CustomCodeRefused::ReservedName(reserved)),

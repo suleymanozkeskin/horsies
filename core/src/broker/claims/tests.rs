@@ -1663,6 +1663,38 @@ async fn begin_attempt_batch_group_b_workflow_states() {
         other => panic!("expected a contract defect, got {other:?}"),
     }
 
+    // The root run of a claimed step has a row while the step is open. A stored tree
+    // that lacks it is a defect of the data: the read names the root.
+    let gone_root = mint_task_id().unwrap();
+    client
+        .execute(
+            "UPDATE horsies.horsies_workflow_runs \
+             SET root_workflow_run_id = $2, parent_workflow_run_id = $2, parent_step_seq = 1, \
+                 origin = 3, depth = 1 \
+             WHERE id = $1",
+            &[&wf_active, &gone_root],
+        )
+        .await
+        .expect("make the owner a child of a run with no row");
+    let step_of_a_child = TaskRunInputKey {
+        task_run_id: s_active,
+        retention_class_id: wf_class,
+        attempt: 1,
+        workflow_run_id: Some(wf_active),
+    };
+    let refused = read_task_run_inputs(&core, StatementLog::Off, &[step_of_a_child])
+        .await
+        .expect_err("a root with no row is a defect");
+    match refused {
+        BrokerError::ReadContract(breach) => {
+            assert!(
+                breach.to_string().contains(&gone_root.to_string()),
+                "{breach}"
+            );
+        }
+        other => panic!("expected a contract defect, got {other:?}"),
+    }
+
     // Verify paused & quarantined parked in state = 4 with permits returned.
     for parked_id in [s_paused, s_quar] {
         let row = client

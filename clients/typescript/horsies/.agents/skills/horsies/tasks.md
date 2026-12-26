@@ -61,7 +61,7 @@ Rules of a definition:
 - A returned value belongs to horsies until the end of the run is stored. Other code must not change it: a large value is encoded in pieces, and other code of the process runs between them. Return a copy when other code keeps the object.
 - A declared error comes from `defineError(code, dataSchema?)`. Call the definition to make a value: `CardDeclined({ declineCode: "X" })`.
   The value has `kind` (its code) and its data fields beside it. Match it by `kind`.
-  The code starts with `A-Z` and then uses `A-Z`, `0-9` and `_` (1 to 64 bytes). A built-in code, `WORKFLOW_STOPPED`, an outcome kind, or a reason name or code is refused by `check` (`ERROR_CODE_RESERVED`).
+  The code starts with `A-Z` and then uses `A-Z`, `0-9` and `_` (1 to 64 bytes). A built-in code, `WORKFLOW_STOPPED`, another end code of a run (such as `CANCELLED_BY_RUN`), an outcome kind, or a reason name or code is refused by `check` (`ERROR_CODE_RESERVED`).
   The data schema has no field named `kind`: `check` refuses it (`ERROR_DATA_MEMBER_RESERVED`).
 - Required: `name`, `input`, `output`, `execution`, `timeout`.
   Defaults: `queue: Queue.DEFAULT`, `retry: Retry.none()` (at most one attempt), retention from `Definitions` (7 days), `cancelGrace` 5 s.

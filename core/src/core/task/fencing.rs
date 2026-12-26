@@ -15,7 +15,7 @@
 
 use uuid::Uuid;
 
-use crate::core::task::lineage::{AttemptLineage, AttemptOrigin, RerunEpoch, RootOrigin};
+use crate::core::task::lineage::{AttemptLineage, AttemptOrigin, RerunEpoch};
 use crate::events::{AttemptNumber, MaxRetries, RetriesLeft};
 
 /// The fencing token of one run: the first task run of its operation chain
@@ -207,7 +207,7 @@ impl TaskAttempt {
 
     /// What made the top of the lineage of the task run of this attempt
     /// (through steps, child runs, reruns and end hooks).
-    pub fn root_origin(&self) -> &RootOrigin {
+    pub fn root_origin(&self) -> &AttemptOrigin {
         self.lineage.root_origin()
     }
 
@@ -392,7 +392,7 @@ mod tests {
                 AttemptOrigin::RerunOf {
                     source: crate::refusal::RunId::Task(crate::refusal::TaskRunId::new(source)),
                 },
-                RootOrigin::Known(AttemptOrigin::SentByCaller),
+                AttemptOrigin::SentByCaller,
             ),
         );
         assert_eq!(rerun.fencing_token().value(), (3 << 16) | 1);
@@ -402,10 +402,7 @@ mod tests {
             last_of_source.fencing_token().operation_chain_root()
         );
         assert_eq!(rerun.rerun_epoch(), epoch(3));
-        assert_eq!(
-            rerun.root_origin(),
-            &RootOrigin::Known(AttemptOrigin::SentByCaller)
-        );
+        assert_eq!(rerun.root_origin(), &AttemptOrigin::SentByCaller);
     }
 
     #[test]

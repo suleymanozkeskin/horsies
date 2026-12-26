@@ -714,6 +714,18 @@ export interface CtxStepStatementAnsRefusedRefusalTransactionAborted {
   readonly kind: "transaction_aborted";
 }
 
+export interface CtxStepStatementAnsRefusedRefusalStepTimeoutPassed {
+  readonly kind: "step_timeout_passed";
+}
+
+export interface CtxStepStatementAnsRefusedRefusalWakeUpStopped {
+  readonly kind: "wake_up_stopped";
+}
+
+export interface CtxStepStatementAnsRefusedRefusalWorkflowRunEnding {
+  readonly kind: "workflow_run_ending";
+}
+
 export interface CtxStepStatementAnsRefusedRefusalAnswerTooLarge {
   readonly kind: "answer_too_large";
   readonly rows: number;
@@ -729,6 +741,9 @@ export type CtxStepStatementAnsRefusedRefusal =
   | CtxStepStatementAnsRefusedRefusalNoOpenStep
   | CtxStepStatementAnsRefusedRefusalTransactionControl
   | CtxStepStatementAnsRefusedRefusalTransactionAborted
+  | CtxStepStatementAnsRefusedRefusalStepTimeoutPassed
+  | CtxStepStatementAnsRefusedRefusalWakeUpStopped
+  | CtxStepStatementAnsRefusedRefusalWorkflowRunEnding
   | CtxStepStatementAnsRefusedRefusalAnswerTooLarge
   | CtxStepStatementAnsRefusedRefusalColumnTypeNotSupported;
 
@@ -7034,6 +7049,24 @@ function decCtxStepStatementAnsRefusedRefusalTransactionAborted(raw: WireJson | 
   return { kind: "transaction_aborted" };
 }
 
+function decCtxStepStatementAnsRefusedRefusalStepTimeoutPassed(raw: WireJson | undefined, dec: WireDecoder): CtxStepStatementAnsRefusedRefusalStepTimeoutPassed {
+  dec.expectObject(raw, "CtxStepStatementAnsRefusedRefusalStepTimeoutPassed");
+
+  return { kind: "step_timeout_passed" };
+}
+
+function decCtxStepStatementAnsRefusedRefusalWakeUpStopped(raw: WireJson | undefined, dec: WireDecoder): CtxStepStatementAnsRefusedRefusalWakeUpStopped {
+  dec.expectObject(raw, "CtxStepStatementAnsRefusedRefusalWakeUpStopped");
+
+  return { kind: "wake_up_stopped" };
+}
+
+function decCtxStepStatementAnsRefusedRefusalWorkflowRunEnding(raw: WireJson | undefined, dec: WireDecoder): CtxStepStatementAnsRefusedRefusalWorkflowRunEnding {
+  dec.expectObject(raw, "CtxStepStatementAnsRefusedRefusalWorkflowRunEnding");
+
+  return { kind: "workflow_run_ending" };
+}
+
 function decCtxStepStatementAnsRefusedRefusalAnswerTooLarge(raw: WireJson | undefined, dec: WireDecoder): CtxStepStatementAnsRefusedRefusalAnswerTooLarge {
   const obj = dec.expectObject(raw, "CtxStepStatementAnsRefusedRefusalAnswerTooLarge");
 
@@ -7085,6 +7118,12 @@ function decCtxStepStatementAnsRefusedRefusal(raw: WireJson | undefined, dec: Wi
       return decCtxStepStatementAnsRefusedRefusalTransactionControl(obj, dec);
     case "transaction_aborted":
       return decCtxStepStatementAnsRefusedRefusalTransactionAborted(obj, dec);
+    case "step_timeout_passed":
+      return decCtxStepStatementAnsRefusedRefusalStepTimeoutPassed(obj, dec);
+    case "wake_up_stopped":
+      return decCtxStepStatementAnsRefusedRefusalWakeUpStopped(obj, dec);
+    case "workflow_run_ending":
+      return decCtxStepStatementAnsRefusedRefusalWorkflowRunEnding(obj, dec);
     case "answer_too_large":
       return decCtxStepStatementAnsRefusedRefusalAnswerTooLarge(obj, dec);
     case "column_type_not_supported":

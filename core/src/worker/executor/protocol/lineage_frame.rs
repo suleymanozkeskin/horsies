@@ -5,7 +5,7 @@
 //! "lineage": {
 //!   "rerun_epoch": null | 1..=2147483647,
 //!   "origin": ORIGIN,
-//!   "root_origin": null | ORIGIN        // null: the top is no longer stored
+//!   "root_origin": ORIGIN
 //! }
 //! ORIGIN = {"kind": "sent_by_caller"}
 //!        | {"kind": "scheduled_fire", "schedule": text, "fire_time": RFC 3339}
@@ -27,7 +27,7 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use super::metadata::{time_text, Fields, MalformedFrame};
-use crate::core::task::{AttemptLineage, AttemptOrigin, RerunEpoch, RootOrigin};
+use crate::core::task::{AttemptLineage, AttemptOrigin, RerunEpoch};
 use crate::refusal::{RunId, TaskRunId, WorkflowRunId};
 
 /// The most characters of the schedule name that an origin carries: the bound
@@ -38,7 +38,7 @@ const SCHEDULE_NAME_CHARS: usize = 255;
 pub(super) struct LineageWire<'a> {
     rerun_epoch: Option<u32>,
     origin: OriginWire<'a>,
-    root_origin: Option<OriginWire<'a>>,
+    root_origin: OriginWire<'a>,
 }
 
 #[derive(Serialize)]
@@ -107,10 +107,7 @@ pub(super) fn lineage_wire(lineage: &AttemptLineage) -> LineageWire<'_> {
             RerunEpoch::Rerun(epoch) => Some(epoch.get()),
         },
         origin: origin_wire(lineage.origin()),
-        root_origin: match lineage.root_origin() {
-            RootOrigin::Known(origin) => Some(origin_wire(origin)),
-            RootOrigin::NoLongerStored => None,
-        },
+        root_origin: origin_wire(lineage.root_origin()),
     }
 }
 
@@ -181,13 +178,9 @@ pub(super) fn decode_lineage(frame: &Fields<'_>) -> Result<AttemptLineage, Malfo
             RerunEpoch::of_stored(Some(epoch)).map_err(|_| lineage.out_of_bounds("rerun_epoch"))?
         }
     };
-    let root_origin = match lineage.optional_object("root_origin")? {
-        None => RootOrigin::NoLongerStored,
-        Some(root) => RootOrigin::Known(decode_origin(&root)?),
-    };
     Ok(AttemptLineage::new(
         rerun_epoch,
         decode_origin(&lineage.object("origin")?)?,
-        root_origin,
+        decode_origin(&lineage.object("root_origin")?)?,
     ))
 }
