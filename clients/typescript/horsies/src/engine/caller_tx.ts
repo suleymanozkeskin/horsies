@@ -2059,10 +2059,15 @@ function heldCalls(inner: TransactionCalls, running: Running) {
 // ---- Public factories ----
 
 function wireDispatcher(client: NativeCoreClient, connection: CallerConnection): CallerWireDispatcher {
-  return (call: WireCall): Promise<NativeWireReply> =>
-    unwrapAsync("CoreClient.runCallerWire", () =>
-      client.runCallerWire(call.meta, call.values, makeCallerStatementCallback(connection)),
+  let onStatement: ((callId: bigint, arg: NativeCallerStatement) => void) | undefined;
+
+  return (call: WireCall): Promise<NativeWireReply> => {
+    const callback = onStatement ?? (onStatement = makeCallerStatementCallback(connection));
+
+    return unwrapAsync("CoreClient.runCallerWire", () =>
+      client.runCallerWire(call.meta, call.values, callback),
     );
+  };
 }
 
 /** The transaction object of the horsies database. The calls record themselves as running in `state`. */
