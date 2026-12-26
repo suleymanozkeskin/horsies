@@ -30,6 +30,12 @@ def json_text(value: JsonValue) -> str:
     return value
 
 
+def json_int(value: JsonValue) -> int:
+    """Checks that `value` is a JSON number with no fraction and returns it narrowed."""
+    assert isinstance(value, int) and not isinstance(value, bool), f'expected a whole JSON number, got {value!r}'
+    return value
+
+
 def parse_json(text: str) -> JsonValue:
     """The JSON value of `text`. Raises `json.JSONDecodeError` when `text` is not JSON. It does not read any file."""
     return json_value_of(json.loads(text))
