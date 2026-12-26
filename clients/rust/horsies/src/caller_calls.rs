@@ -428,7 +428,7 @@ pub(crate) async fn signal_held<
     run: &W,
     signal: SignalCall<P, R, K>,
 ) -> Result<String, N> {
-    let request = wire::signal_workflow_request(run.id(), run.definition_name(), signal);
+    let request = wire::signal_workflow_request(run.id(), run.named_workflow(), signal);
     let request = route.accepted::<_, _, N>(CallName::Signal, request).await?;
     match route
         .run::<SignalWorkflowInCaller>(InCaller {

@@ -470,7 +470,7 @@ context_record! {
     /// A recorded signal to another run (`signal`): [`SignalSendRequest`].
     pub struct SignalCall {
         target: RunLocationWire => Run,
-        expected_workflow_name: Option<NameText> => Workflow,
+        expected: ExpectedWorkflowWire => Workflow,
         signal_name: SignalNameText => Name,
         payload: UserJson => Payload,
         match_key: MatchKeyWire => MatchKey,
@@ -488,7 +488,7 @@ impl SignalCall {
     ) -> crate::workflow_engine::durable::recorded_calls::SignalTargetRequest {
         crate::workflow_engine::durable::recorded_calls::SignalTargetRequest {
             target,
-            expected_workflow_name: self.expected_workflow_name.map(|name| name.0),
+            expected: self.expected.into(),
             signal_name: self.signal_name.0,
             payload: self.payload.0,
             match_key: self.match_key.into(),
@@ -502,7 +502,7 @@ impl SignalCall {
     pub fn into_request(self, target: WorkflowRunLocation) -> SignalSendRequest {
         SignalSendRequest {
             target,
-            expected_workflow_name: self.expected_workflow_name.map(|name| name.0),
+            expected: self.expected.into(),
             signal_name: self.signal_name.0,
             payload: self.payload.0,
             match_key: self.match_key.into(),

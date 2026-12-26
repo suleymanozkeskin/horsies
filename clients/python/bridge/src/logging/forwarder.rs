@@ -116,7 +116,7 @@ fn run(records: &Receiver<CoreLogRecord>, sink: &LogSink) {
                 }
             }
             Ok(Handed::InterpreterGone) => {
-                sink.records_handled(spill_all(&batch, records));
+                spill_the_rest(&batch, records, sink);
                 return;
             }
             Err(payload) => {
@@ -124,7 +124,7 @@ fn run(records: &Receiver<CoreLogRecord>, sink: &LogSink) {
                 // Spill first and mark the forwarder stopped: under the abort
                 // rule the panic call below does not return, and its drain
                 // wait must not wait for this thread.
-                sink.records_handled(spill_all(&batch, records));
+                spill_the_rest(&batch, records, sink);
                 sink.mark_forwarder_stopped();
                 background_task_panicked(PanicReport {
                     subject: format!("thread {FORWARDER_THREAD_NAME}"),
@@ -372,19 +372,33 @@ fn field_object<'py>(py: Python<'py>, value: &FieldValue) -> PyResult<Bound<'py,
     }
 }
 
-/// Write the batch and everything left in the channel to stderr, in the
-/// form of the output of the process, and return how many records were
-/// written. Bounded by the channel capacity.
-fn spill_all(batch: &[CoreLogRecord], records: &Receiver<CoreLogRecord>) -> usize {
+/// The last step of the forwarder: close the channel, and write the batch
+/// and every record that entered the channel to stderr, in the form of the
+/// output of the process. A later push writes its own record to stderr, so no
+/// record is lost. Bounded by the channel capacity and the pushes that are
+/// under way: a push between its count and its send waits for nothing.
+pub(super) fn spill_the_rest(
+    batch: &[CoreLogRecord],
+    records: &Receiver<CoreLogRecord>,
+    sink: &LogSink,
+) {
     let output = record_output();
     let mut stderr = std::io::stderr();
-    let left = std::iter::from_fn(|| records.try_recv().ok()).take(super::LOG_CHANNEL_CAPACITY);
-    let mut written = 0;
-    for record in batch.iter().cloned().chain(left) {
-        let _write_failure_ignored = writeln!(stderr, "{}", stderr_line(output, &record));
-        written += 1;
+    for record in batch {
+        let _write_failure_ignored = writeln!(stderr, "{}", stderr_line(output, record));
     }
-    written
+    sink.records_handled(batch.len());
+    sink.close_to_pushes();
+    while sink.holds_records() {
+        match records.try_recv() {
+            Ok(record) => {
+                let _write_failure_ignored = writeln!(stderr, "{}", stderr_line(output, &record));
+                sink.records_handled(1);
+            }
+            Err(TryRecvError::Empty) => std::thread::sleep(super::DRAIN_POLL_PAUSE),
+            Err(TryRecvError::Disconnected) => return,
+        }
+    }
 }
 
 /// The Python logger objects, fetched once each.

@@ -67,7 +67,9 @@ fn receiver() -> WorkflowRunLocation {
 fn signal_text() -> String {
     let request = SignalSendRequest {
         target: receiver(),
-        expected_workflow_name: Some(FLOW.to_owned()),
+        expected: crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun::named(
+            FLOW.to_owned(),
+        ),
         signal_name: "sample_question".to_owned(),
         payload: b"{\"n\":1}".to_vec(),
         match_key: SignalMatchKey::NoKey,

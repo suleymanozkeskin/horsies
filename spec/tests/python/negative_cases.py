@@ -672,8 +672,11 @@ def blocking_wait_on_another_run_needs_a_bound(ctx: horsies.WorkflowContext, run
     return ctx.wait_all(ChangeOf.end(run))  # pyright: ignore[reportArgumentType, reportUnknownVariableType]  # NEG P56: a `ChangeOf` member needs `until`
 
 
-async def signal_or_start_needs_a_dedup_key(app: AsyncHorsies, data: In) -> None:
-    ignore(await app.signal_or_start(order, data, Ping(note="n"), key=Once("k", keep=timedelta(days=1))))  # pyright: ignore[reportCallIssue, reportUnknownArgumentType]  # NEG P57: its lost reply is repaired by the same call again
+async def dedup_keyed_signal_or_start_has_no_repeat(
+    app: AsyncHorsies, maybe: MaybeSignaledOrStarted[DurableRunRef[In, Out, PayError], SignalSent, LostReplyCallAgain]
+) -> None:
+    ignore(await app.repeat(maybe))  # pyright: ignore[reportArgumentType, reportCallIssue, reportUnknownArgumentType]  # NEG P57: a signal_or_start with a dedup key is repaired by the same call again, never by repeat
+
 
 
 def code_schedules_and_cluster_settings_have_one_place(schedule: horsies.Schedule) -> None:

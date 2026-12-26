@@ -21,8 +21,9 @@ use napi::Env;
 use napi_derive::napi;
 
 use crate::app_code::{
-    add_js_notice_handler, build_app_code_parts, build_child_start_hooks, CodeManifestDto,
-    NativeHostCallbacks, NativeNoticeAnswer, NativeNoticeInvocation, RegisteredHostCallbacks,
+    add_js_notice_handler, build_app_code_parts, build_child_start_hooks, seat_preparation_of,
+    CodeManifestDto, NativeHostCallbacks, NativeNoticeAnswer, NativeNoticeInvocation,
+    RegisteredHostCallbacks,
 };
 use crate::call::callback::JsCallback;
 use crate::call::guard::sync_call;
@@ -122,7 +123,8 @@ pub fn serve_child<'env>(
             &manifest_dto.child_start_hooks,
             registered.child_start_hook.as_ref(),
         )?;
-        let app_code = AppCode::new(code_parts);
+        let app_code = AppCode::new(code_parts)
+            .with_seat_preparation(seat_preparation_of(registered.prepare_seats.as_ref()));
 
         let mut notice_set = EventHandlerSet::new();
         if !notice_handler_names.is_empty() {
