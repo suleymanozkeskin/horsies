@@ -41,6 +41,7 @@ use crate::db::{
     CorePool, FailedTransactionOutcome, IsolationLevel, ParameterType, StatementFailure,
     Transaction, TypedStatement, WorkDeadline,
 };
+use crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun;
 use crate::workflow_engine::engine_clock::read_run_locked_clock_in;
 use crate::workflow_engine::signals::apply::{
     apply_signal_locked_in_tx, wait_for_replication, SignalApplyOutcome,
@@ -767,7 +768,7 @@ async fn send_end_request_signal(
     let prepared = PreparedSignal {
         target: command.target,
         target_knowledge: SignalTargetKnowledge::Located,
-        expected_workflow_name: None,
+        expected: ExpectedWorkflowRun::any(),
         name: SignalNameKind::EndRequest {
             reason: command.operator_reason.clone(),
         },

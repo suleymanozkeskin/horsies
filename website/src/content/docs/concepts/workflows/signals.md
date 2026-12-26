@@ -303,7 +303,7 @@ A durable body can wait for the reply of a signal that it sent with `ChangeOf.re
 
 ## Start or Signal
 
-`app.signal_or_start(workflow, input, payload, key=Once(...), match_key=, dedup_key=)` signals the open run that holds the key, or starts a new run with the key and the signal in one step. `dedup_key` is required: the reply of the call can be lost, and the dedup key makes the same call again safe. In a caller transaction and in a durable body `dedup_key` is optional: there the commit, or the record of the run, decides whether the call exists.
+`app.signal_or_start(workflow, input, payload, key=Once(...), match_key=, dedup_key=)` signals the open run that holds the key, or starts a new run with the key and the signal in one step. `dedup_key` is optional, as for `app.signal`. It decides how a lost reply is repaired: see `MaybeSignaledOrStarted` below.
 
 | Outcome | Meaning |
 |---------|---------|
@@ -311,7 +311,9 @@ A durable body can wait for the reply of a signal that it sent with `ChangeOf.re
 | `SignaledOpenRun(run, sent)` | The key named an open run. The signal went to it. The call does not compare its `input` with the input of that run. |
 | `KeyConflict(run)` | The key names a run that was made from another request. |
 | `NotSignaledOrStarted(reason)` | The key run is ending (`KEY_RUN_ENDING`), the run ended inside the keep window (`KEY_RUN_ENDED_INSIDE_WINDOW`), or the key is kept for ever (`KEY_RUN_ENDED_KEY_KEPT_FOREVER`). It also gives `RunLimitFull`, `SignalBufferFull` and `SignalDedupKeyConflict`, and the reasons of every call. |
-| `MaybeSignaledOrStarted(reason)` | The reply was lost, and `retry` is `SAME_CALL_AGAIN`. Make the same call again with the same `dedup_key`: after an applied first call it answers `SignaledOpenRun` with delivery `DUPLICATE`. This holds while the key refuses a new start: also when the run ends, and after its end inside the window of the key. After the window, the same call starts a new run, as a keyed start does. |
+| `MaybeSignaledOrStarted(reason)` | The reply was lost. With no `dedup_key`, `retry` is `ONLY_AS_REPEAT`: call `app.repeat(maybe)`. It answers what the first call did, `StartedWithSignal` or `SignaledOpenRun`, or it makes the call now. With a `dedup_key`, `retry` is `SAME_CALL_AGAIN`: make the same call again. After an applied first call it answers `SignaledOpenRun` with delivery `DUPLICATE`. This holds while the key refuses a new start: also when the run ends, and after its end inside the window of the key. After the window, the same call starts a new run, as a keyed start does. |
+
+`maybe.to_text()` stores a `MaybeSignaledOrStarted` with no dedup key, and `horsies.parse_lost_call(text)` reads it back for `app.repeat`. One limit of `app.repeat`: the first call signaled a run, that run ended, its key window passed, and a later run took the key. A repeat of the outcome in the same process still finds the first signal. A repeat from the stored text cannot find it, and signals the later run.
 
 ## The End Request
 

@@ -324,7 +324,7 @@ async fn outbox_signal_writes_a_names_row_with_the_horsies_pool_unreachable() {
     let run = crate::core::history::identity::uuid7::mint_workflow_id().expect("a run id");
     let call = json!({
         "run": run.to_string(),
-        "workflow": WORKFLOW,
+        "workflow": WORKFLOW, "form": "GRAPH",
         "signal": { "name": "go", "payload": whole(payload), "match_key": { "declared": "NOT_TAKEN", "key": null } },
     });
     f.call_and_check("signal_workflow_in_caller", call, payload, 2, "outboxed")
@@ -419,7 +419,7 @@ async fn outbox_calls_check_the_app_definitions_before_they_write_a_row() {
     let run = crate::core::history::identity::uuid7::mint_workflow_id().expect("a run id");
     let undeclared_signal = json!({
         "run": run.to_string(),
-        "workflow": WORKFLOW,
+        "workflow": WORKFLOW, "form": "GRAPH",
         "signal": { "name": "ghost_signal", "payload": whole(input), "match_key": { "declared": "NOT_TAKEN", "key": null } },
     });
     let record = f

@@ -122,7 +122,6 @@ impl ExecutionClassBudgets {
 ///
 /// JSON: tagged by `kind`: `served`, `no_capacity`, or `unserved`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum StreamCoverageState {
     Served { workers: usize, capacity: u64 },

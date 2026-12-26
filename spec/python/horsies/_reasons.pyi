@@ -609,7 +609,7 @@ class LostReply[Y: _LostReplyRetry = _LostReplyRetry](_ReasonWithDetail):
     def why(self) -> WhyUnknown: ...
 
 type LostReplyOnlyAsRepeat = LostReply[Literal[RetryCondition.ONLY_AS_REPEAT]]
-"""The lost reply of a send, a batch send, a start, a batch start, a signal or a rerun with no key. Only `app.repeat(maybe)` repairs it, with the ids of the first call."""
+"""The lost reply of a send, a batch send, a start, a batch start, a signal, a `signal_or_start` or a rerun with no key. Only `app.repeat(maybe)` repairs it, with the ids of the first call."""
 type LostReplyReadsTheState = LostReply[Literal[RetryCondition.SAME_CALL_READS_THE_STATE]]
 """The lost reply of a command, a schedule create or a schedule fire: the same call again is safe, and its answer says which state it found. `app.repeat` does not take the `Maybe...`."""
 type LostReplyCallAgain = LostReply[Literal[RetryCondition.SAME_CALL_AGAIN]]
