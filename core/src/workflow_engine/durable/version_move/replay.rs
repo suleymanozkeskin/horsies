@@ -517,12 +517,11 @@ pub(in crate::workflow_engine::durable) async fn end_wake_up_of_unsettled_move(
         steps_recorded,
         next_route_id: None,
     };
-    let released = yield_wake_up(
-        ctx.database.pool_to_write(RunWrite::EndOfWakeUp).await?,
-        ctx.log,
-        &request,
-    )
-    .await?;
+    let pool = match ctx.database.pool_to_write(RunWrite::EndOfWakeUp).await {
+        Ok(pool) => pool,
+        Err(not_begun) => return not_begun.into_turn_end(),
+    };
+    let released = yield_wake_up(pool, ctx.log, &request).await?;
     turn_outcome_of_release(claim.begun, released, outcome)
 }
 
@@ -546,16 +545,22 @@ async fn refuse_move(
     steps_recorded: i32,
 ) -> Result<RefusalWrite, BrokerError> {
     let deadline = ctx.database.work_deadline();
-    let mut conn = ctx
-        .database
-        .for_a_transaction(&VERSION_MOVE_CHECKOUT, deadline)
-        .await?;
-    let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+    let checkout = &VERSION_MOVE_CHECKOUT;
+    let mut conn = match ctx.database.for_a_transaction(checkout, deadline).await {
+        Ok(conn) => conn,
+        Err(not_begun) => return not_begun.into_turn_end().map(RefusalWrite::Fenced),
+    };
+    let mut tx = match conn.begin(IsolationLevel::ReadCommitted, deadline).await {
+        Ok(tx) => tx,
+        Err(not_begun) => return not_begun.into_turn_end().map(RefusalWrite::Fenced),
+    };
     match ctx.lock_and_fence_in_tx(&mut tx, deadline).await {
         Ok(_fenced_run) => {}
         Err(DurableBodyError::Broker(err)) => return Err(err),
         Err(DurableBodyError::RunAbsent) => {
-            return Ok(RefusalWrite::Fenced(DurableTurnOutcome::RunAbsent))
+            // A leaf that is gone aborted the transaction.
+            let _rolled_back: Result<(), BrokerError> = tx.roll_back(deadline).await;
+            return Ok(RefusalWrite::Fenced(DurableTurnOutcome::RunAbsent));
         }
         Err(DurableBodyError::RunNotActive { state }) => {
             tx.roll_back(deadline).await?;

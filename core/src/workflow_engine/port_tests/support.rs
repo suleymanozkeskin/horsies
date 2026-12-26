@@ -24,13 +24,13 @@ use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::partition_maintenance::ensure_partition_coverage;
 use crate::broker::pools::core_pool_for_test_url;
 use crate::broker::registries::{
-    register_retention_classes_alone, register_worker, ClusterSettingsDeclaration, ExecutionMode,
-    HookTargetSpec, QueueDeclaration, RegisteredIds, RegistrationError, RegistrationRequest,
-    RetentionClassDeclaration, RetentionFamily, RetentionKind, RunLimitBinding,
-    RunLimitDeclaration, SignalDeclaration, TaskDeclaration, TaskKind, TaskOptionsSpec,
-    TaskPlacement, WaitTarget, WorkerIdentity, WorkflowDeclaration, WorkflowForm,
-    WorkflowVersionBody, WorkflowVersionDeclaration, TEST_CLAIM_LEASE, TEST_DEATH_SPAN,
-    TEST_DURABLE_SEGMENT_STEPS, TEST_SETTLE_SPAN,
+    register_retention_classes_alone, register_worker, ClusterCapDeclaration,
+    ClusterSettingsDeclaration, ExecutionMode, HookTargetSpec, QueueDeclaration, RegisteredIds,
+    RegistrationError, RegistrationRequest, RetentionClassDeclaration, RetentionFamily,
+    RetentionKind, RunLimitBinding, RunLimitDeclaration, SignalDeclaration, TaskDeclaration,
+    TaskKind, TaskOptionsSpec, TaskPlacement, WaitTarget, WorkerIdentity, WorkflowDeclaration,
+    WorkflowForm, WorkflowVersionBody, WorkflowVersionDeclaration, TEST_CLAIM_LEASE,
+    TEST_DEATH_SPAN, TEST_DURABLE_SEGMENT_STEPS, TEST_SETTLE_SPAN,
 };
 use crate::broker::terminalization::{
     end_task_run_batch, EndBatchOptions, EndTaskRunItem, EndTaskRunKind, EndTaskRunRetry,
@@ -260,6 +260,8 @@ pub(crate) struct HarnessConfig {
     pub(crate) workflow_classes_below: Vec<RetentionKind>,
     /// The queues beside `default`, each with its permit limit.
     pub(crate) capped_queues: Vec<(String, i32)>,
+    /// The cap of the cluster and the stripes of its permit pool. `None`: no cap.
+    pub(crate) cluster_cap: Option<(i32, i16)>,
 }
 
 pub(crate) struct WorkflowSpecConfig {
@@ -396,6 +398,7 @@ impl Default for HarnessConfig {
             ],
             workflow_classes_below: Vec::new(),
             capped_queues: Vec::new(),
+            cluster_cap: None,
         }
     }
 }
@@ -447,6 +450,13 @@ impl HarnessConfig {
     /// wake-ups at once.
     pub(crate) fn with_capped_queue(mut self, name: impl Into<String>, permit_limit: i32) -> Self {
         self.capped_queues.push((name.into(), permit_limit));
+        self
+    }
+
+    /// Declares the cap of the cluster: at most `permit_limit` attempts and
+    /// wake-ups at once, in `stripes` stripes of its permit pool.
+    pub(crate) fn with_cluster_cap(mut self, permit_limit: i32, stripes: i16) -> Self {
+        self.cluster_cap = Some((permit_limit, stripes));
         self
     }
 
@@ -757,7 +767,12 @@ fn registration_request(
         code_schedules: crate::CodeSchedules::NoSet,
         cluster_settings: ClusterSettingsDeclaration {
             stored_value_limit: 8_388_608,
-            cluster_cap: None,
+            cluster_cap: cfg
+                .cluster_cap
+                .map(|(limit, stripes)| ClusterCapDeclaration {
+                    limit,
+                    stripes: Some(stripes),
+                }),
             worker_snapshot_days: 7,
             incident_record_days: 30,
             request_record_days: 1,

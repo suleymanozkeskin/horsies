@@ -44,7 +44,7 @@ use crate::broker::core_rows::{
     RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
-use crate::broker::owed_notices::NoticePump;
+use crate::broker::owed_notices::{NoticePump, PumpPool};
 use crate::broker::pools::OpenPools;
 use crate::broker::run_limits::{
     arrive_due_entries_of_keys, arrive_new_runs, move_promoted_entries_in, ArrivedWaiting, NewRun,
@@ -807,6 +807,12 @@ pub enum SendTaskError {
         item_index: usize,
         task_name: String,
     },
+    /// A repeat found that the registry has other options than the remembered ones of its call.
+    /// It wrote nothing. `task_name` is the task of the first item.
+    #[error(
+        "the definition of task {task_name} has other options now than when the call was made"
+    )]
+    OptionsOfDefinitionDiffer { task_name: String },
     #[error(
         "item {item_index} idempotency key {key_digest} conflicts with existing task run \
          {existing_task_run_id}"
@@ -856,7 +862,9 @@ impl From<ContractBreach> for SendTaskError {
 pub enum NoticeDrain<'a> {
     /// The send pokes the notice pump of these open pools after its commit,
     /// and the pump sends the owed notices at once. Every send of the core
-    /// outside its tests drains.
+    /// that owes a notice drains, outside its tests. A send of one item by
+    /// its statement on a pool that keeps its sessions owes none
+    /// ([`Self::told_by_the_write`]).
     Pump(&'a Arc<OpenPools>),
     /// The send leaves the owed notices in the outbox: a test that sends
     /// with no open pools. The doorbells ring when the test drains the
@@ -870,6 +878,16 @@ impl<'a> NoticeDrain<'a> {
     pub(crate) fn after_commit(self) {
         match self {
             Self::Pump(open_pools) => NoticePump::poke(open_pools),
+            #[cfg(test)]
+            Self::LeaveInOutbox => {}
+        }
+    }
+
+    /// Notes a committed write that owes no notice, because its process told it itself. No drain
+    /// starts; the feed sequencer of the worker still looks for the events of the write.
+    pub(crate) fn told_by_the_write(self) {
+        match self {
+            Self::Pump(open_pools) => open_pools.pump().note_write_elsewhere(),
             #[cfg(test)]
             Self::LeaveInOutbox => {}
         }
@@ -1304,7 +1322,7 @@ async fn send_items_in_tx_with_lineage(
     let deadline = pool.caller_work_deadline();
     let mut conn = checkout_batch(pool, &READ_CLOCK_AND_SETTINGS, deadline).await?;
     let mut tx = conn
-        .begin(IsolationLevel::ReadCommitted, deadline)
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
         .await
         .map_err(BrokerError::from)?;
 

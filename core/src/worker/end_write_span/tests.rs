@@ -833,6 +833,118 @@ async fn the_self_stop_time_counts_from_the_last_send_that_waited() {
     assert_ne!(state.end_path_stop(), EndPathStopSeen::NotRequested);
 }
 
+/// The refusal of an end batch that PostgreSQL ended to break a deadlock.
+fn deadlocked() -> Planned {
+    Planned::Fail(EndBatchWriteError::Refused {
+        transience: Transience::Transient,
+        detail: "deadlock detected".to_owned(),
+        sqlstate: Some("40P01".to_owned()),
+        cause: FailureCause::Connection,
+    })
+}
+
+/// Sends that end in deadlocks and a database that goes away after them: the
+/// self-stop time counts from the last send that ended in a deadlock.
+#[tokio::test(start_paused = true)]
+async fn the_self_stop_time_counts_from_the_last_send_that_ended_in_a_deadlock() {
+    let write = ScriptedWrite::new(vec![deadlocked(), deadlocked(), deadlocked()], not_sent());
+    let batcher = batcher_on(&write);
+    let state = liveness();
+    let ends = store_for(&state, &batcher);
+    let start = Instant::now();
+
+    let written = write_held_end(&batcher, &ends, item()).await;
+
+    assert!(
+        matches!(written, HeldEndWrite::ReachedSelfStop { .. }),
+        "{written:?}"
+    );
+    let last_deadlock = write.sends_after(start)[2];
+    assert_eq!(start.elapsed(), last_deadlock + SELF_STOP_AFTER);
+    assert_ne!(state.end_path_stop(), EndPathStopSeen::NotRequested);
+}
+
+/// How long a send of [`DeadlocksThenDown`] runs until the server ends it for a
+/// deadlock: shorter than the deadline of a send (5 s).
+const DEADLOCK_FOUND_AFTER: Duration = Duration::from_secs(4);
+
+/// A batch write whose sends end in a deadlock while they start before
+/// `down_at`. From `down_at` on, the database is away. `answers` keeps the ends
+/// and the instant of each answer.
+struct DeadlocksThenDown {
+    down_at: Instant,
+    answers: ScriptedWrite,
+}
+
+impl EndBatchWriter for DeadlocksThenDown {
+    fn end_write_deadline(&self, span_left: Duration) -> WorkDeadline {
+        self.answers.end_write_deadline(span_left)
+    }
+
+    async fn write_batch(
+        &self,
+        batch: &EndBatch,
+        deadline: WorkDeadline,
+    ) -> Result<EndTaskRunBatchOutcome, EndBatchWriteError> {
+        if Instant::now() < self.down_at {
+            tokio::time::sleep(DEADLOCK_FOUND_AFTER).await;
+        }
+        self.answers.write_batch(batch, deadline).await
+    }
+}
+
+/// An end waits in the queue for more than `T_self` (10 s) with no send of its
+/// own, while four sends before it end in deadlocks at 4, 8, 12 and 16 s. The
+/// database goes away after them. The self-stop time of the end counts from the
+/// last deadlock, and not from the start of its hold.
+#[tokio::test(start_paused = true)]
+async fn an_end_that_queues_behind_deadlocks_counts_its_self_stop_time_from_the_last_one() {
+    const DEADLOCKS: usize = 4;
+    let start = Instant::now();
+    let last_deadlock = DEADLOCK_FOUND_AFTER * 4;
+    let answers = ScriptedWrite::new(vec![deadlocked(); DEADLOCKS], not_sent());
+    let write = DeadlocksThenDown {
+        down_at: start + last_deadlock,
+        answers: answers.clone(),
+    };
+    let batcher = FinalizeBatcher::new(write, NonZeroUsize::MIN, 64, LockRegains::new());
+    let state = liveness();
+    let ends = test_held_ends_on(state.gate(), batcher.regains().clone(), SELF_STOP_AFTER);
+    let queued = item();
+    let queued_id = queued.task_run_id;
+
+    let sends_before = join_all(
+        (0..DEADLOCKS)
+            .map(|_| batcher.submit(item(), start + SELF_STOP_AFTER * 5, RowBatching::Alone)),
+    );
+    let (before, written) =
+        futures::future::join(sends_before, write_held_end(&batcher, &ends, queued)).await;
+
+    for answer in &before {
+        assert!(
+            matches!(
+                answer,
+                SubmitOutcome::Failed {
+                    error: EndBatchWriteError::Refused { sqlstate: Some(code), .. },
+                    ..
+                } if code == "40P01"
+            ),
+            "{answer:?}"
+        );
+    }
+    let first_send_of_the_end = answers
+        .sent()
+        .iter()
+        .position(|sent| sent.task_run_id == queued_id);
+    assert_eq!(first_send_of_the_end, Some(DEADLOCKS));
+    assert_eq!(answers.sends_after(start)[DEADLOCKS - 1], last_deadlock);
+    assert!(
+        matches!(written, HeldEndWrite::ReachedSelfStop { .. }),
+        "{written:?}"
+    );
+    assert_eq!(start.elapsed(), last_deadlock + SELF_STOP_AFTER);
+}
+
 /// Once a send may have committed, the state that the sends left stays
 /// unknown, whatever the sends after it gave.
 #[tokio::test(start_paused = true)]
@@ -1068,6 +1180,64 @@ async fn a_held_statement_that_waits_for_a_lock_longer_than_t_self_is_sent_until
     );
     assert!(started.elapsed() > self_stop_after);
     assert_eq!(state.end_path_stop(), EndPathStopSeen::NotRequested);
+}
+
+/// A held statement has the rule of an attempt end: a send that PostgreSQL ended
+/// to break a deadlock starts the self-stop time again. The self-stop time is the
+/// shortest one that a worker takes, 2 s.
+#[tokio::test]
+async fn a_held_statement_that_ends_in_deadlocks_longer_than_t_self_is_sent_until_it_applies() {
+    let mut deadlocks = Vec::new();
+    while deadlocks.len() < 4 {
+        let error = raised_server_error("40P01", "deadlock detected").await;
+        deadlocks.push(BrokerError::Statement(StatementFailure::StatementRefused {
+            statement: "a_held_statement",
+            cause: RefusalCause::Server(Box::new(error)),
+        }));
+    }
+    let self_stop_after = Duration::from_secs(2);
+    let state = liveness();
+    let ends = test_held_ends_on(state.gate(), LockRegains::new(), self_stop_after);
+    let subject = EndSubject::WakeUp(Uuid::new_v4());
+    let started = Instant::now();
+
+    let written = write_held_statement(&ends, subject, || {
+        let answer = deadlocks.pop().map_or(Ok(7), Err);
+        async move { answer }
+    })
+    .await;
+
+    assert!(
+        matches!(written, HeldStatementWrite::Written(7)),
+        "{written:?}"
+    );
+    assert!(started.elapsed() > self_stop_after);
+    assert_eq!(state.end_path_stop(), EndPathStopSeen::NotRequested);
+}
+
+/// The warning of a long hold names what held the last send back.
+#[test]
+fn what_a_failed_send_says_of_the_database_follows_its_error() {
+    let conflict = EndBatchWriteError::Refused {
+        transience: Transience::Transient,
+        detail: "could not serialize access".to_owned(),
+        sqlstate: Some("40001".to_owned()),
+        cause: FailureCause::Connection,
+    };
+    let seen = |error| ResendCause::Failed(error).database_seen();
+
+    assert_eq!(
+        seen(EndBatchWriteError::CancelledAtDeadline),
+        DatabaseSeen::Works(HeldBackBy::Wait)
+    );
+    assert_eq!(seen(conflict), DatabaseSeen::Works(HeldBackBy::Conflict));
+    assert_eq!(seen(refused_for_good()), DatabaseSeen::NoSuchAnswer);
+    assert_eq!(
+        ResendCause::QueueFull.database_seen(),
+        DatabaseSeen::NoSuchAnswer
+    );
+    assert!(HeldBackBy::Conflict.to_string().contains("deadlock"));
+    assert!(!HeldBackBy::Conflict.to_string().contains("DDL"));
 }
 
 /// A span that ended in the queue gives its end back, with the batching of the

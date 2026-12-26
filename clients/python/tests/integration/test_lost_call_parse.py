@@ -107,6 +107,12 @@ def _with_format_version(text: str, version: int) -> str:
     return f'{prefix}_' + base64.urlsafe_b64encode(bytes(content) + digest).decode().rstrip('=')
 
 
+def _format_version_of(text: str) -> int:
+    """The format version in the header of a lost-call text: the first byte behind its prefix."""
+    _, _, body = text.partition('_')
+    return base64.urlsafe_b64decode(body + '=' * (-len(body) % 4))[0]
+
+
 def _lost[T](outcome: object, kind: type[T]) -> T:  # SAFETY: `outcome` is a value of any type (an outcome, a read or a record of the scenario); the function checks its type before it reads it
     assert isinstance(outcome, kind), outcome
     return outcome
@@ -310,13 +316,16 @@ async def test_a_lost_call_text_of_an_older_or_newer_format_version_is_refused(d
     async with await _open_rt(db_url) as rt:
         rt.lose_reply_until_give_up(horsies.CallName.SEND)
         lost = _lost(await rt.app.send(_echo, 'a'), horsies.MaybeSent)
-        older = horsies.parse_lost_call(_with_format_version(_text_of(lost), 2))
+        # The versions on both sides of the one that this core writes: the test names no version number, so a
+        # raise of the format version does not change it.
+        current = _format_version_of(_text_of(lost))
+        older = horsies.parse_lost_call(_with_format_version(_text_of(lost), current - 1))
         assert isinstance(older, horsies.Err)
         assert older.error.code is horsies.InvalidCallCode.TEXT_FORM_MALFORMED
-        newer = horsies.parse_lost_call(_with_format_version(_text_of(lost), 4))
+        newer = horsies.parse_lost_call(_with_format_version(_text_of(lost), current + 1))
         assert isinstance(newer, horsies.Err)
         assert newer.error.code is horsies.InvalidCallCode.TEXT_FROM_NEWER_FORMAT
-        typed_older = _echo.parse_lost_send(_with_format_version(_text_of(lost), 2))
+        typed_older = _echo.parse_lost_send(_with_format_version(_text_of(lost), current - 1))
         assert isinstance(typed_older, horsies.Err)
         assert typed_older.error.code is horsies.InvalidCallCode.TEXT_FORM_MALFORMED
 

@@ -81,7 +81,7 @@ async fn locks_of_the_end(pool: &CorePool, client: &Client, item: EndTaskRunItem
         .await
         .expect("checkout");
     let mut tx = connection
-        .begin(IsolationLevel::ReadCommitted, deadline)
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
         .await
         .expect("begin");
     let ended = end_task_run_batch_in_tx(&mut tx, LOG, None, &[item], options, deadline)
