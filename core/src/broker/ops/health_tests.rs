@@ -26,6 +26,7 @@ use super::health::{
 };
 use super::health_facts::{feed_facts, FeedSequencerWatch};
 use super::refused_calls::{RefusedHeldCalls, REFUSED_CALLS_WINDOW};
+use super::value_compression::ValueCompression;
 use super::worker_facts::WorkerFactsRead;
 use crate::broker::class_coverage::{StreamCoverage, StreamCoverageState};
 use crate::broker::core_rows::StatementLog;
@@ -70,15 +71,27 @@ fn the_schema_check_passes_on_exactly_this_builds_chain() {
         admission,
     };
     assert_eq!(
-        decide_schema(&facts(vec![1], SchemaAdmission::Current)).status,
+        decide_schema(
+            &facts(vec![1], SchemaAdmission::Current),
+            ValueCompression::Lz4
+        )
+        .status,
         HealthStatus::Passing
     );
     assert_eq!(
-        decide_schema(&facts(vec![], SchemaAdmission::NotAdmitted)).status,
+        decide_schema(
+            &facts(vec![], SchemaAdmission::NotAdmitted),
+            ValueCompression::Lz4
+        )
+        .status,
         HealthStatus::Failing
     );
     assert_eq!(
-        decide_schema(&facts(vec![1, 2], SchemaAdmission::NotAdmitted)).status,
+        decide_schema(
+            &facts(vec![1, 2], SchemaAdmission::NotAdmitted),
+            ValueCompression::Lz4
+        )
+        .status,
         HealthStatus::Failing
     );
     assert_eq!(
@@ -321,6 +334,7 @@ fn the_report_holds_every_check_once_in_the_order_of_the_names() {
             expected_version: 1,
             admission: SchemaAdmission::Current,
         },
+        value_compression: ValueCompression::Lz4,
         workers: WorkerFactsRead {
             workers: Vec::new(),
         },
