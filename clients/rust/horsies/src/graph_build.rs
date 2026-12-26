@@ -1035,6 +1035,7 @@ mod tests {
     use super::*;
     use crate::definitions::{BodyFacts, Execution, GraphSpec, NoError};
     use crate::graph::{AllOf, AnyOf, NodeValue, QuorumOf, outcomes_of, values_of};
+    use crate::json_values::input_text_of;
     use crate::registry::CallSpecs;
 
     #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1229,8 +1230,8 @@ mod tests {
     fn a_node_value_as_the_whole_input_is_a_binding_with_an_empty_field() {
         let mut g = builder();
         let fetch = g.task("fetch", fetch_call("a"));
-        let encoded = serde_json::to_vec(&fetch.value()).expect("writes");
-        let (static_input, bindings) = g.inner.extract_inputs(&Ok(encoded));
+        let encoded = input_text_of(&fetch.value());
+        let (static_input, bindings) = g.inner.extract_inputs(&encoded);
         assert!(static_input.is_none(), "the whole input has no static part");
         assert!(matches!(
             bindings.as_slice(),
@@ -1278,9 +1279,7 @@ mod tests {
     fn a_text_that_holds_the_key_of_a_stand_in_is_a_static_value() {
         let mut g = builder();
         let input = serde_json::json!({ "note": format!("the key {OUTCOME_PLACEHOLDER_KEY}") });
-        let (static_input, bindings) = g
-            .inner
-            .extract_inputs(&Ok(serde_json::to_vec(&input).expect("json")));
+        let (static_input, bindings) = g.inner.extract_inputs(&input_text_of(&input));
         assert!(bindings.is_empty());
         assert!(static_input.is_some(), "a text is no stand-in");
     }
@@ -1422,9 +1421,7 @@ mod tests {
                 serde_json::to_value(fetch.outcome()).expect("writes"),
             ]
         });
-        let (_, bindings) = g
-            .inner
-            .extract_inputs(&Ok(serde_json::to_vec(&input).expect("json")));
+        let (_, bindings) = g.inner.extract_inputs(&input_text_of(&input));
         assert!(bindings.is_empty(), "a mixed list binds nothing");
         let end = g.end(&fetch, AllOf::new().completed(&fetch));
         assert!(finish_message(&mut g, &end).contains("mixes node values and node outcomes"));
@@ -1435,9 +1432,7 @@ mod tests {
         let mut g = builder();
         let fetch = g.task("fetch", fetch_call("a"));
         let nested = serde_json::json!({ "inner": { "page": serde_json::to_value(fetch.value()).expect("writes") } });
-        let _ = g
-            .inner
-            .extract_inputs(&Ok(serde_json::to_vec(&nested).expect("json")));
+        let _ = g.inner.extract_inputs(&input_text_of(&nested));
         let end = g.end(&fetch, AllOf::new().completed(&fetch));
         let (code, message) = refused_build(&mut g, &end);
         assert_eq!(code, ClientCheckCode::NodeValueUsedOutsideInput);
