@@ -35,9 +35,11 @@ const CERTAIN_REASON = { ...REASON, kind: "TRANSIENT_ERROR", code: "DATABASE_UNR
 const COMPLETED = { kind: "OK", value: 1 };
 
 function answerOf(verdict: BodyEndVerdict): ReturnType<typeof bodyOutcomeEndAnswer> {
-  assert.notEqual(verdict.kind, "CLEAN");
+  if (verdict.kind === "CLEAN" || verdict.kind === "RETURNED_FAILED_OUTCOME") {
+    throw new Error(`the body looked at each outcome: ${verdict.kind}`);
+  }
 
-  return bodyOutcomeEndAnswer(verdict as Exclude<BodyEndVerdict, { kind: "CLEAN" }>);
+  return bodyOutcomeEndAnswer(verdict);
 }
 
 describe("the looked-at ledger: a Maybe that nobody looked at", () => {
