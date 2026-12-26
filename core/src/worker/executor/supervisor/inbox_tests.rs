@@ -20,7 +20,7 @@ use crate::worker::executor::protocol::{
     encode_child_frame, BlockedWhere, BodyEnd, ChildAfterFrame, ChildFrame, DispatchNumber,
     EndProgressFrame, EndWork, IsolatedEndPathFrame, LeftoverName, LoopBlockedFrame, LoopCulprit,
     NoLeftWork, NoticeBatch, ReportedResult, ResultFrame, RssReading, RunEnd, RunRef,
-    RunStuckFrame, SeatEnd, SharedResultFrame, StuckWork,
+    RunStuckFrame, SeatEnd, SharedResultFrame, StuckWork, DIRECT_BODY_BYTES,
 };
 
 const TEST_WAIT: Duration = Duration::from_secs(10);
@@ -53,13 +53,13 @@ fn stuck_frame(dispatch: u64) -> ChildFrame {
 }
 
 fn result_frame(dispatch: u64) -> ChildFrame {
+    result_frame_of(dispatch, ReportedResult::value(b"1"))
+}
+
+fn result_frame_of(dispatch: u64, result: ReportedResult) -> ChildFrame {
     ChildFrame::SharedResult(SharedResultFrame {
         run: run_ref(dispatch),
-        end: SeatEnd::Finished(RunEnd::from(BodyEnd::Result(
-            ReportedResult::of_envelope_text(
-                r#"{"__h_task_result__":true,"ok":1,"err":null}"#.to_owned(),
-            ),
-        ))),
+        end: SeatEnd::Finished(RunEnd::from(BodyEnd::Result(result))),
         started_at: AttemptStart::Reported {
             started_at: chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
         },
@@ -526,6 +526,28 @@ async fn a_progress_count_that_does_not_grow_ends_the_channel_as_a_violation() {
     );
     let _ = channel.dispose().await;
     stop(spawner);
+}
+
+/// A value that the worker refuses is a bad frame of the child, for a body that
+/// is decoded on the thread of the reader and for a large one, which is decoded
+/// on a blocking thread. The child is lost as a protocol violation and is
+/// killed, and no result comes out of its channel, so nothing is stored.
+#[tokio::test]
+async fn a_result_whose_value_is_refused_ends_the_channel_as_a_violation() {
+    let large = vec![b'x'; DIRECT_BODY_BYTES + 1];
+    for plain in [b"not json".as_slice(), &large] {
+        let spawner = Spawner::start().unwrap();
+        let mut channel = echo_channel(&spawner, 1).await;
+        let refused = result_frame_of(1, ReportedResult::value(plain));
+        send_all(&mut channel, &[refused]).await;
+
+        match channel.await_frame(Some(TEST_WAIT)).await {
+            FrameWait::Lost(lost) => assert_eq!(lost.cause, LossCause::ProtocolViolation),
+            other => panic!("{} bytes: expected a loss, got {other:?}", plain.len()),
+        }
+        let _ = channel.dispose().await;
+        stop(spawner);
+    }
 }
 
 /// Tells its test each notice that the reader of a channel gives on: the reader

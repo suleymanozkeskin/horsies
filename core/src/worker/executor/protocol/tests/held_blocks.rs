@@ -5,6 +5,7 @@ use std::io::{self, IoSlice, Write};
 use std::sync::Arc;
 
 use super::*;
+use crate::core::codec::user_value::MAX_VALUE_JSON_DEPTH;
 use crate::core::value_codec::PlainStoredValue;
 
 /// A holder of blocks, as the Python encoder keeps them.
@@ -200,7 +201,7 @@ fn a_held_value_equals_the_owned_one_and_joins_to_it() {
     assert_eq!(value.block_count(), blocks_of(4).len());
     assert_eq!(value.byte_len(), TEXT.len());
     assert_eq!(ReportedResult::Value(value.clone()), stored(TEXT));
-    let joined = value.into_stored().expect("a plain header byte");
+    let joined = value.into_stored();
     assert_eq!(joined.stored(), TEXT.as_bytes());
 }
 
@@ -249,4 +250,55 @@ fn a_body_over_the_bound_is_refused_by_the_sum_of_its_blocks() {
         refused,
         FrameEncodeError::BodyOverBound { bytes: times << 20 }
     );
+}
+
+/// The parent judges the text of a value itself, by the rule of a user value: a
+/// child that sends another text than its host judged sends a malformed frame.
+#[test]
+fn a_value_that_is_no_user_value_makes_its_frame_malformed() {
+    let nested = |levels: usize| format!("{}{}", "[".repeat(levels), "]".repeat(levels));
+    let too_deep = nested(MAX_VALUE_JSON_DEPTH + 1);
+    let refused: [&[u8]; 6] = [
+        b"",
+        b"not json",
+        b"1 2",
+        b"\"\xff\"",
+        br#"{"__h_x":1}"#,
+        too_deep.as_bytes(),
+    ];
+    for plain in refused {
+        let frame = child_bytes(&result_frame(ReportedResult::value(plain)));
+        assert!(
+            matches!(malformed_child(&frame), MalformedFrame::ValueRefused(_)),
+            "{plain:?}"
+        );
+    }
+    let deepest = result_frame(ReportedResult::value(
+        nested(MAX_VALUE_JSON_DEPTH).as_bytes(),
+    ));
+    assert_eq!(decode_child_bytes(&child_bytes(&deepest)).unwrap(), deepest);
+}
+
+/// The body of an error end is the result envelope of an error: a text that is
+/// no envelope, and the envelope of a value, make the frame malformed.
+#[test]
+fn an_error_whose_envelope_does_not_read_makes_its_frame_malformed() {
+    const ERROR: &str = r#"{"__h_task_result__":true,"ok":null,"err":{"exception":null,"error_code":"CUSTOM_ERR","data":null,"message":null}}"#;
+    let error = result_frame(ReportedResult::of_envelope_text(ERROR));
+    let bytes = child_bytes(&error);
+    assert_eq!(decode_child_bytes(&bytes).unwrap(), error);
+
+    let meta = String::from_utf8(split(&bytes).0).expect("metadata is JSON text");
+    for body in [
+        "not json",
+        "[1]",
+        r#"{"ok":1}"#,
+        r#"{"__h_task_result__":true,"ok":1,"err":null}"#,
+    ] {
+        let refused = malformed_child(&framed(&meta, body.as_bytes()));
+        assert!(
+            matches!(refused, MalformedFrame::ErrorNotReadable { .. }),
+            "{body}: {refused:?}"
+        );
+    }
 }

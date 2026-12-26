@@ -56,10 +56,9 @@ use crate::broker::terminalization::{
     EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome, EndTaskRunRetry,
 };
 use crate::catalog::{BuiltInCode, SeatEndCode};
-use crate::core::codec::{check_json_bytes_with, TextRule};
 use crate::core::config::payload::{enforce_payload_policy, PayloadKind, PayloadPolicy};
 use crate::core::lifecycle::{decide_solo_probation, AttemptFence, ExitFacts};
-use crate::core::task::result::{read_task_result_text, TaskResultText};
+use crate::core::task::error::TaskError;
 use crate::core::value_codec::{PlainStoredValue, ValueCodec};
 use crate::db::CorePool;
 use crate::telemetry::labels::ClaimReleaseReason;
@@ -179,7 +178,7 @@ pub fn read_attempt_end(task: &ClaimedTask, end: AttemptEnd, policy: &PayloadPol
         AttemptEnd::ClaimLost(_) => ReadEnd::ClaimLost,
         AttemptEnd::Result { result, .. } => match result {
             ReportedResult::Value(value) => read_value(task, value, policy),
-            ReportedResult::Error(envelope) => read_error(task, &envelope),
+            ReportedResult::Error(error) => read_error(task, error.into_error()),
         },
         AttemptEnd::TimedOut {
             timeout,
@@ -205,19 +204,10 @@ pub fn read_attempt_end(task: &ClaimedTask, end: AttemptEnd, policy: &PayloadPol
     }
 }
 
-/// The read of the value `value` that a child reported: its one check in the
-/// worker, by the rules of a user value, as the child host judges the output of
-/// a body. The child runs user code, so nothing that it says about the text
-/// replaces the check. A refusal here means that the child sent another text
-/// than its host judged. Copies no byte of a value read from a frame.
+/// The read of the value `value` that a child reported. The read of its frame
+/// checked the text, so nothing reads it again. Copies no byte of it.
 fn read_value(task: &ClaimedTask, value: ReportedValue, policy: &PayloadPolicy) -> ReadEnd {
-    let value = match value.into_stored() {
-        Ok(value) => value,
-        Err(refusal) => return unreadable_result(&refusal),
-    };
-    if let Err(refusal) = check_json_bytes_with(value.plain(), TextRule::UserValue) {
-        return unreadable_result(&refusal);
-    }
+    let value = value.into_stored();
     match enforce_payload_policy(
         policy,
         &task.task_name,
@@ -239,44 +229,18 @@ fn read_value(task: &ClaimedTask, value: ReportedValue, policy: &PayloadPolicy) 
     }
 }
 
-/// The read of the error whose result envelope is `envelope`.
-fn read_error(task: &ClaimedTask, envelope: &str) -> ReadEnd {
-    match read_task_result_text(envelope) {
-        Ok(TaskResultText::Err(err)) => {
-            let error_code = err.error_code.to_string();
-            // A value over a size bound is not tried again, whether the core
-            // or a client finds it.
-            let retry_delay = match error_code == BuiltInCode::ResultTooLarge.as_str() {
-                true => None,
-                false => compute_retry_delay(task, Some(&error_code)),
-            };
-            let error_data = err.data.as_ref().and_then(|v| serde_json::to_vec(v).ok());
-            ReadEnd::Failed {
-                seat_end: SeatEndCode::BodyEnded,
-                exit_facts: None,
-                error_code,
-                error_message: err.message,
-                error_data,
-                retry_delay,
-                retry_placement: RetryPlacement::SameClass,
-            }
-        }
-        Ok(TaskResultText::Ok(_)) => {
-            unreadable_result(&"the child reported an error, and its envelope holds a value")
-        }
-        Err(refusal) => unreadable_result(&refusal),
-    }
-}
-
-/// The end of an attempt whose reported result `cause` refuses. Pure.
-fn unreadable_result(cause: &dyn std::fmt::Display) -> ReadEnd {
+/// The read of the error `error` that a child reported.
+fn read_error(task: &ClaimedTask, error: TaskError) -> ReadEnd {
+    let error_code = error.error_code.to_string();
+    let retry_delay = compute_retry_delay(task, Some(&error_code));
+    let error_data = error.data.as_ref().and_then(|v| serde_json::to_vec(v).ok());
     ReadEnd::Failed {
         seat_end: SeatEndCode::BodyEnded,
         exit_facts: None,
-        error_code: BuiltInCode::ReturnNotATaskResult.as_str().to_owned(),
-        error_message: Some(format!("Undecodable task result envelope: {cause}")),
-        error_data: None,
-        retry_delay: None,
+        error_code,
+        error_message: error.message,
+        error_data,
+        retry_delay,
         retry_placement: RetryPlacement::SameClass,
     }
 }

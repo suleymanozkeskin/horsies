@@ -118,7 +118,7 @@ impl<'body> From<&'body ReportedResult> for FrameBody<'body> {
     fn from(result: &'body ReportedResult) -> Self {
         match result {
             ReportedResult::Value(value) => Self::Value(value),
-            ReportedResult::Error(envelope) => Self::Bytes(envelope.as_bytes()),
+            ReportedResult::Error(error) => Self::Bytes(error.envelope().as_bytes()),
         }
     }
 }

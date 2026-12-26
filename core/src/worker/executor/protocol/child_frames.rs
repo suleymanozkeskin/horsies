@@ -18,10 +18,11 @@ use super::notice_frames::NoticeBatch;
 use super::timing::END_WORK_PER_BYTE;
 use super::values::{
     BlockedWhere, BootDetail, BootErrorName, BoundedCount, DispatchNumber, FailureDetail,
-    HandlerName, LeftoverName, LoopHoldsTasks, ProcessId, ReportedResult, ReportedValue,
-    RssReading, StuckWork,
+    HandlerName, LeftoverName, LoopHoldsTasks, ProcessId, ReportedError, ReportedResult,
+    ReportedValue, RssReading, StuckWork,
 };
 use super::PROTOCOL_VERSION;
+use crate::core::codec::{check_json_bytes_with, TextRule};
 use crate::core::value_codec::PlainStoredValue;
 use crate::events::AttemptStart;
 
@@ -1357,17 +1358,29 @@ fn decode_boot_failed(fields: &Fields<'_>, body: &[u8]) -> Result<BootFailedFram
     })
 }
 
-/// The value whose plain stored form is `body`. Copies nothing. The reader of
-/// the end checks the text.
+/// The value whose plain stored form is `body`. Copies nothing.
+///
+/// The one check of the value in the parent: its text is a user value, by the
+/// rule that the child host judges the output of a body with. The child runs
+/// user code, so nothing that it says about the text replaces the check. A
+/// refused text is not the text that the child judged: the frame is malformed.
 fn decode_value(end: &Fields<'_>, body: Vec<u8>) -> Result<ReportedResult, MalformedFrame> {
-    PlainStoredValue::of_stored(body)
-        .map(|value| ReportedResult::Value(ReportedValue::Owned(value)))
-        .map_err(|_no_plain_header| {
-            end.broken_rule(
-                "kind",
-                "names a value, and the body is not the stored form of one",
-            )
-        })
+    let value = PlainStoredValue::of_stored(body).map_err(|_no_plain_header| {
+        end.broken_rule(
+            "kind",
+            "names a value, and the body is not the stored form of one",
+        )
+    })?;
+    check_json_bytes_with(value.plain(), TextRule::UserValue)
+        .map_err(MalformedFrame::ValueRefused)?;
+    Ok(ReportedResult::Value(ReportedValue::Owned(value)))
+}
+
+/// The error whose result envelope is `body`.
+fn decode_error(body: Vec<u8>) -> Result<ReportedResult, MalformedFrame> {
+    ReportedError::read(text_body(body)?)
+        .map(ReportedResult::Error)
+        .map_err(|detail| MalformedFrame::ErrorNotReadable { detail })
 }
 
 /// A run end; the body is the bytes of a `value` or an `error` end and empty for
@@ -1381,7 +1394,7 @@ fn decode_run_end(end: &Fields<'_>, body: Vec<u8>) -> Result<RunEnd, MalformedFr
         }
         "error" => {
             end.only(&["kind"])?;
-            Ok(RunEnd::Result(ReportedResult::Error(text_body(body)?)))
+            Ok(RunEnd::Result(decode_error(body)?))
         }
         "worker_failure" => {
             end.only(&["kind", "detail"])?;
@@ -1405,7 +1418,7 @@ fn decode_body_end(end: &Fields<'_>, body: Vec<u8>) -> Result<BodyEnd, Malformed
         }
         "error" => {
             end.only(&["kind"])?;
-            Ok(BodyEnd::Result(ReportedResult::Error(text_body(body)?)))
+            Ok(BodyEnd::Result(decode_error(body)?))
         }
         "worker_failure" => {
             end.only(&["kind", "detail"])?;

@@ -23,7 +23,9 @@
 //!   body to the database as it is.
 //! - `error`: the task failed. The body is the result envelope of the error.
 //!
-//! The parent checks the text of a value itself: the child runs user code.
+//! The parent checks the text of a value itself: the child runs user code. A
+//! text that is no user value, and an envelope that holds no error, make the
+//! frame malformed.
 //! A peer of version 23 is refused at boot.
 //!
 //! Version 23 ([`PROTOCOL_VERSION`] before version 24) keeps the framing and the content of
@@ -365,8 +367,8 @@ pub use values::MemoryLimit;
 pub use values::{
     BlockedWhere, BootDetail, BootErrorName, BoundedCount, BoundedText, DispatchNumber,
     FailureDetail, HandlerName, HeldValue, LeftoverName, LoopHoldsTasks, NameCountMismatch,
-    PreloadReason, ProcessId, RefusalReason, ReportedResult, ReportedValue, RssMb, RssReading,
-    StuckWork, StuckWorkInvalid, TaskInputText, TextOverBound,
+    PreloadReason, ProcessId, RefusalReason, ReportedError, ReportedResult, ReportedValue, RssMb,
+    RssReading, StuckWork, StuckWorkInvalid, TaskInputText, TextOverBound,
 };
 
 /// The version of the frame content. `init` and `ready` carry it; a child

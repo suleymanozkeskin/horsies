@@ -6,7 +6,9 @@ use std::sync::Arc;
 
 use serde::{Serialize, Serializer};
 
-use crate::core::value_codec::{NotAPlainStoredValue, PlainStoredValue};
+use crate::core::task::error::TaskError;
+use crate::core::task::result::{read_task_result_text, TaskResultText};
+use crate::core::value_codec::PlainStoredValue;
 
 use super::bounds::{
     MAX_BLOCKED_WHERE_CHARS, MAX_BOOT_DETAIL_CHARS, MAX_BOOT_ERROR_NAME_CHARS,
@@ -239,8 +241,9 @@ pub trait HeldValue: Send + Sync {
     fn block(&self, index: usize) -> Option<&[u8]>;
 }
 
-/// The value of a task that completed, as the body of its frame. Nobody has
-/// checked that it is strict JSON: the parent checks it before it is stored.
+/// The value of a task that completed, as the body of its frame. One that
+/// was read from a frame is the text of a user value: the read of the frame
+/// refuses every other text.
 #[derive(Clone)]
 pub enum ReportedValue {
     /// Read from a frame.
@@ -279,16 +282,20 @@ impl ReportedValue {
     /// The value in one buffer. Copies nothing of an owned value, and the
     /// blocks of a held one once.
     ///
-    /// Errors: the blocks of the holder have no plain header byte.
-    pub fn into_stored(self) -> Result<PlainStoredValue, NotAPlainStoredValue> {
+    /// # Panics
+    ///
+    /// When the blocks of a holder start with another byte than the plain
+    /// header, which breaks the contract of [`HeldValue`].
+    pub fn into_stored(self) -> PlainStoredValue {
         match self {
-            Self::Owned(value) => Ok(value),
+            Self::Owned(value) => value,
             Self::Held(_) => {
                 let mut joined = Vec::with_capacity(self.byte_len());
                 for block in self.blocks() {
                     joined.extend_from_slice(block);
                 }
                 PlainStoredValue::of_stored(joined)
+                    .expect("the blocks of a held value are its plain stored form")
             }
         }
     }
@@ -320,14 +327,60 @@ impl PartialEq for ReportedValue {
 
 impl Eq for ReportedValue {}
 
+/// The error of a task that failed, and the text of the result envelope that
+/// carries it in the body of its frame.
+#[derive(Debug, Clone)]
+pub struct ReportedError {
+    envelope: String,
+    error: Box<TaskError>,
+}
+
+impl ReportedError {
+    /// The error `error`, which the child wrote as `envelope`.
+    pub fn written(error: TaskError, envelope: String) -> Self {
+        Self {
+            envelope,
+            error: Box::new(error),
+        }
+    }
+
+    /// The error in `envelope`, the body of a frame.
+    ///
+    /// Errors: why `envelope` is not the result envelope of an error. Pure.
+    pub fn read(envelope: String) -> Result<Self, String> {
+        let error = match read_task_result_text(&envelope) {
+            Ok(TaskResultText::Err(error)) => error,
+            Ok(TaskResultText::Ok(_)) => return Err("its envelope holds a value".to_owned()),
+            Err(refused) => return Err(refused.to_string()),
+        };
+        Ok(Self::written(error, envelope))
+    }
+
+    pub fn envelope(&self) -> &str {
+        &self.envelope
+    }
+
+    pub fn into_error(self) -> TaskError {
+        *self.error
+    }
+}
+
+/// Two errors are equal when their envelopes are the same text.
+impl PartialEq for ReportedError {
+    fn eq(&self, other: &Self) -> bool {
+        self.envelope == other.envelope
+    }
+}
+
+impl Eq for ReportedError {}
+
 /// What a task produced. The metadata of the frame names the variant, and
 /// the body holds its bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReportedResult {
     /// The task completed with this value.
     Value(ReportedValue),
-    /// The task failed: the text of the result envelope that holds its error.
-    Error(String),
+    Error(ReportedError),
 }
 
 impl ReportedResult {
@@ -335,7 +388,7 @@ impl ReportedResult {
     pub fn byte_len(&self) -> usize {
         match self {
             Self::Value(value) => value.byte_len(),
-            Self::Error(envelope) => envelope.len(),
+            Self::Error(error) => error.envelope().len(),
         }
     }
 }
@@ -442,21 +495,26 @@ impl StuckWork {
 impl ReportedResult {
     /// The result whose envelope text is `envelope`, as a child reports it.
     pub(crate) fn of_envelope_text(envelope: impl AsRef<str>) -> Self {
-        use crate::core::task::result::{read_task_result_text, TaskResultText};
-        match read_task_result_text(envelope.as_ref()) {
-            Ok(TaskResultText::Ok(value)) => Self::Value(ReportedValue::Owned(
-                PlainStoredValue::of_plain(value.as_bytes()),
-            )),
-            Ok(TaskResultText::Err(_)) | Err(_) => Self::Error(envelope.as_ref().to_owned()),
+        let envelope = envelope.as_ref();
+        match read_task_result_text(envelope).expect("the result envelope of a test") {
+            TaskResultText::Ok(value) => Self::value(value.as_bytes()),
+            TaskResultText::Err(error) => {
+                Self::Error(ReportedError::written(error, envelope.to_owned()))
+            }
         }
+    }
+
+    /// The value whose text is `plain`, unchecked.
+    pub(crate) fn value(plain: &[u8]) -> Self {
+        Self::Value(ReportedValue::Owned(PlainStoredValue::of_plain(plain)))
     }
 
     /// The text of the result envelope that a reader builds for this result.
     pub(crate) fn to_envelope_text(&self) -> String {
         match self {
-            Self::Error(envelope) => envelope.clone(),
+            Self::Error(error) => error.envelope().to_owned(),
             Self::Value(value) => {
-                let stored = value.clone().into_stored().expect("a stored form");
+                let stored = value.clone().into_stored();
                 let text = std::str::from_utf8(stored.plain()).expect("a JSON text is UTF-8");
                 format!(r#"{{"__h_task_result__":true,"ok":{text},"err":null}}"#)
             }

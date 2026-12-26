@@ -33,17 +33,15 @@ use crate::core::task::execution::{MAX_CANCEL_GRACE_MICROS, MIN_CANCEL_GRACE_MIC
 use crate::core::task::fencing::{AttemptPlace, ClaimedPlace, TaskAttempt, TestRunPlace};
 use crate::core::task::fn_trait::{RawTaskResult, RegisteredTask, TaskModule};
 use crate::core::task::result::TaskResult;
-use crate::core::task::result_blocks::{
-    result_over_bound_envelope_text, RefusedOutcome, ResultBlocks,
-};
+use crate::core::task::result_blocks::{result_over_bound_error, RefusedOutcome, ResultBlocks};
 use crate::core::task::AttemptLineage;
 use crate::events::{AttemptNumber, MaxRetries, QueueName};
 use crate::host::returned_output::output_refused_message;
 use crate::host::{with_async_attempt, with_blocking_attempt, AppCode};
 use crate::telemetry::logged_step::LoggedStep;
 use crate::worker::executor::protocol::{
-    ReportedResult, ReportedValue, RunEnd, RunWorkflow, StoredOptionsRefusal, TaskInputText,
-    MAX_BODY_BYTES,
+    ReportedError, ReportedResult, ReportedValue, RunEnd, RunWorkflow, StoredOptionsRefusal,
+    TaskInputText, MAX_BODY_BYTES,
 };
 use crate::worker::retry::{MAX_TASK_TIMEOUT_MICROS, MIN_TASK_TIMEOUT_MICROS};
 
@@ -168,7 +166,10 @@ fn error_envelope_text(error: TaskError) -> String {
 
 /// The envelope of a task error.
 fn error_envelope(error: TaskError) -> RunEnd {
-    RunEnd::Result(ReportedResult::Error(error_envelope_text(error)))
+    let envelope = error_envelope_text(error.clone());
+    RunEnd::Result(ReportedResult::Error(ReportedError::written(
+        error, envelope,
+    )))
 }
 
 /// The end of a run of task `task_name` whose stored options the worker
@@ -267,9 +268,7 @@ fn exceeds_bound(bytes: usize, bound_bytes: u64) -> bool {
 /// The end of a run whose result is above the bound of a result:
 /// `WORKER_SERIALIZATION_ERROR`.
 fn result_over_bound_end(task_name: &str, refused: &RefusedOutcome) -> RunEnd {
-    RunEnd::Result(ReportedResult::Error(result_over_bound_envelope_text(
-        task_name, refused,
-    )))
+    error_envelope(result_over_bound_error(task_name, refused))
 }
 
 /// The end of a body's ok value: its stored form in blocks.

@@ -413,11 +413,12 @@ async fn the_relay_lane_has_its_own_bound_and_a_control_frame_never_waits_for_it
         .expect("the send ends");
 }
 
-/// A result frame whose body is an envelope text of `body_bytes` bytes.
-fn result_with_body(body_bytes: usize) -> ChildFrame {
+/// A result frame whose value has `value_bytes` bytes. The encoder does not check
+/// the text of a value.
+fn result_with_value(value_bytes: usize) -> ChildFrame {
     ChildFrame::Result(ResultFrame {
         task_id: Uuid::from_u128(5),
-        end: RunEnd::Result(ReportedResult::of_envelope_text("x".repeat(body_bytes))),
+        end: RunEnd::Result(ReportedResult::value(&vec![b'x'; value_bytes])),
         started_at: AttemptStart::NotReported,
         rss: RssReading::Unreadable,
         task_loop: NoLeftWork::NoTaskLoop,
@@ -426,12 +427,12 @@ fn result_with_body(body_bytes: usize) -> ChildFrame {
 }
 
 /// The writer thread puts on the socket the bytes that the encoder gives for
-/// the frame, for an empty body, a body of one byte and a body of 3 MiB.
+/// the frame, for an empty value, a value of one byte and a value of 3 MiB.
 #[test]
 fn the_writer_thread_writes_the_bytes_that_the_encoder_gives() {
     const THREE_MIB: usize = 3 * 1024 * 1024;
     for body_bytes in [0, 1, THREE_MIB] {
-        let frame = result_with_body(body_bytes);
+        let frame = result_with_value(body_bytes);
         let expected = encode_child_frame(&frame)
             .expect("the frame encodes")
             .to_bytes();

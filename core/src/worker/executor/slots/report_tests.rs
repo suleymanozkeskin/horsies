@@ -27,15 +27,12 @@ use super::*;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::registries::ExecutionMode;
 use crate::catalog::{BuiltInCode, RunEndKind, SeatEndCode};
-use crate::core::codec::user_value::MAX_VALUE_JSON_DEPTH;
 use crate::core::config::payload::PayloadPolicy;
 use crate::core::value_codec::PlainStoredValue;
 use crate::events::{AttemptStart, LostClaimEnd};
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
-use crate::worker::executor::protocol::{
-    ProcessId, ReportedResult, ReportedValue, TaskTimeoutMicros,
-};
+use crate::worker::executor::protocol::{ProcessId, ReportedResult, TaskTimeoutMicros};
 use crate::worker::executor::supervisor::{ChildExit, ChildLost, LossCause, PartialFrame};
 use crate::worker::retry::read_stored_options;
 
@@ -214,70 +211,6 @@ fn a_result_over_the_reject_limit_reads_as_result_too_large() {
     assert_eq!(failure.seat_end, SeatEndCode::BodyEnded);
     assert_eq!(failure.code, "RESULT_TOO_LARGE");
     assert_eq!(failure.retry_delay, None);
-}
-
-/// The worker judges the bytes of a value itself, by the rules of a user value:
-/// a child that sends other bytes than its host judged ends its attempt
-/// `RETURN_NOT_A_TASK_RESULT`, and nothing of them is stored.
-#[test]
-fn a_reported_value_that_is_no_user_value_is_refused_by_the_worker() {
-    let claimed = claimed_plain();
-    let nested = |levels: usize| format!("{}{}", "[".repeat(levels), "]".repeat(levels));
-    let too_deep = nested(MAX_VALUE_JSON_DEPTH + 1);
-    let refused: [&[u8]; 6] = [
-        b"",
-        b"not json",
-        b"1 2",
-        b"\"\xff\"",
-        br#"{"__h_x":1}"#,
-        too_deep.as_bytes(),
-    ];
-    for plain in refused {
-        let failure = failure_of(&claimed, reported_value(plain), &PayloadPolicy::default());
-
-        assert_eq!(failure.code, "RETURN_NOT_A_TASK_RESULT", "{plain:?}");
-        assert_eq!(failure.retry_delay, None, "{plain:?}");
-    }
-    let deepest = nested(MAX_VALUE_JSON_DEPTH);
-    assert!(matches!(
-        read_attempt_end(
-            &claimed,
-            reported_value(deepest.as_bytes()),
-            &PayloadPolicy::default()
-        ),
-        ReadEnd::Completed { .. }
-    ));
-}
-
-/// The end of an attempt whose child reports the value `plain`, unchecked.
-fn reported_value(plain: &[u8]) -> AttemptEnd {
-    AttemptEnd::Result {
-        result: ReportedResult::Value(ReportedValue::Owned(PlainStoredValue::of_plain(plain))),
-        start: AttemptStart::NotReported,
-    }
-}
-
-/// A text that is not a task result envelope fails the task as
-/// `RETURN_NOT_A_TASK_RESULT`, and is never retried.
-#[test]
-fn a_text_that_is_no_task_result_reads_as_return_not_a_task_result() {
-    let claimed = claimed_plain();
-    for text in ["not json", "[1]", r#"{"ok":1}"#] {
-        let end = reported_envelope(&claimed, text);
-
-        let failure = failure_of(&claimed, end, &PayloadPolicy::default());
-
-        assert_eq!(failure.code, "RETURN_NOT_A_TASK_RESULT", "{text}");
-        assert!(
-            failure
-                .message
-                .as_deref()
-                .is_some_and(|message| message.starts_with("Undecodable task result envelope")),
-            "{:?}",
-            failure.message
-        );
-        assert_eq!(failure.retry_delay, None, "{text}");
-    }
 }
 
 /// A child that reports an error whose code is not an error code text (empty,

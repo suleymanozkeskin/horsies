@@ -605,7 +605,7 @@ fn a_start_that_does_not_fit_the_end_is_refused() {
         rule: "a run that ended with a result envelope reports its start",
     };
     let not_reported = json!({"kind": "not_reported"});
-    let result_end = json!({"kind": "error"});
+    let result_end = json!({"kind": "value"});
     assert_eq!(
         malformed_child_meta(&result_meta(&result_end, &not_reported), b"{}"),
         start_owed
@@ -637,7 +637,7 @@ fn a_worker_failure_and_a_timeout_take_either_start() {
 
 #[test]
 fn each_malformed_start_is_refused_with_its_field() {
-    let result = result_meta(&json!({"kind": "error"}), &reported_start());
+    let result = result_meta(&json!({"kind": "value"}), &reported_start());
     let cases: Vec<(Option<Value>, MalformedFrame)> = vec![
         (
             None,
@@ -696,7 +696,7 @@ fn a_body_that_ran_carries_the_time_of_its_start() {
     let returned = json!({
         "kind": "body_returned",
         "task_id": T1,
-        "returned": {"kind": "error"},
+        "returned": {"kind": "value"},
         "started_at": "2026-11-16T09:30:01.250Z",
         "left": {"count": 1, "names": ["poll"]},
     });
@@ -729,7 +729,7 @@ fn a_reported_start_round_trips_exactly() {
     let started_at = start_time() + chrono::Duration::nanoseconds(789);
     let frame = ChildFrame::Result(ResultFrame {
         task_id: task_id(T1),
-        end: RunEnd::Result(envelope("1")),
+        end: RunEnd::Result(value("1")),
         started_at: AttemptStart::Reported { started_at },
         rss: RssReading::Unreadable,
         task_loop: NoLeftWork::NoTaskLoop,

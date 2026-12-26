@@ -44,7 +44,7 @@ use crate::feed::sequencer::{sequence_once, SequenceBatch, SequencerOutcome};
 use crate::host::{AppCode, HostedCode, WorkflowCodeKey};
 use crate::refusal::RegisteredName;
 use crate::worker::claim_pass::{
-    BeginRoom, ClaimPassEnd, PreparedBegunAttempt, PreparedBegunWakeUp, UnbegunClaim,
+    BeginRoom, BegunForChild, ClaimPassEnd, PreparedBegunWakeUp, UnbegunClaim,
 };
 use crate::worker::executor::slots::child_exit::{trigger_of_loss, WakeUpSlotOccupant};
 use crate::worker::executor::slots::in_process::child_ended_by_signal;
@@ -570,19 +570,25 @@ impl Stepper<'_> {
         for owed in &turn.ends_before_launch {
             self.end_before_launch(owed).await;
         }
-        let mut begun: Vec<PreparedBegunAttempt> = turn
+        let mut begun: Vec<BegunForChild> = turn
             .ready_to_dispatch
             .into_iter()
-            .map(|dispatchable| dispatchable.attempt)
+            .map(|dispatchable| BegunForChild {
+                attempt: dispatchable.attempt,
+                input: dispatchable.input,
+            })
             .collect();
-        for confirmation in &turn.confirmations {
+        for confirmation in turn.confirmations {
             // The fresh child of a confirmation is ready at once in this process.
             let began = coordinator
-                .begin_attempt_confirmation(confirmation)
+                .begin_attempt_confirmation(&confirmation.read)
                 .await
                 .map_err(|error| confirmation_error(&error))?;
             if let crate::worker::worker::AttemptConfirmationBegin::Begun(attempt) = began {
-                begun.push(*attempt);
+                begun.push(BegunForChild {
+                    attempt: *attempt,
+                    input: confirmation.input.into_bytes(),
+                });
             }
         }
         let did_work = !begun.is_empty()

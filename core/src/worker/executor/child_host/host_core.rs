@@ -302,7 +302,7 @@ mod tests {
         writer
             .send(ChildFrame::Result(ResultFrame {
                 task_id,
-                end: RunEnd::Result(ReportedResult::of_envelope_text(r#"{"ok":1}"#.to_owned())),
+                end: RunEnd::Result(ReportedResult::value(br#"{"ok":1}"#)),
                 started_at: crate::events::AttemptStart::Reported {
                     started_at: chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
                 },
