@@ -213,8 +213,8 @@ fn isolated_kind() -> ChildKind {
     ChildKind::Isolated(IsolatedChild { pool: pool() })
 }
 
-fn envelope(text: &str) -> ResultEnvelopeText {
-    ResultEnvelopeText::new(text.to_owned())
+fn envelope(text: &str) -> ReportedResult {
+    ReportedResult::of_envelope_text(text.to_owned())
 }
 
 /// The start time of the attempts of these tests.
@@ -1053,7 +1053,7 @@ fn the_result_frame_carries_a_closed_run_end() {
             &format!(
                 concat!(
                     r#"{{"kind":"result","task_id":"0190f5a2-7b1c-7d3e-8f00-000000000005","#,
-                    r#""end":{{"kind":"result"}},"started_at":{},"rss_mb":30.5,"#,
+                    r#""end":{{"kind":"error"}},"started_at":{},"rss_mb":30.5,"#,
                     r#""task_loop":{{"kind":"none"}},"child":"serves_on"}}"#,
                 ),
                 REPORTED
@@ -1119,7 +1119,7 @@ fn the_shared_result_frame_carries_a_seat_end() {
                 concat!(
                     r#"{{"kind":"shared_result","dispatch":9,"#,
                     r#""task_id":"0190f5a2-7b1c-7d3e-8f00-000000000005","#,
-                    r#""end":{{"kind":"result"}},"started_at":{},"rss_mb":null,"#,
+                    r#""end":{{"kind":"error"}},"started_at":{},"rss_mb":null,"#,
                     r#""child":"serves_on"}}"#,
                 ),
                 REPORTED
@@ -1165,7 +1165,7 @@ fn a_result_frame_names_a_child_that_ends_itself() {
                 concat!(
                     r#"{{"kind":"shared_result","dispatch":9,"#,
                     r#""task_id":"0190f5a2-7b1c-7d3e-8f00-000000000005","#,
-                    r#""end":{{"kind":"result"}},"started_at":{},"rss_mb":null,"#,
+                    r#""end":{{"kind":"error"}},"started_at":{},"rss_mb":null,"#,
                     r#""child":"ends_itself"}}"#,
                 ),
                 REPORTED
@@ -1214,7 +1214,7 @@ fn reports_after_a_return_carry_what_the_body_returned() {
         &framed(
             concat!(
                 r#"{"kind":"body_returned","task_id":"0190f5a2-7b1c-7d3e-8f00-000000000005","#,
-                r#""returned":{"kind":"result"},"started_at":"2026-11-16T09:30:01.250Z","#,
+                r#""returned":{"kind":"error"},"started_at":"2026-11-16T09:30:01.250Z","#,
                 r#""left":{"count":1,"names":["poll"]}}"#,
             ),
             br#"{"ok":null}"#,
@@ -1230,7 +1230,7 @@ fn reports_after_a_return_carry_what_the_body_returned() {
             concat!(
                 r#"{"kind":"leftover_cancel","dispatch":2,"#,
                 r#""task_id":"0190f5a2-7b1c-7d3e-8f00-000000000005","#,
-                r#""returned":{"kind":"result"},"started_at":"2026-11-16T09:30:01.250Z"}"#,
+                r#""returned":{"kind":"error"},"started_at":"2026-11-16T09:30:01.250Z"}"#,
             ),
             br#"{"ok":null}"#,
         ),

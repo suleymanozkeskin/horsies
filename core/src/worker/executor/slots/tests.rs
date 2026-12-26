@@ -16,7 +16,7 @@ use crate::worker::executor::protocol::{
     encode_child_frame, encode_parent_frame, BodyEnd, CancelGraceMicros, ChildAfterFrame,
     ChildFrame, ChildKind, ChildLogLevel, ChildPool, ChildProgram, FailureDetail, InitFrame,
     IsolatedChild, IsolatedWork, NoLeftWork, ParentFrame, PoolMaxSize, PoolMinSize, ProcessId,
-    ReadyFrame, ResultEnvelopeText, ResultFrame, RssReading, RunEnd, RunFrame, SharedWork,
+    ReadyFrame, ReportedResult, ResultFrame, RssReading, RunEnd, RunFrame, SharedWork,
     StoredOptionsRefusal, TaskInputText, TaskTimeoutMicros,
 };
 use crate::worker::executor::supervisor::{ChildCommand, Spawner, CHILD_KILL_WAIT};
@@ -716,7 +716,7 @@ async fn an_isolated_slot_reports_the_result_of_its_child() {
     let claimed = task(ExecutionMode::Isolated, "{}");
     let result = encode_child_frame(&ChildFrame::Result(ResultFrame {
         task_id: claimed.task_id,
-        end: RunEnd::Result(ResultEnvelopeText::new(
+        end: RunEnd::Result(ReportedResult::of_envelope_text(
             r#"{"__h_task_result__":true,"ok":3,"err":null}"#.to_owned(),
         )),
         started_at: crate::events::AttemptStart::Reported {
@@ -736,7 +736,7 @@ async fn an_isolated_slot_reports_the_result_of_its_child() {
     assert_eq!(
         run_through_pool(&after_run, IsolatedDeadline::NoDeadline).await,
         AttemptEnd::Result {
-            envelope: ResultEnvelopeText::new(
+            result: ReportedResult::of_envelope_text(
                 r#"{"__h_task_result__":true,"ok":3,"err":null}"#.to_owned()
             ),
             start: crate::events::AttemptStart::Reported {
@@ -752,14 +752,18 @@ async fn an_isolated_slot_reports_the_result_of_its_child() {
 fn a_reported_end_keeps_the_start_of_its_frame() {
     let started_at = Utc.with_ymd_and_hms(2026, 11, 16, 9, 30, 1).unwrap();
     let start = crate::events::AttemptStart::Reported { started_at };
-    let envelope =
-        ResultEnvelopeText::new(r#"{"__h_task_result__":true,"ok":3,"err":null}"#.to_owned());
+    let envelope = ReportedResult::of_envelope_text(
+        r#"{"__h_task_result__":true,"ok":3,"err":null}"#.to_owned(),
+    );
     let detail = FailureDetail::cut("the OS refused a seat thread");
     let cases = [
         (
             RunEnd::Result(envelope.clone()),
             start,
-            ReportedEnd::Attempt(AttemptEnd::Result { envelope, start }),
+            ReportedEnd::Attempt(AttemptEnd::Result {
+                result: envelope,
+                start,
+            }),
         ),
         (
             RunEnd::WorkerFailure(detail.clone()),
@@ -778,13 +782,17 @@ fn a_reported_end_keeps_the_start_of_its_frame() {
 fn a_returned_body_ends_with_the_start_of_its_frame() {
     let started_at = Utc.with_ymd_and_hms(2026, 11, 16, 9, 30, 1).unwrap();
     let start = crate::events::AttemptStart::Reported { started_at };
-    let envelope =
-        ResultEnvelopeText::new(r#"{"__h_task_result__":true,"ok":3,"err":null}"#.to_owned());
+    let envelope = ReportedResult::of_envelope_text(
+        r#"{"__h_task_result__":true,"ok":3,"err":null}"#.to_owned(),
+    );
     let detail = FailureDetail::cut("the task loop failed");
     let cases = [
         (
             BodyEnd::Result(envelope.clone()),
-            ReportedEnd::Attempt(AttemptEnd::Result { envelope, start }),
+            ReportedEnd::Attempt(AttemptEnd::Result {
+                result: envelope,
+                start,
+            }),
         ),
         (
             BodyEnd::WorkerFailure(detail.clone()),

@@ -20,7 +20,7 @@ use crate::events::{AttemptStart, LostClaimEnd};
 use crate::worker::cancel_router::StopCause;
 use crate::worker::executor::protocol::{
     BodyEnd, CancelGraceMicros, CancelledBody, ChildAfterFrame, DispatchNumber, EndProgressFrame,
-    EndWork, LeftoverCancelFrame, LeftoverName, LeftoverStuckFrame, ProcessId, ResultEnvelopeText,
+    EndWork, LeftoverCancelFrame, LeftoverName, LeftoverStuckFrame, ProcessId, ReportedResult,
     RssReading, RunEnd, RunRef, RunStuckFrame, SeatEnd, SharedResultFrame, StuckWork,
     TaskTimeoutMicros,
 };
@@ -125,7 +125,7 @@ fn report_of(runs: &SeatRuns<()>, dispatch: u64) -> RunStopReport {
 }
 
 fn returned() -> BodyEnd {
-    BodyEnd::Result(ResultEnvelopeText::new(
+    BodyEnd::Result(ReportedResult::of_envelope_text(
         r#"{"__h_task_result__":true,"ok":1,"err":null}"#.to_owned(),
     ))
 }

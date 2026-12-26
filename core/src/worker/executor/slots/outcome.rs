@@ -56,10 +56,11 @@ use crate::broker::terminalization::{
     EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome, EndTaskRunRetry,
 };
 use crate::catalog::{BuiltInCode, SeatEndCode};
+use crate::core::codec::{check_json_bytes_with, TextRule};
 use crate::core::config::payload::{enforce_payload_policy, PayloadKind, PayloadPolicy};
 use crate::core::lifecycle::{decide_solo_probation, AttemptFence, ExitFacts};
 use crate::core::task::result::{read_task_result_text, TaskResultText};
-use crate::core::value_codec::ValueCodec;
+use crate::core::value_codec::{PlainStoredValue, ValueCodec};
 use crate::db::CorePool;
 use crate::telemetry::labels::ClaimReleaseReason;
 use crate::worker::claim_release::{
@@ -68,6 +69,7 @@ use crate::worker::claim_release::{
 use crate::worker::end_write_span::{
     write_held_end, write_held_statement, HeldEndWrite, HeldStatementWrite,
 };
+use crate::worker::executor::protocol::{ReportedResult, ReportedValue};
 use crate::worker::finalize_batch::{CoreEndBatchWriter, FinalizeBatcher};
 use crate::worker::held_ends::{EndSubject, HeldEnds};
 use crate::worker::retry::{admit_retry, RetryAdmission};
@@ -121,8 +123,8 @@ impl AttemptClaim {
 pub enum ReadEnd {
     /// The attempt never reached a child and should be released back to the queue.
     NotDispatched(NotRunCause),
-    /// The task returned a valid `Ok(value)` result envelope (plaintext bytes).
-    Completed { result_bytes: Vec<u8> },
+    /// The task returned a value whose text is strict JSON.
+    Completed { value: PlainStoredValue },
     /// The attempt failed with a structured code, message, and optional retry admission.
     Failed {
         seat_end: SeatEndCode,
@@ -175,10 +177,10 @@ pub fn read_attempt_end(task: &ClaimedTask, end: AttemptEnd, policy: &PayloadPol
         AttemptEnd::ReleasedAtDrain { .. } => ReadEnd::ReleasedAtDrain,
         AttemptEnd::Cancelled(_) => ReadEnd::Cancelled,
         AttemptEnd::ClaimLost(_) => ReadEnd::ClaimLost,
-        AttemptEnd::Result { envelope, .. } => {
-            let text = envelope.to_text();
-            decode_result_envelope(task, text.as_ref(), policy)
-        }
+        AttemptEnd::Result { result, .. } => match result {
+            ReportedResult::Value(value) => read_value(task, value, policy),
+            ReportedResult::Error(envelope) => read_error(task, &envelope),
+        },
         AttemptEnd::TimedOut {
             timeout,
             retry,
@@ -203,29 +205,43 @@ pub fn read_attempt_end(task: &ClaimedTask, end: AttemptEnd, policy: &PayloadPol
     }
 }
 
-fn decode_result_envelope(task: &ClaimedTask, text: &str, policy: &PayloadPolicy) -> ReadEnd {
-    match read_task_result_text(text) {
-        Ok(TaskResultText::Ok(ok_json)) => {
-            let ok_bytes = ok_json.as_bytes();
-            if let Some(exceeded) =
-                enforce_payload_policy(policy, &task.task_name, PayloadKind::Result, ok_bytes.len())
-            {
-                return ReadEnd::Failed {
-                    seat_end: SeatEndCode::BodyEnded,
-                    exit_facts: None,
-                    error_code: BuiltInCode::ResultTooLarge.as_str().to_owned(),
-                    error_message: Some(format!(
-                        "Task result payload ({exceeded} bytes) exceeds reject limit"
-                    )),
-                    error_data: None,
-                    retry_delay: None,
-                    retry_placement: RetryPlacement::SameClass,
-                };
-            }
-            ReadEnd::Completed {
-                result_bytes: ok_bytes.to_vec(),
-            }
-        }
+/// The read of the value `value` that a child reported: its one check in the
+/// worker, by the rules of a user value, as the child host judges the output of
+/// a body. The child runs user code, so nothing that it says about the text
+/// replaces the check. A refusal here means that the child sent another text
+/// than its host judged. Copies no byte of a value read from a frame.
+fn read_value(task: &ClaimedTask, value: ReportedValue, policy: &PayloadPolicy) -> ReadEnd {
+    let value = match value.into_stored() {
+        Ok(value) => value,
+        Err(refusal) => return unreadable_result(&refusal),
+    };
+    if let Err(refusal) = check_json_bytes_with(value.plain(), TextRule::UserValue) {
+        return unreadable_result(&refusal);
+    }
+    match enforce_payload_policy(
+        policy,
+        &task.task_name,
+        PayloadKind::Result,
+        value.plain().len(),
+    ) {
+        Some(exceeded) => ReadEnd::Failed {
+            seat_end: SeatEndCode::BodyEnded,
+            exit_facts: None,
+            error_code: BuiltInCode::ResultTooLarge.as_str().to_owned(),
+            error_message: Some(format!(
+                "Task result payload ({exceeded} bytes) exceeds reject limit"
+            )),
+            error_data: None,
+            retry_delay: None,
+            retry_placement: RetryPlacement::SameClass,
+        },
+        None => ReadEnd::Completed { value },
+    }
+}
+
+/// The read of the error whose result envelope is `envelope`.
+fn read_error(task: &ClaimedTask, envelope: &str) -> ReadEnd {
+    match read_task_result_text(envelope) {
         Ok(TaskResultText::Err(err)) => {
             let error_code = err.error_code.to_string();
             // A value over a size bound is not tried again, whether the core
@@ -245,15 +261,23 @@ fn decode_result_envelope(task: &ClaimedTask, text: &str, policy: &PayloadPolicy
                 retry_placement: RetryPlacement::SameClass,
             }
         }
-        Err(refusal) => ReadEnd::Failed {
-            seat_end: SeatEndCode::BodyEnded,
-            exit_facts: None,
-            error_code: BuiltInCode::ReturnNotATaskResult.as_str().to_owned(),
-            error_message: Some(format!("Undecodable task result envelope: {refusal}")),
-            error_data: None,
-            retry_delay: None,
-            retry_placement: RetryPlacement::SameClass,
-        },
+        Ok(TaskResultText::Ok(_)) => {
+            unreadable_result(&"the child reported an error, and its envelope holds a value")
+        }
+        Err(refusal) => unreadable_result(&refusal),
+    }
+}
+
+/// The end of an attempt whose reported result `cause` refuses. Pure.
+fn unreadable_result(cause: &dyn std::fmt::Display) -> ReadEnd {
+    ReadEnd::Failed {
+        seat_end: SeatEndCode::BodyEnded,
+        exit_facts: None,
+        error_code: BuiltInCode::ReturnNotATaskResult.as_str().to_owned(),
+        error_message: Some(format!("Undecodable task result envelope: {cause}")),
+        error_data: None,
+        retry_delay: None,
+        retry_placement: RetryPlacement::SameClass,
     }
 }
 
@@ -419,12 +443,12 @@ impl OutcomeWriter {
                 self.release_begun_at_drain(&AttemptClaim::of_task(task))
                     .await
             }
-            ReadEnd::Completed { result_bytes } => {
+            ReadEnd::Completed { value } => {
                 let fence = self.attempt_fence(task);
-                let item = EndTaskRunItem::worker_completed(
+                let item = EndTaskRunItem::worker_completed_with_value(
                     fence,
                     task.retention_class_id,
-                    Some(result_bytes),
+                    Some(value),
                 )
                 .with_codec_root(Some(task.tree_root))
                 .with_key(task.key);
@@ -810,7 +834,7 @@ mod unit_tests {
     use crate::events::{AttemptStart, RunTrace};
     use crate::telemetry::trace_carrier::StoredTraceId;
     use crate::worker::executor::protocol::{
-        FailureDetail, ResultEnvelopeText, RunEnd, RunWorkflow, TaskTimeoutMicros,
+        FailureDetail, ReportedResult, RunEnd, RunWorkflow, TaskTimeoutMicros,
     };
     use crate::worker::executor::slots::dispatch::{
         ExecutionMode, ReportedEnd, RetryFacts, TimeoutCancel, TimeoutSeen,
@@ -845,12 +869,13 @@ mod unit_tests {
     #[test]
     fn reads_ok_result_envelope_into_completed_bytes() {
         let task = sample_task();
-        let envelope =
-            ResultEnvelopeText::new(r#"{"__h_task_result__":true,"ok":42,"err":null}"#.to_owned());
+        let envelope = ReportedResult::of_envelope_text(
+            r#"{"__h_task_result__":true,"ok":42,"err":null}"#.to_owned(),
+        );
         let read = read_attempt_end(
             &task,
             AttemptEnd::Result {
-                envelope,
+                result: envelope,
                 start: AttemptStart::Reported {
                     started_at: task.begun_at,
                 },
@@ -860,7 +885,7 @@ mod unit_tests {
         assert_eq!(
             read,
             ReadEnd::Completed {
-                result_bytes: b"42".to_vec(),
+                value: crate::core::value_codec::PlainStoredValue::of_plain(b"42"),
             }
         );
     }

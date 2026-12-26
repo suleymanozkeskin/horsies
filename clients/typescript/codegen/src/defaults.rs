@@ -294,7 +294,7 @@ mod tests {
             "export const GRAPH_JOIN_TREE_MAX_DEPTH = 16;",
             "export const GRAPH_JOIN_TREE_MAX_NODES = 16_384;",
             "export const EVENT_CONTRACT_VERSION = 27;",
-            "export const PROTOCOL_VERSION = 23;",
+            "export const PROTOCOL_VERSION = 24;",
             "export const WIRE_META_MAXIMUM =",
             "export const CONTEXT_WIRE_META_MAXIMUM =",
             "export const TEST_WIRE_META_MAXIMUM = 256;",

@@ -16,7 +16,7 @@ use crate::events::AttemptStart;
 use crate::process_exit::{ExitDrain, ProcessExit};
 use crate::worker::executor::protocol::{
     encode_child_frame, BlockedWhere, ChildAfterFrame, ChildFrame, DispatchNumber,
-    EndProgressFrame, EndWork, LoopBlockedFrame, LoopCulprit, NoLeftWork, ResultEnvelopeText,
+    EndProgressFrame, EndWork, LoopBlockedFrame, LoopCulprit, NoLeftWork, ReportedResult,
     ResultFrame, RssReading, RunEnd, RunRef, SeatEnd, SharedResultFrame, CORE_STOPPED_EXIT_CODE,
 };
 
@@ -417,7 +417,7 @@ async fn the_relay_lane_has_its_own_bound_and_a_control_frame_never_waits_for_it
 fn result_with_body(body_bytes: usize) -> ChildFrame {
     ChildFrame::Result(ResultFrame {
         task_id: Uuid::from_u128(5),
-        end: RunEnd::Result(ResultEnvelopeText::new("x".repeat(body_bytes))),
+        end: RunEnd::Result(ReportedResult::of_envelope_text("x".repeat(body_bytes))),
         started_at: AttemptStart::NotReported,
         rss: RssReading::Unreadable,
         task_loop: NoLeftWork::NoTaskLoop,

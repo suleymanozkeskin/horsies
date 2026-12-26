@@ -7,7 +7,7 @@ use serde::Serialize;
 use crate::core::codec::to_json_bytes;
 use crate::operations::wire::WIRE_META_MAXIMUM;
 
-use super::values::ResultEnvelopeText;
+use super::values::{ReportedResult, ReportedValue};
 
 /// The header: the metadata length (`u32`) and the body length (`u64`),
 /// big-endian (Python `struct.Struct('>IQ')`).
@@ -100,12 +100,12 @@ pub enum FrameEncodeError {
 }
 
 /// The body of a frame, borrowed from where it lives. A body is one slice
-/// of bytes, or the blocks of a result envelope; no body is copied into a
+/// of bytes, or the blocks of a value; no body is copied into a
 /// buffer of its own.
 #[derive(Debug, Clone, Copy)]
 pub enum FrameBody<'body> {
     Bytes(&'body [u8]),
-    Envelope(&'body ResultEnvelopeText),
+    Value(&'body ReportedValue),
 }
 
 impl<'body> From<&'body [u8]> for FrameBody<'body> {
@@ -114,9 +114,12 @@ impl<'body> From<&'body [u8]> for FrameBody<'body> {
     }
 }
 
-impl<'body> From<&'body ResultEnvelopeText> for FrameBody<'body> {
-    fn from(envelope: &'body ResultEnvelopeText) -> Self {
-        Self::Envelope(envelope)
+impl<'body> From<&'body ReportedResult> for FrameBody<'body> {
+    fn from(result: &'body ReportedResult) -> Self {
+        match result {
+            ReportedResult::Value(value) => Self::Value(value),
+            ReportedResult::Error(envelope) => Self::Bytes(envelope.as_bytes()),
+        }
     }
 }
 
@@ -133,7 +136,7 @@ impl<'body> Iterator for BodySlices<'body> {
         loop {
             let slice = match self.body {
                 FrameBody::Bytes(bytes) => (self.next == 0).then_some(bytes),
-                FrameBody::Envelope(envelope) => envelope.block(self.next),
+                FrameBody::Value(value) => value.block(self.next),
             }?;
             self.next += 1;
             if !slice.is_empty() {
@@ -148,7 +151,7 @@ impl<'body> FrameBody<'body> {
     pub fn len(&self) -> usize {
         match self {
             Self::Bytes(bytes) => bytes.len(),
-            Self::Envelope(envelope) => envelope.byte_len(),
+            Self::Value(value) => value.byte_len(),
         }
     }
 

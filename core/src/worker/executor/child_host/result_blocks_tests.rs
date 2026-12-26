@@ -1,20 +1,19 @@
 //! The output blocks of a result: append, the bound, the JSON check over
 //! blocks, and the ok envelope that wraps them.
 
-use super::result_blocks::OkEnvelopeBlocks;
+use super::result_blocks::StoredValueBlocks;
 use crate::core::task::result_blocks::{
     ResultBlocks, ResultOverBound, MAX_RESULT_VALUE_BYTES, RESULT_BLOCK_BYTES,
 };
-use crate::worker::executor::protocol::{ResultEnvelopeText, MAX_BODY_BYTES};
+use crate::worker::executor::protocol::{ReportedResult, ReportedValue, MAX_BODY_BYTES};
 use std::sync::Arc;
 
 const PREFIX: &str = r#"{"__h_task_result__":true,"ok":"#;
 const SUFFIX: &str = r#","err":null}"#;
 
 fn envelope_text_of(output: ResultBlocks) -> String {
-    ResultEnvelopeText::held(Arc::new(OkEnvelopeBlocks::of(output)))
-        .to_text()
-        .into_owned()
+    ReportedResult::Value(ReportedValue::Held(Arc::new(StoredValueBlocks::of(output))))
+        .to_envelope_text()
 }
 
 /// A block that is full is never written again: the first block keeps its

@@ -20,7 +20,7 @@ use super::end_path::BlockingLatch;
 use super::host::ChildHostFacts;
 use super::link::FrameWriter;
 use super::panic::{catch_body_panic, panic_error, CatchPanic};
-use super::result_blocks::OkEnvelopeBlocks;
+use super::result_blocks::StoredValueBlocks;
 use super::role::as_blocking_body;
 use super::run_lease::HeldRuns;
 use super::run_work::{in_blocking_run, RunCancelSignal, SignalState};
@@ -42,7 +42,8 @@ use crate::host::returned_output::output_refused_message;
 use crate::host::{with_async_attempt, with_blocking_attempt, AppCode};
 use crate::telemetry::logged_step::LoggedStep;
 use crate::worker::executor::protocol::{
-    ResultEnvelopeText, RunEnd, RunWorkflow, StoredOptionsRefusal, TaskInputText, MAX_BODY_BYTES,
+    ReportedResult, ReportedValue, RunEnd, RunWorkflow, StoredOptionsRefusal, TaskInputText,
+    MAX_BODY_BYTES,
 };
 use crate::worker::retry::{MAX_TASK_TIMEOUT_MICROS, MIN_TASK_TIMEOUT_MICROS};
 
@@ -167,7 +168,7 @@ fn error_envelope_text(error: TaskError) -> String {
 
 /// The envelope of a task error.
 fn error_envelope(error: TaskError) -> RunEnd {
-    RunEnd::Result(ResultEnvelopeText::new(error_envelope_text(error)))
+    RunEnd::Result(ReportedResult::Error(error_envelope_text(error)))
 }
 
 /// The end of a run of task `task_name` whose stored options the worker
@@ -266,19 +267,19 @@ fn exceeds_bound(bytes: usize, bound_bytes: u64) -> bool {
 /// The end of a run whose result is above the bound of a result:
 /// `WORKER_SERIALIZATION_ERROR`.
 fn result_over_bound_end(task_name: &str, refused: &RefusedOutcome) -> RunEnd {
-    RunEnd::Result(ResultEnvelopeText::new(result_over_bound_envelope_text(
+    RunEnd::Result(ReportedResult::Error(result_over_bound_envelope_text(
         task_name, refused,
     )))
 }
 
-/// The end of a body's ok value: the envelope in blocks.
+/// The end of a body's ok value: its stored form in blocks.
 fn ok_value_end(task_name: &str, output: ResultBlocks) -> RunEnd {
     if output.is_above_the_result_bound() {
         return result_over_bound_end(task_name, &RefusedOutcome::Value);
     }
     match output.check_output() {
-        Ok(()) => RunEnd::Result(ResultEnvelopeText::held(Arc::new(OkEnvelopeBlocks::of(
-            output,
+        Ok(()) => RunEnd::Result(ReportedResult::Value(ReportedValue::Held(Arc::new(
+            StoredValueBlocks::of(output),
         )))),
         Err(error) => error_end(
             task_name,
@@ -303,7 +304,7 @@ pub(super) fn error_end_under(task_name: &str, error: TaskError, bound_bytes: u6
     let code = error.error_code.to_string();
     let end = error_envelope(error);
     match &end {
-        RunEnd::Result(envelope) if exceeds_bound(envelope.byte_len(), bound_bytes) => {
+        RunEnd::Result(result) if exceeds_bound(result.byte_len(), bound_bytes) => {
             result_over_bound_end(task_name, &RefusedOutcome::Error { code })
         }
         RunEnd::Result(_) | RunEnd::WorkerFailure(_) | RunEnd::StoppedAtDrain => end,

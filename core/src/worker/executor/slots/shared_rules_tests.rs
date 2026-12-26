@@ -16,7 +16,7 @@ use super::RetryPlacement;
 use crate::worker::cancel_router::StopCause;
 use crate::worker::executor::protocol::{
     BlockedWhere, BodyEnd, CancelGraceMicros, ChildAfterFrame, DispatchNumber, LeftoverCancelFrame,
-    LeftoverName, LeftoverStuckFrame, LoopBlockedFrame, LoopCulprit, ProcessId, ResultEnvelopeText,
+    LeftoverName, LeftoverStuckFrame, LoopBlockedFrame, LoopCulprit, ProcessId, ReportedResult,
     RssMb, RssReading, RunEnd, RunRef, RunStuckFrame, SeatEnd, SharedResultFrame, StuckWork,
     TaskTimeoutMicros,
 };
@@ -65,7 +65,7 @@ fn runs_with(seats: usize, entries: Vec<SeatRun<()>>) -> SeatRuns<()> {
 }
 
 fn returned() -> BodyEnd {
-    BodyEnd::Result(ResultEnvelopeText::new(
+    BodyEnd::Result(ReportedResult::of_envelope_text(
         r#"{"__h_task_result__":true,"ok":1,"err":null}"#.to_owned(),
     ))
 }

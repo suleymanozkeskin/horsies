@@ -19,7 +19,7 @@ use crate::events::AttemptStart;
 use crate::worker::executor::protocol::{
     encode_child_frame, BlockedWhere, BodyEnd, ChildAfterFrame, ChildFrame, DispatchNumber,
     EndProgressFrame, EndWork, IsolatedEndPathFrame, LeftoverName, LoopBlockedFrame, LoopCulprit,
-    NoLeftWork, NoticeBatch, ResultEnvelopeText, ResultFrame, RssReading, RunEnd, RunRef,
+    NoLeftWork, NoticeBatch, ReportedResult, ResultFrame, RssReading, RunEnd, RunRef,
     RunStuckFrame, SeatEnd, SharedResultFrame, StuckWork,
 };
 
@@ -55,9 +55,11 @@ fn stuck_frame(dispatch: u64) -> ChildFrame {
 fn result_frame(dispatch: u64) -> ChildFrame {
     ChildFrame::SharedResult(SharedResultFrame {
         run: run_ref(dispatch),
-        end: SeatEnd::Finished(RunEnd::from(BodyEnd::Result(ResultEnvelopeText::new(
-            r#"{"__h_task_result__":true,"ok":1,"err":null}"#.to_owned(),
-        )))),
+        end: SeatEnd::Finished(RunEnd::from(BodyEnd::Result(
+            ReportedResult::of_envelope_text(
+                r#"{"__h_task_result__":true,"ok":1,"err":null}"#.to_owned(),
+            ),
+        ))),
         started_at: AttemptStart::Reported {
             started_at: chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
         },
@@ -79,7 +81,7 @@ fn isolated_end_path(task: u128, work: u64) -> ChildFrame {
 fn isolated_result(task: u128) -> ChildFrame {
     ChildFrame::Result(ResultFrame {
         task_id: Uuid::from_u128(task),
-        end: RunEnd::from(BodyEnd::Result(ResultEnvelopeText::new(
+        end: RunEnd::from(BodyEnd::Result(ReportedResult::of_envelope_text(
             r#"{"__h_task_result__":true,"ok":1,"err":null}"#.to_owned(),
         ))),
         started_at: AttemptStart::Reported {

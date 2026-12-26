@@ -1,11 +1,12 @@
 //! Bounded values that frames carry. Each type is built only through its
 //! checked constructor, so a frame value is always inside its bound.
 
-use std::borrow::Cow;
 use std::num::NonZeroU64;
 use std::sync::Arc;
 
 use serde::{Serialize, Serializer};
+
+use crate::core::value_codec::{NotAPlainStoredValue, PlainStoredValue};
 
 use super::bounds::{
     MAX_BLOCKED_WHERE_CHARS, MAX_BOOT_DETAIL_CHARS, MAX_BOOT_ERROR_NAME_CHARS,
@@ -218,19 +219,18 @@ impl TaskInputText {
     }
 }
 
-/// The bytes of a result envelope that a frame holds without owning them,
-/// as a sequence of blocks: the holder keeps them alive and unchanged for as
-/// long as the holder lives. The Python child holds the text of a result
-/// envelope in the blocks that its encoder wrote, or in the `str` that its
-/// task built, so the frame writer copies nothing of it. The blocks, taken
-/// in order, are the UTF-8 text of the envelope; a block may end inside a
-/// character.
+/// The stored form of a value that a frame holds without owning it, as a
+/// sequence of blocks: the holder keeps them alive and unchanged for as long
+/// as the holder lives, so the frame writer copies nothing of the value. The
+/// blocks, taken in order, are the plain stored form of the value
+/// ([`PlainStoredValue`]): the header byte, then the JSON text. A block may
+/// end inside a character.
 ///
 /// Drop locality: a holder that needs a lock (the GIL of Python) to release
 /// its blocks must be dropped by a thread that holds that lock. A frame that
 /// holds an `Arc` of the holder is therefore dropped on such a thread, and
 /// is not cloned to a thread that does not.
-pub trait HeldEnvelope: Send + Sync {
+pub trait HeldValue: Send + Sync {
     /// The number of blocks. The same at every call.
     fn block_count(&self) -> usize;
 
@@ -239,123 +239,75 @@ pub trait HeldEnvelope: Send + Sync {
     fn block(&self, index: usize) -> Option<&[u8]>;
 }
 
-/// Where the text of a result envelope lives.
+/// The value of a task that completed, as the body of its frame. Nobody has
+/// checked that it is strict JSON: the parent checks it before it is stored.
 #[derive(Clone)]
-enum EnvelopeStorage {
-    Owned(String),
-    Held(Arc<dyn HeldEnvelope>),
+pub enum ReportedValue {
+    /// Read from a frame.
+    Owned(PlainStoredValue),
+    /// Held in a child, which writes it to its frame.
+    Held(Arc<dyn HeldValue>),
 }
 
-/// The result envelope of a task, as JSON text. The parent checks it against
-/// the strict core envelope before it is stored.
-///
-/// An envelope that a holder keeps (`held`) exists only in a child, which
-/// writes it to its frame with `blocks`. It has no `&str` form: `to_text`
-/// and `into_string` copy it, for a test or a log.
-#[derive(Clone)]
-pub struct ResultEnvelopeText(EnvelopeStorage);
-
-/// The blocks of an envelope, in order.
-pub struct EnvelopeBlocks<'envelope> {
-    envelope: &'envelope ResultEnvelopeText,
-    next: usize,
-}
-
-impl<'envelope> Iterator for EnvelopeBlocks<'envelope> {
-    type Item = &'envelope [u8];
-
-    fn next(&mut self) -> Option<Self::Item> {
-        let block = self.envelope.block(self.next)?;
-        self.next += 1;
-        Some(block)
-    }
-}
-
-impl ResultEnvelopeText {
-    pub fn new(text: String) -> Self {
-        Self(EnvelopeStorage::Owned(text))
-    }
-
-    /// The envelope whose blocks `holder` keeps. No byte of it is copied.
-    pub fn held(holder: Arc<dyn HeldEnvelope>) -> Self {
-        Self(EnvelopeStorage::Held(holder))
-    }
-
-    /// The number of blocks: one for an owned text.
+impl ReportedValue {
+    /// The number of blocks: one for an owned value.
     pub fn block_count(&self) -> usize {
-        match &self.0 {
-            EnvelopeStorage::Owned(_) => 1,
-            EnvelopeStorage::Held(holder) => holder.block_count(),
+        match self {
+            Self::Owned(_) => 1,
+            Self::Held(holder) => holder.block_count(),
         }
     }
 
     /// Block `index`, counted from 0; `None` from `block_count` on.
     pub fn block(&self, index: usize) -> Option<&[u8]> {
-        match &self.0 {
-            EnvelopeStorage::Owned(text) => (index == 0).then_some(text.as_bytes()),
-            EnvelopeStorage::Held(holder) => holder.block(index),
+        match self {
+            Self::Owned(value) => (index == 0).then_some(value.stored()),
+            Self::Held(holder) => holder.block(index),
         }
     }
 
-    /// The blocks, in order. Their bytes in order are the text.
-    pub fn blocks(&self) -> EnvelopeBlocks<'_> {
-        EnvelopeBlocks {
-            envelope: self,
-            next: 0,
-        }
+    /// The blocks, in order.
+    pub fn blocks(&self) -> impl Iterator<Item = &[u8]> {
+        (0..self.block_count()).filter_map(|index| self.block(index))
     }
 
-    /// The length of the text in bytes. Reads no block's bytes.
+    /// The length of the stored form in bytes. Reads no block's bytes.
     pub fn byte_len(&self) -> usize {
         self.blocks().map(<[u8]>::len).sum()
     }
 
-    /// The text: borrowed for an owned text, a copy of the blocks for a held
-    /// one. Bytes that are not UTF-8 become U+FFFD, which cannot happen for
-    /// an envelope that an encoder wrote.
-    pub fn to_text(&self) -> Cow<'_, str> {
-        match &self.0 {
-            EnvelopeStorage::Owned(text) => Cow::Borrowed(text.as_str()),
-            EnvelopeStorage::Held(_) => {
+    /// The value in one buffer. Copies nothing of an owned value, and the
+    /// blocks of a held one once.
+    ///
+    /// Errors: the blocks of the holder have no plain header byte.
+    pub fn into_stored(self) -> Result<PlainStoredValue, NotAPlainStoredValue> {
+        match self {
+            Self::Owned(value) => Ok(value),
+            Self::Held(_) => {
                 let mut joined = Vec::with_capacity(self.byte_len());
                 for block in self.blocks() {
                     joined.extend_from_slice(block);
                 }
-                Cow::Owned(
-                    String::from_utf8(joined).unwrap_or_else(|error| {
-                        String::from_utf8_lossy(error.as_bytes()).into_owned()
-                    }),
-                )
+                PlainStoredValue::of_stored(joined)
             }
         }
     }
-
-    /// The text as an owned `String`: a copy when a holder keeps the text.
-    pub fn into_string(self) -> String {
-        match self.0 {
-            EnvelopeStorage::Owned(text) => text,
-            EnvelopeStorage::Held(_) => Self(self.0).to_text().into_owned(),
-        }
-    }
 }
 
-impl std::fmt::Debug for ResultEnvelopeText {
+impl std::fmt::Debug for ReportedValue {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match &self.0 {
-            EnvelopeStorage::Owned(text) => formatter
-                .debug_tuple("ResultEnvelopeText")
-                .field(text)
-                .finish(),
-            EnvelopeStorage::Held(holder) => formatter
-                .debug_struct("ResultEnvelopeText")
-                .field("held_blocks", &holder.block_count())
-                .field("held_bytes", &self.byte_len())
+        match self {
+            Self::Owned(value) => formatter.debug_tuple("Owned").field(value).finish(),
+            Self::Held(holder) => formatter
+                .debug_struct("Held")
+                .field("blocks", &holder.block_count())
+                .field("bytes", &self.byte_len())
                 .finish(),
         }
     }
 }
 
-impl PartialEq for ResultEnvelopeText {
+impl PartialEq for ReportedValue {
     fn eq(&self, other: &Self) -> bool {
         self.byte_len() == other.byte_len()
             && self
@@ -366,7 +318,27 @@ impl PartialEq for ResultEnvelopeText {
     }
 }
 
-impl Eq for ResultEnvelopeText {}
+impl Eq for ReportedValue {}
+
+/// What a task produced. The metadata of the frame names the variant, and
+/// the body holds its bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReportedResult {
+    /// The task completed with this value.
+    Value(ReportedValue),
+    /// The task failed: the text of the result envelope that holds its error.
+    Error(String),
+}
+
+impl ReportedResult {
+    /// The length of the frame body in bytes. Reads no byte of it.
+    pub fn byte_len(&self) -> usize {
+        match self {
+            Self::Value(value) => value.byte_len(),
+            Self::Error(envelope) => envelope.len(),
+        }
+    }
+}
 
 /// The names of a report do not match its count.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -463,5 +435,31 @@ impl StuckWork {
 
     pub fn names(&self) -> &[LeftoverName] {
         &self.names
+    }
+}
+
+#[cfg(test)]
+impl ReportedResult {
+    /// The result whose envelope text is `envelope`, as a child reports it.
+    pub(crate) fn of_envelope_text(envelope: impl AsRef<str>) -> Self {
+        use crate::core::task::result::{read_task_result_text, TaskResultText};
+        match read_task_result_text(envelope.as_ref()) {
+            Ok(TaskResultText::Ok(value)) => Self::Value(ReportedValue::Owned(
+                PlainStoredValue::of_plain(value.as_bytes()),
+            )),
+            Ok(TaskResultText::Err(_)) | Err(_) => Self::Error(envelope.as_ref().to_owned()),
+        }
+    }
+
+    /// The text of the result envelope that a reader builds for this result.
+    pub(crate) fn to_envelope_text(&self) -> String {
+        match self {
+            Self::Error(envelope) => envelope.clone(),
+            Self::Value(value) => {
+                let stored = value.clone().into_stored().expect("a stored form");
+                let text = std::str::from_utf8(stored.plain()).expect("a JSON text is UTF-8");
+                format!(r#"{{"__h_task_result__":true,"ok":{text},"err":null}}"#)
+            }
+        }
     }
 }

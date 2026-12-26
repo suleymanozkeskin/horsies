@@ -21,6 +21,7 @@ use crate::core::task::error::{OperationalCode, TaskError};
 use crate::core::task::fn_trait::RawTaskResult;
 use crate::core::task::result::TaskResult;
 use crate::core::task::{result_over_bound_message, ResultBlocks, MAX_RESULT_VALUE_BYTES};
+use crate::core::value_codec::VALUE_CODEC_HEADER_LENGTH;
 use crate::events::AttemptStart;
 use crate::process_exit::{ExitDrain, ProcessExit};
 use crate::test_support::allocator::{
@@ -111,7 +112,7 @@ const RESULT_TASK_NAME: &str = "app.tasks.work";
 
 fn envelope_of(end: RunEnd) -> String {
     match end {
-        RunEnd::Result(envelope) => envelope.into_string(),
+        RunEnd::Result(envelope) => envelope.to_envelope_text(),
         other => panic!("expected a result envelope, got {other:?}"),
     }
 }
@@ -186,9 +187,10 @@ fn result_end_copies_no_byte_of_the_result() {
     );
     match end {
         RunEnd::Result(envelope) => {
-            assert_eq!(envelope.block_count(), 3);
-            let wrapping = r#"{"__h_task_result__":true,"ok":"#.len() + r#","err":null}"#.len();
-            assert_eq!(envelope.byte_len(), RESULT_BYTES + wrapping);
+            assert_eq!(
+                envelope.byte_len(),
+                RESULT_BYTES + VALUE_CODEC_HEADER_LENGTH
+            );
         }
         other => panic!("expected a result envelope, got {other:?}"),
     }

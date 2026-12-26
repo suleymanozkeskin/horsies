@@ -36,7 +36,7 @@ fn child_script(before_boot: &str, after_ready: &str) -> ChildCommand {
 fn answer_ok(claimed: &ClaimedTask) -> String {
     let result = encode_child_frame(&ChildFrame::Result(ResultFrame {
         task_id: claimed.task_id,
-        end: RunEnd::Result(ResultEnvelopeText::new(
+        end: RunEnd::Result(ReportedResult::of_envelope_text(
             r#"{"__h_task_result__":true,"ok":3,"err":null}"#.to_owned(),
         )),
         started_at: crate::events::AttemptStart::Reported {
@@ -58,7 +58,7 @@ fn answer_ok(claimed: &ClaimedTask) -> String {
 /// The end of [`answer_ok`]: its result, with the start of its frame.
 fn ok_end() -> AttemptEnd {
     AttemptEnd::Result {
-        envelope: ResultEnvelopeText::new(
+        result: ReportedResult::of_envelope_text(
             r#"{"__h_task_result__":true,"ok":3,"err":null}"#.to_owned(),
         ),
         start: crate::events::AttemptStart::Reported {

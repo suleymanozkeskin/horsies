@@ -16,7 +16,7 @@ use crate::stored_form_vectors::error_data::{vector, ErrorVector};
 use crate::stored_form_vectors::result_envelope::form;
 use crate::stored_form_vectors::task_error_of;
 use crate::worker::executor::protocol::{
-    encode_child_frame, ChildAfterFrame, ChildFrame, NoLeftWork, RefusalReason, ResultEnvelopeText,
+    encode_child_frame, ChildAfterFrame, ChildFrame, NoLeftWork, RefusalReason, ReportedResult,
     ResultFrame, RssReading, RunEnd, StoredOptionsRefusal,
 };
 use uuid::Uuid;
@@ -35,7 +35,9 @@ fn the_child_host_writes_each_envelope_text() {
             },
         };
         match result_end("app.tasks.work", body_result) {
-            RunEnd::Result(envelope) => assert_eq!(envelope.to_text(), vector.text, "{name}"),
+            RunEnd::Result(envelope) => {
+                assert_eq!(envelope.to_envelope_text(), vector.text, "{name}")
+            }
             other => panic!("{name}: the child host ended with {other:?}"),
         }
     }
@@ -83,8 +85,9 @@ fn the_frame_bytes_from_blocks_equal_the_bytes_from_the_stored_text() {
         };
         let (from_blocks, written_from_blocks) =
             frame_bytes_of(result_end("app.tasks.work", body_result));
-        let (from_text, written_from_text) =
-            frame_bytes_of(RunEnd::Result(ResultEnvelopeText::new(vector.text.clone())));
+        let (from_text, written_from_text) = frame_bytes_of(RunEnd::Result(
+            ReportedResult::of_envelope_text(vector.text.clone()),
+        ));
 
         assert_eq!(from_blocks, from_text, "{name}");
         assert_eq!(written_from_blocks, from_text, "{name}");
@@ -123,7 +126,9 @@ fn the_child_host_writes_python_s_text_for_each_stored_options_refusal() {
         let vector = vector(name);
         let end = refusal_end(input_text(&vector, "task_name"), &refusal_of(&vector));
         match end {
-            RunEnd::Result(envelope) => assert_eq!(envelope.to_text(), vector.text, "{name}"),
+            RunEnd::Result(envelope) => {
+                assert_eq!(envelope.to_envelope_text(), vector.text, "{name}")
+            }
             other => panic!("{name}: the child host ended with {other:?}"),
         }
     }
@@ -150,7 +155,7 @@ fn every_writer_of_the_over_bound_error_writes_the_vector_text() {
     );
     let over = ResultBlocks::with_bound(4).append(b"12345").unwrap_err();
     match result_end(task_name, RawTaskResult::OverBound(over)) {
-        RunEnd::Result(envelope) => assert_eq!(envelope.to_text(), value_vector.text),
+        RunEnd::Result(envelope) => assert_eq!(envelope.to_envelope_text(), value_vector.text),
         other => panic!("the child host ended with {other:?}"),
     }
 
@@ -170,7 +175,7 @@ fn every_writer_of_the_over_bound_error_writes_the_vector_text() {
     );
     let refused_error = TaskError::built_in(OperationalCode::UnhandledException, "x".repeat(64));
     match error_end_under(task_name, refused_error, 16) {
-        RunEnd::Result(envelope) => assert_eq!(envelope.to_text(), error_vector.text),
+        RunEnd::Result(envelope) => assert_eq!(envelope.to_envelope_text(), error_vector.text),
         other => panic!("the child host ended with {other:?}"),
     }
 }

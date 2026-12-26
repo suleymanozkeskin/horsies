@@ -448,7 +448,7 @@ enum PostBodyCheck {
 /// What the body of a run returned.
 fn body_end_of(end: &RunEnd) -> BodyEnd {
     match end {
-        RunEnd::Result(envelope) => BodyEnd::Result(envelope.clone()),
+        RunEnd::Result(result) => BodyEnd::Result(result.clone()),
         RunEnd::WorkerFailure(detail) => BodyEnd::WorkerFailure(detail.clone()),
         RunEnd::StoppedAtDrain => BodyEnd::StoppedAtDrain,
     }

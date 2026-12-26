@@ -284,7 +284,7 @@ mod tests {
         use crate::test_support::LogCapture;
         use crate::worker::executor::protocol::{
             decode_child_frame, ChildAfterFrame, ChildFrame, FrameReader, NoLeftWork,
-            ResultEnvelopeText, ResultFrame, RssReading, RunEnd,
+            ReportedResult, ResultFrame, RssReading, RunEnd,
         };
 
         let capture = LogCapture::new();
@@ -302,7 +302,7 @@ mod tests {
         writer
             .send(ChildFrame::Result(ResultFrame {
                 task_id,
-                end: RunEnd::Result(ResultEnvelopeText::new(r#"{"ok":1}"#.to_owned())),
+                end: RunEnd::Result(ReportedResult::of_envelope_text(r#"{"ok":1}"#.to_owned())),
                 started_at: crate::events::AttemptStart::Reported {
                     started_at: chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
                 },
