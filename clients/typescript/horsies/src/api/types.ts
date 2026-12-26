@@ -2599,6 +2599,12 @@ export interface OutputRead extends Outcome<"OUTPUT_READ"> {
   readonly attempt: number;
   readonly chunks: readonly OutputChunk[];
 }
+/** (`waitOutput`) The output of the attempt of `position` reached the output limit of its task, and every stored chunk
+ * was read. Nothing more of this attempt comes. A read after `position` waits for the next attempt or the end of the
+ * run. */
+export interface OutputCut extends Outcome<"OUTPUT_CUT"> {
+  readonly position: OutputPosition;
+}
 /** (`waitOutput`) The task run ended and every chunk after the position was read. */
 export interface OutputDone extends Outcome<"OUTPUT_DONE"> {
   readonly end: RunEndKind;
@@ -3563,6 +3569,19 @@ export type CapApi = {
 };
 
 
+/** How much live output one attempt of a task stores: `OutputLimit.atMost(limit)` or `OutputLimit.UNLIMITED`. The limit
+ * counts the bytes of each chunk and 112 bytes for its row and index entry. The chunk that would pass it is not stored:
+ * the output is cut there, and the body goes on. */
+export interface OutputLimit {
+  readonly [brand]: "OutputLimit";
+}
+export type OutputLimitApi = {
+  /** No limit. The output of an attempt then ends only before chunk number 2,147,483,647. */
+  readonly UNLIMITED: OutputLimit;
+  /** At most `limit` (a whole number from 1) stored bytes for each attempt. */
+  atMost(limit: number): OutputLimit;
+};
+
 /** Where runs wait to be claimed. `priority` 1 is the highest (1 to 100). `cap`: the most attempts and wake-ups of the
  * queue claimed or running at once (default `Cap.UNLIMITED`). */
 export interface Queue {
@@ -3885,6 +3904,8 @@ export interface TaskDeclarationParts<I, O, X extends AnyErrorDefinition> {
   readonly retry?: Retry<NoInfer<X>> | undefined;
   /** Absent: the `defaultRetention` of `Definitions`. */
   readonly retention?: Retention | undefined;
+  /** How much live output one attempt stores. Absent: 1 GiB. */
+  readonly outputLimit?: OutputLimit | undefined;
   readonly published?: readonly AnyPublishedValue[] | undefined;
   readonly runLimit?: RunLimit | KeyedRunLimit<NoInfer<I>> | undefined;
 }
@@ -4750,11 +4771,13 @@ export interface WorkflowContext extends RunCommands<"RECORDED"> {
   /** The step places left in this segment before `maxStepsPerSegment` (`SEGMENT_FULL`). */
   segmentStepsLeft(): number;
   /** Goes on with this run in a fresh segment with the same run id: return the `NewSegment` value. `workflow` has the
-   * name of this run (another name is a defect) and may name another registered version. */
+   * name of this run (another name is a defect) and may name another registered version. An input over the stored
+   * value limit gives `VALUE_TOO_LARGE`; return the segment right after this call: with another `ctx` call between them,
+   * such an input holds the run (`WORKFLOW_CODE_RAISED`). */
   newSegment<I>(
     workflow: DurableFunctionDefinition<I, unknown, unknown>,
     input: NoInfer<I>,
-  ): Ok<NewSegment> | Err<NewSegmentWithOpenSteps>;
+  ): Ok<NewSegment> | Err<NewSegmentWithOpenSteps> | Err<InvalidCall<RecordedValueInvalid>>;
   /** The origin of this workflow run. */
   origin(): Origin;
   /** The origin of the root run of this run's tree (a rerun starts a new tree, so its root origin is `RerunOf` of its direct source). */
@@ -5215,6 +5238,7 @@ export type CheckProblemCode =
   | "GRAPH_SIGNAL_WAIT_OF_END_REQUEST"
   | "SIGNAL_MATCH_KEY_MISSING"
   | "SIGNAL_MATCH_KEY_NOT_TAKEN"
+  | "SIGNAL_MATCH_KEY_SIZE_OUT_OF_RANGE"
   | "ERROR_CODE_TEXT_INVALID"
   | "ERROR_CODE_REPEATED"
   | "ERROR_CODE_RESERVED"
@@ -5240,6 +5264,7 @@ export type CheckProblemCode =
   | "QUEUE_NAME_REPEATED"
   | "SIGNAL_NAME_REPEATED"
   | "SIGNAL_BUFFER_LIMIT_CONFLICT"
+  | "SIGNAL_MATCH_KEY_RULE_CONFLICT"
   | "PUBLISHED_VALUE_NAME_REPEATED"
   | "RUN_LIMIT_NAME_REPEATED"
   | "SCHEDULE_NAME_REPEATED"
@@ -5289,6 +5314,7 @@ export type CheckProblemCode =
   | "IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT"
   | "STORED_OUTCOME_TYPE_CHANGED"
   | "AWAITED_SIGNAL_REMOVED"
+  | "SIGNAL_MATCH_KEY_RULE_CHANGED"
   | "REFERENCED_TASK_REMOVED"
   | "BUILDER_WITH_PENDING_CHILD_CHANGED"
   | "APP_DATABASE_OUTBOX_MISSING"
@@ -5378,7 +5404,7 @@ export interface ConfigProblem {
   readonly location: ProblemLocation;
 }
 /** An option of a definition that has a default. */
-export type DefaultedOption = "QUEUE" | "RETRY" | "RETENTION" | "CANCEL_GRACE";
+export type DefaultedOption = "QUEUE" | "RETRY" | "RETENTION" | "CANCEL_GRACE" | "OUTPUT_LIMIT";
 /** A default that a definition uses: the option, and its value as `check` prints it (`default (priority 50)`,
  * `none (at most one attempt)`, `7 days`, `forever`, `5 s`). */
 export interface UsedDefault {
@@ -5994,7 +6020,7 @@ export interface Horsies extends WriteCalls<"APP">, RunCommands<"APP"> {
   waitOutput(
     run: AnyTaskRunRef,
     options: { readonly after?: OutputPosition | undefined; readonly maxWait: Duration },
-  ): Promise<OutputRead | OutputDone | NoOutputYet | NotRead<WaitOutputReason>>;
+  ): Promise<OutputRead | OutputCut | OutputDone | NoOutputYet | NotRead<WaitOutputReason>>;
   input<I>(
     run: TaskRunRef<I, unknown, unknown> | DurableRunRef<I, unknown, unknown> | GraphRunRef<I, unknown>,
   ): Promise<Found<I> | NotRead<InputReason>>;
@@ -6207,7 +6233,7 @@ export type OutcomeKind =
   | "READER_NOT_REGISTERED" | "READER_NOT_REMOVED" | "NOT_RERUN" | "NOT_SENT" | "NOT_SIGNALED" | "NOT_SIGNALED_OR_STARTED"
   | "NOT_STARTED" | "NOT_TESTED" | "NO_CHANGE_YET" | "NO_MORE_VALUES" | "NO_NEW_VALUE_YET" | "NO_OUTPUT_YET"
   | "NO_RUN_FOR_KEY"
-  | "NO_STOP_REQUEST" | "OK" | "OUTBOX_ALREADY_CURRENT" | "OUTBOX_INSTALLED" | "OUTBOX_NOT_INSTALLED" | "OUTPUT_DONE"
+  | "NO_STOP_REQUEST" | "OK" | "OUTBOX_ALREADY_CURRENT" | "OUTBOX_INSTALLED" | "OUTBOX_NOT_INSTALLED" | "OUTPUT_CUT" | "OUTPUT_DONE"
   | "OUTPUT_READ" | "PUBLISHED" | "READER_ALREADY_ABSENT"
   | "READER_ALREADY_REGISTERED" | "READER_REGISTERED" | "READER_REMOVED" | "REPLAY_CLEAN" | "REPLAY_FOUND_PROBLEMS"
   | "REPLAY_INCOMPLETE" | "REPLIED" | "REPLY_NOT_COMING" | "RERUN" | "RERUN_HELD" | "RERUN_ON_COMMIT" | "ROLLED_BACK"

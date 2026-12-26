@@ -151,6 +151,7 @@ NAMES: dict[str, str] = {
     "app.move_to_version:NotApplied": "VersionMoveReason",
     "no_wait_app.move_to_version:NotApplied": "NoWaitVersionMoveReason",
     "workflow_context.move_to_version:NotApplied": "RecordedVersionMoveReason",
+    "workflow_context.new_segment:Err": "NewSegmentReason",
     "schedules.create:ScheduleNotCreated": "ScheduleCreateReason",
     "schedules.change:NotApplied": "ScheduleChangeReason",
     "schedules.remove:NotApplied": "ScheduleRemoveReason",

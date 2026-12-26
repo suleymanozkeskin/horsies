@@ -606,7 +606,7 @@ fn approval_wait(seconds: u64) -> GraphSignalWaitNodeSpec {
     GraphSignalWaitNodeSpec {
         signal_name: "approval".to_owned(),
         match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
-        match_key_digest: None,
+        match_key: crate::workflow_engine::signals::WaitMatchKey::NotGiven,
         until: GraphTimerTarget::after_duration(Duration::from_secs(seconds)),
         publish_as: None,
     }

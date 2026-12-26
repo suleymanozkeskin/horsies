@@ -553,6 +553,12 @@ fact = "answer"
 fields = { attempt = "attempt number", chunks = "list of OutputChunk" }
 meaning = "Output chunks after the position (at most 1,000 chunks and 4 MiB per read)."
 
+[outcome.OutputCut]
+verb = "wait_output"
+fact = "answer"
+fields = { position = "OutputPosition" }
+meaning = "The output of the attempt of the position reached the output limit of its task, and every stored chunk was read. Nothing more of this attempt comes."
+
 [outcome.OutputDone]
 verb = "wait_output"
 fact = "answer"

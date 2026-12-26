@@ -15,6 +15,7 @@ from horsies import (
     NotSent,
     Ok,
     Once,
+    OutputCut,
     OutputDone,
     OutputPosition,
     OutputRead,
@@ -92,7 +93,10 @@ async def read_pages_since(
             return PagesBatch(
                 pages=pages,
                 next_cursor=next_cursor,
+                truncated_at_limit=False,
             )
+        case OutputCut(position=position):
+            return PagesBatch(pages=(), next_cursor=position, truncated_at_limit=True)
         case NoOutputYet(state=state):
             return NoNewPageYet(state=state.value)
         case OutputDone(end=end_kind):

@@ -848,6 +848,12 @@ pub(crate) async fn wait_output(
                 chunks: read,
             })
         }
+        Ok(CoreAnswer::Cut { attempt, seq }) => Ok(OutputWaitAnswer::OutputCut {
+            position: OutputPosition {
+                attempt: crate::link::narrowed::<_, u32>("wait_output", attempt),
+                number: crate::link::narrowed::<_, u32>("wait_output", seq),
+            },
+        }),
         Ok(CoreAnswer::Done(end)) => Ok(OutputWaitAnswer::OutputDone {
             end: crate::mirror::run_end_kind_of_core(end.outcome),
         }),

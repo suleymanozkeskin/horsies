@@ -1384,11 +1384,13 @@ impl WorkflowContext {
     }
     /// Rolls this run over into a fresh segment of durable function `D` (the same workflow name; this or another
     /// registered version) with `input`. Wait for or stop every open step first, or this gives
-    /// `NewSegmentWithOpenSteps`. Return the [`NewSegment`] as the stop of the body (`Err(segment.into())`).
+    /// `NewSegmentWithOpenSteps`. Return the [`NewSegment`] as the stop of the body (`Err(segment.into())`), right
+    /// after this call: an input over the stored value limit gives `InvalidCall` (`ValueTooLarge`), but with another
+    /// `ctx` call between the two it holds the run (`WorkflowCodeRaised`).
     pub fn new_segment<D: BlockingDurableFunction>(
         &self,
         input: D::Input,
-    ) -> Result<NewSegment, NewSegmentWithOpenSteps> {
+    ) -> Result<NewSegment, NewSegmentReason> {
         unimplemented!("API design crate")
     }
     /// What made this run.

@@ -129,6 +129,7 @@ fn core_options(vector: &OptionsVector) -> TaskOptions {
         timeout_micros: whole_u64(name, &options["timeout_micros"]),
         execution: execution(name, options),
         cancel_grace_micros: whole_u64(name, &options["cancel_grace_micros"]),
+        output_limit: crate::core::task::TaskOutputLimit::NotDeclared,
     }
 }
 

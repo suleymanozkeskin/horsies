@@ -19,7 +19,7 @@ use std::fmt;
 use std::time::Duration;
 
 use crate::broker::registries::{HookTargetSpec, RESERVED_END_REQUEST_SIGNAL};
-use crate::core::defaults::HOOKS_PER_SUBJECT_MAXIMUM;
+use crate::core::defaults::{HOOKS_PER_SUBJECT_MAXIMUM, MATCH_KEY_PLAIN_MAXIMUM};
 use crate::core::workflow::definition::{MAX_WAKE_UP_PRIORITY, MIN_WAKE_UP_PRIORITY};
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphValidationProblem, JoinPlace, GRAPH_NODE_ID_MAX_BYTES,
@@ -316,6 +316,11 @@ impl GraphValidationProblem {
             Self::SignalWaitMatchKeyRefused { step_seq, refused } => {
                 format!("{} waits for a signal: {refused}", node(step_seq))
             }
+            Self::SignalWaitMatchKeySizeOutOfRange { step_seq, bytes } => format!(
+                "{} waits for a signal with a match key of {bytes} bytes, and a match key has 1 to \
+                 {MATCH_KEY_PLAIN_MAXIMUM} bytes",
+                node(step_seq)
+            ),
             Self::RunLimitFieldIsNodeReference { step_seq, field } => format!(
                 "the run limit of {} takes its key from {}, and another node gives that field",
                 node(step_seq),
