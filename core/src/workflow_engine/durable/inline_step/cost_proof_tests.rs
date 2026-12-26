@@ -1816,6 +1816,7 @@ mod proof_2_lock_order {
         holder: &Client,
         run: Uuid,
         call: &FoldedEndCall,
+        _covered: CoveredWorkflowRange,
     ) -> i32 {
         let holder_pid: i32 = holder
             .query_one("SELECT pg_backend_pid()", &[])
@@ -1867,10 +1868,10 @@ mod proof_2_lock_order {
         let run = fx.start_parent(b"{}").await;
         let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
         let (leaves, call) = begin_one_inline_step_in_db(&fx, &begun, 1).await;
-        let _covered: CoveredWorkflowRange = leaves.covered;
 
         let holder = fx.db.connect().await;
-        let holder_pid = steal_claim_and_insert_superseded(&holder, run, &call).await;
+        let holder_pid =
+            steal_claim_and_insert_superseded(&holder, run, &call, leaves.covered).await;
 
         let (pool_b, leaves_b, call_b) = (Arc::clone(&fx.pool), leaves.clone(), call.clone());
         let waiter = tokio::spawn(async move {
