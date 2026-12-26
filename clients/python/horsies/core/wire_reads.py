@@ -250,17 +250,17 @@ from horsies.core.text_refusal import text_refusal
 from horsies.core.wire_kinds import wire_run_form, wire_run_id
 from horsies.core.wire_sends import _encoded, form_of_ref, zone_missing_refusal
 
+from horsies._definitions import AnyWorkflow, Task, explicit_retention
 from horsies._outcome_support import is_instance_of_class_without_marking
 
 if TYPE_CHECKING:
-    from horsies._app import RunFilter
+    from horsies._app import ProblemLocation, RunFilter
     from horsies._definitions import (
         AnySignal,
         DatabaseStepTask,
         PublishedValue,
         Retention,
         SchedulePattern,
-        Task,
         WorkflowDefinition,
     )
 
@@ -847,8 +847,6 @@ def _named_definition(definition: StepReadDefinition) -> wo.ReadStepReqDefinitio
     """The definition as the core compares it with the step.
 
     Raises HorsiesDefect for a class that `@horsies.signal` does not decorate: the read cannot name its signal."""
-    from horsies._definitions import AnyWorkflow
-
     if isinstance(definition, type):
         signal_name = signal_name_of(definition)
         if signal_name is None:
@@ -1434,8 +1432,6 @@ def build_schedule_create_or_change_call(
     priority: int | None,
     start_within: timedelta | None,
 ) -> tuple[bytes, bytes] | InvalidCall:
-    from horsies._definitions import Task, explicit_retention
-
     call = CallName.CHANGE_SCHEDULE if is_change else CallName.CREATE_SCHEDULE
     zone_key = zone_key_of(timezone_val)
     if zone_key is None:
@@ -1996,16 +1992,6 @@ def decode_database_time_reply(answered: bool, meta: bytes, values: bytes) -> Da
 
 
 def decode_check_live_reply(answered: bool, meta: bytes, values: bytes) -> LiveCheckOutcome:
-    from horsies._app import (
-        CheckSubject,
-        ConfigProblem,
-        NoSourceCause,
-        NoSourceLocation,
-        ProblemLocation,
-        ShortSample,
-        SourceLocation,
-    )
-
     if not answered:
         # SAFETY: the core refusal profile of `check_live` allows only the deploy and transient reasons of `OpsRead`.
         return cast('LiveCheckOutcome', NotChecked(reason_of(decode_refusal(meta), CallName.CHECK_LIVE)))
@@ -2014,17 +2000,18 @@ def decode_check_live_reply(answered: bool, meta: bytes, values: bytes) -> LiveC
     def location_of(item: wo.CheckLiveAnsProblemsProblemsItem) -> ProblemLocation:
         match item.location:
             case wo.CheckLiveAnsProblemsProblemsItemLocationAtSource(file=file, line=line, column=column):
-                return SourceLocation(file=file, line=line, column=column)
+                return _app_mod.SourceLocation(file=file, line=line, column=column)
             case wo.CheckLiveAnsProblemsProblemsItemLocationNoSource(cause=cause):
-                return NoSourceLocation(cause=NoSourceCause(cause))
+                return _app_mod.NoSourceLocation(cause=_app_mod.NoSourceCause(cause))
             case _:
                 assert_never(item.location)
 
     def short_samples_of(
         listed: tuple[wo.CheckLiveAnsPassedShortSamplesItem, ...] | tuple[wo.CheckLiveAnsProblemsShortSamplesItem, ...],
-    ) -> tuple[ShortSample, ...]:
+    ) -> tuple[_app_mod.ShortSample, ...]:
         return tuple(
-            ShortSample(values_of=s.values_of, judged=s.judged, wanted=s.wanted, rows_read=s.rows_read) for s in listed
+            _app_mod.ShortSample(values_of=s.values_of, judged=s.judged, wanted=s.wanted, rows_read=s.rows_read)
+            for s in listed
         )
 
     match ans:
@@ -2032,10 +2019,10 @@ def decode_check_live_reply(answered: bool, meta: bytes, values: bytes) -> LiveC
             return LiveCheckPassed(installation=installation, short_samples=short_samples_of(short))
         case wo.CheckLiveAnsProblems(problems=listed, installation=installation, short_samples=short):
             probs = tuple(
-                ConfigProblem(
+                _app_mod.ConfigProblem(
                     code=check_problem_code_of(p.code),
                     severity=p.severity,
-                    subject=CheckSubject(text=p.subject),
+                    subject=_app_mod.CheckSubject(text=p.subject),
                     detail=p.detail,
                     location=location_of(p),
                 )
@@ -2074,30 +2061,22 @@ def decode_install_outbox_reply(answered: bool, meta: bytes, values: bytes) -> O
 
 
 def decode_replay_test_reply(answered: bool, meta: bytes, values: bytes) -> ReplayTestOutcome:
-    from horsies._app import (
-        NoStepReached,
-        ReplayCouldNotTestGroup,
-        ReplayCouldNotTestReason,
-        ReplayQuarantineGroup,
-        ReplayReport,
-    )
-
     if not answered:
         # SAFETY: the core refusal profile of `replay_test` allows only the invalid, deploy and transient reasons of its call.
         return cast('ReplayTestOutcome', NotTested(reason_of(decode_refusal(meta), CallName.REPLAY_TEST)))
     ans = wo.decode_replay_test_answer(meta, values)
 
-    def step_of(item: wo.ReplayTestAnsCouldNotTestItem) -> int | NoStepReached:
+    def step_of(item: wo.ReplayTestAnsCouldNotTestItem) -> int | _app_mod.NoStepReached:
         match item.step:
             case wo.ReplayTestAnsCouldNotTestItemStepNoStepReached():
-                return NoStepReached()
+                return _app_mod.NoStepReached()
             case wo.ReplayTestAnsCouldNotTestItemStepStep(number=number):
                 return number
             case _:
                 assert_never(item.step)
 
     groups = tuple(
-        ReplayQuarantineGroup(
+        _app_mod.ReplayQuarantineGroup(
             workflow_name=g.workflow_name,
             workflow_version=g.workflow_version,
             first_difference=g.first_difference,
@@ -2107,17 +2086,17 @@ def decode_replay_test_reply(answered: bool, meta: bytes, values: bytes) -> Repl
         for g in ans.groups
     )
     could_not = tuple(
-        ReplayCouldNotTestGroup(
+        _app_mod.ReplayCouldNotTestGroup(
             workflow_name=c.workflow_name,
             workflow_version=c.workflow_version,
             step=step_of(c),
-            reason=ReplayCouldNotTestReason(c.reason),
+            reason=_app_mod.ReplayCouldNotTestReason(c.reason),
             runs=tuple(WorkflowRunId._from_uuid(u) for u in c.runs),
             total=c.total,
         )
         for c in ans.could_not_test
     )
-    report = ReplayReport(tested=ans.tested, not_tested=ans.not_tested, could_not_test=could_not)
+    report = _app_mod.ReplayReport(tested=ans.tested, not_tested=ans.not_tested, could_not_test=could_not)
     if groups:
         return ReplayFoundProblems(groups=(groups[0], *groups[1:]), report=report)
     if could_not or ans.not_tested > 0:
@@ -2143,3 +2122,6 @@ def decode_workflow_run_of_id_reply(answered: bool, meta: bytes, values: bytes, 
             return Found(DurableRunRef[Any, Any, Any](run, found.workflow_name, found.version, None))
         case _:
             assert_never(found.form)
+
+
+import horsies._app as _app_mod  # noqa: E402

@@ -40,6 +40,7 @@ def to_blocking(text: str) -> str:
     text = text.replace(_SHIELDED_WRITE, 'self._write_in_turn(chunk)\n')
     text = text.replace('async with self._turn:', 'with self._turn:').replace('asyncio.Lock', 'threading.Lock')
     text = text.replace('async def ', 'def ')
+    text = text.replace('_app_mod.AsyncNoWaitApp', '_blocking_mod.NoWaitApp')
     text = text.replace('from horsies._app import', 'from horsies._blocking import')
     for old, new in ASYNC_TO_BLOCKING_NAMES.items():
         text = re.sub(rf'\b{old}\b', new, text)
@@ -131,7 +132,18 @@ def main(argv: list[str]) -> int:
         return 2
     imports = _generated_imports(async_tree, blocking_tree, 'horsies._context', 'horsies._blocking')
     (package / '_context_calls.py').write_text(
-        context_bodies.PRELUDE + '\n' + imports + '\n\n\n' + context_bodies.POSTLUDE + '\n\n\n' + async_text + '\n\n' + blocking_text
+        context_bodies.PRELUDE
+        + '\n'
+        + imports
+        + '\n\n\n'
+        + context_bodies.POSTLUDE
+        + '\n\n\n'
+        + async_text
+        + '\n\n'
+        + blocking_text
+        + '\n\nimport horsies._app as _app_mod  # noqa: E402\n'
+        + 'import horsies._blocking as _blocking_mod  # noqa: E402\n'
+        + 'import horsies._context as _ctx_mod  # noqa: E402\n'
     )
     doc_texts.apply_texts(package / '_context_calls.py', stubs)
     return 0

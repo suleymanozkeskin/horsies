@@ -373,9 +373,7 @@ return token
 '''
 BODIES[(_ATT, 'app')] = '''\
 if self._app is None:
-    from horsies._app import AsyncNoWaitApp
-
-    self._app = AsyncNoWaitApp(self._core)
+    self._app = _app_mod.AsyncNoWaitApp(self._core)
 return self._app
 '''
 BODIES[(_ATT, 'run')] = 'return self._run'
@@ -453,13 +451,11 @@ BODIES[(_CTX, 'run_database_step')] = _step(
     named_as='ctx.run_database_step',
 )
 BODIES[(_CTX, 'start_step')] = '''\
-from horsies._context import Pending
-
 meta, values = self._eng.encode_start_step(task, input, start_by, priority, end_hooks, among)
 
 def decode(m: bytes, v: bytes) -> Pending[StepOutcome[In, T]]:
     ans = wc.decode_ctx_start_step_answer(m, v)
-    return Pending(
+    return _ctx_mod.Pending(
         step_seq=ans.step_seq,
         kind=ans.kind,
         task_run_id=ans.task_run_id,
@@ -471,11 +467,11 @@ def decode(m: bytes, v: bytes) -> Pending[StepOutcome[In, T]]:
 return await self._eng._call_async(meta, values, decode, call=CallName.SEND)
 '''.replace('StepOutcome[In, T]', 'StepOutcome[T, E]')
 BODIES[(_CTX, 'start_steps')] = '''\
-from horsies._context import Pending
+chunks = self._eng.encode_start_steps(task, items, among)
 
 def decode(m: bytes, v: bytes) -> tuple[Pending[StepOutcome[T, E]], ...]:
     return tuple(
-        Pending(
+        _ctx_mod.Pending(
             step_seq=ans.step_seq,
             kind=ans.kind,
             task_run_id=ans.task_run_id,
@@ -486,8 +482,11 @@ def decode(m: bytes, v: bytes) -> tuple[Pending[StepOutcome[T, E]], ...]:
         for ans in wc.decode_ctx_start_steps_answer(m, v)
     )
 
+if len(chunks) == 1:
+    meta, values = chunks[0]
+    return await self._eng._call_async(meta, values, decode, call=CallName.SEND)
 pending: list[Pending[StepOutcome[T, E]]] = []
-for meta, values in self._eng.encode_start_steps(task, items, among):
+for meta, values in chunks:
     pending.extend(await self._eng._call_async(meta, values, decode, call=CallName.SEND))
 return tuple(pending)
 '''
@@ -525,8 +524,6 @@ async def start_child(
     end_hooks: Sequence[EndHook] = (),
     among: Sequence[DurableFunction[Any, Any, Any] | Graph[Any, Any]] | None = None,
 ) -> Any:
-    from horsies._context import ChildPending
-
     meta, values = self._eng.encode_start_child(workflow, input, when_parent_ends, deadline, priority, end_hooks, among)
 
     def decode(m: bytes, v: bytes) -> ChildPending[Any, Any]:
@@ -534,7 +531,7 @@ async def start_child(
         child_id = ans.child_workflow_run_id
         if child_id is None:
             raise HorsiesDefect('ctx.start_child', 'core fact missing: the child handle names no child workflow run id')
-        return ChildPending(
+        return _ctx_mod.ChildPending(
             run=workflow.ref(WorkflowRunId._from_uuid(child_id)),
             step_seq=ans.step_seq,
             kind=ans.kind,

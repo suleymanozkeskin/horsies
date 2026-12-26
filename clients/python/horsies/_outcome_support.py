@@ -12,12 +12,14 @@ from __future__ import annotations
 import dataclasses
 import functools
 import inspect
+import sys
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
 from collections.abc import Callable, Mapping
 from typing import Any, Final, Never, Protocol, TypedDict
 from typing import cast as typing_cast
 
+from horsies._class_markers import error_code_of
 from horsies._reasons import HorsiesDefect
 
 
@@ -439,11 +441,9 @@ class _FailedOutcomeWithReason(Protocol):
 # SAFETY: the caller passes a value that `is_failed_outcome` accepted; the function reads its class and `reason`.
 def reason_code_of_failed_outcome(outcome: object) -> str:
     """The code of the reason of a failed outcome, or the code of a declared error."""
-    from horsies._class_markers import error_code_of
-    # SAFETY: `_DeclaredErrorKind` is private to the package; this module is in the same package.
-    from horsies._errors import _DeclaredErrorKind  # pyright: ignore[reportPrivateUsage]
-
-    if isinstance(type(outcome), _DeclaredErrorKind):
+    errors_mod = sys.modules.get('horsies._errors')
+    declared_error_kind = None if errors_mod is None else getattr(errors_mod, '_DeclaredErrorKind', None)
+    if isinstance(declared_error_kind, type) and isinstance(type(outcome), declared_error_kind):
         code = error_code_of(type(outcome))
         if code is None:
             raise HorsiesDefect('outcome', f'{type(outcome).__name__} has no error code mark')
@@ -462,13 +462,12 @@ def is_maybe_outcome(value: object) -> bool:
 # SAFETY: a body returns a value of any class; the function only asks whether it is an `Err`, whose error has any class too.
 def _answers_of_the_body(returned: object) -> tuple[object, ...]:
     """What the body gives as its answer: the returned value, and the error inside a returned `Err`."""
-    from horsies._outcomes import Err
-
-    if not isinstance(returned, Err):
+    outcomes_mod = sys.modules.get('horsies._outcomes')
+    err_cls = None if outcomes_mod is None else getattr(outcomes_mod, 'Err', None)
+    if not (isinstance(err_cls, type) and isinstance(returned, err_cls)):
         return (returned,)
-    # SAFETY: the isinstance above proves an `Err`; its error has any class.
-    answer = typing_cast('Err[object]', returned)
-    return (answer, answer.error)
+    # SAFETY: the isinstance above proves an `Err`; its error attribute has any class.
+    return (returned, getattr(returned, 'error'))
 
 
 # SAFETY: a body returns a value of any class; the function compares it by identity and reads its class.

@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any, Literal, Never, Protocol, Self, cast, fin
 from zoneinfo import ZoneInfo
 
 import horsies._core as _core
+from horsies._definitions import DatabaseStepTask, DurableFunction as _DurableFunction
 from horsies._outcome_support import track_if_failed
 from horsies._catalog import wire_ops as wo
 from horsies._outcomes import (
@@ -141,8 +142,10 @@ from horsies.core.held_calls import (
     decode_start_batch_in_caller_reply,
     decode_start_in_caller_reply,
 )
+from horsies.core.events_conv import decode_feed_event_raw, notice_handler_refusal
 from horsies.core.telemetry import get_producer_metrics, opentelemetry_available
 from horsies.core.text_refusal import text_refusal
+from horsies.core.web import AsgiWebUi
 from horsies.core.wire_sends import (
     build_refused_in_caller_call,
     build_rerun_call,
@@ -243,8 +246,6 @@ async def _run(
 def _queue_name_for_task(task: Task[Any, Any, Any], queue: Queue | None) -> str:
     """The queue label of a send in the producer metrics. A database step task has no queue: the core refuses its
     send, and the label is the one of a batch that names no single queue."""
-    from horsies._definitions import DatabaseStepTask
-
     if queue is not None:
         return queue.name
     # SAFETY: the type says `Task`; a caller that passes a database step task (a refused send) breaks the type, and the core refuses the call.
@@ -303,8 +304,6 @@ async def _run_start(
 
 def _workflow_segment_limits(definitions: Definitions) -> list[tuple[str, int, int]]:
     """The declared step limit of each durable function version: `(name, version, max_steps_per_segment)`."""
-    from horsies._definitions import DurableFunction as _DurableFunction
-
     return [
         (w.name, w.version, w._max_steps_per_segment)
         for w in definitions._workflows
@@ -1785,16 +1784,13 @@ class AsyncOps:
     def on_notice(self, handler: Callable[[FeedEvent], None]) -> None:
         """A best-effort local callback for the events of this worker process (use `feed` for durable delivery). At
                 most 32 handlers; a call with no `Worker`, after `serve()`, or past the 32nd handler is a `HorsiesDefect`."""
-        from horsies._app import _MAX_NOTICE_HANDLERS
-        from horsies.core.events_conv import decode_feed_event_raw, notice_handler_refusal
-
         refused = notice_handler_refusal(handler)
         if refused is not None:
             raise HorsiesDefect('ops.on_notice', refused)
         if self._worker is None:
             raise HorsiesDefect('ops.on_notice', 'on_notice requires a Worker configuration')
-        if len(self._notice_handlers) >= _MAX_NOTICE_HANDLERS:
-            raise HorsiesDefect('ops.on_notice', f'at most {_MAX_NOTICE_HANDLERS} notice handlers allowed')
+        if len(self._notice_handlers) >= _app_mod._MAX_NOTICE_HANDLERS:
+            raise HorsiesDefect('ops.on_notice', f'at most {_app_mod._MAX_NOTICE_HANDLERS} notice handlers allowed')
         index = len(self._notice_handlers) + 1
         name = f'py_notice_{index}'
 
@@ -1807,8 +1803,6 @@ class AsyncOps:
     def web_ui(self, *, allow_commands: bool, trace_link: TraceLink | None=None, style_sheet_url: str | None=None) -> AsgiApp:
         """The monitoring web UI as an ASGI app (`allow_commands=False`: read only). `trace_link` links the trace id in a
                 task detail (`TraceLink.parse(text)`). The page adds the style sheet at `style_sheet_url` after its own."""
-        from horsies.core.web import AsgiWebUi
-
         return AsgiWebUi(
             self._core,
             allow_commands=allow_commands,
@@ -1856,9 +1850,7 @@ class AsyncHorsies(AsyncNoWaitApp):
 
     @staticmethod
     def _from_test_runtime(core_client: _core.CoreClient, definitions: Definitions, url: str) -> AsyncHorsies:
-        from horsies._app import Database
-
-        return AsyncHorsies(core_client, definitions, Database(url=url), None, None)
+        return AsyncHorsies(core_client, definitions, _app_mod.Database(url=url), None, None)
 
     @staticmethod
     def create(
@@ -1879,17 +1871,8 @@ class AsyncHorsies(AsyncNoWaitApp):
         call that makes a run
         (`SENDS_AND_STARTS_TURNED_OFF`), for a rolling deploy.
         """
-        from horsies._app import _DEFAULT_TELEMETRY
-        from horsies._outcomes import Err as _Err, Ok as _Ok
-        from horsies.core.compile import (
-            client_refusal,
-            client_settings_of,
-            compile_client_inputs,
-            decode_invalid_config,
-        )
-
-        telemetry = telemetry if telemetry is not None else _DEFAULT_TELEMETRY
-        settings = client_settings_of(
+        telemetry = telemetry if telemetry is not None else _app_mod._DEFAULT_TELEMETRY
+        settings = _compile_mod.client_settings_of(
             database=database,
             worker=worker,
             scheduler=scheduler,
@@ -1898,15 +1881,15 @@ class AsyncHorsies(AsyncNoWaitApp):
             refuse_sends_and_starts=refuse_sends_and_starts,
             give_up_after=give_up_after,
         )
-        refusal = client_refusal(
+        refusal = _compile_mod.client_refusal(
             definitions,
             CallName.CREATE,
             give_up_after=give_up_after,
             settings=settings,
         )
         if refusal is not None:
-            return _Err(refusal)
-        inputs = compile_client_inputs(
+            return Err(refusal)
+        inputs = _compile_mod.compile_client_inputs(
             definitions,
             database=database,
             worker=worker,
@@ -1922,8 +1905,8 @@ class AsyncHorsies(AsyncNoWaitApp):
         if core_client is None:
             if err_dict is None:
                 raise HorsiesDefect('AsyncHorsies.create', 'core fact missing: the core gave neither a client nor an error')
-            return _Err(decode_invalid_config(required_field(err_dict, 'problems', 'AsyncHorsies.create'), CallName.CREATE))
-        return _Ok(AsyncHorsies(core_client, definitions, database, worker, value_codec))
+            return Err(_compile_mod.decode_invalid_config(required_field(err_dict, 'problems', 'AsyncHorsies.create'), CallName.CREATE))
+        return Ok(AsyncHorsies(core_client, definitions, database, worker, value_codec))
 
     async def __aenter__(self) -> Self:
         return self
@@ -1939,10 +1922,8 @@ class AsyncHorsies(AsyncNoWaitApp):
 
                 Two bounds are defects (`HorsiesDefect`), as the call has no refusal for them: a negative bound, and a bound above
                 18446744073709551615 microseconds. A `timedelta` holds no part below a microsecond."""
-        from horsies._give_up import give_up_micros
-
         return AsyncHorsies(
-            self._core.with_give_up_after(give_up_micros(give_up_after)),
+            self._core.with_give_up_after(_give_up_mod.give_up_micros(give_up_after)),
             self._definitions,
             self._database,
             self._worker,
@@ -2300,8 +2281,6 @@ class AsyncHorsies(AsyncNoWaitApp):
 
         Wraps `connection`, which holds an open transaction on the app database `database`. No I/O.
         """
-        from horsies._app_calls import AsyncCallerTransaction, AsyncOutboxTransaction
-
         if database is None:
             return AsyncCallerTransaction(self._core, connection)
         return AsyncOutboxTransaction(self._core, connection, database=database)
@@ -2674,15 +2653,10 @@ class AsyncHorsies(AsyncNoWaitApp):
                 interactive interpreter, `-c`, a script from standard input, a missing script path): `InvalidCall`
                 `WORKER_ENTRY_NOT_RERUNNABLE`, field `sys.orig_argv`, before any child starts. A cancelled `serve` stops the
                 worker as a stop signal does, waits for its end, and then raises the cancel."""
-        from horsies._app import decode_serve_outcome
-        from horsies._outcomes import Err as _Err
-        from horsies.core.worker.child_entry import enter_serve_async, the_one_serve_of_this_process
-        from horsies.core.worker.serve_end import end_of_the_worker
-
-        with the_one_serve_of_this_process():
-            refused = await enter_serve_async(self, has_worker=self._worker is not None)
+        with _child_entry_mod.the_one_serve_of_this_process():
+            refused = await _child_entry_mod.enter_serve_async(self, has_worker=self._worker is not None)
             if refused is not None:
-                return _Err(refused)
+                return Err(refused)
             stop_signal = _core.CoreStopSignal()
             loop = asyncio.get_running_loop()
             installed: list[int] = []
@@ -2694,7 +2668,7 @@ class AsyncHorsies(AsyncNoWaitApp):
                 except (NotImplementedError, ValueError, RuntimeError):
                     pass
             try:
-                raw = await end_of_the_worker(self._core.serve_async(stop_signal), stop_signal)
+                raw = await _serve_end_mod.end_of_the_worker(self._core.serve_async(stop_signal), stop_signal)
             finally:
                 for sig in installed:
                     try:
@@ -2702,5 +2676,12 @@ class AsyncHorsies(AsyncNoWaitApp):
                     # kein-slop: ignore[no-swallowed-failure] -- the handler was installed above on this loop; a loop that already dropped it has nothing to restore
                     except (NotImplementedError, ValueError, RuntimeError):
                         pass
-            return decode_serve_outcome(raw)
+            return _app_mod.decode_serve_outcome(raw)
 
+
+
+import horsies._app as _app_mod  # noqa: E402
+import horsies._give_up as _give_up_mod  # noqa: E402
+import horsies.core.compile as _compile_mod  # noqa: E402
+import horsies.core.worker.child_entry as _child_entry_mod  # noqa: E402
+import horsies.core.worker.serve_end as _serve_end_mod  # noqa: E402

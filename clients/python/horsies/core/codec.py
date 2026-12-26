@@ -55,7 +55,10 @@ from horsies._reasons import (
     BuiltInFailure,
     ValueErased,
 )
+from horsies._outcome_support import reason_code_of_failed_outcome
+from horsies.core.body_log import AppCode, log_raised
 from horsies.core.end_kind import run_end_kind_of
+from horsies.core.graph_mistake import GraphBuildMistake, GraphBuildMistakeCode
 from horsies.core.pieces import Pieces, at_once
 from horsies.core.codec_failures import (
     BytesNotJson,
@@ -150,8 +153,6 @@ class NodeBindingPlaceholder:
         self.node_ids = node_ids
 
     def _reject_direct_use(self, op: str) -> Never:
-        from horsies.core.graph_mistake import GraphBuildMistake, GraphBuildMistakeCode
-
         raise GraphBuildMistake(
             'GraphBuilder',
             GraphBuildMistakeCode.NODE_VALUE_USED_OUTSIDE_INPUT,
@@ -949,9 +950,7 @@ def decode_in_pieces(
 def _keep_text_of_hook_input(value: object, text: bytes) -> None:
     """Keeps with the input of an end hook the JSON text that it was read from. horsies writes that form itself, and a new
     segment of a run carries it on (`stored_text_of_hook_input`)."""
-    from horsies._context import RunEndHookInput, StepEndHookInput
-
-    if isinstance(value, (RunEndHookInput, StepEndHookInput)):
+    if isinstance(value, (_ctx_mod.RunEndHookInput, _ctx_mod.StepEndHookInput)):
         value._stored_text = text
 
 
@@ -959,9 +958,7 @@ def _keep_text_of_hook_input(value: object, text: bytes) -> None:
 def stored_text_of_hook_input(value: object) -> bytes | None:
     """The JSON text that the input of an end hook was read from, or `None` for a sample (`for_check`) and for a value of
     another class. Pure."""
-    from horsies._context import RunEndHookInput, StepEndHookInput
-
-    return value._stored_text if isinstance(value, (RunEndHookInput, StepEndHookInput)) else None
+    return value._stored_text if isinstance(value, (_ctx_mod.RunEndHookInput, _ctx_mod.StepEndHookInput)) else None
 
 
 # SAFETY: `value` is parsed JSON of unknown shape and `target_type` is a Python type expression, which the standard library has no type for: the reader of the type checks the value before it uses a part of it.
@@ -2507,11 +2504,9 @@ _OBJECT_CLASSES: Final[frozenset[object]] = frozenset({dict, Mapping, TaskRunRef
 # SAFETY: `args` are the type arguments of an end hook input: type expressions, which the standard library has no type for.
 def _hook_input_reader(cls: type[object], args: tuple[object, ...]) -> _Reader | None:
     """The reader of an end hook input, or `None` for any other class."""
-    from horsies._context import RunEndHookInput, StepEndHookInput
-
-    if cls is not RunEndHookInput and cls is not StepEndHookInput:
+    if cls is not _ctx_mod.RunEndHookInput and cls is not _ctx_mod.StepEndHookInput:
         return None
-    decode = _decode_run_end_hook_input if cls is RunEndHookInput else _decode_step_end_hook_input
+    decode = _decode_run_end_hook_input if cls is _ctx_mod.RunEndHookInput else _decode_step_end_hook_input
     input_type = args[0] if len(args) >= 1 else object
     output_type = args[1] if len(args) >= 2 else object
     error_type = args[2] if len(args) >= 3 else Never
@@ -2530,8 +2525,6 @@ def _decode_run_end_hook_input(
     out_tp: object,
     err_tp: object,
 ) -> Ok[object] | Err[DecodeFailure]:
-    from horsies._context import RunEndHookInput
-
     if not isinstance(value, dict):
         return Err(WrongJsonKind('JSON object for RunEndHookInput', _found(value)))
     # SAFETY: `isinstance(value, dict)` above; every key read is a `str` literal and each value is checked before use.
@@ -2568,7 +2561,7 @@ def _decode_run_end_hook_input(
     )
     if isinstance(end_val, Err):
         return end_val
-    return Ok(RunEndHookInput(run=run_ref, input=decoded_input.value, end=end_val.value, end_kind=end_kind))
+    return Ok(_ctx_mod.RunEndHookInput(run=run_ref, input=decoded_input.value, end=end_val.value, end_kind=end_kind))
 
 
 # SAFETY: `value` is parsed JSON of unknown shape: the function checks its kind against the target type and returns `Err(WrongJsonKind)` or `Err(MemberMissing)` before it uses a part of it. `in_tp`, `out_tp` and `err_tp` are type expressions.
@@ -2578,8 +2571,6 @@ def _decode_step_end_hook_input(
     out_tp: object,
     err_tp: object,
 ) -> Ok[object] | Err[DecodeFailure]:
-    from horsies._context import StepEndHookInput
-
     if not isinstance(value, dict):
         return Err(WrongJsonKind('JSON object for StepEndHookInput', _found(value)))
     # SAFETY: `isinstance(value, dict)` above; every key read is a `str` literal and each value is checked before use.
@@ -2634,7 +2625,7 @@ def _decode_step_end_hook_input(
             return decoded_end
         end_val = decoded_end.value
     return Ok(
-        StepEndHookInput[Any, Any, Any](
+        _ctx_mod.StepEndHookInput[Any, Any, Any](
             # SAFETY: the generic parameters of `StepEndHookInput` are the declared types of the step, which exist only at run time; the end value was decoded for them.
             run=run_id, step=step_seq, input=decoded_input.value, end=cast('Any', end_val), end_kind=end_kind
         )
@@ -3029,8 +3020,6 @@ def encode_failed_outcome_error_data(outcome: object) -> bytes | AboveStoredMaxi
     reason = getattr(outcome, 'reason', None)
     if reason is None:
         return None
-    from horsies._outcome_support import reason_code_of_failed_outcome
-
     code = reason_code_of_failed_outcome(outcome)
     raw_detail = getattr(reason, 'detail', None)
     detail = raw_detail if isinstance(raw_detail, str) else None
@@ -3409,12 +3398,16 @@ def _is_scalar_wire_type(part: object) -> bool:
 # SAFETY: `part` is a Python type expression, which the standard library has no type for: the function reads its typing form only.
 def _is_compound_wire_type(part: object) -> bool:
     """Whether `part` is a container, a union, a record or an outcome, whose own parts are checked one by one."""
-    from horsies._context import RunEndHookInput, StepEndHookInput
-
     origin = get_origin(part)
-    if origin in _CONTAINER_ORIGINS or origin in (RunEndHookInput, StepEndHookInput, TaskRunRef, DurableRunRef, GraphRunRef):
+    if origin in _CONTAINER_ORIGINS or origin in (
+        _ctx_mod.RunEndHookInput,
+        _ctx_mod.StepEndHookInput,
+        TaskRunRef,
+        DurableRunRef,
+        GraphRunRef,
+    ):
         return True
-    if any(part == hook_type for hook_type in (RunEndHookInput, StepEndHookInput)):
+    if any(part == hook_type for hook_type in (_ctx_mod.RunEndHookInput, _ctx_mod.StepEndHookInput)):
         return True
     return is_record_class(origin) or is_record_class(part)
 
@@ -3555,19 +3548,17 @@ def extract_callable_types(fn: object) -> tuple[object, object, object, bool]:
 # SAFETY: `ret` is a Python type expression (class, alias, generic, `Annotated`, union): the standard library has no type for it, and the function reads it only through `get_origin`, `get_args` and `isinstance` checks.
 def _split_result_return_type(ret: object) -> tuple[object, object]:
     """Extract `(T, E)` from `TaskResult[T, E]`, `WorkflowResult[T, E]`, `GraphEnd[T]`, or `Ok[T] | Err[E]`."""
-    from horsies._context import EndRunCancelled, GraphEnd, NewSegment
-
     u = unwrap_type(ret)
     origin = get_origin(u)
     args = get_args(u)
-    if origin is GraphEnd:
+    if origin is _ctx_mod.GraphEnd:
         return (args[0] if args else object), Never
     if origin is Ok:
         return (args[0] if args else object), Never
     if origin in (typing.Union, types.UnionType):
         ok_types: list[object] = []
         err_types: list[object] = []
-        non_result_members: tuple[object, ...] = (EndRunCancelled, NewSegment)
+        non_result_members: tuple[object, ...] = (_ctx_mod.EndRunCancelled, _ctx_mod.NewSegment)
         for mu in union_members(u):
             mo = get_origin(mu)
             ma = get_args(mu)
@@ -3597,11 +3588,9 @@ def _join_union(items: Sequence[object]) -> object:
 
 def extract_signal_reply_type(sig_cls: type[object]) -> object:
     """Extract `R` from `class MySignal(Signal[R])` (returns `Never` for `Signal` / `Signal[Never]`)."""
-    from horsies._definitions import Signal
-
     for base in getattr(sig_cls, '__orig_bases__', ()):
         origin = get_origin(base)
-        if origin is Signal:
+        if origin is _defs_mod.Signal:
             args = get_args(base)
             return args[0] if args else Never
     return Never
@@ -3610,18 +3599,16 @@ def extract_signal_reply_type(sig_cls: type[object]) -> object:
 def _codec_root_of_text(text: str) -> CodecRoot:
     """The root that `text`, which the core gives, names. A text of no known kind is a defect: a codec that takes its key by
     the root would take the key of another tree."""
-    from horsies._app import HELD_CALL_ROOT_PREFIX, SCHEDULE_ROOT_PREFIX, CodecHeldCallRoot, CodecScheduleRoot
-
     kind, separator, rest = text.partition('_')
     match kind + separator:
         case 'tr_':
             run = TaskRunId.parse(text)
         case 'wr_':
             run = WorkflowRunId.parse(text)
-        case prefix if prefix == SCHEDULE_ROOT_PREFIX:
-            return CodecScheduleRoot(uuid.UUID(rest))
-        case prefix if prefix == HELD_CALL_ROOT_PREFIX:
-            return CodecHeldCallRoot(uuid.UUID(rest))
+        case prefix if prefix == _app_mod.SCHEDULE_ROOT_PREFIX:
+            return _app_mod.CodecScheduleRoot(uuid.UUID(rest))
+        case prefix if prefix == _app_mod.HELD_CALL_ROOT_PREFIX:
+            return _app_mod.CodecHeldCallRoot(uuid.UUID(rest))
         case _:
             raise HorsiesDefect('ValueCodec', f'the codec root {text!r} of the core names no run, no schedule and no held call')
     if isinstance(run, Err):
@@ -3632,8 +3619,6 @@ def _codec_root_of_text(text: str) -> CodecRoot:
 def log_codec_failure(operation: Literal['encode', 'decode'], context: CodecContext, error: Exception) -> None:
     """Writes the exception of a codec to the log. The refusal that the caller gets names only its type, because its text can
     hold a part of the value."""
-    from horsies.core.body_log import AppCode, log_raised
-
     code = AppCode(f'the value codec, in its {operation} of the role {context.role.value} for {context.root.to_text()},')
     log_raised(code, error, logger_name='horsies.codec')
 
@@ -3649,25 +3634,23 @@ class ValueCodecBridgeAdapter:
 
     # SAFETY: the dict is the codec context that `bridge/src/value_codec.rs` builds with `role` and either `root_kind`/`root_bytes` or `root`.
     def _build_context(self, raw_ctx: dict[str, object]) -> CodecContext:
-        from horsies._app import CodecContext, CodecHeldCallRoot, CodecRole, CodecScheduleRoot
-
-        role = CodecRole(str(raw_ctx['role']))
+        role = _app_mod.CodecRole(str(raw_ctx['role']))
         root_kind = raw_ctx.get('root_kind')
         root_bytes = raw_ctx.get('root_bytes')
         if isinstance(root_kind, str) and isinstance(root_bytes, bytes) and len(root_bytes) == 16:
             raw_uuid = uuid.UUID(bytes=root_bytes)
             match root_kind:
                 case 'TASK_RUN':
-                    return CodecContext(role=role, root=TaskRunId._from_uuid(raw_uuid))
+                    return _app_mod.CodecContext(role=role, root=TaskRunId._from_uuid(raw_uuid))
                 case 'WORKFLOW_RUN':
-                    return CodecContext(role=role, root=WorkflowRunId._from_uuid(raw_uuid))
+                    return _app_mod.CodecContext(role=role, root=WorkflowRunId._from_uuid(raw_uuid))
                 case 'SCHEDULE':
-                    return CodecContext(role=role, root=CodecScheduleRoot(raw_uuid))
+                    return _app_mod.CodecContext(role=role, root=_app_mod.CodecScheduleRoot(raw_uuid))
                 case 'HELD_CALL':
-                    return CodecContext(role=role, root=CodecHeldCallRoot(raw_uuid))
+                    return _app_mod.CodecContext(role=role, root=_app_mod.CodecHeldCallRoot(raw_uuid))
                 case _:
                     raise HorsiesDefect('ValueCodec', f'the codec root kind {root_kind!r} of the core is unknown')
-        return CodecContext(role=role, root=_codec_root_of_text(str(raw_ctx['root'])))
+        return _app_mod.CodecContext(role=role, root=_codec_root_of_text(str(raw_ctx['root'])))
 
     # SAFETY: the dict is the codec context that `bridge/src/value_codec.rs` builds with the fixed keys `role` and `root`; `_build_context` parses it.
     def encode(self, data: bytes, raw_ctx: dict[str, object]) -> bytes:
@@ -3694,3 +3677,9 @@ class ValueCodecBridgeAdapter:
             log_codec_failure('decode', ctx, error)
             raise
         return decoded
+
+
+
+import horsies._app as _app_mod  # noqa: E402
+import horsies._context as _ctx_mod  # noqa: E402
+import horsies._definitions as _defs_mod  # noqa: E402

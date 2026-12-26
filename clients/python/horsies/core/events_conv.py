@@ -12,7 +12,7 @@ from typing import Final, assert_never
 from horsies._catalog import events as ev
 from horsies.core.bridge_dict import BridgeDict
 from horsies.core.wire_fields import required_field
-from horsies._catalog.catalog import WorkflowStateChangeCause
+from horsies._catalog.catalog import ExecutionKind, WorkflowStateChangeCause
 from horsies._reasons import (
     BuiltInCode,
     CallName,
@@ -200,8 +200,6 @@ def decode_origin_dict(raw: BridgeDict) -> Origin:
 
 
 def _convert_feed_event(notice: ev.FeedEventNotice) -> FeedEvent:
-    from horsies._definitions import ExecutionKind
-
     match notice:
         case ev.FeedEventNoticeTaskRun(event=task_ev):
             return _convert_task_notice(task_ev)

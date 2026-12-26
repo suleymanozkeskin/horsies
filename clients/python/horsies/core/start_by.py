@@ -2,16 +2,13 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, assert_never
+from typing import assert_never
 
-if TYPE_CHECKING:
-    from horsies._definitions import StartBy
+from horsies._definitions import EveryAttempt, FirstAttempt, StartBy
 
 
 def bounds_first_attempt_only(start_by: StartBy) -> bool:
     """`True` for `FirstAttempt`, `False` for `EveryAttempt`. Pure."""
-    from horsies._definitions import EveryAttempt, FirstAttempt
-
     match start_by:
         case FirstAttempt():
             return True

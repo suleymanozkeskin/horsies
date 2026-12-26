@@ -57,7 +57,7 @@ from horsies._runs import (
     WorkflowRunId,
 )
 from horsies._class_markers import signal_match_key_rule_of, signal_name_of
-from horsies._definitions import DatabaseStepTask, Retention, Task
+from horsies._definitions import DatabaseStepTask, Graph, Retention, RunLimit, Task
 from horsies.core.codec import (
     decode_bytes,
     extract_signal_reply_type,
@@ -170,8 +170,6 @@ def encode_run_limit[W, I, C](
 ) -> W | I | C | None | InvalidCall:
     """The wire form of a run limit, or the `InvalidCall` when the limit key of the input cannot be encoded. A send, a
     recorded send and a recorded start each name their limit in this form; the core makes the key."""
-    from horsies._definitions import RunLimit
-
     if run_limit is None:
         return None
     if isinstance(run_limit, RunLimit):
@@ -301,8 +299,6 @@ def build_refused_in_caller_call(call: CallName) -> tuple[bytes, bytes]:
 
 def _form_of[G, D](workflow: WorkflowDefinition, graph_form: type[G], durable_form: type[D]) -> G | D:
     """The form of the workflow on a request: the core needs it to name the definition of the runs it makes."""
-    from horsies._definitions import Graph
-
     return graph_form() if isinstance(workflow, Graph) else durable_form()
 
 
@@ -1043,8 +1039,6 @@ def decode_rerun_reply(
 def build_run_for_key_call(
     definition: Task[Any, Any, Any] | WorkflowDefinition, key: str
 ) -> tuple[bytes, bytes] | InvalidCall:
-    from horsies._definitions import Task
-
     refused_key = text_refusal(CallName.RUN_FOR_KEY, 'key', key)
     if refused_key is not None:
         return refused_key
@@ -1071,8 +1065,6 @@ def decode_run_for_key_reply(
     values: bytes,
     definition: Task[Any, Any, Any] | WorkflowDefinition,
 ) -> NotRead | NoRunForKey | FoundTaskKeyRun | FoundWorkflowKeyRun:
-    from horsies._definitions import Task
-
     if not answered:
         return not_read(decode_refusal(meta), CallName.RUN_FOR_KEY, lambda r: r)
     if isinstance(definition, Task):

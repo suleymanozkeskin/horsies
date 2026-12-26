@@ -439,9 +439,7 @@ class AsyncAttempt:
     def app(self) -> AsyncNoWaitApp:
         """The calls that a task body may make (no waits)."""
         if self._app is None:
-            from horsies._app import AsyncNoWaitApp
-
-            self._app = AsyncNoWaitApp(self._core)
+            self._app = _app_mod.AsyncNoWaitApp(self._core)
         return self._app
 
     @property
@@ -567,13 +565,11 @@ class AsyncWorkflowContext:
 
                 `among`: the tasks that this call can start, for a `task` that the code picks at run time. A pick outside
                 the list quarantines the run with `STEP_NOT_IN_DEFINITIONS`."""
-        from horsies._context import Pending
-
         meta, values = self._eng.encode_start_step(task, input, start_by, priority, end_hooks, among)
 
         def decode(m: bytes, v: bytes) -> Pending[StepOutcome[T, E]]:
             ans = wc.decode_ctx_start_step_answer(m, v)
-            return Pending(
+            return _ctx_mod.Pending(
                 step_seq=ans.step_seq,
                 kind=ans.kind,
                 task_run_id=ans.task_run_id,
@@ -591,11 +587,11 @@ class AsyncWorkflowContext:
 
                 `among`: the tasks that this call can start, for a `task` that the code picks at run time. A pick outside
                 the list quarantines the run with `STEP_NOT_IN_DEFINITIONS`."""
-        from horsies._context import Pending
+        chunks = self._eng.encode_start_steps(task, items, among)
 
         def decode(m: bytes, v: bytes) -> tuple[Pending[StepOutcome[T, E]], ...]:
             return tuple(
-                Pending(
+                _ctx_mod.Pending(
                     step_seq=ans.step_seq,
                     kind=ans.kind,
                     task_run_id=ans.task_run_id,
@@ -606,8 +602,11 @@ class AsyncWorkflowContext:
                 for ans in wc.decode_ctx_start_steps_answer(m, v)
             )
 
+        if len(chunks) == 1:
+            meta, values = chunks[0]
+            return await self._eng._call_async(meta, values, decode, call=CallName.SEND)
         pending: list[Pending[StepOutcome[T, E]]] = []
-        for meta, values in self._eng.encode_start_steps(task, items, among):
+        for meta, values in chunks:
             pending.extend(await self._eng._call_async(meta, values, decode, call=CallName.SEND))
         return tuple(pending)
 
@@ -703,8 +702,6 @@ class AsyncWorkflowContext:
         end_hooks: Sequence[EndHook] = (),
         among: Sequence[DurableFunction[Any, Any, Any] | Graph[Any, Any]] | None = None,
     ) -> Any:
-        from horsies._context import ChildPending
-
         meta, values = self._eng.encode_start_child(workflow, input, when_parent_ends, deadline, priority, end_hooks, among)
 
         def decode(m: bytes, v: bytes) -> ChildPending[Any, Any]:
@@ -712,7 +709,7 @@ class AsyncWorkflowContext:
             child_id = ans.child_workflow_run_id
             if child_id is None:
                 raise HorsiesDefect('ctx.start_child', 'core fact missing: the child handle names no child workflow run id')
-            return ChildPending(
+            return _ctx_mod.ChildPending(
                 run=workflow.ref(WorkflowRunId._from_uuid(child_id)),
                 step_seq=ans.step_seq,
                 kind=ans.kind,
@@ -1461,9 +1458,7 @@ class Attempt:
     def app(self) -> NoWaitApp:
         """The calls that a task body may make (no waits)."""
         if self._app is None:
-            from horsies._blocking import NoWaitApp
-
-            self._app = NoWaitApp(self._core)
+            self._app = _blocking_mod.NoWaitApp(self._core)
         return self._app
 
     @property
@@ -1583,13 +1578,11 @@ class WorkflowContext:
 
                 `among`: the tasks that this call can start, for a `task` that the code picks at run time. A pick outside
                 the list quarantines the run with `STEP_NOT_IN_DEFINITIONS`."""
-        from horsies._context import Pending
-
         meta, values = self._eng.encode_start_step(task, input, start_by, priority, end_hooks, among)
 
         def decode(m: bytes, v: bytes) -> Pending[StepOutcome[T, E]]:
             ans = wc.decode_ctx_start_step_answer(m, v)
-            return Pending(
+            return _ctx_mod.Pending(
                 step_seq=ans.step_seq,
                 kind=ans.kind,
                 task_run_id=ans.task_run_id,
@@ -1607,11 +1600,11 @@ class WorkflowContext:
 
                 `among`: the tasks that this call can start, for a `task` that the code picks at run time. A pick outside
                 the list quarantines the run with `STEP_NOT_IN_DEFINITIONS`."""
-        from horsies._context import Pending
+        chunks = self._eng.encode_start_steps(task, items, among)
 
         def decode(m: bytes, v: bytes) -> tuple[Pending[StepOutcome[T, E]], ...]:
             return tuple(
-                Pending(
+                _ctx_mod.Pending(
                     step_seq=ans.step_seq,
                     kind=ans.kind,
                     task_run_id=ans.task_run_id,
@@ -1622,8 +1615,11 @@ class WorkflowContext:
                 for ans in wc.decode_ctx_start_steps_answer(m, v)
             )
 
+        if len(chunks) == 1:
+            meta, values = chunks[0]
+            return self._eng._call_blocking(meta, values, decode, call=CallName.SEND)
         pending: list[Pending[StepOutcome[T, E]]] = []
-        for meta, values in self._eng.encode_start_steps(task, items, among):
+        for meta, values in chunks:
             pending.extend(self._eng._call_blocking(meta, values, decode, call=CallName.SEND))
         return tuple(pending)
 
@@ -1719,8 +1715,6 @@ class WorkflowContext:
         end_hooks: Sequence[EndHook] = (),
         among: Sequence[DurableFunction[Any, Any, Any] | Graph[Any, Any]] | None = None,
     ) -> Any:
-        from horsies._context import ChildPending
-
         meta, values = self._eng.encode_start_child(workflow, input, when_parent_ends, deadline, priority, end_hooks, among)
 
         def decode(m: bytes, v: bytes) -> ChildPending[Any, Any]:
@@ -1728,7 +1722,7 @@ class WorkflowContext:
             child_id = ans.child_workflow_run_id
             if child_id is None:
                 raise HorsiesDefect('ctx.start_child', 'core fact missing: the child handle names no child workflow run id')
-            return ChildPending(
+            return _ctx_mod.ChildPending(
                 run=workflow.ref(WorkflowRunId._from_uuid(child_id)),
                 step_seq=ans.step_seq,
                 kind=ans.kind,
@@ -2394,3 +2388,8 @@ class WorkflowContext:
             call=CallName.MOVE_WORKFLOW_TO_VERSION,
             invalid_as=NotApplied,
         )
+
+
+import horsies._app as _app_mod  # noqa: E402
+import horsies._blocking as _blocking_mod  # noqa: E402
+import horsies._context as _ctx_mod  # noqa: E402

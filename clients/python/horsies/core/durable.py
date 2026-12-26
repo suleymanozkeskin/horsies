@@ -151,6 +151,7 @@ from horsies.core.returned_outcome import returned_outcome_end
 from horsies.core.telemetry import context_trace_of
 from horsies.core.wire_reads import decode_task_state_record, decode_wf_state_record, required_dedup_digest
 from horsies.core.run_limit_key import limit_key_json
+from horsies._definitions import AnyWorkflow, DEFAULT_RETENTION_DAYS, KeyedRunLimit, Retention
 from horsies.core.wire_sends import _encoded, buffered_count_of, encode_run_limit, form_of_ref, send_times_refused, start_times_refused
 
 if TYPE_CHECKING:
@@ -187,9 +188,7 @@ if TYPE_CHECKING:
 def encode_ctx_retention[D, F](ret: Retention | None, days_cls: Callable[..., D], forever_cls: type[F]) -> D | F:
     """Encode a `Retention` into a generated context-wire retention union."""
     if ret is None:
-        from horsies._definitions import DEFAULT_RETENTION_DAYS
-
-        return days_cls(days=DEFAULT_RETENTION_DAYS)
+            return days_cls(days=DEFAULT_RETENTION_DAYS)
     if ret._days is None:
         return forever_cls()
     return days_cls(days=ret._days)
@@ -224,8 +223,6 @@ def encode_opt_ctx_retention[D, F](
 # SAFETY: `wire` is one of the generated retention classes of a context answer (`Days` with a `days` field, or `Forever` with none); the function reads only `days`, and `int()` refuses a value that is no number.
 def decode_ctx_retention(wire: object) -> Retention:
     """Decode a generated context-wire retention union into `Retention`."""
-    from horsies._definitions import Retention
-
     days = getattr(wire, 'days', None)
     if days is None:
         return Retention.forever()
@@ -243,8 +240,6 @@ class _HorsiesSuspend(BaseException):
 def _run_limit_full(run_limit: RunLimit | KeyedRunLimit | None, max_open: int, subject: ReasonSubject) -> RunLimitFull:
     """The `RunLimitFull` of a call that the core refused for a full limit. The core names the number of places; the limit
     is the one that the definition of the call declares, so a refusal for a call that declares none is a defect."""
-    from horsies._definitions import KeyedRunLimit
-
     if run_limit is None:
         raise HorsiesDefect(subject.call.value, 'core fact missing: the core refused a call that declares no run limit for a full limit')
     limit_name = run_limit._limit._name if isinstance(run_limit, KeyedRunLimit) else run_limit._name
@@ -256,8 +251,6 @@ def _step_limit_key(run_limit: RunLimit | KeyedRunLimit | None, input_val: objec
     """The plain canonical JSON of the key value of a step's target limit keyed by an input field, as a send of the same
     input carries it; `None` for a target whose limit has another scope or that names no limit. A key value that does
     not encode is a defect, as a step input that does not encode is."""
-    from horsies._definitions import KeyedRunLimit
-
     if not isinstance(run_limit, KeyedRunLimit):
         return None
     match run_limit._scope:
@@ -392,8 +385,6 @@ def _published_value_name(member: _ChangeMember[Any]) -> str:
 def workflow_hook_version(hook: EndHook) -> int:
     """The version of the workflow that a workflow end hook starts. Only a workflow definition is a target of this kind;
     any other target is a defect. Effects: none."""
-    from horsies._definitions import AnyWorkflow
-
     target = hook._target
     if not isinstance(target, AnyWorkflow):
         raise HorsiesDefect('end_hook', f'a workflow end hook names {type(target).__name__}, which is no workflow')
@@ -874,8 +865,6 @@ def _unwrap_stored_bytes(
 ) -> bytes | ValueErased:
     """Strip the 1-byte stored-value codec header (`0x00` plain, `0x01` custom codec). Bytes that the codec refuses (it
     raises), and bytes with no header or another one, end the wake-up as an unreadable record."""
-    from horsies._app import CodecContext
-
     header, body = raw[:1], raw[1:]
     if header == b'\x00':
         return body
@@ -883,7 +872,7 @@ def _unwrap_stored_bytes(
         _unreadable(record, role.value, f'a stored value has the codec header {header!r}, which is no header of a stored value')
     if value_codec is None:
         raise HorsiesDefect('ValueCodec', f'custom-encoded stored value ({role.value}) received with no ValueCodec')
-    context = CodecContext(role=role, root=root)
+    context = _app_mod.CodecContext(role=role, root=root)
     try:
         decoded = value_codec.decode(body, context)
     except Exception as refused:
@@ -910,8 +899,6 @@ def _decode_change_answer(
     value_codec: ValueCodec | None = None,
 ) -> object:
     """The answer of a `ChangeOf` member: the member's change type (`TaskEndChange`, `StateChange`, ...)."""
-    from horsies._app import CodecRole
-
     cm = _change_member(member)
     call = _WAIT_OF_CHANGE[cm._kind]
     seen = _seen_before(cm)
@@ -929,7 +916,7 @@ def _decode_change_answer(
     if isinstance(answer, (wc.CtxWaitFirstAnsChangedAnswerReplied, wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerReplied)):
         plain = _unwrap_stored_bytes(
             answer.stored_value,
-            role=CodecRole.REPLY,
+            role=_app_mod.CodecRole.REPLY,
             root=WorkflowRunId._from_uuid(answer.codec_root),
             value_codec=value_codec,
             call=call,
@@ -954,10 +941,10 @@ def _decode_change_answer(
         return Seen(st, tok, _skipped_before(seen, fact.state_change_seq))
     if isinstance(fact, (wc.CtxWaitFirstAnsChangedAnswerObservedFactWorkflowPublished, wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowPublished)):
         root: CodecRoot = WorkflowRunId._from_uuid(fact.codec_root)
-        return _decode_published_fact(fact, CodecRole(fact.codec_role), root, cm, seen, value_codec)
+        return _decode_published_fact(fact, _app_mod.CodecRole(fact.codec_role), root, cm, seen, value_codec)
     if isinstance(fact, (wc.CtxWaitFirstAnsChangedAnswerObservedFactTaskPublished, wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublished)):
         root = _codec_root_of_task(fact.codec_root, call)
-        return _decode_published_fact(fact, CodecRole.PUBLISHED_VALUE, root, cm, seen, value_codec)
+        return _decode_published_fact(fact, _app_mod.CodecRole.PUBLISHED_VALUE, root, cm, seen, value_codec)
     if isinstance(fact, (wc.CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEnded, wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEnded)):
         return _decode_workflow_ended_fact(fact, cm, value_codec)
     return _decode_task_ended_fact(fact, cm, value_codec)
@@ -1041,13 +1028,11 @@ type _TaskEndedFact = (
 
 
 def _decode_workflow_ended_fact(fact: _WorkflowEndedFact, cm: _ChangeMember[Any], value_codec: ValueCodec | None) -> object:
-    from horsies._app import CodecRole
-
     root = WorkflowRunId._from_uuid(fact.codec_root)
     if fact.state == 'COMPLETED':
         if fact.stored_result is None:
             raise HorsiesDefect('ctx.wait', 'core contract broken: the ended fact of a completed run carries no value')
-        plain = _stored_or_erased(fact.stored_result, role=CodecRole.OUTPUT, root=root, value_codec=value_codec)
+        plain = _stored_or_erased(fact.stored_result, role=_app_mod.CodecRole.OUTPUT, root=root, value_codec=value_codec)
         if isinstance(plain, ValueErased):
             return NotRead(plain)
         return _completed_change(plain, cm)
@@ -1066,13 +1051,11 @@ def _decode_workflow_ended_fact(fact: _WorkflowEndedFact, cm: _ChangeMember[Any]
 
 
 def _decode_task_ended_fact(fact: _TaskEndedFact, cm: _ChangeMember[Any], value_codec: ValueCodec | None) -> object:
-    from horsies._app import CodecRole
-
     root = _codec_root_of_task(fact.codec_root, CallName.WAIT)
     if fact.outcome == 'COMPLETED':
         if fact.stored_result is None:
             raise HorsiesDefect('ctx.wait', 'core contract broken: the ended fact of a completed run carries no value')
-        plain = _stored_or_erased(fact.stored_result, role=CodecRole.OUTPUT, root=root, value_codec=value_codec)
+        plain = _stored_or_erased(fact.stored_result, role=_app_mod.CodecRole.OUTPUT, root=root, value_codec=value_codec)
         if isinstance(plain, ValueErased):
             return NotRead(plain)
         return _completed_change(plain, cm)
@@ -1113,11 +1096,9 @@ def _error_data_or_erased(
     stored: bytes | None, root: CodecRoot, value_codec: ValueCodec | None
 ) -> bytes | ValueErased | None:
     """The plain JSON of the stored error data of a run, `None` for a run that stored none."""
-    from horsies._app import CodecRole
-
     if stored is None:
         return None
-    return _stored_or_erased(stored, role=CodecRole.ERROR_DATA, root=root, value_codec=value_codec)
+    return _stored_or_erased(stored, role=_app_mod.CodecRole.ERROR_DATA, root=root, value_codec=value_codec)
 
 
 type _StepHandleKind = Literal[
@@ -1153,16 +1134,14 @@ def checked_named_members(members: Sequence[object]) -> list[Named[Any, Any]]:
     """Gives the members back when their count is 2 to 8 and each one is a `Named` with a name of its own that is an
     identifier. Another list is a defect of the body: `horsies check` finds a name before the deploy, and this is the last
     guard."""
-    from horsies._context import Named
-
     if not WAIT_MEMBERS_MINIMUM <= len(members) <= WAIT_MEMBERS_MAXIMUM:
         raise HorsiesDefect('ctx.wait_first', f'the call has {len(members)} members, and it takes 2 to 8; `ctx.wait` takes one')
     checked: list[Named[Any, Any]] = []
     names: set[str] = set()
     for position, member in enumerate(members, start=1):
-        if not isinstance(member, Named):
+        if not isinstance(member, _ctx_mod.Named):
             kind = type(member).__name__
-            raise HorsiesDefect('ctx.wait_first', f'member {position} is a {kind}: wrap it in Named(name, member)')
+            raise HorsiesDefect('ctx.wait_first', f'member {position} is a {kind}: wrap it in _ctx_mod.Named(name, member)')
         # SAFETY: the check above holds; a `Named` of any caller has a name and a member of any type.
         named = cast('Named[Any, Any]', member)
         name: str = named._name
@@ -1178,9 +1157,7 @@ def checked_named_members(members: Sequence[object]) -> list[Named[Any, Any]]:
 
 
 def encode_wait_first_member(member: WaitMember[Any]) -> wc.CtxWaitFirstReqMembersItem:
-    from horsies._context import Pending, SignalArrival, _ChangeMember
-
-    if isinstance(member, Pending):
+    if isinstance(member, _ctx_mod.Pending):
         return wc.CtxWaitFirstReqMembersItemStep(
             handle=wc.CtxWaitFirstReqMembersItemStepHandle(
                 step_seq=member._step_seq,
@@ -1189,7 +1166,7 @@ def encode_wait_first_member(member: WaitMember[Any]) -> wc.CtxWaitFirstReqMembe
                 child_workflow_run_id=member._child_workflow_run_id,
             )
         )
-    if isinstance(member, SignalArrival):
+    if isinstance(member, _ctx_mod.SignalArrival):
         if member._is_end_request:
             return wc.CtxWaitFirstReqMembersItemSignal(arrival=wc.CtxWaitFirstReqMembersItemSignalArrivalEndRequest())
         sig = _declared_signal(member._signal_cls, 'ctx.wait_first')
@@ -1201,7 +1178,7 @@ def encode_wait_first_member(member: WaitMember[Any]) -> wc.CtxWaitFirstReqMembe
                 ),
             )
         )
-    if isinstance(member, _ChangeMember):
+    if isinstance(member, _ctx_mod._ChangeMember):
         return wc.CtxWaitFirstReqMembersItemChange(member=_encode_change_member_first(member))
     raise HorsiesDefect('ctx.wait_first', f'unsupported wait member {type(member).__name__}')
 
@@ -1216,9 +1193,7 @@ def _member_at[Member](members: Sequence[Member], index: int) -> Member:
 
 def _change_member(member: WaitMember[Any]) -> _ChangeMember[Any]:
     """The change member that a changed answer of the core names. An answer for another member kind is a defect."""
-    from horsies._context import _ChangeMember
-
-    if not isinstance(member, _ChangeMember):
+    if not isinstance(member, _ctx_mod._ChangeMember):
         raise HorsiesDefect('ctx.wait', f'the core answered a change for a wait member that watches no run: {type(member).__name__}')
     return member
 
@@ -1244,27 +1219,21 @@ def forget_refused_start(pending: Pending[Any]) -> None:
 def forget_refused_starts(members: Sequence[WaitMember[Any]]) -> None:
     """As `forget_refused_start`, for each step handle among the members of a wait that stopped the ones that did not come
     first."""
-    from horsies._context import Pending
-
     for member in members:
-        if isinstance(member, Pending):
+        if isinstance(member, _ctx_mod.Pending):
             forget_refused_start(member)
 
 
 def _pending_member(member: WaitMember[Any]) -> Pending[Any]:
     """The step handle that a step-ended answer of the core names. An answer for another member kind is a defect."""
-    from horsies._context import Pending
-
-    if not isinstance(member, Pending):
+    if not isinstance(member, _ctx_mod.Pending):
         raise HorsiesDefect('ctx.wait', f'the core answered a step end for a wait member that is no step: {type(member).__name__}')
     return member
 
 
 def _signal_arrival_member(member: WaitMember[Any]) -> SignalArrival[Any]:
     """The signal arrival that a signal-received answer of the core names. An answer for another member kind is a defect."""
-    from horsies._context import SignalArrival
-
-    if not isinstance(member, SignalArrival):
+    if not isinstance(member, _ctx_mod.SignalArrival):
         raise HorsiesDefect('ctx.wait', f'the core answered a signal for a wait member that is no signal arrival: {type(member).__name__}')
     return member
 
@@ -1357,9 +1326,7 @@ def _encode_change_member_first(cm: _ChangeMember[Any]) -> wc.CtxWaitFirstReqMem
 
 
 def encode_wait_all_member(member: WaitMember[Any]) -> wc.CtxWaitAllReqMembersItem:
-    from horsies._context import Pending, _ChangeMember
-
-    if isinstance(member, Pending):
+    if isinstance(member, _ctx_mod.Pending):
         return wc.CtxWaitAllReqMembersItemStep(
             handle=wc.CtxWaitAllReqMembersItemStepHandle(
                 step_seq=member._step_seq,
@@ -1368,7 +1335,7 @@ def encode_wait_all_member(member: WaitMember[Any]) -> wc.CtxWaitAllReqMembersIt
                 child_workflow_run_id=member._child_workflow_run_id,
             )
         )
-    if isinstance(member, _ChangeMember):
+    if isinstance(member, _ctx_mod._ChangeMember):
         return wc.CtxWaitAllReqMembersItemChange(member=_encode_change_member_all(member))
     raise HorsiesDefect('ctx.wait_all', f'unsupported wait_all member {type(member).__name__}')
 
@@ -1493,9 +1460,7 @@ type _MemberCame = (
 
 
 def _time_reached(ans: wc.CtxWaitFirstAnsTimeReached) -> TimeReached:
-    from horsies._context import TimeReached
-
-    return TimeReached(reached_at=ans.reached_at)
+    return _ctx_mod.TimeReached(reached_at=ans.reached_at)
 
 
 def _keeps_refusal[**Arguments, Made](
@@ -2319,14 +2284,12 @@ class DurableContextEngine:
         published: PublishedValue[V],
         run: TaskRunRef[object, object, object] | AnyWorkflowRunRef,
     ) -> RecordedPublishedReadOutcome[V]:
-        from horsies._app import CodecRole
-
         match ans:
             case wc.CtxReadOtherRunAnsWorkflowPublished(stored_value=raw, codec_role=stored_role, codec_root=root_uid):
-                role = CodecRole(stored_role)
+                role = _app_mod.CodecRole(stored_role)
                 root: CodecRoot = WorkflowRunId._from_uuid(root_uid)
             case wc.CtxReadOtherRunAnsTaskPublished(stored_value=raw, codec_root=task_root):
-                role = CodecRole.PUBLISHED_VALUE
+                role = _app_mod.CodecRole.PUBLISHED_VALUE
                 root = _codec_root_of_task(task_root, CallName.PUBLISHED)
             case wc.CtxReadOtherRunAnsNotPublished():
                 return NotPublishedYet()
@@ -2381,8 +2344,6 @@ class DurableContextEngine:
 
     def _answer_of_member(self, ans: _MemberCame, members: Sequence[WaitMember[Any]]) -> object:
         """The answer of the member that came first."""
-        from horsies._context import EndRequested, SignalReceived
-
         match ans:
             case wc.CtxWaitFirstAnsStepEnded(member=idx, outcome=out):
                 pending = _pending_member(_member_at(members, idx))
@@ -2390,7 +2351,7 @@ class DurableContextEngine:
                 return _decode_wait_step_outcome(out, ok_type=pending._ok_type, error_map=pending._error_map)
             case wc.CtxWaitFirstAnsSignalReceived(member=idx, signal=sig):
                 arr = _signal_arrival_member(_member_at(members, idx))
-                return SignalReceived(
+                return _ctx_mod.SignalReceived(
                     payload=_decoded_or_unreadable(
                         decode_bytes(sig.payload, arr._signal_cls),
                         'WAIT_ANSWER',
@@ -2404,7 +2365,7 @@ class DurableContextEngine:
                     dedup_digest=sig.dedup_digest,
                 )
             case wc.CtxWaitFirstAnsEndRequested(requested=req):
-                return EndRequested._create(
+                return _ctx_mod.EndRequested._create(
                     requested_at=req.requested_at,
                     window_ends_at=req.window_ends_at,
                     reason=req.reason,
@@ -2421,14 +2382,12 @@ class DurableContextEngine:
         members: Sequence[WaitMember[Any]],
         early: Sequence[SignalArrival[Any]],
     ) -> object:
-        from horsies._context import EndRequested, SignalReceived, TimeReached
-
         match ans:
             case wc.CtxWaitAllAnsTimeReached(reached_at=at):
-                return TimeReached(reached_at=at)
+                return _ctx_mod.TimeReached(reached_at=at)
             case wc.CtxWaitAllAnsEarlySignal(member=idx, signal=sig):
                 arr = _member_at(early, idx)
-                return SignalReceived(
+                return _ctx_mod.SignalReceived(
                     payload=_decoded_or_unreadable(
                         decode_bytes(sig.payload, arr._signal_cls),
                         'WAIT_ANSWER',
@@ -2442,7 +2401,7 @@ class DurableContextEngine:
                     dedup_digest=sig.dedup_digest,
                 )
             case wc.CtxWaitAllAnsEarlyEndRequest(requested=req):
-                return EndRequested._create(
+                return _ctx_mod.EndRequested._create(
                     requested_at=req.requested_at,
                     window_ends_at=req.window_ends_at,
                     reason=req.reason,
@@ -2639,8 +2598,6 @@ class DurableContextEngine:
     def new_segment(
         self, workflow: DurableFunction[Any, Any, Any], input_val: object
     ) -> Ok[NewSegment] | Err[NewSegmentWithOpenSteps] | Err[InvalidCall[RecordedValueInvalid]]:
-        from horsies._context import NewSegment
-
         if workflow.name != self._wf_name:
             raise HorsiesDefect(
                 'ctx.new_segment',
@@ -2661,7 +2618,7 @@ class DurableContextEngine:
         ans = wc.decode_ctx_new_segment_answer(ans_meta, ans_values)
         match ans:
             case wc.CtxNewSegmentAnsNewSegment(carry=recorded, target_version=version):
-                return Ok(NewSegment(_carry=recorded, _target_version=workflow.version if version is None else version))
+                return Ok(_ctx_mod.NewSegment(_carry=recorded, _target_version=workflow.version if version is None else version))
             case (
                 wc.CtxNewSegmentAnsCompleted()
                 | wc.CtxNewSegmentAnsFailed()
@@ -2992,8 +2949,6 @@ def durable_return_in_pieces(result: object, ok_type: object, *, text_limit: int
     value of an `Ok` must fit the declared output type: a reader of the run could not read it otherwise. A value or error
     data above `text_limit` is not sent: the core ends the run `RESULT_TOO_LARGE`. Another return that the run cannot end
     with is `RETURN_REFUSED` with its reason."""
-    from horsies._context import EndRunCancelled, NewSegment
-
     if isinstance(result, Ok):
         # SAFETY: `isinstance(result, Ok)` above holds; the payload has any type, and `encode_as_declared_in_pieces` checks that it fits `ok_type`.
         encoded = yield from encode_as_declared_in_pieces(cast('Ok[object]', result).value, ok_type, text_limit=text_limit)
@@ -3013,14 +2968,14 @@ def durable_return_in_pieces(result: object, ok_type: object, *, text_limit: int
             return _refused_return(payload.error, f'the data of the declared error cannot be stored: {payload.error.message}')
         code, message, data_bytes = payload.value
         return {'kind': 'FAILED', 'error_code': code, 'error_message': message, 'error_data': data_bytes}
-    if isinstance(result, NewSegment):
+    if isinstance(result, _ctx_mod.NewSegment):
         return {'kind': 'NEW_SEGMENT', 'carry': result._carry, 'target_version': result._target_version}
-    if isinstance(result, EndRunCancelled):
+    if isinstance(result, _ctx_mod.EndRunCancelled):
         return {'kind': 'CANCELLED_BY_END_REQUEST', 'command_id': str(result._command_id)}
     return {
         'kind': 'RETURN_REFUSED',
         'error_code': QuarantineReason.RETURN_NOT_A_TASK_RESULT.value,
-        'message': f'a durable body returns Ok, Err, EndRunCancelled, NewSegment or a failed outcome; got {type(result).__name__}',
+        'message': f'a durable body returns Ok, Err, _ctx_mod.EndRunCancelled, NewSegment or a failed outcome; got {type(result).__name__}',
     }
 
 
@@ -3069,11 +3024,9 @@ def wrap_async_durable_body(
     wf: DurableFunction[Any, Any, Any], *, value_codec: ValueCodec | None = None
 ) -> Callable[[_core.CoreDurableContext], Coroutine[None, None, BridgeDict]]:
     """Wrap an `async def` durable function body for `bridge/src/app_code.rs`."""
-    from horsies._context import AsyncWorkflowContext
-
     async def _runner(core_ctx: _core.CoreDurableContext) -> BridgeDict:
         engine = DurableContextEngine(core_ctx, wf.name, value_codec=value_codec)
-        ctx = AsyncWorkflowContext(engine)
+        ctx = _ctx_mod.AsyncWorkflowContext(engine)
         ledger, token = begin_ledger()
         try:
             decoded_in = _decoded_or_unreadable(
@@ -3099,11 +3052,9 @@ def wrap_blocking_durable_body(
     wf: DurableFunction[Any, Any, Any], *, value_codec: ValueCodec | None = None
 ) -> Callable[[_core.CoreDurableContext], BridgeDict]:
     """Wrap a blocking `def` durable function body for `bridge/src/app_code.rs`."""
-    from horsies._blocking import WorkflowContext
-
     def _runner(core_ctx: _core.CoreDurableContext) -> BridgeDict:
         engine = DurableContextEngine(core_ctx, wf.name, value_codec=value_codec)
-        ctx = WorkflowContext(engine)
+        ctx = _blocking_mod.WorkflowContext(engine)
         ledger, token = begin_ledger()
         try:
             decoded_in = _decoded_or_unreadable(
@@ -3123,3 +3074,8 @@ def wrap_blocking_durable_body(
         return _end_of_wake_up(wf.name, core_ctx, engine.ended_by, end)
 
     return _runner
+
+
+import horsies._app as _app_mod  # noqa: E402
+import horsies._blocking as _blocking_mod  # noqa: E402
+import horsies._context as _ctx_mod  # noqa: E402
