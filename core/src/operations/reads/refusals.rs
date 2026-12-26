@@ -142,7 +142,7 @@ pub(super) const ABSENT_RUN_CODES: [RefusalCode; 4] = [
 /// no name (`NAME_INVALID`) or has a NUL character (`TEXT_HAS_NUL`), or the
 /// database could not serve the call.
 pub(super) const READ_REFUSAL_CODES: [RefusalCode;
-    3 + 1 + 2 + TRANSIENT_CODES.len() + DEPLOY_CODES.len()] = join_codes(&[
+    ABSENT_RUN_CODES.len() + 1 + 2 + TRANSIENT_CODES.len() + DEPLOY_CODES.len()] = join_codes(&[
     &ABSENT_RUN_CODES as &[RefusalCode],
     &[RefusalCode::RunOfAnotherDefinition] as &[RefusalCode],
     &[RefusalCode::NameInvalid, RefusalCode::TextHasNul] as &[RefusalCode],

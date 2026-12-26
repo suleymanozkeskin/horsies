@@ -23,7 +23,7 @@ use crate::operations::reads::context::{
     codec_of, invalid_call, read_failure, read_site, until_closed, ReadContext,
 };
 use crate::operations::reads::convert::{
-    plain_of_published, published_value_failure, task_absent_failure,
+    plain_of_published, published_value_failure, task_absent_failure, workflow_absent_failure,
 };
 use crate::operations::reads::refusals::{refusal_set, READ_REFUSAL_CODES};
 use crate::operations::reads::target::{

@@ -17,7 +17,7 @@ use crate::broker::outbox::{
     CallerBatchOutcome, CallerSendOutcome, OutcomeUnknowableReason,
 };
 use crate::broker::repeat::{
-    repeat_task_send, repeat_task_send_batch, RemovedRecord, RepeatOutcome,
+    repeat_task_send, repeat_task_send_batch, RemovedRecord, RepeatOutcome, RepeatWrite,
 };
 use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::history::ddl::runtime_names::period_leaf_name;
@@ -109,6 +109,7 @@ async fn repeat(fx: &TaskSendFixture, send: &PreparedTaskSend) -> &'static str {
         StatementLog::Off,
         NoticeDrain::LeaveInOutbox,
         send,
+        RepeatWrite::Allowed,
     )
     .await
     .expect("repeat the send");
@@ -432,6 +433,7 @@ async fn repeat_of_a_batch_that_lost_a_partition(range_is_closed: bool) {
         StatementLog::Off,
         NoticeDrain::LeaveInOutbox,
         &batch,
+        RepeatWrite::Allowed,
     )
     .await
     .expect("the repeat has an answer");
