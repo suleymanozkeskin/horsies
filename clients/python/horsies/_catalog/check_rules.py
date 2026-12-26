@@ -178,8 +178,8 @@ CHECK_RULES: Final[tuple[CheckRule, ...]] = (
     ),
     CheckRule(
         code=CheckProblemCode.WAIT_MEMBER_NAME_NOT_IDENTIFIER,
-        text='The name of a member of a wait_first is no identifier: an ASCII letter or _ first, then ASCII letters, digits or _.',
-        replacement='write a name of ASCII letters, digits and _ that does not start with a digit',
+        text='The name of a member of a wait_first is no identifier: an ASCII letter or _ first, then ASCII letters, digits or _, and not _ alone.',
+        replacement='write a name of ASCII letters, digits and _ that does not start with a digit and is not _ alone',
         floors='NO_FLOOR_LIST',
     ),
     CheckRule(
