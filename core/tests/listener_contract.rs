@@ -7,6 +7,7 @@
 //! empty database through the core's test support (`src/test_support/database.rs`)
 //! and drops it at the end, so NOTIFY traffic of other tests cannot reach it.
 
+use crate::test_database;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -64,20 +65,6 @@ fn test_environment() -> ConnectionEnvironment {
         None => HomeDirectory::Unknown,
     };
     ConnectionEnvironment::new(password, Vec::new(), home)
-}
-
-/// The test databases of the core (`src/test_support/database.rs`). This
-/// binary creates empty databases only.
-#[allow(dead_code)]
-#[path = "../src/test_support/database.rs"]
-mod test_database;
-
-/// Installs the schema into a test template through the public API. This
-/// binary creates empty databases only, so it never runs.
-#[allow(dead_code)]
-async fn install_template(url: &str) {
-    let _ = url;
-    unreachable!("this test binary creates empty databases only");
 }
 
 fn load_plan(url: &str) -> Arc<ConnectPlan> {

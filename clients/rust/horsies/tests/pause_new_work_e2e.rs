@@ -12,8 +12,7 @@ use horsies::{
     WorkflowRunState,
 };
 
-#[path = "support/psql.rs"]
-mod psql;
+use crate::psql;
 
 const Q: Queue = Queue::new("pause_call_q", 1);
 const DAY: Duration = Duration::from_secs(86_400);

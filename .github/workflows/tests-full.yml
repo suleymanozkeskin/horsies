@@ -1232,7 +1232,7 @@ jobs:
           .github/scripts/cargo-test.sh -p horsies-core --features pgbouncer-fixture-tests --lib -- \
             broker::pgbouncer_contract_tests:: \
             worker::relay::wake_tests::a_worker_refuses_to_start_when_its_relay_listens_on_a_database_url_through_a_transaction_pooler
-          cargo test -p horsies-core --features pgbouncer-fixture-tests --test db_statement_layer
+          .github/scripts/cargo-test.sh -p horsies-core --features pgbouncer-fixture-tests --test all -- db_statement_layer::
 
       - name: Test the worker crate through the transaction pool
         if: ${{ !cancelled() }}

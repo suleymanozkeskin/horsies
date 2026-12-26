@@ -27,8 +27,7 @@ fn started<R: std::fmt::Debug, N: std::fmt::Debug, M: std::fmt::Debug>(
     }
 }
 
-#[path = "support/psql.rs"]
-mod psql;
+use crate::psql;
 
 /// A scratch database of one test; dropped when it goes out of scope.
 struct ScratchDatabase {

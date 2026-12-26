@@ -9,6 +9,8 @@ repository = "https://github.com/suleymanozkeskin/horsies"
 readme = "README.md"
 keywords = ["task-queue", "workflow", "distributed", "postgresql", "async"]
 categories = ["asynchronous", "database"]
+# The test programs are named below.
+autotests = false
 
 [features]
 default = []
@@ -39,6 +41,21 @@ opentelemetry_sdk = { version = "=0.33.1", default-features = false, features = 
 
 [lints]
 workspace = true
+
+# One program for most test files (`tests/all.rs`). Those below need a process or a `main` of their own.
+[[test]]
+name = "all"
+path = "tests/all.rs"
+
+# It replaces the panic hook of its process.
+[[test]]
+name = "defect_panic_output"
+path = "tests/defect_panic_output.rs"
+
+# It installs a log listener for its whole process.
+[[test]]
+name = "statement_log"
+path = "tests/statement_log.rs"
 
 [[test]]
 name = "id_only_rerun_app_outbox_live"

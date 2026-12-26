@@ -38,10 +38,7 @@ use std::str::FromStr;
 use horsies_core::BASELINE_SQL_FILE_TEXTS;
 use proc_macro2::{TokenStream, TokenTree};
 
-#[path = "common/production_sources.rs"]
-mod production_sources;
-
-use production_sources::{production_sources, without_test_items};
+use crate::production_sources::{production_sources, without_test_items};
 
 /// The one function that writes the stripes of a returned permit.
 const RETURN_NOW: &str = "horsies_return_permits_now";

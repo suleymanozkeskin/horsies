@@ -23,10 +23,7 @@ use std::str::FromStr;
 
 use proc_macro2::{TokenStream, TokenTree};
 
-#[path = "common/production_sources.rs"]
-mod production_sources;
-
-use production_sources::{attribute_at, item_end, production_sources, ProductionSource};
+use crate::production_sources::{attribute_at, item_end, production_sources, ProductionSource};
 
 /// The source file of the one writer that composes its statement from parts.
 const COMPOSED_WRITER_FILE: &str = "workflow_engine/lifecycle/transitions.rs";

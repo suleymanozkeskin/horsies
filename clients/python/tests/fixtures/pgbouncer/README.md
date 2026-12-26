@@ -26,7 +26,7 @@ HORSIES_TEST_DATABASE_URL_SESSION=postgresql://postgres:testpassword@localhost:1
 HORSIES_TEST_DATABASE_URL_STATEMENT=postgresql://postgres:testpassword@localhost:16434/horsies \
 cargo test -p horsies-core --features pgbouncer-fixture-tests --lib -- \
   broker::pgbouncer_contract_tests::
-cargo test -p horsies-core --features pgbouncer-fixture-tests --test db_statement_layer
+cargo test -p horsies-core --features pgbouncer-fixture-tests --test all -- db_statement_layer::
 
 docker compose -f clients/python/tests/fixtures/pgbouncer/compose.yaml down -v
 ```
