@@ -335,7 +335,6 @@ horsies.telemetry.handler.errors
   prometheus: horsies_telemetry_handler_errors_total
   kind: counter
   unit: 1
-  recorder: worker
   help: Notices for which an on_notice handler failed.
 horsies.telemetry.handler.dropped
   prometheus: horsies_telemetry_handler_dropped_total

@@ -869,7 +869,6 @@ constraint horsies_sweep_marks.horsies_sweep_marks_not_plus_infinity CHECK (dele
 constraint horsies_sweep_marks.horsies_sweep_marks_pkey PRIMARY KEY (record_kind)
 constraint horsies_sweep_marks.horsies_sweep_marks_row_rules CHECK (horsies_sweep_marks_row_rules(deleted_below, record_kind))
 constraint horsies_task_names.horsies_task_names_mode_known CHECK (execution_mode IN (1, 2, 3))
-constraint horsies_task_names.horsies_task_names_name_key UNIQUE (name)
 constraint horsies_task_names.horsies_task_names_name_length CHECK (octet_length(name) BETWEEN 1 AND 255)
 constraint horsies_task_names.horsies_task_names_options_fkey FOREIGN KEY (options_id) REFERENCES horsies_task_options(options_id)
 constraint horsies_task_names.horsies_task_names_pkey PRIMARY KEY (task_name_id)
