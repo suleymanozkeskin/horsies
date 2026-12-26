@@ -555,6 +555,53 @@ pub async fn read_output_chunks(
         meta,
     )?;
 
+    // Determine within the SAME REPEATABLE READ snapshot whether this attempt
+    // has already ended (either superseded or final task run end). This statement comes
+    // before the read of the output leaf: the drop of an id range takes the ends leaf, the
+    // superseded leaf and the output leaf in this order, and holds each.
+    let end_probe_sql = format!(
+        "SELECT \
+             EXISTS ( \
+                 SELECT 1 FROM horsies.{ends_leaf} \
+                 WHERE task_run_id = $1 \
+                   AND retention_class_id = $2 \
+             ) \
+             OR EXISTS ( \
+                 SELECT 1 FROM horsies.{sup_leaf} \
+                 WHERE task_run_id = $1 \
+                   AND retention_class_id = $2 \
+                   AND attempt = $3 \
+             ) AS attempt_ended"
+    );
+    let end_rows = match query_unnamed_in(
+        &mut tx,
+        log,
+        "output_chunks_probe_attempt_ended",
+        &end_probe_sql,
+        &[
+            ParameterType::Uuid,
+            ParameterType::Int2,
+            ParameterType::Int2,
+        ],
+        &[
+            &request.task_run_id,
+            &request.retention_class_id,
+            &request.attempt,
+        ],
+        deadline,
+    )
+    .await
+    {
+        Ok(rows) => rows,
+        Err(failure) if is_undefined_table(&failure) => {
+            let _ = tx.rollback(deadline).await;
+            return Ok(ReadOutputOutcome::MissingLeaf {
+                leaf_name: output_leaf,
+            });
+        }
+        Err(failure) => return Err(BrokerError::from(failure).into()),
+    };
+
     // Fetch up to max_chunks + 1 rows using a two-ended range on `seq` so the
     // planner stays on the leaf primary key index under generic plans.
     let fetch_window = i32::try_from(request.max_chunks)
@@ -590,51 +637,6 @@ pub async fn read_output_chunks(
             &request.attempt,
             &request.after_seq,
             &upper_seq,
-        ],
-        deadline,
-    )
-    .await
-    {
-        Ok(rows) => rows,
-        Err(failure) if is_undefined_table(&failure) => {
-            let _ = tx.rollback(deadline).await;
-            return Ok(ReadOutputOutcome::MissingLeaf {
-                leaf_name: output_leaf,
-            });
-        }
-        Err(failure) => return Err(BrokerError::from(failure).into()),
-    };
-
-    // Determine within the SAME REPEATABLE READ snapshot whether this attempt
-    // has already ended (either superseded or final task run end).
-    let end_probe_sql = format!(
-        "SELECT \
-             EXISTS ( \
-                 SELECT 1 FROM horsies.{sup_leaf} \
-                 WHERE task_run_id = $1 \
-                   AND retention_class_id = $2 \
-                   AND attempt = $3 \
-             ) \
-             OR EXISTS ( \
-                 SELECT 1 FROM horsies.{ends_leaf} \
-                 WHERE task_run_id = $1 \
-                   AND retention_class_id = $2 \
-             ) AS attempt_ended"
-    );
-    let end_rows = match query_unnamed_in(
-        &mut tx,
-        log,
-        "output_chunks_probe_attempt_ended",
-        &end_probe_sql,
-        &[
-            ParameterType::Uuid,
-            ParameterType::Int2,
-            ParameterType::Int2,
-        ],
-        &[
-            &request.task_run_id,
-            &request.retention_class_id,
-            &request.attempt,
         ],
         deadline,
     )
