@@ -1341,12 +1341,21 @@ mod tests {
         text
     }
 
+    /// `HORSIES_UPDATE_METRIC_CATALOG=1` writes the snapshot in place of the comparison.
     #[test]
     fn the_catalog_is_its_snapshot() {
         let text = catalog_text();
+        if std::env::var_os("HORSIES_UPDATE_METRIC_CATALOG").is_some() {
+            let path = concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/src/telemetry/catalog_snapshot.txt"
+            );
+            std::fs::write(path, text).expect("the snapshot file is written");
+            return;
+        }
         assert!(
             text == CATALOG_SNAPSHOT,
-            "the catalog differs from catalog_snapshot.txt; the catalog text is:\n{text}",
+            "the catalog differs from catalog_snapshot.txt (HORSIES_UPDATE_METRIC_CATALOG=1 writes it); the catalog text is:\n{text}",
         );
     }
 
