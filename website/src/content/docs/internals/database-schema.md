@@ -1725,6 +1725,10 @@ Indexes:
 
 A write calls no `pg_notify`. It calls `horsies_owe_notice(channel, payload)`, which stores one row in `horsies_notice_outbox` in the writing transaction. A drain, `horsies_send_owed_notices(limit)`, sends the rows after the commit.
 
+One write owes no row: a send of one task by its one statement, on a direct or session-mode connection. A second statement goes to the server with it, in the same round trip. The first such send of a connection sends the two one after the other, and prepares the second after the answer of the first. The server runs the second statement after the commit of the send, in a transaction of its own that writes nothing. It calls `pg_notify` on `horsies_route_<route id>` with the payload `send` when the new entry waits. It sets `synchronous_commit` off for its own transaction, so its commit waits for no WAL flush and for no standby. The send answers when both statements have answered, and the answer is that of the first statement alone. No drain follows such a send.
+
+Through a transaction pooler (`pooler_session_url` is set) the same send is one statement that owes its notice in the outbox. Horsies sends a pooler one statement in one network write.
+
 | Channel | Payload | Sent when |
 |---------|---------|-----------|
 | `horsies_permits_cluster` | `permit` | A permit of the cluster cap is free |
@@ -1749,12 +1753,12 @@ A notice is a wake-up signal. It is not a public schema. A listener reads the st
 - The outbox and the overflow table are `UNLOGGED`. The drain writes no WAL before its commit record. Its commit does not wait for a synchronous standby. PostgreSQL holds its server-wide notify lock for the queue insert and the commit record of the drain only.
 - A write that rolls back owes nothing. Two drains never send one row twice.
 - `horsies_owe_notice` refuses with `22023` what `pg_notify` refuses: a `NULL` or empty channel, a channel of 64 bytes or more, a payload of 8,000 bytes or more. It also refuses a `NULL` or empty payload, because the empty payload is the gap notice. A refusal fails the write.
-- A process drains with the main pool of its handle. A drain runs when a write of the process ends, at each turn of the claim loop of a worker, when the handle reads the commit of a send in the caller transaction, and once at the close of a handle that wrote.
+- A process drains with the main pool of its handle. A drain runs when a write of the process that owes a notice ends, at each turn of the claim loop of a worker, when the handle reads the commit of a send in the caller transaction, and once at the close of a handle that wrote.
 - One drain takes at most 1,048 rows (8 MiB of payloads of the largest size). A drain that takes 1,048 rows is followed by one more. At most one drain runs at a time on one handle.
 
 ### What a Listener Reads
 
-- **After the commit.** A notice comes after the commit of its write, about one client round trip later. A write that no running process ends is sent by the next drain of any horsies process. A worker drains at least every 5 s.
+- **After the commit.** A notice comes after the commit of its write, about one client round trip later. A write that no running process ends is sent by the next drain of any horsies process. A worker drains at least every 5 s. On a direct or session-mode connection the notice of a send of one task comes with no round trip between: its statement is on the server when the send commits. When that statement does not run, no drain sends the notice later, and a worker finds the entry at its claim poll, at most 5 s later.
 - **No order.** Two drains can send at the same time and commit in either order. Do not read an order of runs from the order of notices.
 - **The empty payload is a gap.** A notice with an empty payload means that notices of this channel were not sent. Read the state again.
 - **The bound.** The outbox holds at most 65,536 rows. `horsies_owe_notice` checks the bound at each id that is a multiple of 1,024, and at each id while `horsies_notice_overflow` holds a row. When the new id is 65,536 or more above the oldest owed id, the notice is not stored. The write then holds the overflow row of its channel until it ends, or adds that row. A drain sends one empty notice on each channel that has an overflow row, and deletes the rows that no open write holds. A write that is open during one drain gets the empty notice of the next.

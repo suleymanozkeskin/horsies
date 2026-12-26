@@ -12,13 +12,13 @@ This page lists the costs that the code fixes: round trips, storage settings and
 
 ## Round Trips
 
-A round trip is one statement that is sent to the server and answered. `BEGIN`, `COMMIT`, `SAVEPOINT` and `RELEASE` count. The latency of a path on a remote database is the count times the round-trip time of the network.
+A round trip is one statement that is sent to the server and answered. `BEGIN`, `COMMIT`, `SAVEPOINT` and `RELEASE` count. Two statements that are sent together and answered together are one round trip. The first send of one task on a connection sends its two statements one after the other: the second is prepared after the answer of the first, so that prepare delays no answer. The latency of a path on a remote database is the count times the round-trip time of the network.
 
 Each ceiling below is the most round trips that one call of its path takes on a warm pool. A warm pool has its retention classes cached and its statements prepared. A test counts the statements of one call of each path and fails above the ceiling.
 
 | Path | Ceiling | The statements |
 |------|---------|----------------|
-| Send of 1 to 1,000 items by an app: no run limit, at most one item with a key, and that key is new | 1 | One statement in autocommit: it admits the period ranges, and writes the route priority, the key, the task run row with its feed event, the attempt queue row and the route notices owed |
+| Send of 1 to 1,000 items by an app: no run limit, at most one item with a key, and that key is new | 1 | One statement in autocommit: it admits the period ranges, and writes the route priority, the key, the task run row with its feed event and the attempt queue row. For 2 to 1,000 items it writes the route notices owed too. For 1 item on a direct or session-mode connection it owes no notice: a second statement is sent with it, and calls `pg_notify` for the route after the commit of the send, in a transaction that writes nothing. Through a transaction pooler 1 item owes its notice as a list does |
 | Every other send, of one item with no key and no run limit | 11 | `BEGIN`; the clock and the settings; the period ranges; their admission; the task registration; the attempt route; the route priority; the task run row with its feed event; the attempt queue row; the route notices owed; `COMMIT` |
 | Every other send, of one item with a key and no run limit | 12 | The send in the row above, and the statement that takes the key |
 | Claim, queues and cluster with no permit pool | 1 | One statement in autocommit: it locks the live worker row and claims the due attempts |
@@ -43,7 +43,7 @@ Source: `core/src/broker/round_trip_ceilings.rs`.
 
 ## Claim Loop
 
-- A write owes one doorbell notice for each route that it makes ready. The channel is `horsies_route_<route id>`.
+- A write owes one doorbell notice for each route that it makes ready. The channel is `horsies_route_<route id>`. A send of one task by its one statement on a direct or session-mode connection owes none: it rings the doorbell itself, in the round trip of the send.
 - A returned permit owes one notice when it stays free: `horsies_permits_queue_<queue id>` for the cap of a queue, `horsies_permits_cluster` for the cap of the cluster. A worker hears the queues of its routes and the cluster, so a permit that another worker or another route gives back starts a claim at once.
 - A claim passes over a permit row that another session has locked. When a permit is free in such a row, the worker claims again after 5 ms, then after twice as long each time, up to the poll interval of 5 seconds.
 - A worker takes up to 100 pending doorbells past the one that woke it, then runs one claim pass.

@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use horsies::{Client, SendOutcome, TaskRunOpenCode, TaskRunState, WaitAnswer};
+use horsies_e2e::flt_helpers::wait_body_starts;
 use horsies_e2e::harness::{
     Scenario, WorkerExit, live_worker_id, producer, wait_until, when_range_open,
 };
@@ -191,6 +192,9 @@ async fn que_01_a_send_and_a_freed_place_wake_the_worker_before_the_claim_poll()
         .await
         .into_iter()
         .collect::<Vec<_>>();
+    // The doorbell reaches this listener when it reaches the worker, so the body has not started here.
+    // The scenario waits for the start, as its Python and TypeScript forms do, and then reads the times.
+    let _started = wait_body_starts(&url, "wake_quick", "sent", 1).await;
     let starts = ledger::start_times(&url, "wake_quick")
         .await
         .expect("the wake_quick start times");
