@@ -200,6 +200,16 @@ const MEMBER_TEXTS: &[(&str, &str, &str)] = &[
         "A database call of the wake-up failed for a cause that can clear. The wake-up is due again after a delay that grows with each failure in a row, and nobody is blamed.",
     ),
     (
+        "WakeUpEndCode",
+        "DATABASE_STATEMENT_REFUSED",
+        "The database refused a statement of the wake-up for a cause that stays. The refused transaction writes nothing. The run is due again after a delay that grows with each failure in a row. This end counts toward `wake_up_crash_limit`. At the limit the run is quarantined with this reason.",
+    ),
+    (
+        "WakeUpEndCode",
+        "RECORD_UNREADABLE",
+        "A stored record of the run, or an answer of the database, broke the contract of its reader. The transaction that met it writes nothing. The run is due again after a delay that grows with each failure in a row. This end counts toward `wake_up_crash_limit`. At the limit the run is quarantined with this reason.",
+    ),
+    (
         "WhenFull",
         "WAIT",
         "The run waits in arrival order, bounded by its deadline.",
@@ -382,7 +392,7 @@ fn lifecycle_enum_specs() -> Vec<EnumSpec> {
         from_wire_texts("SeatEndCode", "How a task seat ended.", &seat_end),
         from_wire_texts(
             "WakeUpEndCode",
-            "How a workflow wake-up ended (22 codes).",
+            "How a workflow wake-up ended.",
             &wake_up_end,
         ),
         from_wire_texts(

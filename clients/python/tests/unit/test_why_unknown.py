@@ -26,6 +26,17 @@ _AT = datetime(2026, 12, 25, 3, 30, tzinfo=UTC)
             horsies.RepeatRefusedFirstMayArrive(refusal=horsies.DeployCode.TASK_NOT_REGISTERED, final_from=_AT),
         ),
         (
+            {
+                'kind': 'REPEAT_REFUSED_FIRST_MAY_ARRIVE',
+                'refusal': 'OPTIONS_OF_DEFINITION_DIFFER',
+                'final_from': int(_AT.timestamp()) * 1_000_000,
+            },
+            horsies.RepeatRefusedFirstMayArrive(
+                refusal=horsies.DeployCode.OPTIONS_OF_DEFINITION_DIFFER,
+                final_from=_AT,
+            ),
+        ),
+        (
             {'kind': 'REPEAT_REFUSED_FIRST_STILL_RUNS', 'refusal': 'RUN_LIMIT_FULL'},
             horsies.RepeatRefusedFirstStillRuns(refusal=horsies.ReasonCode.RUN_LIMIT_FULL),
         ),

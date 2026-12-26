@@ -16,6 +16,7 @@ use std::collections::HashMap;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
+use crate::broker::claims::is_undefined_table;
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
     column, execute_in, first_row, query_in, query_unnamed_in, RowDecodeError, StatementLog,
@@ -48,6 +49,7 @@ use crate::workflow_engine::durable::{
     insert_durable_workflow_event_in, resolved_signal_event_at, DurableWorkflowEvent,
 };
 use crate::workflow_engine::durable::{DurableStepKind, DurableStepState};
+use crate::workflow_engine::leaf_answer::LeafAnswer;
 use crate::workflow_engine::quarantine::{QuarantineDetail, UnreadableRecord};
 use crate::workflow_engine::signals::matching::{open_wait_kind, OpenSignalWait, SignalMember};
 use crate::workflow_engine::signals::{
@@ -548,14 +550,17 @@ pub(super) struct WaitAnswerWrite<'a> {
 /// taken signal consumed with its event "signal consumed" (kind 11).
 ///
 /// Answers the stored values of the signal that the wait took; `None` when the answer is
-/// no signal.
+/// no signal. [`LeafAnswer::LeafGone`]: the leaf of the outcomes is gone. `tx` holds
+/// writes then, so its owner rolls it back.
+///
+/// Errors: a statement failed, or the wait was not open.
 pub(super) async fn write_wait_answer_in_tx(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     leaves: &LeafNames,
     write: &WaitAnswerWrite<'_>,
     deadline: WorkDeadline,
-) -> Result<Option<StoredSignal>, BrokerError> {
+) -> Result<LeafAnswer<Option<StoredSignal>>, BrokerError> {
     tx.watch_spans(write.run.workflow_run_id, write.run.retention_class_id);
     let step_sql = format!(
         "UPDATE horsies.{} SET state = 4::smallint, ended_at = $4, ended_rank = $5, \
@@ -599,31 +604,39 @@ pub(super) async fn write_wait_answer_in_tx(
         .into());
     }
     record_wait_ended_in(tx, log, leaves, write, deadline).await?;
-    insert_wait_outcome(tx, log, leaves, write, deadline).await?;
+    let insert = insert_wait_outcome(tx, log, leaves, write, deadline);
+    let LeafAnswer::Answered(()) = insert.await? else {
+        return Ok(LeafAnswer::LeafGone);
+    };
+    delete_rows_of_open_wait_in(tx, log, write, deadline).await?;
+    let taken = match write.answer {
+        WaitOutcomeValue::TakenSignal { signal_seq } => {
+            Some(consume_signal(tx, log, leaves, write, *signal_seq, deadline).await?)
+        }
+        WaitOutcomeValue::Framed(_) => None,
+    };
+    Ok(LeafAnswer::Answered(taken))
+}
+
+/// Deletes what the wait of `write` had while it was open: its open wait row, the stored
+/// answers of its members and its waiter rows.
+///
+/// Errors: a statement failed.
+async fn delete_rows_of_open_wait_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    write: &WaitAnswerWrite<'_>,
+    deadline: WorkDeadline,
+) -> Result<(), BrokerError> {
+    let (run_id, step_seq) = (write.run.workflow_run_id, write.step_seq);
     let open = DELETE_OPEN_WAIT_ROW
         .bind()
-        .value(&write.run.workflow_run_id)
-        .value(&write.step_seq)
+        .value(&run_id)
+        .value(&step_seq)
         .finish();
     let _deleted = query_in(tx, log, &open, deadline).await?;
-    delete_member_answers_in_tx(
-        tx,
-        log,
-        write.run.workflow_run_id,
-        &[write.step_seq],
-        deadline,
-    )
-    .await?;
-    delete_waiter_rows_of_step_in_tx(tx, log, write.run.workflow_run_id, write.step_seq, deadline)
-        .await?;
-    match write.answer {
-        WaitOutcomeValue::TakenSignal { signal_seq } => {
-            consume_signal(tx, log, leaves, write, *signal_seq, deadline)
-                .await
-                .map(Some)
-        }
-        WaitOutcomeValue::Framed(_) => Ok(None),
-    }
+    delete_member_answers_in_tx(tx, log, run_id, &[step_seq], deadline).await?;
+    delete_waiter_rows_of_step_in_tx(tx, log, run_id, step_seq, deadline).await
 }
 
 /// Writes the step change event of the end of the wait step of `write`.
@@ -647,13 +660,17 @@ async fn record_wait_ended_in(
     .await
 }
 
+/// Inserts the outcome of the wait step of `write`. [`LeafAnswer::LeafGone`]: the leaf
+/// of the outcomes is gone.
+///
+/// Errors: the statement failed.
 async fn insert_wait_outcome(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     leaves: &LeafNames,
     write: &WaitAnswerWrite<'_>,
     deadline: WorkDeadline,
-) -> Result<(), BrokerError> {
+) -> Result<LeafAnswer<()>, BrokerError> {
     let (signal_seq, envelope): (Option<i64>, Option<&[u8]>) = match write.answer {
         WaitOutcomeValue::TakenSignal { signal_seq } => (Some(*signal_seq), None),
         WaitOutcomeValue::Framed(envelope) => (None, Some(envelope.as_slice())),
@@ -665,7 +682,7 @@ async fn insert_wait_outcome(
          ) VALUES ($1, $2, $3, $4, NULL, 1::smallint, $5, $6)",
         leaves.outcomes_leaf
     );
-    query_unnamed_in(
+    let inserted = query_unnamed_in(
         tx,
         log,
         "durable_waits_insert_outcome",
@@ -688,8 +705,13 @@ async fn insert_wait_outcome(
         ],
         deadline,
     )
-    .await?;
-    Ok(())
+    .await;
+    match inserted {
+        Ok(_no_rows) => Ok(LeafAnswer::Answered(())),
+        // The leaf of the outcomes is gone: the wait gets no answer.
+        Err(err) if is_undefined_table(&err) => Ok(LeafAnswer::LeafGone),
+        Err(err) => Err(BrokerError::Statement(err)),
+    }
 }
 
 const CONSUME_SIGNAL: &str = "durable_waits_consume_signal";

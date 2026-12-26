@@ -121,7 +121,7 @@ function turnsGroup(turns: NonNullable<ProfileSettings['turns']>): SettingGroup 
       { label: 'linger', value: settingTime(turns.linger_ms), hint: 'How long a turn keeps its seat to wait for the next result.' },
       { label: 'time slice', value: settingTime(turns.time_slice_ms), hint: 'After this time a turn takes no new work and gives its seat back.' },
       { label: 'time limit', value: settingTime(turns.time_limit_ms), hint: 'The worker ends a turn that runs longer.' },
-      { label: 'crash limit', value: count(turns.crash_limit), hint: 'After this many crashes in a row, the run goes to quarantine.' },
+      { label: 'crash limit', value: count(turns.crash_limit), hint: 'After this many crashes, refused statements and unreadable records with no good turn between them, the run goes to quarantine.' },
     ],
   };
 }

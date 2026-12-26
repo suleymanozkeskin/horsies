@@ -19,17 +19,24 @@ use tokio_postgres::Client;
 use super::harness::{count, BLOCKED_POLL_INTERVAL, BLOCKED_WAIT_LIMIT};
 use super::support::{checkout_statement, pid_in};
 use super::task_support::{sent, take_entry};
-use crate::broker::core_rows::{checkout_batch, StatementLog};
+use crate::broker::core_rows::{checkout_batch, query_in, StatementLog};
 use crate::broker::terminalization::{
     end_task_run_batch, end_task_run_batch_in_tx, EndBatchOptions, EndTaskRunItem,
 };
 use crate::core::history::enqueue::TaskSendItem;
-use crate::db::IsolationLevel;
+use crate::db::{IsolationLevel, TypedStatement};
 use crate::test_support::task_send_fixture::TaskSendFixture;
 
 /// The capped queue of the send fixture, and a task of it.
 const QUEUE: &str = "capped";
 const TASK: &str = "capped_task";
+
+/// Returns the permits that the transaction owes, and holds their stripes.
+static RETURN_OWED_PERMITS: TypedStatement = TypedStatement::new(
+    "test_return_owed_permits",
+    "SELECT horsies.horsies_return_owed_permits()",
+    &[],
+);
 
 /// Gives the pool of [`QUEUE`] a cap of 2 while 3 permits are in use, each on a
 /// stripe of its own, as a registration that lowers the cap leaves it.
@@ -112,7 +119,7 @@ async fn two_ends_at_once_in_a_pool_one_above_its_cap_give_up_one_permit() {
         .await
         .expect("a connection");
     let mut tx = conn
-        .begin(IsolationLevel::ReadCommitted, deadline)
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
         .await
         .expect("begin");
     let holder = pid_in(&mut tx, deadline).await;
@@ -126,6 +133,16 @@ async fn two_ends_at_once_in_a_pool_one_above_its_cap_give_up_one_permit() {
     )
     .await
     .expect("the first end");
+    // The return that the commit command makes, before the commit: the second
+    // end meets the locks of it.
+    let _returned = query_in(
+        &mut tx,
+        StatementLog::Off,
+        &RETURN_OWED_PERMITS.bind().finish(),
+        deadline,
+    )
+    .await
+    .expect("the return of the first end");
 
     let ended = Cell::new(false);
     let (second_ended, ()) = tokio::join!(

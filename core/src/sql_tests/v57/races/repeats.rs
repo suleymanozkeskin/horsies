@@ -32,6 +32,7 @@ use crate::broker::registries::{
 };
 use crate::broker::repeat::{
     repeat_task_send_batch, repeat_workflow_start_batch, RepeatOutcome, RepeatSendError,
+    RepeatStartError, RepeatWrite,
 };
 use crate::broker::workflow_reads::WorkflowAbsenceReason;
 use crate::core::history::ddl::classes::class_partition_name;
@@ -56,7 +57,7 @@ use crate::workflow_engine::start::{
 };
 use crate::workflow_engine::start_statement::{
     apply_start_items_on_tx, start_workflow_batch, StartMode, StartWorkflowBatchAnswer,
-    StartWorkflowError, StartWorkflowItemOutcome,
+    StartWorkflowItemOutcome,
 };
 
 /// The answer of `call`, which runs beside the open transaction of the session
@@ -100,7 +101,7 @@ async fn repeated_sends(
         .await
         .expect("a connection");
     let mut tx = conn
-        .begin(IsolationLevel::ReadCommitted, deadline)
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
         .await
         .expect("begin");
     let first_copy = pid_in(&mut tx, deadline).await;
@@ -111,7 +112,8 @@ async fn repeated_sends(
         .await
         .expect("the locks of the first copy");
     let commit = async { tx.commit(deadline).await.expect("the first copy commits") };
-    let repeat = repeat_task_send_batch(&fx.core, log, NoticeDrain::LeaveInOutbox, batch);
+    let drain = NoticeDrain::LeaveInOutbox;
+    let repeat = repeat_task_send_batch(&fx.core, log, drain, batch, RepeatWrite::Allowed);
     beside_open_transaction(&observer, first_copy, commit, repeat).await
 }
 
@@ -244,7 +246,7 @@ fn starts_of(items: Vec<WorkflowStartItem>) -> PreparedWorkflowStartBatch {
     .expect("a valid start batch")
 }
 
-type RepeatedStarts = Result<RepeatOutcome<StartWorkflowBatchAnswer>, StartWorkflowError>;
+type RepeatedStarts = Result<RepeatOutcome<StartWorkflowBatchAnswer>, RepeatStartError>;
 
 /// Writes the first copy of `batch`, runs the statement `locks` in its open
 /// transaction, moves the clock on by `seconds`, and gives the answer of the
@@ -262,7 +264,7 @@ async fn repeated_starts(
         .await
         .expect("a connection");
     let mut tx = conn
-        .begin(IsolationLevel::ReadCommitted, deadline)
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
         .await
         .expect("begin");
     let first_copy = pid_in(&mut tx, deadline).await;

@@ -619,6 +619,16 @@ pub enum StartWorkflowError {
         workflow_name: String,
         version: i16,
     },
+    /// A repeat found that the registry has other options than the remembered ones of its call.
+    /// It wrote nothing. The names are those of the first item.
+    #[error(
+        "the definition of workflow {workflow_name:?} version {version:?} has other options now \
+         than when the call was made"
+    )]
+    OptionsOfDefinitionDiffer {
+        workflow_name: String,
+        version: Option<i16>,
+    },
     #[error(
         "item {item_index} idempotency key {key_digest} conflicts with existing workflow run \
          {existing_workflow_run_id}"
@@ -831,7 +841,7 @@ async fn start_items_in_tx_with_lineage(
     let deadline = pool.caller_work_deadline();
     let mut conn = checkout_batch(pool, &READ_CLOCK_AND_SETTINGS, deadline).await?;
     let mut tx = conn
-        .begin(IsolationLevel::ReadCommitted, deadline)
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
         .await
         .map_err(BrokerError::from)?;
 
@@ -886,6 +896,7 @@ pub(crate) async fn apply_start_items_with_lineage_on_tx(
 mod engine;
 pub(crate) mod inline;
 mod insert;
+mod one_statement;
 mod resolve;
 pub(crate) mod route_pairs;
 
@@ -896,8 +907,14 @@ pub(crate) use engine::{
 pub(crate) use insert::caller_statements_for_column_check as insert_statements_for_column_check;
 #[cfg(test)]
 pub(crate) use insert::OWE_START_NOTICES;
+pub(crate) use one_statement::{
+    start_in_one_statement, version_for_the_statement, ClassCompare, NotAsked, NotWritten,
+    OneStatementStart,
+};
 pub(crate) use resolve::check_start_items;
 
+#[cfg(test)]
+mod one_statement_tests;
 #[cfg(test)]
 mod tests;
 
