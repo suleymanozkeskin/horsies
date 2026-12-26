@@ -45,7 +45,9 @@ import type {
   TaskRunIdApi,
   TaskRunRef as TaskRunRefType,
   TaskRunRefApi,
+  ChildProcessIncidentId as ChildProcessIncidentIdType,
   WorkerId as WorkerIdType,
+  ChildProcessIncidentIdApi,
   WorkerIdApi,
   WorkflowRunId as WorkflowRunIdType,
   WorkflowRunIdApi,
@@ -446,6 +448,24 @@ export function makeWorkerIdFromText(text: string, workerNumber?: number): Worke
     _workerNumber: workerNumber,
     ...textForm(text),
   });
+}
+
+export function makeChildProcessIncidentIdFromText(text: string): ChildProcessIncidentIdType {
+  return Object.freeze({
+    [brand]: "ChildProcessIncidentId" as const,
+    ...textForm(text),
+  });
+}
+
+/** The id of the incident that the database numbers `incident`. */
+export function makeChildProcessIncidentId(incident: bigint): ChildProcessIncidentIdType {
+  const formatted = unwrapSync("formatChildProcessIncidentId", () => getAddon().formatChildProcessIncidentId(incident));
+
+  if (!formatted.ok || typeof formatted.value !== "string") {
+    throw new HorsiesDefect("formatChildProcessIncidentId", `the core could not write the text form of the incident ${String(incident)}`);
+  }
+
+  return makeChildProcessIncidentIdFromText(formatted.value);
 }
 
 export function workerIdToNumber(id: WorkerIdType): number {
@@ -860,6 +880,18 @@ export const WorkerId: WorkerIdApi = Object.freeze({
   },
 });
 
+export const ChildProcessIncidentId: ChildProcessIncidentIdApi = Object.freeze({
+  parse(text: string): Ok<ChildProcessIncidentIdType> | Err<InvalidCall<ParseInvalid>> {
+    const res = unwrapSync("parseChildProcessIncidentId", () => getAddon().parseChildProcessIncidentId(text));
+
+    if (!res.ok) {
+      return invalidTextCall(PARSE_CODES, res);
+    }
+
+    return ok(makeChildProcessIncidentIdFromText(text));
+  },
+});
+
 export const FeedPosition: FeedPositionApi = Object.freeze({
   parse(text: string): Ok<FeedPositionType> | Err<InvalidCall<ParseInvalid>> {
     const res = unwrapSync("parseFeedPosition", () => getAddon().parseFeedPosition(text));
@@ -1108,6 +1140,8 @@ registerRefusalIdMakers({
 registerLostCallParser(parseLostCallText);
 
 export type ChangeToken = ChangeTokenType;
+
+export type ChildProcessIncidentId = ChildProcessIncidentIdType;
 
 export type HeldCall = HeldCallType;
 

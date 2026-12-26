@@ -8,10 +8,10 @@ import hashlib
 import os
 import signal
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from datetime import timedelta
-from typing import Any, Final
+from typing import Any, Final, Never, cast
 
 import psycopg
 import pytest
@@ -117,17 +117,18 @@ class RefusingCodec:
         return data
 
 
-# SAFETY: `outcome` is the answer of any send, start or schedule call; the function checks that it is a refusal before it reads the reason.
-def _deploy_refusal(outcome: object, code: horsies.DeployCode, what: str = 'deployment refusal:') -> horsies.DeployError:
+def _deploy_refusal(outcome: horsies.AnyOutcome, code: horsies.DeployCode, what: str = 'deployment refusal:') -> horsies.DeployError:
     assert isinstance(outcome, (horsies.NotSent, horsies.NotStarted, horsies.ScheduleNotCreated)), outcome
-    reason: object = outcome.reason
+    reason = outcome.reason
     assert isinstance(reason, horsies.DeployError), (reason, outcome)
-    assert reason.code is code, f'{what} {(reason, code)}'
-    return reason
+    # SAFETY: the class check above leaves only the code of the reason unknown, and the compare below takes any code.
+    refused = cast('horsies.DeployError', reason)
+    assert refused.code is code, f'{what} {(refused, code)}'
+    return refused
 
 
 @asynccontextmanager
-async def stored_result(url: str, run: horsies.TaskRunRef[Any, Any, Any], stored: bytes) -> AsyncIterator[None]:
+async def stored_result(url: str, run: horsies.TaskRunRef[Any, Any, Any], stored: bytes) -> AsyncGenerator[None]:
     """`stored` is the result of the ended `run` inside the block. After it, the readable result stands again, because the
     checks at the end of the scenario read every run."""
     write = 'UPDATE horsies.horsies_task_run_ends SET result = %s WHERE task_run_id = %s'
@@ -152,7 +153,9 @@ async def test_surface_codes_deploy_refusals_read_codes_and_schedule_store(scena
     async with open_app(prog.definitions, scenario.url) as app, open_app(alt.definitions, scenario.url) as app_alt:
         await live_worker_id(app, worker.pid)
 
-        outcome = await app.send(prog.database_step, sc.Label(label='db-step'))
+        # SAFETY: the test sends a task that the type of `send` refuses, to read the refusal of the core.
+        no_queue = cast('horsies.Task[sc.Label, sc.Done, Never]', prog.database_step)
+        outcome = await app.send(no_queue, sc.Label(label='db-step'))
         _deploy_refusal(outcome, horsies.DeployCode.TASK_NOT_QUEUED)
 
         outcome = await app.send(prog.shared_task, sc.Label(label='wrong-mode'), queue=sc.ISOLATED_QUEUE)
@@ -373,7 +376,7 @@ async def test_surface_codes_pool_acquire_timeout_and_cluster_settings(scenario:
         assert isinstance(waiting, horsies.Ok), waiting
         async with waiting.value as waiting_app:
             waited = await waiting_app.wait(
-                prog.echo.ref(horsies.TaskRunId._from_uuid(uuid.uuid4())), max_wait=timedelta(milliseconds=200)
+                prog.echo.ref(horsies.TaskRunId(uuid.uuid4())), max_wait=timedelta(milliseconds=200)
             )
             assert isinstance(waited, horsies.NotRead), waited
             assert isinstance(waited.reason, horsies.TransientError), waited
@@ -409,13 +412,14 @@ async def test_surface_codes_serialization_and_paused_timer_causes(scenario: Sce
         assert isinstance(end, horsies.NotCompleted), end
         assert isinstance(end.reason, horsies.BuiltInFailure), end
         # guarantee: X4
-        assert end.reason.code is horsies.BuiltInCode.WORKER_SERIALIZATION_ERROR, f'cause of the damaged stored options: {end}'
+        assert end.reason.code is horsies.BuiltInCode.TASK_RUN_RECORD_UNREADABLE, f'cause of the damaged stored options: {end}'
 
         paused = await app.queues.pause(sc.PAUSED_QUEUE.name, reason='hold the wake-up')
         assert isinstance(paused, horsies.Applied), paused
         started = await when_range_open(lambda: app.start(prog.paused_sleep, sc.Label(label='window')))
         assert isinstance(started, horsies.Started), started
-        requested = await app.request_end(started.run, window=timedelta(seconds=2), reason='shutdown')
+        windowed = started.run
+        requested = await app.request_end(windowed, window=timedelta(seconds=2), reason='shutdown')
         assert isinstance(requested, horsies.EndRequestRecorded), requested
 
         async def ending(run: horsies.AnyWorkflowRunRef) -> bool | None:
@@ -427,7 +431,7 @@ async def test_surface_codes_serialization_and_paused_timer_causes(scenario: Sce
                 else None
             )
 
-        await wait_until(lambda: ending(started.run), bound=STEP_BOUND, what='the end window entered ending')
+        await wait_until(lambda: ending(windowed), bound=STEP_BOUND, what='the end window entered ending')
         resumed = await app.queues.resume(sc.PAUSED_QUEUE.name, reason='drain the ending')
         assert isinstance(resumed, horsies.Applied), resumed
         end = await wait_for_end(app, started.run, bound=STEP_BOUND)
@@ -439,7 +443,8 @@ async def test_surface_codes_serialization_and_paused_timer_causes(scenario: Sce
         assert isinstance(paused, horsies.Applied), paused
         started = await when_range_open(lambda: app.start(prog.paused_deadline, sc.Label(label='deadline')))
         assert isinstance(started, horsies.Started), started
-        await wait_until(lambda: ending(started.run), bound=STEP_BOUND, what='the run deadline entered ending')
+        expiring = started.run
+        await wait_until(lambda: ending(expiring), bound=STEP_BOUND, what='the run deadline entered ending')
         resumed = await app.queues.resume(sc.PAUSED_DEADLINE_QUEUE.name, reason='drain the expired run')
         assert isinstance(resumed, horsies.Applied), resumed
         end = await wait_for_end(app, started.run, bound=STEP_BOUND)

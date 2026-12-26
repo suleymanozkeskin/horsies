@@ -165,6 +165,8 @@ class DeployCode(StrEnum):
     WAKE_UP_ROUTE_NOT_REGISTERED = 'WAKE_UP_ROUTE_NOT_REGISTERED'
     TASK_NOT_QUEUED = 'TASK_NOT_QUEUED'
     DATABASE_CONNECTION_VARIABLE_REFUSED = 'DATABASE_CONNECTION_VARIABLE_REFUSED'
+    DATABASE_PASSWORD_MISSING = 'DATABASE_PASSWORD_MISSING'
+    DATABASE_AUTHENTICATION_FAILED_IN_CLIENT = 'DATABASE_AUTHENTICATION_FAILED_IN_CLIENT'
 
 class CallerTransactionCode(StrEnum):
     """The causes of `CallerTransactionFailed` that are neither a transient nor a deployment code."""
@@ -290,6 +292,8 @@ class BuiltInCode(StrEnum):
     UNHANDLED_EXCEPTION = 'UNHANDLED_EXCEPTION'
     RETURN_TYPE_MISMATCH = 'RETURN_TYPE_MISMATCH'
     RETURN_NOT_A_TASK_RESULT = 'RETURN_NOT_A_TASK_RESULT'
+    RETURN_VALUE_NOT_STORABLE = 'RETURN_VALUE_NOT_STORABLE'
+    'The body returned a value, or the data of a declared error, of the declared type that has no stored form: it breaks a rule of a stored value, such as a float that is not finite.'
     STORED_INPUT_UNREADABLE = 'STORED_INPUT_UNREADABLE'
     TASK_RUN_RECORD_UNREADABLE = 'TASK_RUN_RECORD_UNREADABLE'
     RESULT_TOO_LARGE = 'RESULT_TOO_LARGE'
@@ -321,7 +325,8 @@ class BuiltInCode(StrEnum):
     UNHANDLED_MAYBE_OUTCOME = 'UNHANDLED_MAYBE_OUTCOME'
     'The body returned while a Maybe outcome of one of its calls was never looked at (the write may have happened). No retry takes it, and `create` refuses a `Retry.on` that names it (`RETRY_ON_UNHANDLED_MAYBE_OUTCOME`).'
     WORKER_RESOLUTION_ERROR = 'WORKER_RESOLUTION_ERROR'
-    WORKER_SERIALIZATION_ERROR = 'WORKER_SERIALIZATION_ERROR'
+    RESULT_REFUSED_BY_STORAGE = 'RESULT_REFUSED_BY_STORAGE'
+    'The body ran, but its result cannot be stored: it is not valid JSON, the value codec refused it, or the database refused it. The message names who refused it. A retry policy can name it.'
     TASK_CANCELLED = 'TASK_CANCELLED'
     VALUE_TOO_LARGE_TO_RECORD = 'VALUE_TOO_LARGE_TO_RECORD'
     VALUE_TOO_LARGE_TO_PUBLISH = 'VALUE_TOO_LARGE_TO_PUBLISH'
@@ -378,6 +383,14 @@ class QuarantineReason(StrEnum):
     'The database refused a statement of horsies for this run, for a cause that stays, in the wake-up that reached `wake_up_crash_limit`. The detail names the statement, the SQLSTATE and the text of the server.'
     NEW_SEGMENT_DROPS_BUFFERED_SIGNAL = 'NEW_SEGMENT_DROPS_BUFFERED_SIGNAL'
     NEW_SEGMENT_CHANGES_RUN_LIMIT = 'NEW_SEGMENT_CHANGES_RUN_LIMIT'
+    RETURN_TYPE_MISMATCH = 'RETURN_TYPE_MISMATCH'
+    'The function returned a value that is not of its declared type. A corrected build and `unblock` complete the run.'
+    RETURN_NOT_A_TASK_RESULT = 'RETURN_NOT_A_TASK_RESULT'
+    'The function returned something that is no result of a workflow.'
+    RETURN_VALUE_NOT_STORABLE = 'RETURN_VALUE_NOT_STORABLE'
+    'The function returned a value, or the data of a declared error, of the declared type that has no stored form.'
+    RESULT_REFUSED_BY_STORAGE = 'RESULT_REFUSED_BY_STORAGE'
+    'The text of the returned value is no JSON, so no row can hold it: the writer of the text has a fault. A corrected build and `unblock` complete the run.'
 
 class CallName(Enum):
     """The call named by a reason subject, or targeted by `TestRuntime.lose_next_reply`. A refusal of `create` or
@@ -456,14 +469,14 @@ class NameKind(Enum):
     RUN_LIMIT = 'RUN_LIMIT'
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class NamedTarget:
     """A target named by its registered name (a task, workflow, schedule, queue or run limit)."""
     kind: NameKind
     name: str
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SchemaVersions:
     """The schema versions that a schema reason names (`DATABASE_SCHEMA_NEWER_THAN_CLIENT` and the like)."""
     found: int
@@ -471,7 +484,7 @@ class SchemaVersions:
     oldest_served: int | None
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ReasonSubject:
     """What the reason is about: the call and its target (`None` when the call names no target)."""
     call: CallName
@@ -668,12 +681,12 @@ class InvalidCall[C: InvalidCallCode = InvalidCallCode](_RetryAfterCallChange):
 type _LostReplyRetry = Literal[RetryCondition.SAME_CALL_AGAIN, RetryCondition.ONLY_AS_REPEAT, RetryCondition.SAME_CALL_READS_THE_STATE]
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ReplyLost:
     """The reply of the call, or of its repeat, was lost. Repeat the call now, as `retry` says."""
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class RepeatRefusedFirstMayArrive:
     """The repeat was refused with the code `refusal` and wrote nothing. The first call did not run then, and it can
     still arrive and write. A repeat at `final_from` or later gives a final answer."""
@@ -681,7 +694,7 @@ class RepeatRefusedFirstMayArrive:
     final_from: datetime
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class RepeatRefusedFirstStillRuns:
     """The repeat was refused with the code `refusal` and wrote nothing, while the first call ran. Repeat it again."""
     refusal: ReasonCode | TransientCode | DeployCode | InvalidCallCode
@@ -1466,14 +1479,14 @@ class ItemLimitReached(_RetryAfterCallChange):
         return self._items
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ReturnedDeclaredError:
     """A declared error that a body returned, left encoded: its code and its encoded data."""
     code: str
     data: EncodedValue
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class FailedOutcome:
     """A failed outcome that a body returned: the reason code of the failed outcome (never FAILED_OUTCOME_RETURNED)
     and the text of the reason."""
@@ -1481,7 +1494,7 @@ class FailedOutcome:
     detail: str | None
 
 @final
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class FailedOutcomeWithCause:
     """A failed outcome whose own code is FAILED_OUTCOME_RETURNED: its text and the nested returned outcome."""
     detail: str | None
@@ -1767,6 +1780,7 @@ class CheckProblemCode(StrEnum):
     CHILD_PROCESS_EXIT_NOT_SEEN = 'CHILD_PROCESS_EXIT_NOT_SEEN'
     SYNCHRONOUS_REPLICATION_OFF = 'SYNCHRONOUS_REPLICATION_OFF'
     SERVER_DEFAULT_ISOLATION_NOT_READ_COMMITTED = 'SERVER_DEFAULT_ISOLATION_NOT_READ_COMMITTED'
+    VALUE_COMPRESSION_WITHOUT_LZ4 = 'VALUE_COMPRESSION_WITHOUT_LZ4'
     IDLE_TRANSACTION_TIMEOUT_OFF = 'IDLE_TRANSACTION_TIMEOUT_OFF'
     SHARED_LOCK_TABLE_SMALL_FOR_BATCHES = 'SHARED_LOCK_TABLE_SMALL_FOR_BATCHES'
     VALUE_CODEC_CANNOT_DECODE = 'VALUE_CODEC_CANNOT_DECODE'

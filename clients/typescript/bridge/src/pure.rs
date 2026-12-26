@@ -24,9 +24,9 @@ use horsies_core::ops_cli::{
     reset_installation, InstallationId, InstallationReset, ResetAfterFailure,
 };
 use horsies_core::text_forms::{
-    runs_of_text, subtag_of_text, ChangeTokenText, FeedPositionText, FeedPositionWithin,
-    LostCallRuns, LostCallSubtag, PageCursorText, QuarantineIdText, TaskRunIdText, WorkerIdText,
-    WorkflowRunIdText,
+    runs_of_text, subtag_of_text, ChangeTokenText, ChildProcessIncidentIdText, FeedPositionText,
+    FeedPositionWithin, LostCallRuns, LostCallSubtag, PageCursorText, QuarantineIdText,
+    TaskRunIdText, WorkerIdText, WorkflowRunIdText,
 };
 use horsies_core::web::TraceLinkTemplate;
 use horsies_core::BASELINE_SQL_FILE_TEXTS;
@@ -313,6 +313,34 @@ pub fn format_worker_id(value: i32) -> Envelope<NativeTextOutcome> {
     sync_call("format_worker_id", || match WorkerIdText(value).to_text() {
         Ok(text) => text_ok(text),
         Err(err) => text_err(err.invalid_call_code().as_str(), err.to_string()),
+    })
+}
+
+/// Checks the text form of the id of a child process incident; the answer holds the text.
+#[napi(ts_return_type = "NativeEnvelope<NativeTextOutcome>")]
+pub fn parse_child_process_incident_id(text: String) -> Envelope<NativeTextOutcome> {
+    sync_call(
+        "parse_child_process_incident_id",
+        || match ChildProcessIncidentIdText::parse(&text) {
+            Ok(_id) => text_ok(text),
+            Err(err) => text_err(err.invalid_call_code().as_str(), err.to_string()),
+        },
+    )
+}
+
+#[napi(ts_return_type = "NativeEnvelope<NativeTextOutcome>")]
+pub fn format_child_process_incident_id(value: BigInt) -> Envelope<NativeTextOutcome> {
+    sync_call("format_child_process_incident_id", || {
+        let Ok(number) = i64_of_bigint("incident_id", &value) else {
+            return text_err(
+                "TEXT_FORM_MALFORMED",
+                "incident_id out of i64 range".to_owned(),
+            );
+        };
+        match ChildProcessIncidentIdText(number).to_text() {
+            Ok(text) => text_ok(text),
+            Err(err) => text_err(err.invalid_call_code().as_str(), err.to_string()),
+        }
     })
 }
 

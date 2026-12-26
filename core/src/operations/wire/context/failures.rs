@@ -209,6 +209,7 @@ context_union! {
             stored_bytes: Count,
             limit_bytes: Count,
         },
+        CarryValueAboveStoredMaximum = "carry_value_above_stored_maximum" {},
         Codec = "codec" { detail: HostText },
         Broker = "broker" { detail: HostText },
     }
@@ -229,6 +230,7 @@ impl From<NewSegmentError> for NewSegmentRefusalWire {
                 stored_bytes: Count(stored_bytes),
                 limit_bytes: Count(limit_bytes),
             },
+            NewSegmentError::CarryValueAboveStoredMaximum => Self::CarryValueAboveStoredMaximum {},
             NewSegmentError::Codec(error) => Self::Codec {
                 detail: HostText::of(&error.to_string()),
             },
@@ -472,7 +474,7 @@ impl From<DurableBodyResult> for BodyResultWire {
     fn from(result: DurableBodyResult) -> Self {
         match result {
             DurableBodyResult::Completed(output) => Self::Completed {
-                output: UserJson(output),
+                output: UserJson(output.into()),
             },
             DurableBodyResult::Failed {
                 error_code,
@@ -481,13 +483,13 @@ impl From<DurableBodyResult> for BodyResultWire {
             } => Self::Failed {
                 error_code: Text(error_code),
                 error_message: error_message.map(MessageText),
-                error_data: error_data.map(UserJson),
+                error_data: error_data.map(|data| UserJson(data.into())),
             },
             DurableBodyResult::NewSegment {
                 carry_bytes,
                 target_version,
             } => Self::NewSegment {
-                carry: UserJson(carry_bytes),
+                carry: UserJson(carry_bytes.into()),
                 target_version: target_version.map(Small),
             },
             DurableBodyResult::Yield => Self::Yield {},

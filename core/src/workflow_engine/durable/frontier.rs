@@ -137,6 +137,7 @@ use crate::workflow_engine::durable::waits::{
     settle_open_wait_in_phase1, EarlyLook, EarlyLookCause, Phase1Counters, Phase1Wait,
     WaitInboxItem,
 };
+use crate::workflow_engine::durable::CallInput;
 use crate::workflow_engine::durable::{
     lookup_engine_error_code_id_in, lookup_error_code_id_in, persist_durable_publish_in_tx,
     refuse_undeclarable_end_code, stored_error_code_of, ChildRefusal, ChildStart,
@@ -197,7 +198,7 @@ mod pending_end_call_tests;
 #[cfg(test)]
 mod pending_end_tests;
 mod phase1;
-mod refused_input;
+pub(crate) mod refused_input;
 mod segment_input;
 #[cfg(test)]
 mod work_after_stop_tests;
@@ -278,16 +279,34 @@ const READ_STOP_ACCEPTED_TYPES: [ParameterType; 2] = [ParameterType::Uuid, Param
 
 /// Whether the run has accepted a stop that its wake-up has not applied: a
 /// cancel or a fail command in its inbox (commands 3 and 5), or a deadline in
-/// the past. `run_leaf` is the leaf that holds the row of the run. Pure.
+/// the past. `run_leaf` is the leaf that holds the row of the run.
+///
+/// The select is written here once. It writes itself into the text of the
+/// statement that holds it, so the look has no text of its own.
+#[derive(Debug, Clone, Copy)]
+struct StopAcceptedSelect<'leaf> {
+    run_leaf: &'leaf str,
+}
+
+impl std::fmt::Display for StopAcceptedSelect<'_> {
+    fn fmt(&self, text: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let run_leaf = self.run_leaf;
+        write!(
+            text,
+            "SELECT (EXISTS ( \
+                         SELECT 1 FROM horsies.horsies_workflow_run_inbox \
+                         WHERE workflow_run_id = $1 AND kind = 4 AND command IN (3, 5)) \
+                     OR coalesce((SELECT deadline <= horsies.horsies_now() \
+                                  FROM horsies.{run_leaf} \
+                                  WHERE id = $1 AND retention_class_id = $2), false)) AS stop_accepted"
+        )
+    }
+}
+
+/// The text of the look for an accepted stop as a statement of its own, over the
+/// leaf `run_leaf` of the run. Pure.
 fn read_stop_accepted_sql(run_leaf: &str) -> String {
-    format!(
-        "SELECT (EXISTS ( \
-                     SELECT 1 FROM horsies.horsies_workflow_run_inbox \
-                     WHERE workflow_run_id = $1 AND kind = 4 AND command IN (3, 5)) \
-                 OR coalesce((SELECT deadline <= horsies.horsies_now() \
-                              FROM horsies.{run_leaf} \
-                              WHERE id = $1 AND retention_class_id = $2), false)) AS stop_accepted"
-    )
+    StopAcceptedSelect { run_leaf }.to_string()
 }
 
 /// Whether the inbox of a run holds a cancel or a fail command (commands 3 and
@@ -301,13 +320,101 @@ static READ_STOP_COMMAND_IN_THE_INBOX: TypedStatement = TypedStatement::new(
     &[ParameterType::Uuid],
 );
 
+/// The look for an accepted stop as one value in the text of another statement:
+/// [`StopAcceptedSelect`] as a subquery. It writes itself into the text of that
+/// statement and builds no text of its own.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct StopAcceptedValue<'leaf> {
+    select: StopAcceptedSelect<'leaf>,
+}
+
+impl std::fmt::Display for StopAcceptedValue<'_> {
+    fn fmt(&self, text: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(text, "({})", self.select)
+    }
+}
+
+/// The look for an accepted stop as one value in the text of another statement,
+/// so the rule is written once. In the text of that statement `$1` is the run and
+/// `$2` its class, and the column with the value has the name `stop_accepted`
+/// ([`StopLook::of_row`]).
+///
+/// The statement must start after its transaction has its last lock: a statement
+/// takes its snapshot before it waits, so it does not see a stop that commits
+/// while it waits. Pure.
+pub(super) fn stop_accepted_expression(run_leaf: &str) -> StopAcceptedValue<'_> {
+    StopAcceptedValue {
+        select: StopAcceptedSelect { run_leaf },
+    }
+}
+
+/// The text of the statement of a record: the clock of the database and the look
+/// for an accepted stop, in one row with the columns `db_now` and `stop_accepted`.
+/// Parameters: the run and its class. `run_leaf` is the leaf of the row of the
+/// run. Pure.
+fn record_clock_and_look_sql(run_leaf: &str) -> String {
+    format!(
+        "SELECT horsies.horsies_clock_timestamp() AS db_now, {} AS stop_accepted",
+        stop_accepted_expression(run_leaf),
+    )
+}
+
+/// What a look for an accepted stop of a run found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum StopLook {
+    /// The run accepted a stop that its wake-up has not applied.
+    StopAccepted,
+    NoStop,
+}
+
+impl StopLook {
+    /// The answer in the column `stop_accepted` of `row`, a row of the statement
+    /// `statement`. Pure.
+    ///
+    /// Errors: the column does not decode.
+    pub(super) fn of_row(
+        row: &tokio_postgres::Row,
+        statement: &'static str,
+    ) -> Result<Self, BrokerError> {
+        let accepted: bool = get_col(row, statement, "stop_accepted")?;
+        Ok(match accepted {
+            true => Self::StopAccepted,
+            false => Self::NoStop,
+        })
+    }
+}
+
 /// The answer in the row of [`read_stop_accepted_sql`] and of
 /// [`READ_STOP_COMMAND_IN_THE_INBOX`]. Pure.
 ///
 /// Errors: the statement gave no row, or the column does not decode.
-fn stop_accepted_of(rows: Vec<tokio_postgres::Row>) -> Result<bool, BrokerError> {
+fn stop_look_of(rows: Vec<tokio_postgres::Row>) -> Result<StopLook, BrokerError> {
     let row = one_row(rows, &READ_STOP_ACCEPTED_CHECKOUT).map_err(BrokerError::from)?;
-    get_col(&row, READ_STOP_ACCEPTED, "stop_accepted")
+    StopLook::of_row(&row, READ_STOP_ACCEPTED)
+}
+
+/// Looks in `tx` whether the run `run`, whose row is in `run_leaf`, accepted a
+/// stop. The caller holds the lock of the run, so a cascade that took the shared
+/// lock first commits its inbox command before the snapshot of this statement.
+///
+/// Errors: the statement failed, or its answer does not decode.
+pub(super) async fn look_for_an_accepted_stop_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    (run, run_leaf): (WorkflowRunLocation, &str),
+    deadline: WorkDeadline,
+) -> Result<StopLook, BrokerError> {
+    let rows = query_leaf_in(
+        tx,
+        log,
+        READ_STOP_ACCEPTED,
+        &read_stop_accepted_sql(run_leaf),
+        &READ_STOP_ACCEPTED_TYPES,
+        &[&run.workflow_run_id, &run.retention_class_id],
+        deadline,
+    )
+    .await?;
+    stop_look_of(rows)
 }
 
 static LOAD_INBOX_ITEMS: TypedStatement = TypedStatement::new(
@@ -803,7 +910,7 @@ impl DurableRunOptions {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DurableTaskRequest {
     pub task_name: String,
-    pub plain_input: Vec<u8>,
+    pub plain_input: CallInput,
     pub queue_override: Option<String>,
     pub priority_override: Option<i16>,
     /// The canonical key text of the target's run limit when the limit is
@@ -825,10 +932,10 @@ pub struct DurableTaskRequest {
 }
 
 impl DurableTaskRequest {
-    pub fn new(task_name: impl Into<String>, plain_input: Vec<u8>) -> Self {
+    pub fn new(task_name: impl Into<String>, plain_input: impl Into<CallInput>) -> Self {
         Self {
             task_name: task_name.into(),
-            plain_input,
+            plain_input: plain_input.into(),
             queue_override: None,
             priority_override: None,
             limit_key_json: None,
@@ -844,7 +951,7 @@ impl DurableTaskRequest {
 pub struct DurableChildRequest {
     pub workflow_name: String,
     pub version: Option<i16>,
-    pub plain_input: Vec<u8>,
+    pub plain_input: CallInput,
     pub priority_override: Option<i16>,
     pub when_parent_ends: ChildAtParentEnd,
     /// The canonical key text of the target's run limit when the limit is
@@ -865,11 +972,11 @@ pub struct DurableChildRequest {
 }
 
 impl DurableChildRequest {
-    pub fn new(workflow_name: impl Into<String>, plain_input: Vec<u8>) -> Self {
+    pub fn new(workflow_name: impl Into<String>, plain_input: impl Into<CallInput>) -> Self {
         Self {
             workflow_name: workflow_name.into(),
             version: None,
-            plain_input,
+            plain_input: plain_input.into(),
             priority_override: None,
             when_parent_ends: ChildAtParentEnd::Cancel,
             limit_key_json: None,
@@ -1237,6 +1344,7 @@ fn segment_refusal_of(refusal: SegmentRefusal) -> DurableBodyError {
             stored_bytes,
             limit_bytes,
         },
+        SegmentRefusal::InputAboveStoredMaximum => NewSegmentError::CarryValueAboveStoredMaximum,
     })
 }
 
@@ -1368,6 +1476,10 @@ pub struct DurableContext {
     pub(super) log: StatementLog,
     pub(super) codec: Arc<dyn ValueCodec>,
     pub(super) leaves: LeafNames,
+    /// The text of the statement of a record that reads the clock and looks for an
+    /// accepted stop ([`record_clock_and_look_sql`]). It depends only on the leaf of
+    /// the run, so the first record of the wake-up builds it, once.
+    pub(super) record_clock_and_look_text: std::sync::OnceLock<String>,
     pub(super) wake_up: ContextWakeUp,
     pub(super) version_meta: VersionMeta,
     pub(super) root_workflow_run_id: Uuid,
@@ -1578,13 +1690,16 @@ impl DurableContext {
         let input_digest = compute_durable_input_digest(
             DurableStepKind::QueuedTask,
             &req.task_name,
-            &req.plain_input,
+            req.plain_input.replay_bytes(),
         );
         let op = DurableReplayOp::TaskStep {
             task_name: req.task_name.clone(),
             input_digest,
         };
-        let step_seq = match self.advance_start(&op, &req.plain_input).await? {
+        let step_seq = match self
+            .advance_start(&op, req.plain_input.replay_bytes())
+            .await?
+        {
             ReplayDecision::Replayed(row) => {
                 return Ok(DurableHandle {
                     step_seq: row.step_seq,
@@ -1600,16 +1715,7 @@ impl DurableContext {
             return Err(self.with_its_suspend_armed(refused));
         }
 
-        let encoded = encode_stored_bytes(
-            Some(self.codec.as_ref()),
-            &req.plain_input,
-            &CodecContext {
-                root: CodecRoot::workflow_run(self.root_workflow_run_id),
-                role: CodecRole::Input,
-            },
-            Some(self.stored_value_limit),
-        );
-        let encoded_input = match encoded {
+        let encoded_input = match self.stored_call_input(&req.plain_input) {
             Ok(encoded) => encoded,
             Err(err) => {
                 let refused = RefusedInput {
@@ -2194,14 +2300,17 @@ impl DurableContext {
         let input_digest = compute_durable_input_digest(
             DurableStepKind::ChildWorkflow,
             &req.workflow_name,
-            &req.plain_input,
+            req.plain_input.replay_bytes(),
         );
         let op = DurableReplayOp::ChildWorkflow {
             workflow_name: req.workflow_name.clone(),
             version: req.version,
             input_digest,
         };
-        let step_seq = match self.advance_start(&op, &req.plain_input).await? {
+        let step_seq = match self
+            .advance_start(&op, req.plain_input.replay_bytes())
+            .await?
+        {
             ReplayDecision::Replayed(row) => {
                 return self.child_handle(row.step_seq, row.child_workflow_run_id);
             }
@@ -2212,16 +2321,7 @@ impl DurableContext {
             return Err(self.with_its_suspend_armed(refused));
         }
 
-        let encoded = encode_stored_bytes(
-            Some(self.codec.as_ref()),
-            &req.plain_input,
-            &CodecContext {
-                root: CodecRoot::workflow_run(self.root_workflow_run_id),
-                role: CodecRole::Input,
-            },
-            Some(self.stored_value_limit),
-        );
-        let encoded_input = match encoded {
+        let encoded_input = match self.stored_call_input(&req.plain_input) {
             Ok(encoded) => encoded,
             Err(err) => {
                 let refused = RefusedInput {
@@ -2517,7 +2617,8 @@ impl DurableContext {
                 }
             }
 
-            let req_digest = workflow_request_digest(&req.workflow_name, &req.plain_input, &[]);
+            let req_digest =
+                workflow_request_digest(&req.workflow_name, req.plain_input.replay_bytes(), &[]);
             let (child_seg, child_first_seq, child_build_stage): (
                 Option<i32>,
                 Option<i32>,
@@ -2812,30 +2913,6 @@ impl DurableContext {
                 ),
             )),
         }
-    }
-
-    /// Whether the run accepted a stop (a cancel or fail command in its inbox,
-    /// or a passed deadline) as read in `tx`. The caller reads it under the
-    /// run's lock X, so a cascade that took the shared lock first commits its
-    /// inbox command before this statement's snapshot.
-    async fn stop_accepted_in_tx(
-        &self,
-        tx: &mut Transaction<'_>,
-        deadline: WorkDeadline,
-    ) -> Result<bool, BrokerError> {
-        let workflow_run_id = self.wake_up.workflow_run_id();
-        let retention_class_id = self.wake_up.retention_class_id();
-        let rows = query_leaf_in(
-            tx,
-            self.log,
-            READ_STOP_ACCEPTED,
-            &read_stop_accepted_sql(&self.leaves.run_leaf),
-            &READ_STOP_ACCEPTED_TYPES,
-            &[&workflow_run_id, &retention_class_id],
-            deadline,
-        )
-        .await?;
-        stop_accepted_of(rows)
     }
 
     /// Starts a durable child workflow run and awaits its completion.
@@ -3640,7 +3717,7 @@ impl DurableContext {
     /// finish; the quarantine, claim and statement errors of any recorded call.
     pub async fn record_begin(&mut self) -> Result<RecordBegun, DurableBodyError> {
         let op = DurableReplayOp::Record;
-        let step_seq = match self.advance_cursor(&op).await? {
+        let step_seq = match self.advance_record(&op).await? {
             ReplayDecision::Replayed(row) => {
                 let decoded = self
                     .cursor
@@ -3663,7 +3740,9 @@ impl DurableContext {
     /// (`RECORDED_VALUE_MAXIMUM` = 1 MiB); a value above that bound, or above
     /// the bound of the host's encoder, ends the step failed
     /// `VALUE_TOO_LARGE_TO_RECORD`; a raised compute quarantines the run with
-    /// the code raised in the compute function.
+    /// the code raised in the compute function. A run that accepted a stop,
+    /// before the compute or during it, stores no value, ends no step and is not
+    /// quarantined: the body suspends, and the next wake-up applies the stop.
     ///
     /// Errors: the quarantine of a raised compute; the errors of storing the
     /// value as in any recorded call.
@@ -3686,17 +3765,19 @@ impl DurableContext {
                     ),
                 };
                 return self
-                    .persist_record(slot.step_seq, meta, &[], Err(refused))
+                    .persist_record_of_a_call(slot.step_seq, meta, &[], Err(refused))
                     .await;
             }
             RecordComputed::Raised {
                 error_type,
                 message,
             } => {
-                return Err(DurableBodyError::Quarantine(QuarantineDetail::code_raised(
+                let raised = DurableBodyError::Quarantine(QuarantineDetail::code_raised(
                     CodePlace::RecordedFunction,
                     &format!("{}: {}", error_type.as_str(), message.as_str()),
-                )))
+                ));
+                // On the heap: it runs only for a compute function that raised.
+                return Err(Box::pin(self.stop_or(slot.step_seq, raised)).await);
             }
         };
         self.persist_recorded_value(slot.step_seq, meta, &plain_bytes, max_recorded)
@@ -3754,7 +3835,7 @@ impl DurableContext {
                 .keep_patch_answer(patch_id, PatchAnswer::DoesNotApply);
             return Ok(false);
         }
-        match self.advance_cursor(&op).await? {
+        match self.advance_record(&op).await? {
             ReplayDecision::Replayed(row) => self.check_patch_marker(patch_id, &row)?,
             ReplayDecision::NewStep { step_seq } => {
                 let meta = DurableStepMetadata::for_record(patch_id, DurableRecordSubtype::Patch);
@@ -3812,7 +3893,7 @@ impl DurableContext {
     /// replays the exact stored timestamp on subsequent wake-ups.
     pub async fn now(&mut self) -> Result<DateTime<Utc>, DurableBodyError> {
         let op = DurableReplayOp::Now;
-        let step_seq = match self.advance_cursor(&op).await? {
+        let step_seq = match self.advance_record(&op).await? {
             ReplayDecision::Replayed(row) => {
                 let decoded = self
                     .cursor
@@ -3865,7 +3946,7 @@ impl DurableContext {
     /// stored UUID on subsequent wake-ups.
     pub async fn new_id(&mut self) -> Result<Uuid, DurableBodyError> {
         let op = DurableReplayOp::NewId;
-        let step_seq = match self.advance_cursor(&op).await? {
+        let step_seq = match self.advance_record(&op).await? {
             ReplayDecision::Replayed(row) => {
                 let decoded = self
                     .cursor
@@ -4085,7 +4166,7 @@ impl DurableContext {
         &mut self,
         task_name: &str,
         plain_input: Vec<u8>,
-        mut config: InlineStepConfig,
+        config: InlineStepConfig,
         end_hooks: &[HookTargetSpec],
         body: F,
     ) -> Result<DurableStepOutcome, DurableBodyError>
@@ -4093,15 +4174,13 @@ impl DurableContext {
         F: FnMut(InlineAttemptFacts, Vec<u8>) -> Fut,
         Fut: Future<Output = Result<Vec<u8>, InlineStepBodyError>> + Send,
     {
-        // The limit that the cluster registered judges the output, not the one that the client declares.
-        config.stored_value_limit = self.stored_value_limit;
         let input_digest =
             compute_durable_input_digest(DurableStepKind::InlineTask, task_name, &plain_input);
         let op = DurableReplayOp::InlineStep {
             task_name: task_name.to_owned(),
             input_digest,
         };
-        let advanced = self.advance_with_input(&op, &plain_input).await?;
+        let advanced = self.advance_start(&op, &plain_input).await?;
         let (step_seq, open_before_this_call) = match advanced {
             ReplayDecision::Replayed(row) if row.state.is_ended() => {
                 return self.recorded_step_outcome(row.step_seq);
@@ -4112,19 +4191,23 @@ impl DurableContext {
             ReplayDecision::Replayed(row) => (row.step_seq, StepAtCall::OpenBefore),
             ReplayDecision::NewStep { step_seq } => (step_seq, StepAtCall::New),
         };
-        self.fence_before_hook_targets(end_hooks, StopCheck::BeforeTheCall)
-            .await?;
+        let stop = StopCheck::WithTheLock { step_seq };
+        if let Err(refused) = self.fence_before_hook_targets(end_hooks, stop).await {
+            return Err(self.end_of_call_not_begun(step_seq, refused).await);
+        }
         if open_before_this_call == StepAtCall::New {
             let target = DetailTarget::task(task_name);
             if let Err(refused) = config.candidates.require(step_seq, task_name, target) {
-                return Err(self
-                    .refusal_on_an_active_run(refused, StopCheck::BeforeTheCall)
-                    .await);
+                let refused = self.refusal_on_an_active_run(refused, stop).await;
+                return Err(self.end_of_call_not_begun(step_seq, refused).await);
             }
         }
-        let task = self.listed_step_task(step_seq, task_name).await?;
+        let task = match self.listed_step_task(step_seq, task_name).await {
+            Ok(task) => task,
+            Err(refused) => return Err(self.end_of_call_not_begun(step_seq, refused).await),
+        };
         let at_call = open_before_this_call;
-        let limit = config.stored_value_limit;
+        let limit = self.stored_value_limit;
         let encoded_input = match self.stored_step_input(&plain_input, at_call, limit) {
             Ok(encoded) => encoded,
             Err(err) => {
@@ -4137,9 +4220,11 @@ impl DurableContext {
                     metadata: DurableStepMetadata::for_target(task_name),
                     end_hooks,
                 };
-                Box::pin(self.end_wake_up_step_without_stored_input(refused, &err, at_call))
-                    .await?;
-                return self.recorded_step_outcome(step_seq);
+                let end = self.end_wake_up_step_without_stored_input(refused, &err, at_call);
+                return match Box::pin(end).await {
+                    Ok(()) => self.recorded_step_outcome(step_seq),
+                    Err(refused) => Err(self.end_of_call_not_begun(step_seq, refused).await),
+                };
             }
         };
 
@@ -4162,13 +4247,20 @@ impl DurableContext {
             encoded_input,
             input_digest,
             config,
+            stored_value_limit: self.stored_value_limit,
             trace_id: self.trace_id,
             trace_carrier: self.trace_carrier.clone(),
             root_origin: crate::core::task::RootOrigin::Known(self.root_origin().attempt_origin()),
             end_hooks,
         };
 
-        let written = self.database.without_a_pending_end().await?;
+        let written = match self.database.without_a_pending_end().await {
+            Ok(written) => written,
+            Err(not_begun) => {
+                let refused = DurableBodyError::from(not_begun);
+                return Err(self.end_of_call_not_begun(step_seq, refused).await);
+            }
+        };
         let wake_up = WakeUpOfInlineStep {
             phase: &self.phase,
             deadline: self.wake_up_deadline,
@@ -4186,7 +4278,7 @@ impl DurableContext {
             req: &req,
             step: open_before_this_call,
         };
-        let out = execute_inline_step(
+        let ran = execute_inline_step(
             self.database.pool_to_write(RunWrite::InlineStep).await?,
             self.log,
             self.codec.as_ref(),
@@ -4195,7 +4287,12 @@ impl DurableContext {
             written,
             body,
         )
-        .await?;
+        .await;
+        let out = match ran {
+            Ok(out) => out,
+            // No attempt began, or the step failed.
+            Err(refused) => return Err(self.end_of_call_not_begun(step_seq, refused).await),
+        };
 
         match out {
             InlineStepOutcome::Succeeded {
@@ -4371,6 +4468,7 @@ impl DurableContext {
                 Err(DurableBodyError::Suspend(signal))
             }
             InlineStepOutcome::LostClaim => Err(DurableBodyError::LostClaim),
+            // The end of an attempt found no run.
             InlineStepOutcome::RunAbsent => Err(DurableBodyError::RunAbsent),
         }
     }
@@ -4385,7 +4483,7 @@ impl DurableContext {
         target: &DatabaseStepTarget,
         task_name: &str,
         plain_input: Vec<u8>,
-        mut config: DatabaseStepConfig,
+        config: DatabaseStepConfig,
         end_hooks: &[HookTargetSpec],
         body: F,
     ) -> Result<DurableStepOutcome, DurableBodyError>
@@ -4396,15 +4494,13 @@ impl DurableContext {
             Box<dyn Future<Output = Result<Vec<u8>, DatabaseStepBodyError>> + Send + 'a>,
         >,
     {
-        // The limit that the cluster registered judges the output, not the one that the client declares.
-        config.stored_value_limit = self.stored_value_limit;
         let input_digest =
             compute_durable_input_digest(DurableStepKind::DatabaseTask, task_name, &plain_input);
         let op = DurableReplayOp::DatabaseStep {
             task_name: task_name.to_owned(),
             input_digest,
         };
-        let advanced = self.advance_with_input(&op, &plain_input).await?;
+        let advanced = self.advance_start(&op, &plain_input).await?;
         let (step_seq, open_before_this_call) = match advanced {
             ReplayDecision::Replayed(row) if row.state.is_ended() => {
                 return self.recorded_step_outcome(row.step_seq);
@@ -4414,19 +4510,23 @@ impl DurableContext {
             ReplayDecision::Replayed(row) => (row.step_seq, StepAtCall::OpenBefore),
             ReplayDecision::NewStep { step_seq } => (step_seq, StepAtCall::New),
         };
-        self.fence_before_hook_targets(end_hooks, StopCheck::BeforeTheCall)
-            .await?;
+        let stop = StopCheck::WithTheLock { step_seq };
+        if let Err(refused) = self.fence_before_hook_targets(end_hooks, stop).await {
+            return Err(self.end_of_call_not_begun(step_seq, refused).await);
+        }
         if open_before_this_call == StepAtCall::New {
             let target = DetailTarget::task(task_name);
             if let Err(refused) = config.candidates.require(step_seq, task_name, target) {
-                return Err(self
-                    .refusal_on_an_active_run(refused, StopCheck::BeforeTheCall)
-                    .await);
+                let refused = self.refusal_on_an_active_run(refused, stop).await;
+                return Err(self.end_of_call_not_begun(step_seq, refused).await);
             }
         }
-        let task = self.listed_step_task(step_seq, task_name).await?;
+        let task = match self.listed_step_task(step_seq, task_name).await {
+            Ok(task) => task,
+            Err(refused) => return Err(self.end_of_call_not_begun(step_seq, refused).await),
+        };
         let at_call = open_before_this_call;
-        let limit = config.stored_value_limit;
+        let limit = self.stored_value_limit;
         let encoded_input = match self.stored_step_input(&plain_input, at_call, limit) {
             Ok(encoded) => encoded,
             Err(err) => {
@@ -4439,9 +4539,11 @@ impl DurableContext {
                     metadata: DurableStepMetadata::for_target(task_name),
                     end_hooks,
                 };
-                Box::pin(self.end_wake_up_step_without_stored_input(refused, &err, at_call))
-                    .await?;
-                return self.recorded_step_outcome(step_seq);
+                let end = self.end_wake_up_step_without_stored_input(refused, &err, at_call);
+                return match Box::pin(end).await {
+                    Ok(()) => self.recorded_step_outcome(step_seq),
+                    Err(refused) => Err(self.end_of_call_not_begun(step_seq, refused).await),
+                };
             }
         };
 
@@ -4464,6 +4566,7 @@ impl DurableContext {
             encoded_input,
             input_digest,
             config,
+            stored_value_limit: self.stored_value_limit,
             trace_id: self.trace_id,
             trace_carrier: self.trace_carrier.clone(),
             end_hooks,
@@ -4478,7 +4581,13 @@ impl DurableContext {
             }
             StepPool::Separate { .. } => None,
         };
-        let written = self.database.without_a_pending_end().await?;
+        let written = match self.database.without_a_pending_end().await {
+            Ok(written) => written,
+            Err(not_begun) => {
+                let refused = DurableBodyError::from(not_begun);
+                return Err(self.end_of_call_not_begun(step_seq, refused).await);
+            }
+        };
         let call = DatabaseStepCall {
             target,
             log: self.log,
@@ -4497,7 +4606,11 @@ impl DurableContext {
                 work_came: &self.work_came,
             },
         };
-        let out = execute_database_step(&call, written, body).await?;
+        let out = match execute_database_step(&call, written, body).await {
+            Ok(out) => out,
+            // The open of the step found a stop of the run, or the step failed.
+            Err(refused) => return Err(self.with_its_suspend_armed(refused)),
+        };
         // The core committed the attempt's transaction (or rolled it back): a
         // drain sends the relay notices that its commit owes, as a watched
         // caller commit does.
@@ -4611,7 +4724,10 @@ impl DurableContext {
                 Err(DurableBodyError::Suspend(signal))
             }
             DatabaseStepOutcome::LostClaim => Err(DurableBodyError::LostClaim),
-            DatabaseStepOutcome::RunAbsent => Err(DurableBodyError::RunAbsent),
+            // The open of the step found no run.
+            DatabaseStepOutcome::RunAbsent => Err(self
+                .end_of_call_not_begun(step_seq, DurableBodyError::RunAbsent)
+                .await),
         }
     }
 
@@ -4623,6 +4739,8 @@ impl DurableContext {
     /// Validates pre-conditions for transitioning to a new segment:
     /// - Refuses with [`NewSegmentError::NewSegmentWithOpenSteps`] if any step,
     ///   child, or open wait remains open in the active segment.
+    /// - Refuses an input above the stored maximum
+    ///   ([`NewSegmentError::CarryValueAboveStoredMaximum`]).
     /// - Calls no codec: the codec of a client can need the thread that makes this
     ///   call. The end of the body encodes the input. When it is too large, the
     ///   refusal is recorded at the step of this call, and the body runs again:
@@ -4631,7 +4749,7 @@ impl DurableContext {
     ///   for the wake-up driver to commit atomically after body exit.
     pub fn new_segment(
         &mut self,
-        carry_bytes: Vec<u8>,
+        carry: impl Into<CallInput>,
         target_version: Option<i16>,
     ) -> Result<DurableBodyResult, DurableBodyError> {
         if let Err(mismatch) = self.cursor.guard_not_suspended() {
@@ -4651,6 +4769,14 @@ impl DurableContext {
             self.stage_segment_refusal(refusal)?;
             return Err(segment_refusal_of(refusal));
         }
+        let carry_bytes = match carry.into() {
+            CallInput::Json(text) => text,
+            CallInput::AboveStoredMaximum => {
+                let refusal = SegmentRefusal::InputAboveStoredMaximum;
+                self.stage_segment_refusal(refusal)?;
+                return Err(segment_refusal_of(refusal));
+            }
+        };
         self.segment_call = SegmentCall::AcceptedAt {
             step_seq: self.cursor.next_seq(),
         };
@@ -4734,14 +4860,11 @@ impl DurableContext {
                 SEGMENT_REFUSAL_NAME,
                 DurableRecordSubtype::SegmentRefusal,
             );
-            let _ = self
-                .persist_recorded_value(
-                    refusal.step_seq,
-                    meta,
-                    &encode_segment_refusal(refusal.refusal),
-                    RECORDED_VALUE_MAXIMUM,
-                )
-                .await?;
+            let value = encode_segment_refusal(refusal.refusal);
+            let encoded = self.encoded_record(&meta, &value, RECORDED_VALUE_MAXIMUM);
+            let stop = StopCheck::AnswerIsKnown;
+            let write = self.persist_record(refusal.step_seq, stop, meta, &value, encoded);
+            let _ = Box::pin(write).await?;
             let _written = self.staged_segment_refusals.remove(0);
         }
         Ok(())
@@ -4797,8 +4920,8 @@ impl DurableContext {
         self.advance_call(op, Some(live_input)).await
     }
 
-    /// The decision of the journal for a call that starts a queued step or a child
-    /// run with `live_input`: the transaction that starts it also looks for an
+    /// The decision of the journal for a call that starts a step or a child run
+    /// with `live_input`: the transaction that begins it also looks for an
     /// accepted stop ([`StopCheck::WithTheLock`]).
     async fn advance_start(
         &mut self,
@@ -4806,6 +4929,16 @@ impl DurableContext {
         live_input: &[u8],
     ) -> Result<ReplayDecision, DurableBodyError> {
         self.advance_journal(op, Some(live_input)).await
+    }
+
+    /// The decision of the journal for a call that records a value: the transaction
+    /// that writes the record also looks for an accepted stop
+    /// ([`Self::persist_recorded_value`]).
+    async fn advance_record(
+        &mut self,
+        op: &DurableReplayOp,
+    ) -> Result<ReplayDecision, DurableBodyError> {
+        self.advance_journal(op, None).await
     }
 
     async fn advance_call(
@@ -4853,6 +4986,55 @@ impl DurableContext {
         let Some(step_seq) = decision.starts_work_at() else {
             return Ok(decision);
         };
+        match self.look_for_an_accepted_stop().await? {
+            StopLook::StopAccepted => Err(self.suspend_for_the_stop(step_seq)),
+            StopLook::NoStop => Ok(decision),
+        }
+    }
+
+    /// The end of the call of the step `step_seq` of a run that accepted a stop:
+    /// the suspend of the body ([`stop_pending_signal`]), armed in the cursor.
+    fn suspend_for_the_stop(&mut self, step_seq: i32) -> DurableBodyError {
+        let signal = stop_pending_signal(step_seq, self.wake_up.generation());
+        self.with_its_suspend_armed(DurableBodyError::Suspend(signal))
+    }
+
+    /// The end of the call of the step `step_seq` that `refused` ended before its
+    /// step began. A suspend is armed. An absent run has no row that the begin
+    /// could read a stop with, so the run is looked at once more: a stop in its
+    /// inbox comes before the answer that the run is absent. The caller holds no
+    /// connection.
+    ///
+    /// The future is on the heap: it runs only for a call that did not begin.
+    fn end_of_call_not_begun(
+        &mut self,
+        step_seq: i32,
+        refused: DurableBodyError,
+    ) -> Pin<Box<dyn Future<Output = DurableBodyError> + Send + '_>> {
+        Box::pin(async move {
+            if matches!(refused, DurableBodyError::RunAbsent) {
+                return self.stop_or(step_seq, refused).await;
+            }
+            self.with_its_suspend_armed(refused)
+        })
+    }
+
+    /// `refused`, the end of the call of the step `step_seq`, or the suspend for
+    /// the stop when the run accepted one. A look that fails is the end of the
+    /// call: whether the run accepted a stop is not known then.
+    async fn stop_or(&mut self, step_seq: i32, refused: DurableBodyError) -> DurableBodyError {
+        match self.look_for_an_accepted_stop().await {
+            Ok(StopLook::StopAccepted) => self.suspend_for_the_stop(step_seq),
+            Ok(StopLook::NoStop) => refused,
+            Err(failed) => failed,
+        }
+    }
+
+    /// Looks whether the run accepted a stop, in a read of its own. A run with no
+    /// row and no leaf has an answer too: its inbox can hold a stop.
+    ///
+    /// Errors: no connection, or a failed statement.
+    async fn look_for_an_accepted_stop(&self) -> Result<StopLook, DurableBodyError> {
         let deadline = self.database.work_deadline();
         let mut read = self
             .database
@@ -4880,14 +5062,7 @@ impl DurableContext {
             }
             Err(failure) => return Err(failure.into()),
         };
-        match stop_accepted_of(rows)? {
-            true => {
-                let signal = stop_pending_signal(step_seq, self.wake_up.generation());
-                self.cursor.arm_suspend(signal.clone());
-                Err(DurableBodyError::Suspend(signal))
-            }
-            false => Ok(decision),
-        }
+        Ok(stop_look_of(rows)?)
     }
 
     /// The advance of a replay test: a call that only reads its record is
@@ -4970,6 +5145,9 @@ impl DurableContext {
     /// The registry facts of the task of an inline or a database step. It
     /// writes nothing. A run that is not active gives its own refusal, also
     /// when the task is not listed.
+    ///
+    /// Errors: the refusal, or in its place the refusal of the run; a suspend in it
+    /// is not armed ([`Self::end_of_call_not_begun`]).
     async fn listed_step_task(
         &mut self,
         step_seq: i32,
@@ -4977,7 +5155,7 @@ impl DurableContext {
     ) -> Result<ListedTask, DurableBodyError> {
         match self.listed_task(step_seq, task_name).await {
             Err(refused @ DurableBodyError::Quarantine(_)) => Err(self
-                .refusal_on_an_active_run(refused, StopCheck::BeforeTheCall)
+                .refusal_on_an_active_run(refused, StopCheck::WithTheLock { step_seq })
                 .await),
             listed => listed,
         }
@@ -5037,15 +5215,20 @@ impl DurableContext {
                 Ok(_) | Err(DurableBodyError::RunNotActive { .. }),
             ) => Some(step_seq),
             // This wake-up lost the run, or a statement failed.
-            (StopCheck::WithTheLock { .. }, Err(_)) | (StopCheck::BeforeTheCall, _) => None,
+            (StopCheck::WithTheLock { .. }, Err(_))
+            | (StopCheck::BeforeTheCall | StopCheck::AnswerIsKnown, _) => None,
         };
-        if let Some(step_seq) = looks_at {
-            if self.stop_accepted_in_tx(tx, deadline).await? {
-                let signal = stop_pending_signal(step_seq, self.wake_up.generation());
-                return Err(DurableBodyError::Suspend(signal));
-            }
+        let Some(step_seq) = looks_at else {
+            return fenced;
+        };
+        let run = (self.wake_up.location(), self.leaves.run_leaf.as_str());
+        match look_for_an_accepted_stop_in(tx, self.log, run, deadline).await? {
+            StopLook::StopAccepted => Err(DurableBodyError::Suspend(stop_pending_signal(
+                step_seq,
+                self.wake_up.generation(),
+            ))),
+            StopLook::NoStop => fenced,
         }
-        fenced
     }
 
     /// The fence of a new-work call: a paused run refuses it with
@@ -5406,6 +5589,11 @@ impl DurableContext {
         Ok((step, outcome))
     }
 
+    /// Writes the record of a call that computed its value ([`Self::record`],
+    /// [`Self::patch`], [`Self::now`], [`Self::new_id`]) as the step `step_seq`. A
+    /// run that accepted a stop gets no record, and the value is dropped.
+    ///
+    /// Errors: as [`Self::persist_record_of_a_call`].
     async fn persist_recorded_value(
         &mut self,
         step_seq: i32,
@@ -5413,7 +5601,42 @@ impl DurableContext {
         plain_bytes: &[u8],
         max_bytes: usize,
     ) -> Result<DurableStepOutcome, DurableBodyError> {
-        let encoded = encode_stored_bytes(
+        let encoded = self.encoded_record(&meta, plain_bytes, max_bytes);
+        self.persist_record_of_a_call(step_seq, meta, plain_bytes, encoded)
+            .await
+    }
+
+    /// Writes the step of the record of a call that computed its value: succeeded with
+    /// the stored bytes `encoded`, or failed for a value that is too large. A run that
+    /// accepted a stop gets no step, and the value is dropped.
+    ///
+    /// Errors: as [`Self::persist_record`]; a suspend is armed.
+    async fn persist_record_of_a_call(
+        &mut self,
+        step_seq: i32,
+        meta: DurableStepMetadata,
+        plain_bytes: &[u8],
+        encoded: Result<Vec<u8>, RecordFailure>,
+    ) -> Result<DurableStepOutcome, DurableBodyError> {
+        let stop = StopCheck::WithTheLock { step_seq };
+        let written = self
+            .persist_record(step_seq, stop, meta, plain_bytes, encoded)
+            .await;
+        match written {
+            Ok(recorded) => Ok(recorded),
+            Err(refused) => Err(self.end_of_call_not_begun(step_seq, refused).await),
+        }
+    }
+
+    /// The stored form of the value `plain_bytes` of the record `meta`, of at most
+    /// `max_bytes` bytes, or why the value is not stored. It reads and writes no row.
+    fn encoded_record(
+        &self,
+        meta: &DurableStepMetadata,
+        plain_bytes: &[u8],
+        max_bytes: usize,
+    ) -> Result<Vec<u8>, RecordFailure> {
+        encode_stored_bytes(
             Some(self.codec.as_ref()),
             plain_bytes,
             &CodecContext {
@@ -5422,18 +5645,87 @@ impl DurableContext {
             },
             Some(max_bytes),
         )
-        .map_err(|cause| RecordFailure::of_codec(cause, &meta));
-        self.persist_record(step_seq, meta, plain_bytes, encoded)
-            .await
+        .map_err(|cause| RecordFailure::of_codec(cause, meta))
     }
 
-    /// Writes the step of a recorded value: succeeded with its stored bytes, or failed `VALUE_TOO_LARGE_TO_RECORD`.
-    /// `plain_bytes` are the answer of a value that was stored.
+    /// Reads in `tx` the clock of a record, and whether the run accepted a stop:
+    /// one statement. The caller holds the locks of the run, so the snapshot of the
+    /// statement has each stop that committed while the caller waited for them.
     ///
-    /// Errors: the codec refused the value for another cause than its size, and the errors of the transaction.
+    /// Errors: the statement failed, or its answer does not decode.
+    async fn read_the_clock_of_a_record_in(
+        &self,
+        tx: &mut Transaction<'_>,
+        deadline: WorkDeadline,
+    ) -> Result<(DateTime<Utc>, StopLook), BrokerError> {
+        const STATEMENT: &str = "durable_record_read_clock_and_stop";
+        let run = self.wake_up.location();
+        // The text depends only on the leaf of the run: the first record of the
+        // wake-up builds it, and each later one takes it as it is.
+        let sql = self
+            .record_clock_and_look_text
+            .get_or_init(|| record_clock_and_look_sql(&self.leaves.run_leaf));
+        let rows = query_leaf_in(
+            tx,
+            self.log,
+            STATEMENT,
+            sql,
+            &READ_STOP_ACCEPTED_TYPES,
+            &[&run.workflow_run_id, &run.retention_class_id],
+            deadline,
+        )
+        .await?;
+        // A select with no `FROM`: one row always.
+        let row = first_row(rows).ok_or(RowDecodeError::NoRow {
+            statement: STATEMENT,
+        })?;
+        let db_now = get_col(&row, STATEMENT, "db_now")?;
+        Ok((db_now, StopLook::of_row(&row, STATEMENT)?))
+    }
+
+    /// `refused`, the refusal of the fence of a record, or the suspend for the stop
+    /// when the run is not active and accepted one. The clock of the record is not
+    /// read on such a run, so the look is a statement of its own.
+    async fn refusal_of_a_record_in(
+        &self,
+        tx: &mut Transaction<'_>,
+        refused: DurableBodyError,
+        stop: StopCheck,
+        deadline: WorkDeadline,
+    ) -> DurableBodyError {
+        let looks_at = match (stop, &refused) {
+            (StopCheck::WithTheLock { step_seq }, DurableBodyError::RunNotActive { .. }) => {
+                Some(step_seq)
+            }
+            (StopCheck::WithTheLock { .. }, _)
+            | (StopCheck::BeforeTheCall | StopCheck::AnswerIsKnown, _) => None,
+        };
+        let Some(step_seq) = looks_at else {
+            return refused;
+        };
+        let run = (self.wake_up.location(), self.leaves.run_leaf.as_str());
+        match look_for_an_accepted_stop_in(tx, self.log, run, deadline).await {
+            Ok(StopLook::StopAccepted) => {
+                let signal = stop_pending_signal(step_seq, self.wake_up.generation());
+                DurableBodyError::Suspend(signal)
+            }
+            Ok(StopLook::NoStop) => refused,
+            Err(failed) => DurableBodyError::Broker(failed),
+        }
+    }
+
+    /// Writes the step `step_seq` of a recorded value in a transaction of its own:
+    /// succeeded with its stored bytes, or failed `VALUE_TOO_LARGE_TO_RECORD`.
+    /// `plain_bytes` are the answer of a value that was stored. With
+    /// [`StopCheck::WithTheLock`] a run that accepted a stop gets no step.
+    ///
+    /// Errors: the suspend for the stop, which the caller arms; the refusals of
+    /// [`Self::lock_and_fence_resolving_in_tx`]; the codec refused the value for another
+    /// cause than its size; a failed statement. The transaction is rolled back.
     async fn persist_record(
         &mut self,
         step_seq: i32,
+        stop: StopCheck,
         meta: DurableStepMetadata,
         plain_bytes: &[u8],
         encoded: Result<Vec<u8>, RecordFailure>,
@@ -5453,11 +5745,25 @@ impl DurableContext {
         );
 
         let result = async {
-            let run = self
-                .lock_and_fence_resolving_in_tx(&mut tx, deadline)
+            let run = match self.lock_and_fence_resolving_in_tx(&mut tx, deadline).await {
+                Ok(run) => run,
+                Err(refused) => {
+                    // On the heap: it runs only for a record that is refused.
+                    let refusal = self.refusal_of_a_record_in(&mut tx, refused, stop, deadline);
+                    return Err(Box::pin(refusal).await);
+                }
+            };
+            let (db_now, look) = self
+                .read_the_clock_of_a_record_in(&mut tx, deadline)
                 .await?;
-            let (db_now, _) =
-                read_clock_and_stored_value_limit_in(&mut tx, self.log, deadline).await?;
+            match (stop, look) {
+                (StopCheck::WithTheLock { step_seq }, StopLook::StopAccepted) => {
+                    let signal = stop_pending_signal(step_seq, self.wake_up.generation());
+                    return Err(DurableBodyError::Suspend(signal));
+                }
+                (StopCheck::WithTheLock { .. }, StopLook::NoStop)
+                | (StopCheck::BeforeTheCall | StopCheck::AnswerIsKnown, _) => {}
+            }
             let rank = run.next_ended_rank;
 
             match encoded {
@@ -5711,11 +6017,13 @@ impl RecordFailure {
 /// Where a call that starts work looks for a stop that its run accepted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum StopCheck {
-    /// The call looked before it did anything: it runs code of the app, or it
-    /// begins in a transaction of another module.
+    /// The call looked before it did anything.
     BeforeTheCall,
-    /// The transaction that starts the step `step_seq` looks, under the run lock.
+    /// The transaction that begins the step `step_seq` looks, after its last lock.
     WithTheLock { step_seq: i32 },
+    /// The body has the answer of the call already, so its record is written also
+    /// for a run that accepted a stop: the refusal of a new segment.
+    AnswerIsKnown,
 }
 
 /// The suspend signal of a new recorded call of a run that accepted a stop:
@@ -6455,6 +6763,7 @@ async fn run_and_write_end(
         log,
         codec: Arc::clone(&options.codec),
         leaves: leaves.clone(),
+        record_clock_and_look_text: std::sync::OnceLock::new(),
         wake_up: ContextWakeUp::Claimed {
             begun: begun.clone(),
             claimed_at: wake_up_claimed_at,
@@ -8527,5 +8836,32 @@ mod end_write_and_held_state_tests {
             held_run_state(run(), 7, 0),
             Err(BrokerError::ClaimContract(_))
         ));
+    }
+}
+
+#[cfg(test)]
+mod stop_look_text_tests {
+    use super::{read_stop_accepted_sql, record_clock_and_look_sql, stop_accepted_expression};
+
+    /// The look has one text: as a value it is the statement of the look in
+    /// parentheses, and the statement of a record holds that value.
+    #[test]
+    fn the_look_as_a_value_is_the_statement_of_the_look_in_parentheses() {
+        let leaf = "horsies_workflow_runs_c1_p7";
+        let statement = read_stop_accepted_sql(leaf);
+        assert!(
+            statement.contains("FROM horsies.horsies_workflow_runs_c1_p7 WHERE id = $1"),
+            "{statement}"
+        );
+        assert_eq!(
+            stop_accepted_expression(leaf).to_string(),
+            format!("({statement})")
+        );
+        assert_eq!(
+            record_clock_and_look_sql(leaf),
+            format!(
+                "SELECT horsies.horsies_clock_timestamp() AS db_now, ({statement}) AS stop_accepted"
+            )
+        );
     }
 }

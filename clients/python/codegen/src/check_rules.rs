@@ -23,20 +23,20 @@ from typing import Final, Literal\n\n\
 from horsies._catalog.catalog import CheckProblemCode\n\
 from horsies._reasons import HorsiesDefect\n\n\
 __all__ = ['BodyScanFloors', 'CHECK_RULES', 'CheckRule', 'FloorEntry', 'LanguageFloor', 'rule_of']\n\n\n\
-@dataclass(frozen=True)\n\
+@dataclass(frozen=True, slots=True)\n\
 class FloorEntry:\n\
 \x20   \"\"\"One form that a body scan refuses: a path of a call or member read, or a form of syntax in words.\"\"\"\n\n\
 \x20   kind: Literal['PATH', 'FORM']\n\
 \x20   text: str\n\n\n\
 LanguageFloor = tuple[FloorEntry, ...] | Literal['NOT_A_MISTAKE']\n\
 \"\"\"What a language refuses for one code: these forms, at least; or nothing, because the mistake does not exist there.\"\"\"\n\n\n\
-@dataclass(frozen=True)\n\
+@dataclass(frozen=True, slots=True)\n\
 class BodyScanFloors:\n\
 \x20   \"\"\"The floor list of each language for one code of the body scan.\"\"\"\n\n\
 \x20   python: LanguageFloor\n\
 \x20   typescript: LanguageFloor\n\
 \x20   rust: LanguageFloor\n\n\n\
-@dataclass(frozen=True)\n\
+@dataclass(frozen=True, slots=True)\n\
 class CheckRule:\n\
 \x20   \"\"\"The rule of one client check code.\"\"\"\n\n\
 \x20   code: CheckProblemCode\n\

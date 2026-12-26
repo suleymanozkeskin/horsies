@@ -31,6 +31,7 @@ from tests.e2e.generated.case import (
     Join,
     JoinNode,
     Node,
+    NodeQueue,
     OnFail,
     OnFailContinue,
     OnFailReturnErr,
@@ -129,6 +130,10 @@ type PendingChild = (
 )
 type StatementEnd = horsies.Err[GenError] | StepResult | ChildResult | None
 type DurableEnd = StatementEnd | horsies.Ok[RunSummary] | horsies.NewSegment
+
+QUEUE_NOT_IN_DEFINITIONS = horsies.Queue('gen_queue_not_in_definitions', priority=50)
+"""A queue that no task and no workflow of the palette names. Only an invalid graph puts a node on it. A node call sends
+the name alone, so the priority (that of `Queue.DEFAULT`) decides nothing."""
 
 def build_workflows(
     tasks: TaskSet,
@@ -516,22 +521,30 @@ def build_workflows(
             outcomes=horsies.outcomes_of(outcome_nodes),
         )
 
+    def queue_of(queue: NodeQueue) -> horsies.Queue | None:
+        match queue:
+            case 'of_the_task':
+                return None
+            case 'not_in_definitions':
+                return QUEUE_NOT_IN_DEFINITIONS
+
     def add_task_node(g: horsies.GraphBuilder, node: TaskNode, nodes: dict[str, Any]) -> horsies.Node:  # SAFETY: `nodes` maps a node name to the node that the graph builder returned: task, child and signal nodes of different types
         step_in = task_node_input(node, nodes)
         waits_for = waits_for_of(node.waits_for, nodes)
+        queue = queue_of(node.queue)
         match node.work.palette_task:
             case 'gen_task_none':
-                return g.task(node.id, tasks.gen_task_none, step_in, waits_for=waits_for, end_hooks=hooks_of(node.work))
+                return g.task(node.id, tasks.gen_task_none, step_in, waits_for=waits_for, queue=queue, end_hooks=hooks_of(node.work))
             case 'gen_task_declared':
-                return g.task(node.id, tasks.gen_task_declared, step_in, waits_for=waits_for, end_hooks=hooks_of(node.work))
+                return g.task(node.id, tasks.gen_task_declared, step_in, waits_for=waits_for, queue=queue, end_hooks=hooks_of(node.work))
             case 'gen_task_loss':
-                return g.task(node.id, tasks.gen_task_loss, step_in, waits_for=waits_for, end_hooks=hooks_of(node.work))
+                return g.task(node.id, tasks.gen_task_loss, step_in, waits_for=waits_for, queue=queue, end_hooks=hooks_of(node.work))
             case 'gen_task_exponential':
-                return g.task(node.id, tasks.gen_task_exponential, step_in, waits_for=waits_for, end_hooks=hooks_of(node.work))
+                return g.task(node.id, tasks.gen_task_exponential, step_in, waits_for=waits_for, queue=queue, end_hooks=hooks_of(node.work))
             case 'gen_task_slow':
-                return g.task(node.id, tasks.gen_task_slow, step_in, waits_for=waits_for, end_hooks=hooks_of(node.work))
+                return g.task(node.id, tasks.gen_task_slow, step_in, waits_for=waits_for, queue=queue, end_hooks=hooks_of(node.work))
             case 'gen_task_fanout':
-                return g.task(node.id, tasks.gen_task_fanout, step_in, waits_for=waits_for, end_hooks=hooks_of(node.work))
+                return g.task(node.id, tasks.gen_task_fanout, step_in, waits_for=waits_for, queue=queue, end_hooks=hooks_of(node.work))
             case _:
                 raise AssertionError(f'{node.id}: {node.work.palette_task} is no queued task')
 
@@ -625,7 +638,7 @@ def build_workflows(
         gen_durable_v1, gen_durable_v2, gen_graph,
     )
     # SAFETY: the generated test sets the wait targets of the generated durable functions; no public setter exists
-    gen_durable_v1._other_targets = targets
+    gen_durable_v1._other_targets = targets  # pyright: ignore[reportPrivateUsage]
     # SAFETY: the generated test sets the wait targets of the generated durable functions; no public setter exists
-    gen_durable_v2._other_targets = targets
+    gen_durable_v2._other_targets = targets  # pyright: ignore[reportPrivateUsage]
     return WorkflowSet(durable_v1=gen_durable_v1, durable_v2=gen_durable_v2, graph=gen_graph)

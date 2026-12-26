@@ -221,6 +221,7 @@ impl CheckProblemCode {
             | C::WorkerHasNoDatabaseStepConnections
             | C::WorkerHasNoScheduler
             | C::AppDatabaseNameRepeated
+            | C::ConfigKeyUnknown
             | C::NameTextInvalid
             | C::DurationNotWholeDays => K::Configuration,
             C::DefinitionReferencedNotListed
@@ -231,6 +232,7 @@ impl CheckProblemCode {
             C::IdleTransactionTimeoutNotBelowWakeUpTimeLimit
             | C::SynchronousReplicationOff
             | C::ServerDefaultIsolationNotReadCommitted
+            | C::ValueCompressionWithoutLz4
             | C::IdleTransactionTimeoutOff
             | C::ServerConnectionLimitUnreadable => K::ServerSetting,
             C::WaitingWorkOnUnservedRoute
@@ -378,6 +380,7 @@ impl CheckProblemCode {
             CheckProblemCode::ChildProcessExitNotSeen => CheckOrigin::Live,
             CheckProblemCode::SynchronousReplicationOff => CheckOrigin::Live,
             CheckProblemCode::ServerDefaultIsolationNotReadCommitted => CheckOrigin::Live,
+            CheckProblemCode::ValueCompressionWithoutLz4 => CheckOrigin::Live,
             CheckProblemCode::IdleTransactionTimeoutOff => CheckOrigin::Live,
             CheckProblemCode::IdleTransactionTimeoutNotBelowWakeUpTimeLimit => CheckOrigin::Live,
             CheckProblemCode::SharedLockTableSmallForBatches => CheckOrigin::Live,
@@ -397,6 +400,7 @@ impl CheckProblemCode {
             CheckProblemCode::ScheduleOptionNotForTarget => CheckOrigin::Client,
             CheckProblemCode::TextNotUtf8 => CheckOrigin::Client,
             CheckProblemCode::AppDatabaseNameRepeated => CheckOrigin::CoreStatic,
+            CheckProblemCode::ConfigKeyUnknown => CheckOrigin::Client,
             CheckProblemCode::WorkerHasNoSeatForTaskMode => CheckOrigin::CoreStatic,
             CheckProblemCode::WorkerHasNoDatabaseStepConnections => CheckOrigin::CoreStatic,
             CheckProblemCode::WorkerHasNoScheduler => CheckOrigin::CoreStatic,

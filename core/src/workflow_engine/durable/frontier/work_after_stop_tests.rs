@@ -19,13 +19,19 @@ use uuid::Uuid;
 
 use crate::broker::registries::WorkflowForm;
 use crate::catalog::EndingTaskPolicy;
-use crate::core::defaults::DEFAULT_STORED_VALUE_LIMIT_BYTES;
+use crate::core::defaults::{
+    DEFAULT_STORED_VALUE_LIMIT_BYTES, LOCK_NS_DATABASE_STEP, LOCK_NS_WORKFLOW_RUN,
+};
+use crate::test_support::isolation::answer_after_a_lock_wait;
 use crate::workflow_engine::durable::claim_fence_tests::database_target;
 use crate::workflow_engine::durable::database_step::{
     DatabaseStepBodyError, DatabaseStepConfig, DatabaseStepTarget,
 };
 use crate::workflow_engine::durable::pause_new_work_tests::command;
 use crate::workflow_engine::durable::step_attempt_tests::turn;
+use crate::workflow_engine::durable::stop_in_the_begin_tests::{
+    begin_and_take_the_lock_of, ACCEPT_A_STOP,
+};
 use crate::workflow_engine::durable::tests::{flaky_retry_options, DurableFixture};
 use crate::workflow_engine::durable::{
     DurableBodyError, DurableBodyResult, DurableChildRequest, DurableContext, DurableRunOptions,
@@ -244,36 +250,103 @@ async fn step_turn(
     .expect("the wake-up runs")
 }
 
+/// A new run whose step of `kind` failed its first attempt and waits for the next one, which
+/// is due: the test clock is past the delay of the retry. Gives the run.
+async fn run_with_a_due_next_attempt(
+    fx: &DurableFixture,
+    kind: StepInWakeUp,
+    attempts: &Arc<AtomicUsize>,
+) -> Uuid {
+    let run = fx.start_parent(b"{}").await;
+    let failed = step_turn(fx, run, kind, Deadline::Stays, attempts).await;
+    assert!(
+        matches!(
+            failed,
+            DurableTurnOutcome::Suspend {
+                next_due_at: Some(_),
+                ..
+            }
+        ),
+        "{kind:?}: the step waits for its next attempt: {failed:?}"
+    );
+    let _moved = fx
+        .db
+        .client()
+        .query_one(
+            "SELECT horsies.horsies_test_clock_advance(make_interval(secs => $1::int + 1))",
+            &[&i32::try_from(RETRY_DELAY_SECONDS).expect("a small delay")],
+        )
+        .await
+        .expect("the next attempt is due");
+    run
+}
+
 /// A step waits for its next attempt, and the attempt is due. The run accepts
 /// a stop before the body comes to the step: the attempt does not run.
 #[tokio::test]
 async fn a_run_that_accepted_a_stop_starts_no_next_attempt_of_its_step() {
     for kind in [StepInWakeUp::Inline, StepInWakeUp::Database] {
         let fx = DurableFixture::new().await;
-        let run = fx.start_parent(b"{}").await;
         let attempts = Arc::new(AtomicUsize::new(0));
-        let failed = step_turn(&fx, run, kind, Deadline::Stays, &attempts).await;
-        assert!(
-            matches!(
-                failed,
-                DurableTurnOutcome::Suspend {
-                    next_due_at: Some(_),
-                    ..
-                }
-            ),
-            "{kind:?}: the step waits for its next attempt: {failed:?}"
-        );
-        let _moved = fx
-            .db
-            .client()
-            .query_one(
-                "SELECT horsies.horsies_test_clock_advance(make_interval(secs => $1::int + 1))",
-                &[&i32::try_from(RETRY_DELAY_SECONDS).expect("a small delay")],
-            )
-            .await
-            .expect("the next attempt is due");
+        let run = run_with_a_due_next_attempt(&fx, kind, &attempts).await;
 
         let stopped = step_turn(&fx, run, kind, Deadline::PassesBeforeTheStep, &attempts).await;
+
+        assert_eq!(
+            attempts.load(Ordering::SeqCst),
+            1,
+            "{kind:?}: no attempt runs after the stop: {stopped:?}"
+        );
+        assert!(
+            matches!(stopped, DurableTurnOutcome::Suspend { .. }),
+            "{kind:?}: {stopped:?}"
+        );
+        assert!(next_wake_up_is_due(fx.db.url(), run).await, "{kind:?}");
+    }
+}
+
+/// The lock namespace of the lock that the begin of an attempt of a step of `kind` waits for.
+const fn lock_of_the_begin(kind: StepInWakeUp) -> i32 {
+    match kind {
+        StepInWakeUp::Inline => LOCK_NS_WORKFLOW_RUN,
+        StepInWakeUp::Database => LOCK_NS_DATABASE_STEP,
+    }
+}
+
+/// A step waits for its next attempt, and the attempt is due. Another session holds the lock
+/// that the begin of the attempt waits for, accepts a cancel for the run, and commits while
+/// the begin waits. The statement that waited has a snapshot without the stop. The look is in
+/// a later statement of the begin, so the attempt does not run.
+#[tokio::test]
+async fn a_stop_that_commits_while_the_next_attempt_waits_for_its_lock_starts_no_attempt() {
+    for kind in [StepInWakeUp::Inline, StepInWakeUp::Database] {
+        let fx = Arc::new(DurableFixture::new().await);
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let run = run_with_a_due_next_attempt(&fx, kind, &attempts).await;
+        let holder = fx.db.connect().await;
+        let options = DurableRunOptions::for_test_url(fx.db.url());
+        let target = database_target(&fx);
+        let (in_the_body, counted) = (Arc::clone(&fx), Arc::clone(&attempts));
+
+        let stopped = turn(&fx, &options, move |ctx| {
+            Box::pin(async move {
+                holder
+                    .batch_execute(&begin_and_take_the_lock_of(lock_of_the_begin(kind), run))
+                    .await
+                    .expect("the holder takes the lock");
+                let accepted = holder
+                    .execute(ACCEPT_A_STOP, &[&run])
+                    .await
+                    .expect("the holder accepts the stop");
+                assert_eq!(accepted, 1);
+                let waits = flaky_step(ctx, kind, &target, counted);
+                let observer = in_the_body.db.client();
+                let _ended = answer_after_a_lock_wait(observer, &holder, waits).await?;
+                Ok(DurableBodyResult::Completed(b"null".to_vec()))
+            })
+        })
+        .await
+        .expect("the wake-up runs");
 
         assert_eq!(
             attempts.load(Ordering::SeqCst),

@@ -46,6 +46,7 @@ from horsies import (
     Ok,
     OutcomeUnknowable,
     PageCursor,
+    ChildProcessIncidentId,
     QuarantineId,
     QuarantineNotCurrent,
     QuarantineReason,
@@ -406,13 +407,14 @@ def test_decode_refusal_corrupt_wire_raises_horsies_defect(bad_meta: bytes) -> N
         pytest.param(WorkflowRunId, WorkflowRunId(_UID), id='workflow_run_id'),
         pytest.param(QuarantineId, QuarantineId(7, _UID), id='quarantine_id'),
         pytest.param(WorkerId, WorkerId(42), id='worker_id'),
+        pytest.param(ChildProcessIncidentId, ChildProcessIncidentId(42), id='child_process_incident_id'),
         # SAFETY: `parse` answers `Ok` for the text that the core just formatted, so `.value` exists; the extension stub types `_core` loosely
         pytest.param(FeedPosition, FeedPosition.parse(horsies._core.format_feed_position('EVENT', 1, 9)).value, id='feed_position'),  # type: ignore[union-attr]
     ],
 )
 def test_typed_ids_and_tokens_round_trip(
-    cls: type[TaskRunId] | type[WorkflowRunId] | type[QuarantineId] | type[WorkerId] | type[FeedPosition],
-    obj: TaskRunId | WorkflowRunId | QuarantineId | WorkerId | FeedPosition,
+    cls: type[TaskRunId] | type[WorkflowRunId] | type[QuarantineId] | type[WorkerId] | type[ChildProcessIncidentId] | type[FeedPosition],
+    obj: TaskRunId | WorkflowRunId | QuarantineId | WorkerId | ChildProcessIncidentId | FeedPosition,
 ) -> None:
     """Typed v9 IDs and positions round-trip cleanly through `to_text()` and `parse()`."""
     text = obj.to_text()
@@ -428,6 +430,7 @@ def test_typed_ids_and_tokens_round_trip(
         pytest.param(WorkflowRunId, 'tr_wrong_prefix', id='workflow_run_id_wrong_prefix'),
         pytest.param(QuarantineId, 'bad-quarantine', id='quarantine_id_malformed'),
         pytest.param(WorkerId, 'wk_invalid', id='worker_id_malformed'),
+        pytest.param(ChildProcessIncidentId, 'ci_invalid', id='child_process_incident_id_malformed'),
         pytest.param(FeedPosition, 'fp_invalid', id='feed_position_malformed'),
         pytest.param(ChangeToken, 'ct_invalid', id='change_token_malformed'),
         pytest.param(PageCursor, 'pc_invalid', id='page_cursor_malformed'),
@@ -435,7 +438,7 @@ def test_typed_ids_and_tokens_round_trip(
     ],
 )
 def test_typed_ids_and_tokens_reject_malformed_text(
-    cls: type[TaskRunId] | type[WorkflowRunId] | type[QuarantineId] | type[WorkerId] | type[FeedPosition] | type[ChangeToken] | type[PageCursor] | type[HeldCall],
+    cls: type[TaskRunId] | type[WorkflowRunId] | type[QuarantineId] | type[WorkerId] | type[ChildProcessIncidentId] | type[FeedPosition] | type[ChangeToken] | type[PageCursor] | type[HeldCall],
     bad_text: str,
 ) -> None:
     """Every typed ID / token / cursor returns `InvalidCall` on malformed text."""
@@ -444,13 +447,17 @@ def test_typed_ids_and_tokens_reject_malformed_text(
     assert isinstance(res.error, InvalidCall)
 
 
+def _wire_filter_of(run_filter: RunFilter) -> object:
+    return run_filter._wire_filter  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private name of the library; no public name exposes it
+
+
 def test_a_run_list_with_no_set_asks_for_every_member() -> None:
     """A set that is left out is every state, end or reason on the wire, so the core reads one meaning."""
-    open_tasks = RunFilter.open_task_runs()._wire_filter
-    open_workflows = RunFilter.open_workflow_runs()._wire_filter
-    ended_tasks = RunFilter.ended_task_runs()._wire_filter
-    ended_workflows = RunFilter.ended_workflow_runs(children=horsies.ChildRuns.INCLUDED)._wire_filter
-    quarantined = RunFilter.quarantined_workflow_runs()._wire_filter
+    open_tasks = _wire_filter_of(RunFilter.open_task_runs())
+    open_workflows = _wire_filter_of(RunFilter.open_workflow_runs())
+    ended_tasks = _wire_filter_of(RunFilter.ended_task_runs())
+    ended_workflows = _wire_filter_of(RunFilter.ended_workflow_runs(children=horsies.ChildRuns.INCLUDED))
+    quarantined = _wire_filter_of(RunFilter.quarantined_workflow_runs())
     assert isinstance(open_tasks, wo.ListRunsReqFilterOpenTaskRuns)
     assert set(open_tasks.states) == {code.value for code in TaskRunStateCode} - {'ENDED'}
     assert isinstance(open_workflows, wo.ListRunsReqFilterOpenWorkflowRuns)
@@ -465,7 +472,7 @@ def test_a_run_list_with_no_set_asks_for_every_member() -> None:
 
 def test_a_run_list_keeps_its_narrowings() -> None:
     now = datetime(2026, 6, 1, tzinfo=timezone.utc)
-    wire = RunFilter.ended_task_runs(task='pay', ends=horsies.NOT_COMPLETED_ENDS, before=now)._wire_filter
+    wire = _wire_filter_of(RunFilter.ended_task_runs(task='pay', ends=horsies.NOT_COMPLETED_ENDS, before=now))
     assert isinstance(wire, wo.ListRunsReqFilterEndedTaskRuns)
     assert wire.target == wo.ListRunsReqFilterOpenTaskRunsTargetTask(name='pay')
     assert (set(wire.ends), wire.before) == ({'FAILED', 'CANCELLED', 'DEADLINE_PASSED'}, now)

@@ -1252,7 +1252,7 @@ async fn a_shared_async_cancel_before_the_body_keeps_the_body_from_starting() {
     let (end, _started, after) = super::seats::async_seat_run(
         &context,
         &watch,
-        &frame,
+        frame,
         &facts,
         super::seats::AsyncSeatWork::Task {
             timeout: TaskTimeoutMicros::new(LONG_TIMEOUT_MICROS).expect("timeout"),
@@ -1297,11 +1297,12 @@ async fn end_of_a_seat_run(context: HostContext, number: u64) -> SeatEnd {
         task_id,
     };
     let frame = shared_run_frame(run, begun_at, async_work(SHORT_TIMEOUT_MICROS));
+    let facts = super::seats::facts_of(&frame);
     let (end, _started, _after) = super::seats::async_seat_run(
         &context,
         &PollWatch::without_thread(Instant::now()),
-        &frame,
-        &super::seats::facts_of(&frame),
+        frame,
+        &facts,
         super::seats::AsyncSeatWork::Task {
             timeout: TaskTimeoutMicros::new(SHORT_TIMEOUT_MICROS).expect("timeout"),
             grace: CancelGraceMicros::new(SHORT_GRACE_MICROS).expect("grace"),

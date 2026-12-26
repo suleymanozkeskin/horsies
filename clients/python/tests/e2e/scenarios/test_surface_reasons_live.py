@@ -63,7 +63,7 @@ async def test_surface_02_durable_body_quarantine_reasons(scenario: Scenario) ->
         await live_worker_id(app, worker.pid)
 
         async def quarantined_by(
-            workflow: Any,  # SAFETY: a durable function of the program with the input `Label`; each has its own output type, and the code reads no output
+            workflow: horsies.DurableFunction[Label, Done, Never],
             label: str,
             reason: horsies.QuarantineReason,
             detail_part: str,
@@ -1037,7 +1037,7 @@ async def test_surface_02_feed_outcomes_replay_test_and_live_check(scenario: Sce
         assert isinstance(live, (horsies.LiveCheckPassed, horsies.LiveCheckReport)), live
         assert isinstance(live.installation, str) and live.installation != '', live
         if isinstance(live, horsies.LiveCheckReport):
-            assert (*live.problems, *live.findings), live
+            assert live.problems or live.findings, live
         for label, started in (('replay-first', first), ('replay-second', second)):
             signaled = await app.signal(started.run, Go(note='replay-done'), match_key=label)
             assert isinstance(signaled, horsies.Signaled), signaled
@@ -1496,8 +1496,7 @@ CALL_NAMES: Final = (
 )
 
 
-# SAFETY: `outcome` is the answer of any public call; the function checks that it holds a `Reason` before it reads the subject.
-def subject_call_of(outcome: object) -> horsies.CallName:
+def subject_call_of(outcome: horsies.AnyOutcome) -> horsies.CallName:
     """The `subject.call` of the reason of a failed outcome or of an `Err`."""
     if isinstance(outcome, horsies.Err):
         reason = outcome.error
@@ -1531,8 +1530,7 @@ async def test_surface_02_call_name_enum_and_live_subject_calls(scenario: Scenar
     async with open_app(prog.definitions, url) as app:
         await live_worker_id(app, worker.pid)
 
-        # SAFETY: `outcome` is the answer of any public call; it goes unchanged to `subject_call_of`, which checks it.
-        def called(outcome: object, expected: horsies.CallName) -> None:
+        def called(outcome: horsies.AnyOutcome, expected: horsies.CallName) -> None:
             assert subject_call_of(outcome) is expected, f'subject call of {expected.value}: {outcome}'
 
         # Send and start verbs refuse an invalid priority or an empty batch.
@@ -1579,7 +1577,7 @@ async def test_surface_02_call_name_enum_and_live_subject_calls(scenario: Scenar
         called(await app.end_hooks(unknown_wf), horsies.CallName.END_HOOKS)
         called(await app.history(unknown_wf, page_size=10), horsies.CallName.HISTORY)
 
-        fake_reply = horsies.SignalAwaitingReply(
+        fake_reply: horsies.SignalAwaitingReply[Done] = horsies.SignalAwaitingReply(
             run=unknown_wf.id,
             delivery=horsies.SignalDelivery.DELIVERED,
             buffered=None,

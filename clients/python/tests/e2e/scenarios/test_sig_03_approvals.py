@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import asyncio
 import time
-import uuid
 from datetime import datetime, timedelta
 from typing import Any, Final, Never
 
@@ -55,12 +54,8 @@ EQUAL_TIMEOUT_MS: Final = 1500
 EQUAL_LABEL: Final = 'equal-time'
 
 
-def _run_uuid(run: horsies.AnyWorkflowRunRef) -> uuid.UUID:
-    return horsies._core.parse_workflow_run_id(run.id.to_text())
-
-
 def signal_wait_due(url: str, runs: list[horsies.AnyWorkflowRunRef]) -> dict[str, datetime]:
-    ids = [_run_uuid(run) for run in runs]
+    ids = [uuid_of(run) for run in runs]
     with psycopg.connect(url, autocommit=True) as connection:
         rows = connection.execute(
             'SELECT workflow_run_id, due_at FROM horsies.horsies_workflow_run_steps '
@@ -270,7 +265,7 @@ async def test_sig_03_a_signal_racing_a_signal_wait_timeout_gives_exactly_one_ou
         now_db = await database_time(app)
         now_mono = time.monotonic()
 
-        async def send_at(run: horsies.AnyWorkflowRunRef, label: str, due: datetime, offset: float) -> horsies.SignalOutcome:
+        async def send_at(run: horsies.AnyWorkflowRunRef, label: str, due: datetime, offset: float) -> horsies.SignalOutcome[horsies.SignalSent]:
             target = now_mono + (due - now_db).total_seconds() + offset
             delay = target - time.monotonic()
             if delay > 0:
@@ -279,7 +274,7 @@ async def test_sig_03_a_signal_racing_a_signal_wait_timeout_gives_exactly_one_ou
 
         answers = await asyncio.gather(
             *(
-                send_at(run, label, due_by_run[str(_run_uuid(run))], offset)
+                send_at(run, label, due_by_run[str(uuid_of(run))], offset)
                 for run, label, offset in zip(runs, labels, offsets, strict=True)
             )
         )
@@ -323,7 +318,7 @@ async def test_sig_03_a_signal_racing_a_signal_wait_timeout_gives_exactly_one_ou
 
         async def equal_due() -> datetime | None:
             due = signal_wait_due(url, [equal])
-            return due.get(str(_run_uuid(equal)))
+            return due.get(str(uuid_of(equal)))
 
         due = await wait_until(equal_due, bound=STEP_BOUND, what='the equal-time signal-wait node open')
         worker.kill_tree()

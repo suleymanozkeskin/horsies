@@ -35,7 +35,7 @@ use horsies_core::operations::wire::context::scalars::TextSlot;
 use horsies_core::operations::wire::scalars::instant_of_micros;
 use horsies_core::operations::wire::shape::JSON_INTEGER_MAXIMUM;
 use horsies_core::refusal::BoundedText;
-use horsies_core::values::ValueCodec as CoreValueCodec;
+use horsies_core::values::{JsonText, ValueCodec as CoreValueCodec};
 use uuid::Uuid;
 
 use crate::code_sets::*;
@@ -48,7 +48,7 @@ use crate::definitions::{
     DatabaseStepCall, EndHook, HorsiesError, InlineStepCall, PublishedValue, StepCall, Value,
 };
 use crate::error_codec::{EndReasonWire, EndWire};
-use crate::json_values::{json_bytes_of, value_of_json};
+use crate::json_values::{EncodedInput, json_bytes_of, record_text_of, value_of_json};
 use crate::outcomes::{NotCompleted, StepError};
 use crate::panics::UnreadableRecordDefect;
 use crate::reasons::*;
@@ -375,7 +375,11 @@ fn quarantine_defect(call: CallName, detail: &QuarantineDetail) -> BodyCallActio
         | QuarantineDetail::SentRunNotInDefinitions { .. }
         | QuarantineDetail::DatabaseStatementRefused { .. }
         | QuarantineDetail::NewSegmentDropsBufferedSignal { .. }
-        | QuarantineDetail::NewSegmentChangesRunLimit { .. } => BodyCallAction::Defect {
+        | QuarantineDetail::NewSegmentChangesRunLimit { .. }
+        | QuarantineDetail::ReturnTypeMismatch { .. }
+        | QuarantineDetail::ReturnNotATaskResult { .. }
+        | QuarantineDetail::ReturnValueNotStorable { .. }
+        | QuarantineDetail::ResultRefusedByStorage { .. } => BodyCallAction::Defect {
             subject: format!("ctx.{}", call.wire_text()),
             cause: format!(
                 "the run is quarantined ({}): {}",
@@ -652,6 +656,11 @@ fn candidates_of_list<In, T, E>(
     candidates_of(declared.find(|names| !names.contains(&task_name)).or(first))
 }
 
+/// The bytes of the encoded input of a call, for its request. The call keeps its own text.
+fn plain_input_of(encoded: &EncodedInput) -> Result<Vec<u8>, String> {
+    encoded.clone().map(JsonText::into_bytes)
+}
+
 fn build_task_step_request<In: Value, T, E>(
     inner: &DurableInner,
     call: &StepCall<In, T, E>,
@@ -659,7 +668,7 @@ fn build_task_step_request<In: Value, T, E>(
 ) -> Result<DurableTaskRequest, InvalidCall> {
     let name = CallName::Send;
     let options = call.options();
-    let plain_input = call.encoded_input().clone().map_err(|cause| {
+    let plain_input = plain_input_of(call.encoded_input()).map_err(|cause| {
         crate::wire::invalid_call(name, InvalidCallCode::InputRefused, "input", cause)
     })?;
     let spec = inner.specs.task(call.task_name());
@@ -670,7 +679,7 @@ fn build_task_step_request<In: Value, T, E>(
     )?;
     Ok(DurableTaskRequest {
         task_name: call.task_name().to_owned(),
-        plain_input,
+        plain_input: plain_input.into(),
         queue_override: None,
         priority_override: options.priority.map(i16::from),
         limit_key_json,
@@ -795,7 +804,7 @@ pub(crate) async fn run_inline_step<In: Value, T: Value, E: HorsiesError>(
     hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, E>>>,
 ) -> Result<T, StepError<E>> {
     let name = CallName::Send;
-    let plain_input = call.encoded_input().clone().unwrap_or_else(|cause| {
+    let plain_input = plain_input_of(call.encoded_input()).unwrap_or_else(|cause| {
         defect_on_invalid(
             name,
             crate::wire::invalid_call(name, InvalidCallCode::InputRefused, "input", cause),
@@ -807,12 +816,11 @@ pub(crate) async fn run_inline_step<In: Value, T: Value, E: HorsiesError>(
     let config = InlineStepConfig {
         retry: retry_of_stored(spec.and_then(|spec| spec.stored_options.as_ref())).into(),
         attempt_timeout: spec.map(|spec| spec.timeout),
-        stored_value_limit: inner.specs.stored_value_limit.of_a_run(),
         candidates: candidates_of(call.candidates()),
     };
     let step = CoreInlineStepCall {
         task_name: call.task_name().to_owned(),
-        plain_input,
+        plain_input: plain_input.into(),
         config,
         end_hooks,
     };
@@ -828,7 +836,7 @@ pub(crate) async fn run_database_step<In: Value, T: Value, E: HorsiesError>(
     hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, E>>>,
 ) -> Result<T, StepError<E>> {
     let name = CallName::Send;
-    let plain_input = call.encoded_input().clone().unwrap_or_else(|cause| {
+    let plain_input = plain_input_of(call.encoded_input()).unwrap_or_else(|cause| {
         defect_on_invalid(
             name,
             crate::wire::invalid_call(name, InvalidCallCode::InputRefused, "input", cause),
@@ -840,12 +848,11 @@ pub(crate) async fn run_database_step<In: Value, T: Value, E: HorsiesError>(
     let config = DatabaseStepConfig {
         retry: retry_of_stored(spec.and_then(|spec| spec.stored_options.as_ref())).into(),
         step_timeout: spec.map(|spec| spec.timeout),
-        stored_value_limit: inner.specs.stored_value_limit.of_a_run(),
         candidates: candidates_of(call.candidates()),
     };
     let step = CoreDatabaseStepCall {
         task_name: call.task_name().to_owned(),
-        plain_input,
+        plain_input: plain_input.into(),
         config,
         end_hooks,
     };
@@ -863,7 +870,7 @@ fn build_child_request<S: crate::definitions::ChildCall>(
 ) -> Result<DurableChildRequest, InvalidCall> {
     let name = CallName::Start;
     let parts = call.child_parts();
-    let plain_input = parts.encoded_input.clone().map_err(|cause| {
+    let plain_input = plain_input_of(parts.encoded_input).map_err(|cause| {
         crate::wire::invalid_call(name, InvalidCallCode::InputRefused, "input", cause)
     })?;
     let version = i16::try_from(parts.version).map_err(|_| {
@@ -880,7 +887,7 @@ fn build_child_request<S: crate::definitions::ChildCall>(
     Ok(DurableChildRequest {
         workflow_name: parts.name.to_owned(),
         version: Some(version),
-        plain_input,
+        plain_input: plain_input.into(),
         priority_override: parts.priority.map(i16::from),
         when_parent_ends: match when_parent_ends {
             ChildAtParentEnd::Cancel => CoreChildAtParentEnd::Cancel,
@@ -1139,8 +1146,9 @@ pub(crate) fn new_segment<In: Value>(
             format!("the target version {target_version} is above 32,767"),
         )
     };
-    let carry = match json_bytes_of(input) {
-        Ok(bytes) => bytes,
+    // The input of an end hook can be carried too.
+    let carry = match record_text_of(input) {
+        Ok(text) => text.into_bytes(),
         Err(cause) => crate::link::defect(
             "new_segment".to_owned(),
             format!("the carried input does not encode: {cause}"),
@@ -1168,7 +1176,8 @@ pub(crate) fn new_segment<In: Value>(
             },
         )),
         Err(DurableBodyError::NewSegment(
-            too_large @ NewSegmentError::CarryValueTooLarge { .. },
+            too_large @ (NewSegmentError::CarryValueTooLarge { .. }
+            | NewSegmentError::CarryValueAboveStoredMaximum),
         )) => Err(NewSegmentReason::InvalidCall(InvalidCall {
             code: RecordedValueInvalid::ValueTooLarge,
             field: "input".to_owned(),

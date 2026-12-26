@@ -24,6 +24,7 @@ mod absent_run_tests;
 mod body_panic;
 #[cfg(test)]
 mod broken_row_tests;
+mod call_input;
 #[cfg(test)]
 mod changed_input_tests;
 #[cfg(test)]
@@ -78,6 +79,8 @@ mod part4_facts_tests;
 mod pause_new_work_tests;
 #[cfg(test)]
 mod paused_queue_timer_tests;
+#[cfg(test)]
+mod record_count_tests;
 pub mod recorded_calls;
 #[cfg(test)]
 mod refused_calls_tests;
@@ -136,6 +139,8 @@ mod steps_between_attempts;
 #[cfg(test)]
 mod steps_page_tests;
 #[cfg(test)]
+mod stop_in_the_begin_tests;
+#[cfg(test)]
 mod trace_of_the_run_tests;
 pub use step_retry::StepRetry;
 #[cfg(test)]
@@ -172,6 +177,7 @@ use crate::workflow_engine::quarantine::{
 };
 use crate::workflow_engine::step_events::{record_durable_step_change_in, StepEventScope};
 
+pub use call_input::CallInput;
 pub(crate) use database_step::{
     database_step_app_database, execute_database_step, DatabaseStepTarget, DatabaseStepTx, StepPool,
 };

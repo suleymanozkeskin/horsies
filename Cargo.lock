@@ -889,6 +889,7 @@ dependencies = [
 name = "horsies"
 version = "0.9.0"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
  "chrono-tz",
  "horsies-core",
@@ -952,6 +953,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "include_dir",
+ "itoa",
  "libc",
  "log",
  "miette",
@@ -984,6 +986,7 @@ dependencies = [
  "tracing",
  "uuid",
  "whoami",
+ "zmij",
 ]
 
 [[package]]
