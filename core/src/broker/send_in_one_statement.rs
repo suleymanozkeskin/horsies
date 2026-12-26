@@ -7,7 +7,9 @@
 //! transaction, and this module names none.
 //!
 //! There are two forms of the statement: one for exactly one item ([`one_item`]), and the one
-//! below for a list. They write and refuse the same.
+//! below for a list. They write and refuse the same, except the notice of the route: the
+//! list owes it in the outbox, and the one item has it rung by a second statement in the
+//! same round trip. Through a transaction pooler the one item owes it too.
 //!
 //! Both forms write only at READ COMMITTED ([`runs_at_read_committed`]). They insert the route
 //! priority and the key with `ON CONFLICT DO NOTHING`. When another send committed the same row
@@ -19,7 +21,8 @@
 //!
 //! The steps of the statement run in the order of the transaction, each one after the
 //! rows of the step before it: the admission of the id ranges, the route priorities, the
-//! key, the task runs with their feed events, the queue entries, the notices owed.
+//! key, the task runs with their feed events, the queue entries, and for a list the
+//! notices owed.
 
 #![deny(
     clippy::too_many_lines,
@@ -51,8 +54,8 @@ use crate::core::history::enqueue::{PreparedTaskSend, TaskSendDeadline, TaskSend
 use crate::core::history::identity::uuid7::uuid7_birth_at;
 use crate::core::history::partitions::range_of_id::range_of_id;
 use crate::db::{
-    runs_at_read_committed, CorePool, ParameterType, Row, StatementFailure, TypedStatement,
-    WorkDeadline,
+    runs_at_read_committed, CorePool, ParameterType, Row, StatementFailure, StatementProtocol,
+    TypedStatement, WorkDeadline,
 };
 use crate::worker::doorbells::ROUTE_DOORBELL_PREFIX;
 
@@ -62,6 +65,10 @@ pub(crate) const EXACT_MICROS_MAXIMUM: i64 = 1 << 53;
 
 /// How far the clock of a client may be off, in microseconds.
 pub(crate) const CLOCK_SKEW_MICROS: i64 = MAX_CLIENT_CLOCK_SKEW_SECS * 1_000_000;
+
+/// The name of the statement that rings the doorbell of a send of one item ([`one_item`]).
+/// A test that cuts the statement names it.
+pub(crate) const RING_DOORBELL_STATEMENT: &str = "enqueue_ring_doorbell_of_one_run";
 
 /// Which form of the statement sends the items.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -459,9 +466,13 @@ fn targets_of(items: &[PreparedTaskSend]) -> Targets<'_> {
 
 /// Sends the items of `request` in one statement in autocommit, or writes no task run.
 ///
-/// The commit holds every row of the send: the runs, their feed events, the key, the queue
-/// entries and the notices owed. After it, `drain` is told. A `NotWritten` answer can
-/// leave route priority rows, which every send may write.
+/// The commit holds every row of the send: the runs, their feed events, the key and the
+/// queue entries. The commit of a list holds the notices owed too, and `drain` is told
+/// after it. A send of one item on a pool that keeps its sessions owes no notice: a second
+/// statement rings the doorbell of its route after the commit, in the round trip of the
+/// send on a connection that rang one before ([`one_item`]). Through a transaction pooler
+/// it owes as a list does ([`Doorbells`]). A
+/// `NotWritten` answer can leave route priority rows, which every send may write.
 ///
 /// Errors: [`SendTaskError::TaskRunIdConflict`]; [`SendTaskError::OutcomeUnknown`] when the
 /// reply was lost, and then the send may have committed; [`SendTaskError::Broker`] for a
@@ -491,12 +502,17 @@ pub(crate) async fn send_in_one_statement(
         #[cfg(test)]
         StatementForm::List => None,
     };
-    let (statement, rows) = match only_item {
+    let ((statement, rows), doorbells) = match only_item {
         Some((item, has_range, times)) => {
-            let facts = (&facts, has_range, times);
-            one_item::send_one_item(pool, log, (&request, item), facts, deadline).await?
+            let doorbells = Doorbells::of_one_item(pool.protocol());
+            let (facts, way) = ((&facts, has_range, times), (doorbells, deadline));
+            let sent = one_item::send_one_item(pool, log, (&request, item), facts, way);
+            (sent.await?, doorbells)
         }
-        None => send_list(pool, log, &request, (&facts, &has_range, &times), deadline).await?,
+        None => {
+            let sent = send_list(pool, log, &request, (&facts, &has_range, &times), deadline);
+            (sent.await?, Doorbells::OwedInTheOutbox)
+        }
     };
     if rows.is_empty() {
         return Ok(OneStatementSend::NotWritten(NotWritten::AtTheServer));
@@ -505,8 +521,45 @@ pub(crate) async fn send_in_one_statement(
         .iter()
         .map(|row| sent_of_row(statement, row))
         .collect::<Result<_, _>>()?;
-    drain.after_commit();
+    match doorbells {
+        Doorbells::RungWithTheSend => drain.told_by_the_write(),
+        Doorbells::OwedInTheOutbox => drain.after_commit(),
+    }
     Ok(OneStatementSend::Sent(SendTaskBatchAnswer { items }))
+}
+
+/// How the doorbells of the routes of a committed send reach the workers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Doorbells {
+    /// A second statement rings the doorbell after the commit of the send
+    /// ([`one_item`]): nothing is owed, and no drain follows.
+    RungWithTheSend,
+    /// The commit of the send owes them in the outbox, and a drain sends them.
+    OwedInTheOutbox,
+}
+
+impl Doorbells {
+    /// The way of a send of one item on a pool that sends its statements with `protocol`.
+    /// Pure.
+    ///
+    /// A pool that keeps its sessions rings with the send. A pool for a transaction pooler
+    /// owes: the pair is two statements in one write, each with its own `Sync`, and a
+    /// pooler must answer both in order on one server connection. Horsies asks a pooler
+    /// for one statement in one write only.
+    fn of_one_item(protocol: StatementProtocol) -> Self {
+        match protocol {
+            StatementProtocol::PreparedPerConnection => Self::RungWithTheSend,
+            StatementProtocol::UnnamedOnly => Self::OwedInTheOutbox,
+        }
+    }
+
+    /// Whether the statement of the send owes the notices in the outbox.
+    fn are_owed(self) -> bool {
+        match self {
+            Self::RungWithTheSend => false,
+            Self::OwedInTheOutbox => true,
+        }
+    }
 }
 
 /// The one item of `items` with its range flag and its times, when there is one item. Pure.

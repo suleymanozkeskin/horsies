@@ -370,6 +370,20 @@ pub(crate) fn reach(database: Option<&str>, reached: Reached<'_>) -> SiteSteps {
     }
 }
 
+/// Whether a watch of this process sees the statements that this task sends
+/// to `database`. Then each statement has a site of its own ([`reach`]).
+pub(crate) fn is_watched(database: Option<&str>) -> bool {
+    if WATCH_COUNT.load(Ordering::Acquire) == 0 || OUTSIDE.try_with(|()| ()).is_ok() {
+        return false;
+    }
+    let Some(database) = database else {
+        return false;
+    };
+    locked(&WATCHES)
+        .iter()
+        .any(|watch| watch.database == database)
+}
+
 /// Runs `future` with its statements outside every watch: the statements of
 /// the test itself.
 pub(crate) async fn outside_the_worker<F: Future>(future: F) -> F::Output {
