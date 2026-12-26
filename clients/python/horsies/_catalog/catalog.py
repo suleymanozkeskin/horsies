@@ -1997,6 +1997,8 @@ class QuarantineReason(Enum):
 
     RETURN_VALUE_NOT_STORABLE = 'RETURN_VALUE_NOT_STORABLE'
 
+    RESULT_REFUSED_BY_STORAGE = 'RESULT_REFUSED_BY_STORAGE'
+
 
 class RetryCondition(Enum):
     """When the same call can succeed after a refusal."""

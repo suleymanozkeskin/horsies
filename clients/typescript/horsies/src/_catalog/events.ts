@@ -1233,6 +1233,7 @@ const VALUES_QUARANTINE_REASON: ReadonlyArray<QuarantineReason> = Object.freeze(
   "RETURN_TYPE_MISMATCH",
   "RETURN_NOT_A_TASK_RESULT",
   "RETURN_VALUE_NOT_STORABLE",
+  "RESULT_REFUSED_BY_STORAGE",
 ]);
 
 function readQuarantineReason(value: EventWireValue | undefined): FieldResult<QuarantineReason> {

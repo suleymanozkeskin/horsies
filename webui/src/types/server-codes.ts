@@ -141,6 +141,7 @@ export const QUARANTINE_REASONS = [
   'RETURN_TYPE_MISMATCH',
   'RETURN_NOT_A_TASK_RESULT',
   'RETURN_VALUE_NOT_STORABLE',
+  'RESULT_REFUSED_BY_STORAGE',
 ] as const;
 export type QuarantineReason = (typeof QUARANTINE_REASONS)[number];
 
@@ -155,6 +156,18 @@ export const RUNNING_STEPS = [
   'STOP_RUNNING_STEPS',
 ] as const;
 export type RunningSteps = (typeof RUNNING_STEPS)[number];
+
+export const FIRE_REFUSALS = [
+  'ID_RANGE_CLOSED',
+  'RUN_LIMIT_FULL',
+  'QUEUE_NOT_SERVED_FOR_TASK_MODE',
+  'VALUE_OVER_REGISTERED_LIMIT',
+  'FIRE_TIME_TAKEN_BY_ANOTHER_RUN',
+  'LIMIT_KEY_INVALID',
+  'STORED_INPUT_UNREADABLE',
+  'TARGET_IS_NOT_A_QUEUED_TASK',
+] as const;
+export type FireRefusal = (typeof FIRE_REFUSALS)[number];
 
 export const STEP_KINDS = [
   'QUEUED_TASK',

@@ -28,7 +28,7 @@ This page lists the 69 metrics of the metric catalog of the core, in catalog ord
 
 ## Series Bounds
 
-A counter whose labels are all closed sets has each of its series at 0 from the start of the worker. Any other series exists from its first sample. The 41 worker metrics whose labels are all closed sets hold at most 691 series together. The other worker metrics have labels whose values the app declares, so the app decides their count:
+A counter whose labels are all closed sets has each of its series at 0 from the start of the worker. Any other series exists from its first sample. The 41 worker metrics whose labels are all closed sets hold at most 692 series together. The other worker metrics have labels whose values the app declares, so the app decides their count:
 
 - [`horsies.task.attempts`](#horsiestaskattempts): `task`, `error_code`
 - [`horsies.task.attempts.end_not_known`](#horsiestaskattemptsend_not_known): `task`, `queue`
@@ -669,11 +669,11 @@ Workflow runs that were quarantined, by reason, counted by the worker whose sequ
 | Prometheus name | `horsies_workflow_quarantines_total` |
 | Kind | counter |
 | Unit | `1` (a count) |
-| Series | At most 21 |
+| Series | At most 22 |
 
 | Label and attribute | Values |
 | ------------------- | ------ |
-| `reason` / `horsies.reason` | `WORKFLOW_CODE_RAISED`, `JOURNAL_MISMATCH`, `STEP_INPUT_CHANGED`, `WAKE_UP_CRASH_LIMIT_REACHED`, `STEP_NOT_IN_DEFINITIONS`, `SENT_RUN_NOT_IN_DEFINITIONS`, `OBSERVED_RUN_NOT_IN_DEFINITIONS`, `SEGMENT_FULL`, `RECORD_UNREADABLE`, `GRAPH_BUILD_REFUSED`, `WAKE_UP_END_NOT_RECORDED`, `END_HOOK_TARGET_NOT_IN_DEFINITIONS`, `NEW_SEGMENT_VERSION_NOT_REGISTERED`, `DURABLE_SUSPEND_SWALLOWED`, `STEP_START_DEPLOYMENT_PROBLEM`, `DATABASE_STATEMENT_REFUSED`, `NEW_SEGMENT_DROPS_BUFFERED_SIGNAL`, `NEW_SEGMENT_CHANGES_RUN_LIMIT`, `RETURN_TYPE_MISMATCH`, `RETURN_NOT_A_TASK_RESULT`, `RETURN_VALUE_NOT_STORABLE` |
+| `reason` / `horsies.reason` | `WORKFLOW_CODE_RAISED`, `JOURNAL_MISMATCH`, `STEP_INPUT_CHANGED`, `WAKE_UP_CRASH_LIMIT_REACHED`, `STEP_NOT_IN_DEFINITIONS`, `SENT_RUN_NOT_IN_DEFINITIONS`, `OBSERVED_RUN_NOT_IN_DEFINITIONS`, `SEGMENT_FULL`, `RECORD_UNREADABLE`, `GRAPH_BUILD_REFUSED`, `WAKE_UP_END_NOT_RECORDED`, `END_HOOK_TARGET_NOT_IN_DEFINITIONS`, `NEW_SEGMENT_VERSION_NOT_REGISTERED`, `DURABLE_SUSPEND_SWALLOWED`, `STEP_START_DEPLOYMENT_PROBLEM`, `DATABASE_STATEMENT_REFUSED`, `NEW_SEGMENT_DROPS_BUFFERED_SIGNAL`, `NEW_SEGMENT_CHANGES_RUN_LIMIT`, `RETURN_TYPE_MISMATCH`, `RETURN_NOT_A_TASK_RESULT`, `RETURN_VALUE_NOT_STORABLE`, `RESULT_REFUSED_BY_STORAGE` |
 
 ### horsies.workflow.hooks.started
 
