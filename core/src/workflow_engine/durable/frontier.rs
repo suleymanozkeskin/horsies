@@ -137,6 +137,7 @@ use crate::workflow_engine::durable::waits::{
     settle_open_wait_in_phase1, EarlyLook, EarlyLookCause, Phase1Counters, Phase1Wait,
     WaitInboxItem,
 };
+use crate::workflow_engine::durable::CallInput;
 use crate::workflow_engine::durable::{
     lookup_engine_error_code_id_in, lookup_error_code_id_in, persist_durable_publish_in_tx,
     refuse_undeclarable_end_code, stored_error_code_of, ChildRefusal, ChildStart,
@@ -197,7 +198,7 @@ mod pending_end_call_tests;
 #[cfg(test)]
 mod pending_end_tests;
 mod phase1;
-mod refused_input;
+pub(crate) mod refused_input;
 mod segment_input;
 #[cfg(test)]
 mod work_after_stop_tests;
@@ -803,7 +804,7 @@ impl DurableRunOptions {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DurableTaskRequest {
     pub task_name: String,
-    pub plain_input: Vec<u8>,
+    pub plain_input: CallInput,
     pub queue_override: Option<String>,
     pub priority_override: Option<i16>,
     /// The canonical key text of the target's run limit when the limit is
@@ -825,10 +826,10 @@ pub struct DurableTaskRequest {
 }
 
 impl DurableTaskRequest {
-    pub fn new(task_name: impl Into<String>, plain_input: Vec<u8>) -> Self {
+    pub fn new(task_name: impl Into<String>, plain_input: impl Into<CallInput>) -> Self {
         Self {
             task_name: task_name.into(),
-            plain_input,
+            plain_input: plain_input.into(),
             queue_override: None,
             priority_override: None,
             limit_key_json: None,
@@ -844,7 +845,7 @@ impl DurableTaskRequest {
 pub struct DurableChildRequest {
     pub workflow_name: String,
     pub version: Option<i16>,
-    pub plain_input: Vec<u8>,
+    pub plain_input: CallInput,
     pub priority_override: Option<i16>,
     pub when_parent_ends: ChildAtParentEnd,
     /// The canonical key text of the target's run limit when the limit is
@@ -865,11 +866,11 @@ pub struct DurableChildRequest {
 }
 
 impl DurableChildRequest {
-    pub fn new(workflow_name: impl Into<String>, plain_input: Vec<u8>) -> Self {
+    pub fn new(workflow_name: impl Into<String>, plain_input: impl Into<CallInput>) -> Self {
         Self {
             workflow_name: workflow_name.into(),
             version: None,
-            plain_input,
+            plain_input: plain_input.into(),
             priority_override: None,
             when_parent_ends: ChildAtParentEnd::Cancel,
             limit_key_json: None,
@@ -1237,6 +1238,7 @@ fn segment_refusal_of(refusal: SegmentRefusal) -> DurableBodyError {
             stored_bytes,
             limit_bytes,
         },
+        SegmentRefusal::InputAboveStoredMaximum => NewSegmentError::CarryValueAboveStoredMaximum,
     })
 }
 
@@ -1578,13 +1580,16 @@ impl DurableContext {
         let input_digest = compute_durable_input_digest(
             DurableStepKind::QueuedTask,
             &req.task_name,
-            &req.plain_input,
+            req.plain_input.replay_bytes(),
         );
         let op = DurableReplayOp::TaskStep {
             task_name: req.task_name.clone(),
             input_digest,
         };
-        let step_seq = match self.advance_start(&op, &req.plain_input).await? {
+        let step_seq = match self
+            .advance_start(&op, req.plain_input.replay_bytes())
+            .await?
+        {
             ReplayDecision::Replayed(row) => {
                 return Ok(DurableHandle {
                     step_seq: row.step_seq,
@@ -1600,16 +1605,7 @@ impl DurableContext {
             return Err(self.with_its_suspend_armed(refused));
         }
 
-        let encoded = encode_stored_bytes(
-            Some(self.codec.as_ref()),
-            &req.plain_input,
-            &CodecContext {
-                root: CodecRoot::workflow_run(self.root_workflow_run_id),
-                role: CodecRole::Input,
-            },
-            Some(self.stored_value_limit),
-        );
-        let encoded_input = match encoded {
+        let encoded_input = match self.stored_call_input(&req.plain_input) {
             Ok(encoded) => encoded,
             Err(err) => {
                 let refused = RefusedInput {
@@ -2194,14 +2190,17 @@ impl DurableContext {
         let input_digest = compute_durable_input_digest(
             DurableStepKind::ChildWorkflow,
             &req.workflow_name,
-            &req.plain_input,
+            req.plain_input.replay_bytes(),
         );
         let op = DurableReplayOp::ChildWorkflow {
             workflow_name: req.workflow_name.clone(),
             version: req.version,
             input_digest,
         };
-        let step_seq = match self.advance_start(&op, &req.plain_input).await? {
+        let step_seq = match self
+            .advance_start(&op, req.plain_input.replay_bytes())
+            .await?
+        {
             ReplayDecision::Replayed(row) => {
                 return self.child_handle(row.step_seq, row.child_workflow_run_id);
             }
@@ -2212,16 +2211,7 @@ impl DurableContext {
             return Err(self.with_its_suspend_armed(refused));
         }
 
-        let encoded = encode_stored_bytes(
-            Some(self.codec.as_ref()),
-            &req.plain_input,
-            &CodecContext {
-                root: CodecRoot::workflow_run(self.root_workflow_run_id),
-                role: CodecRole::Input,
-            },
-            Some(self.stored_value_limit),
-        );
-        let encoded_input = match encoded {
+        let encoded_input = match self.stored_call_input(&req.plain_input) {
             Ok(encoded) => encoded,
             Err(err) => {
                 let refused = RefusedInput {
@@ -2517,7 +2507,8 @@ impl DurableContext {
                 }
             }
 
-            let req_digest = workflow_request_digest(&req.workflow_name, &req.plain_input, &[]);
+            let req_digest =
+                workflow_request_digest(&req.workflow_name, req.plain_input.replay_bytes(), &[]);
             let (child_seg, child_first_seq, child_build_stage): (
                 Option<i32>,
                 Option<i32>,
@@ -4621,6 +4612,8 @@ impl DurableContext {
     /// Validates pre-conditions for transitioning to a new segment:
     /// - Refuses with [`NewSegmentError::NewSegmentWithOpenSteps`] if any step,
     ///   child, or open wait remains open in the active segment.
+    /// - Refuses an input above the stored maximum
+    ///   ([`NewSegmentError::CarryValueAboveStoredMaximum`]).
     /// - Calls no codec: the codec of a client can need the thread that makes this
     ///   call. The end of the body encodes the input. When it is too large, the
     ///   refusal is recorded at the step of this call, and the body runs again:
@@ -4629,7 +4622,7 @@ impl DurableContext {
     ///   for the wake-up driver to commit atomically after body exit.
     pub fn new_segment(
         &mut self,
-        carry_bytes: Vec<u8>,
+        carry: impl Into<CallInput>,
         target_version: Option<i16>,
     ) -> Result<DurableBodyResult, DurableBodyError> {
         if let Err(mismatch) = self.cursor.guard_not_suspended() {
@@ -4649,6 +4642,14 @@ impl DurableContext {
             self.stage_segment_refusal(refusal)?;
             return Err(segment_refusal_of(refusal));
         }
+        let carry_bytes = match carry.into() {
+            CallInput::Json(text) => text,
+            CallInput::AboveStoredMaximum => {
+                let refusal = SegmentRefusal::InputAboveStoredMaximum;
+                self.stage_segment_refusal(refusal)?;
+                return Err(segment_refusal_of(refusal));
+            }
+        };
         self.segment_call = SegmentCall::AcceptedAt {
             step_seq: self.cursor.next_seq(),
         };

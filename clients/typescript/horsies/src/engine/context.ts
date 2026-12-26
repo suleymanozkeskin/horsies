@@ -777,6 +777,20 @@ function encodedOrDefect(encoded: SchemaResult<Uint8Array>, subject: string, wha
   return encoded.value;
 }
 
+/** A value as the request of a call carries it. `above_stored_maximum` says only that its JSON is above the largest stored
+ * value: the core then gives the refusal of the call. */
+type CarriedValue = { readonly kind: "json"; readonly value: Uint8Array } | { readonly kind: "above_stored_maximum" };
+
+/** The value of a step input or a carried input for its request. A value that does not encode for another cause than its
+ * size is a defect, thrown before anything is written. */
+function carriedOrDefect(encoded: SchemaResult<Uint8Array>, subject: string, what: string): CarriedValue {
+  if (!encoded.ok && encoded.error.kind === "VALUE_TOO_LARGE") {
+    return { kind: "above_stored_maximum" };
+  }
+
+  return { kind: "json", value: encodedOrDefect(encoded, subject, what) };
+}
+
 function makeValueErased(call: CallName, detail: string): ValueErased {
   return { kind: "VALUE_ERASED", code: "VALUE_ERASED", retry: "NEVER", subject: makeSubject(call), detail };
 }
@@ -918,7 +932,10 @@ function judgeFailedCall(
           }
         : { kind: "DEFECT", cause: `${err.code} (${callFieldOfWire(err.field)}): ${err.detail}` };
     case "new_segment":
-      if (allowNewSegmentRefusal && err.refusal.kind === "carry_value_too_large") {
+      if (
+        allowNewSegmentRefusal &&
+        (err.refusal.kind === "carry_value_too_large" || err.refusal.kind === "carry_value_above_stored_maximum")
+      ) {
         return { kind: "REFUSED", refusal: makeInvalidCall("VALUE_TOO_LARGE", call, err.detail, "input") };
       }
 
@@ -2293,7 +2310,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
   ): Promise<StepOutcome<O, E>> {
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = task as TaskDefinitionInternal<I, O, E>;
-    const plainInput = encodedOrDefect(encodeSchemaBytes(def._signature.input, input), "ctx.step", "the step input");
+    const plainInput = carriedOrDefect(encodeSchemaBytes(def._signature.input, input), "ctx.step", "the step input");
 
     const call = encodeCtxRunStep({
       taskName: def.name,
@@ -2325,7 +2342,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
   ): Promise<Pending<StepOutcome<O, E>>> {
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = task as TaskDefinitionInternal<I, O, E>;
-    const plainInput = encodedOrDefect(encodeSchemaBytes(def._signature.input, input), "ctx.step", "the step input");
+    const plainInput = carriedOrDefect(encodeSchemaBytes(def._signature.input, input), "ctx.step", "the step input");
 
     const call = encodeCtxStartStep({
       taskName: def.name,
@@ -2358,7 +2375,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
 
     // Every item is encoded before the first call: one that does not encode is a defect that starts no step.
     const encoded = items.map((item, index) => ({
-      plainInput: encodedOrDefect(encodeSchemaBytes(def._signature.input, item.input), "ctx.startSteps", `the input of item ${index}`),
+      plainInput: carriedOrDefect(encodeSchemaBytes(def._signature.input, item.input), "ctx.startSteps", `the input of item ${index}`),
       priorityOverride: item.priority ?? null,
       limitKey: stepLimitKey(def._runLimit, item.input, `ctx.startSteps, item ${index}`),
       endHooks: encodeEndHooks(item.endHooks),
@@ -2403,7 +2420,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
   ): Promise<StepOutcome<O, E>> {
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = task as TaskDefinitionInternal<I, O, E>;
-    const plainInput = encodedOrDefect(encodeSchemaBytes(def._signature.input, input), "ctx.step", "the step input");
+    const plainInput = carriedOrDefect(encodeSchemaBytes(def._signature.input, input), "ctx.step", "the step input");
 
     const call = encodeCtxRunInlineStep({
       taskName: def.name,
@@ -2435,7 +2452,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
   ): Promise<StepOutcome<O, E>> {
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = task as DatabaseStepTaskDefinitionInternal<I, O, E>;
-    const plainInput = encodedOrDefect(encodeSchemaBytes(def._signature.input, input), "ctx.step", "the step input");
+    const plainInput = carriedOrDefect(encodeSchemaBytes(def._signature.input, input), "ctx.step", "the step input");
 
     const call = encodeCtxRunDatabaseStep({
       taskName: def.name,
@@ -2481,7 +2498,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
   ): Promise<unknown> {
     // SAFETY: runtime check and wire contract guarantee this narrowed type.
     const def = workflow as unknown as AnyWorkflowDefInternal;
-    const plainInput = encodedOrDefect(encodeSchemaBytes(def._signature.input, input), "ctx.step", "the step input");
+    const plainInput = carriedOrDefect(encodeSchemaBytes(def._signature.input, input), "ctx.step", "the step input");
 
     const call = encodeCtxRunChild({
       workflowName: def.name,
@@ -2534,7 +2551,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
   ): Promise<ChildPending<unknown, unknown>> {
     // SAFETY: runtime check and wire contract guarantee this narrowed type.
     const def = workflow as unknown as AnyWorkflowDefInternal;
-    const plainInput = encodedOrDefect(encodeSchemaBytes(def._signature.input, input), "ctx.step", "the step input");
+    const plainInput = carriedOrDefect(encodeSchemaBytes(def._signature.input, input), "ctx.step", "the step input");
 
     const call = encodeCtxStartChild({
       workflowName: def.name,
@@ -3711,7 +3728,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
       );
     }
 
-    const carry = encodedOrDefect(encodeSegmentInput(def._signature.input, input), "ctx.newSegment", "the carried input");
+    const carry = carriedOrDefect(encodeSegmentInput(def._signature.input, input), "ctx.newSegment", "the carried input");
     const call = encodeCtxNewSegment({ carry, targetWorkflow: def.name, targetVersion: def.version });
 
     const reply = unwrapSync("CoreDurableContext.newSegment", () =>
@@ -3729,11 +3746,11 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
 
     const ans = decodeCtxNewSegmentAnswer(reply.meta, reply.values);
 
-    if (ans.kind === "new_segment") {
-      return makeOk(makeNewSegment(ans.carry, ans.targetVersion ?? def.version));
+    if (ans.kind !== "new_segment") {
+      throw new HorsiesDefect("ctx.newSegment", `the core answered with \`${ans.kind}\`, which the call does not take`);
     }
 
-    return makeOk(makeNewSegment(carry, def.version));
+    return makeOk(makeNewSegment(ans.carry, ans.targetVersion ?? def.version));
   }
 
   origin(): Origin {

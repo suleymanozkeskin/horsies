@@ -24,6 +24,7 @@ mod absent_run_tests;
 mod body_panic;
 #[cfg(test)]
 mod broken_row_tests;
+mod call_input;
 #[cfg(test)]
 mod changed_input_tests;
 #[cfg(test)]
@@ -172,6 +173,7 @@ use crate::workflow_engine::quarantine::{
 };
 use crate::workflow_engine::step_events::{record_durable_step_change_in, StepEventScope};
 
+pub use call_input::CallInput;
 pub(crate) use database_step::{
     database_step_app_database, execute_database_step, DatabaseStepTarget, DatabaseStepTx, StepPool,
 };
