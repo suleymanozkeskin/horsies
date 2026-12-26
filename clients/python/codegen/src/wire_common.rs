@@ -246,8 +246,12 @@ class WireDecoder:
 
     def expect_slot(self, raw: object, path: str) -> bytes:
         obj = self.expect_dict(raw, path)
-        offset = self.expect_int(obj.get('offset'), f'{path}.offset')
-        length = self.expect_int(obj.get('length'), f'{path}.length')
+        offset = obj.get('offset')
+        if isinstance(offset, bool) or not isinstance(offset, int):
+            raise WireDecodeError(self.in_answer(f'{path}.offset: expected int, got {type(offset).__name__}'))
+        length = obj.get('length')
+        if isinstance(length, bool) or not isinstance(length, int):
+            raise WireDecodeError(self.in_answer(f'{path}.length: expected int, got {type(length).__name__}'))
         end = offset + length
         if offset < 0 or length < 0 or end > len(self._values):
             raise WireDecodeError(self.in_answer(f'{path}: slot [{offset}..{end}] outside value buffer of {len(self._values)} bytes'))

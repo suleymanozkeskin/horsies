@@ -10,6 +10,7 @@ from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Final, Literal, assert_never, cast
 
 from horsies._catalog import wire_ops as wo
+from horsies._catalog.wire_common import WireDecodeError, WireDecoder, WireEncoder, decode_answer_envelope
 from horsies._outcomes import (
     AttemptPublishedReadOutcome,
     BatchSent,
@@ -78,7 +79,7 @@ from horsies.core.outcome_map import (
 )
 from horsies.core.refusals import RepairedWrite, WireRefusal, decode_refusal
 from horsies.core.run_limit_key import limit_key_field, limit_key_json
-from horsies.core.telemetry import trace_of
+from horsies.core.telemetry import active_trace_wire, trace_of
 
 if TYPE_CHECKING:
     from horsies._app import KeyedSendItem, KeyedStartItem, SendItem, StartItem
@@ -456,6 +457,123 @@ def start_replayed(
             assert_never(item)
 
 
+_DUE_NOW_WIRE: Final[dict[str, object]] = {'kind': 'now'}
+_RET_FOREVER_WIRE: Final[dict[str, object]] = {'kind': 'forever'}
+_KEY_KEEP_FOREVER_WIRE: Final[dict[str, object]] = {'kind': 'forever'}
+_WF_DEADLINE_OF_VERSION_WIRE: Final[dict[str, object]] = {'kind': 'of_version'}
+_WF_FORM_GRAPH_WIRE: Final[dict[str, object]] = {'kind': 'graph'}
+_WF_FORM_DURABLE_WIRE: Final[dict[str, object]] = {'kind': 'durable_function'}
+
+
+def _enc_trace_wire(enc: WireEncoder) -> dict[str, object] | None:
+    active = active_trace_wire()
+    if active is None:
+        return None
+    trace_id, carrier = active
+    return {'trace_id': str(trace_id), 'carrier': enc.slot(carrier)}
+
+
+def _enc_opt_ret_wire(retention: Retention | None) -> dict[str, object] | None:
+    if retention is None:
+        return None
+    if retention._days is None:
+        return _RET_FOREVER_WIRE
+    return {'kind': 'days', 'days': retention._days}
+
+
+def _enc_due_wire(delay: timedelta | datetime | None, enc: WireEncoder) -> dict[str, object]:
+    if delay is None:
+        return _DUE_NOW_WIRE
+    if isinstance(delay, timedelta):
+        return {'kind': 'after', 'delay': enc.micros(delay)}
+    return {'kind': 'at', 'at': enc.epoch_micros(delay)}
+
+
+def _enc_task_deadline_wire(start_by: StartBy | None, enc: WireEncoder) -> dict[str, object] | None:
+    if start_by is None:
+        return None
+    scope: Literal['first_attempt', 'every_attempt'] = (
+        'first_attempt' if bounds_first_attempt_only(start_by) else 'every_attempt'
+    )
+    if isinstance(start_by._time, timedelta):
+        return {'kind': 'after_due', 'after': enc.micros(start_by._time), 'scope': scope}
+    return {'kind': 'at', 'at': enc.epoch_micros(start_by._time), 'scope': scope}
+
+
+def _enc_wf_deadline_wire(deadline: timedelta | datetime | None, enc: WireEncoder) -> dict[str, object]:
+    if deadline is None:
+        return _WF_DEADLINE_OF_VERSION_WIRE
+    if isinstance(deadline, timedelta):
+        return {'kind': 'after_due', 'after': enc.micros(deadline)}
+    return {'kind': 'at', 'at': enc.epoch_micros(deadline)}
+
+
+def _enc_once_wire(key: Once | None, enc: WireEncoder) -> dict[str, object] | None:
+    if key is None:
+        return None
+    keep: dict[str, object] = _KEY_KEEP_FOREVER_WIRE if key._keep is None else {'kind': 'window', 'keep': enc.micros(key._keep)}
+    return {'key': key._key, 'keep': keep}
+
+
+# SAFETY: `input_val` is the caller's input of any type; it goes unchanged to `limit_key_json`.
+def _enc_run_limit_wire(
+    run_limit: RunLimit | KeyedRunLimit | None,
+    input_val: object,
+    enc: WireEncoder,
+    call: CallName,
+    field: str,
+) -> dict[str, object] | None | InvalidCall:
+    if run_limit is None:
+        return None
+    if isinstance(run_limit, RunLimit):
+        return {'kind': 'whole', 'limit': run_limit._name}
+    match run_limit._scope:
+        case 'CREATING_RUN':
+            return {'kind': 'creating_run', 'limit': run_limit._limit._name}
+        case 'INPUT_FIELD':
+            encoded_key = limit_key_json(run_limit, input_val, call.value)
+            if isinstance(encoded_key, Err):
+                return _input_invalid(call, field, encoded_key.error.message)
+            return {
+                'kind': 'input_field',
+                'limit': run_limit._limit._name,
+                'field': limit_key_field(run_limit, call.value),
+                'value': enc.slot(encoded_key.value),
+            }
+        case other:
+            raise HorsiesDefect(call.value, f'a keyed run limit has the scope {other!r}, which the wire does not name')
+
+
+def _decode_sent_item_wire(raw: object, dec: WireDecoder, task: Task[Any, Any, Any]) -> Sent:
+    obj = dec.expect_dict(raw, 'SendTaskAnsItem')
+    tag = dec.expect_str(obj.get('kind'), 'SendTaskAnsItem.kind')
+    if tag == 'sent':
+        replayed = False
+    elif tag == 'replayed':
+        replayed = True
+    else:
+        raise WireDecodeError(dec.in_answer(f'unknown tag {tag!r} for SendTaskAnsItem'))
+    if 'run' not in obj:
+        raise WireDecodeError(dec.in_answer('missing member SendTaskAnsItem.run'))
+    run_uuid = dec.expect_uuid(obj['run'], 'SendTaskAnsItem.run')
+    return Sent(task.ref(TaskRunId._from_uuid(run_uuid)), replayed)
+
+
+def _decode_started_item_wire(raw: object, dec: WireDecoder, workflow: WorkflowDefinition) -> Started:
+    obj = dec.expect_dict(raw, 'StartWorkflowAnsAnswerItem')
+    tag = dec.expect_str(obj.get('kind'), 'StartWorkflowAnsAnswerItem.kind')
+    if tag == 'started':
+        replayed = False
+    elif tag == 'replayed':
+        replayed = True
+    else:
+        raise WireDecodeError(dec.in_answer(f'unknown tag {tag!r} for StartWorkflowAnsAnswerItem'))
+    if 'run' not in obj:
+        raise WireDecodeError(dec.in_answer('missing member StartWorkflowAnsAnswerItem.run'))
+    run_uuid = dec.expect_uuid(obj['run'], 'StartWorkflowAnsAnswerItem.run')
+    return Started(workflow.ref(WorkflowRunId._from_uuid(run_uuid)), replayed)
+
+
 # SAFETY: `input_val` is the caller's input of any type; `_encoded` refuses a value that cannot cross the wire before the call is built.
 def build_send_task_call(
     task: SentTask,
@@ -477,32 +595,33 @@ def build_send_task_call(
     refused_key = key_refusal(CallName.SEND, 'key', key)
     if refused_key is not None:
         return refused_key
-    rl = encode_run_limit(
-        _run_limit_to_send(task),
-        input_val,
-        wo.SendTaskReqItemRunLimitWhole,
-        wo.SendTaskReqItemRunLimitInputField,
-        wo.SendTaskReqItemRunLimitCreatingRun,
-        CallName.SEND,
-        'input',
-    )
+    enc = WireEncoder()
+    args: dict[str, object] = {'task': {'name': task.name}}
+    trace_obj = _enc_trace_wire(enc)
+    if trace_obj is not None:
+        args['trace'] = trace_obj
+    item: dict[str, object] = {'input': enc.slot(plain_input)}
+    if priority is not None:
+        item['priority'] = priority
+    if queue is not None:
+        item['queue'] = queue.name
+    ret_obj = _enc_opt_ret_wire(retention)
+    if ret_obj is not None:
+        item['retention'] = ret_obj
+    item['due'] = _enc_due_wire(delay, enc)
+    dl_obj = _enc_task_deadline_wire(start_by, enc)
+    if dl_obj is not None:
+        item['deadline'] = dl_obj
+    key_obj = _enc_once_wire(key, enc)
+    if key_obj is not None:
+        item['key'] = key_obj
+    rl = _enc_run_limit_wire(_run_limit_to_send(task), input_val, enc, CallName.SEND, 'input')
     if isinstance(rl, InvalidCall):
         return rl
-    req = wo.SendTaskReq(
-        task=wo.SendTaskReqTask(name=task.name),
-        trace=trace_of(wo.SendTaskReqTrace),
-        item=wo.SendTaskReqItem(
-            input=plain_input,
-            priority=priority,
-            queue=queue.name if queue is not None else None,
-            retention=_encode_opt_ret(retention, wo.SendTaskReqItemRetentionDays, wo.SendTaskReqItemRetentionForever),
-            due=_encode_due(delay, wo.SendTaskReqItemDueNow, wo.SendTaskReqItemDueAt, wo.SendTaskReqItemDueAfter),
-            deadline=_encode_task_deadline(start_by, wo.SendTaskReqItemDeadlineAt, wo.SendTaskReqItemDeadlineAfterDue),
-            key=_encode_once(key, wo.SendTaskReqItemKey, wo.SendTaskReqItemKeyKeepWindow, wo.SendTaskReqItemKeyKeepForever),
-            run_limit=rl,
-        ),
-    )
-    return wo.encode_send_task(req)
+    if rl is not None:
+        item['run_limit'] = rl
+    args['item'] = item
+    return enc.finish({'op': 'send_task', 'args': args})
 
 
 def decode_send_task_reply(
@@ -518,9 +637,12 @@ def decode_send_task_reply(
             decoder=lambda r: r,
         ))
 
-    ans = wo.decode_send_task_answer(meta, values)
-    item = ans.item
-    return Sent(task.ref(TaskRunId._from_uuid(item.run)), send_replayed(item))
+    raw_answer = decode_answer_envelope(meta)
+    dec = WireDecoder(values, 'send_task.answer')
+    obj = dec.expect_dict(raw_answer, 'SendTaskAns')
+    if 'item' not in obj:
+        raise WireDecodeError(dec.in_answer('missing member SendTaskAns.item'))
+    return _decode_sent_item_wire(obj['item'], dec, task)
 
 
 def _run_limit_depends_on_input(run_limit: RunLimit | KeyedRunLimit | None) -> bool:
@@ -530,20 +652,15 @@ def _run_limit_depends_on_input(run_limit: RunLimit | KeyedRunLimit | None) -> b
 def build_send_batch_call(task: SentTask, items: Sequence[SendItem[Any] | KeyedSendItem[Any]]) -> tuple[bytes, bytes] | BatchItemRefused:
     run_limit = _run_limit_to_send(task)
     per_item_limit = _run_limit_depends_on_input(run_limit)
-    static_rl = (
-        None
-        if per_item_limit
-        else encode_run_limit(
-            run_limit,
-            None,
-            wo.SendTaskBatchReqItemsItemRunLimitWhole,
-            wo.SendTaskBatchReqItemsItemRunLimitInputField,
-            wo.SendTaskBatchReqItemsItemRunLimitCreatingRun,
-            CallName.SEND_BATCH,
-            'input',
-        )
-    )
-    wire_items: list[wo.SendTaskBatchReqItemsItem] = []
+    enc = WireEncoder()
+    args: dict[str, object] = {'task': {'name': task.name}}
+    trace_obj = _enc_trace_wire(enc)
+    if trace_obj is not None:
+        args['trace'] = trace_obj
+    static_rl = None if per_item_limit else _enc_run_limit_wire(run_limit, None, enc, CallName.SEND_BATCH, 'input')
+    if isinstance(static_rl, InvalidCall):
+        return _refused_item(0, static_rl)
+    wire_items: list[dict[str, object]] = []
     for index, it in enumerate(items):
         plain_input = _encoded(it._input, CallName.SEND_BATCH, 'input', declared=task._input_type)
         if isinstance(plain_input, InvalidCall):
@@ -554,35 +671,29 @@ def build_send_batch_call(task: SentTask, items: Sequence[SendItem[Any] | KeyedS
         refused_key = key_refusal(CallName.SEND_BATCH, 'key', getattr(it, '_key', None))
         if refused_key is not None:
             return _refused_item(index, refused_key)
-        rl = (
-            encode_run_limit(
-                run_limit,
-                it._input,
-                wo.SendTaskBatchReqItemsItemRunLimitWhole,
-                wo.SendTaskBatchReqItemsItemRunLimitInputField,
-                wo.SendTaskBatchReqItemsItemRunLimitCreatingRun,
-                CallName.SEND_BATCH,
-                'input',
-            )
-            if per_item_limit
-            else static_rl
-        )
+        item_obj: dict[str, object] = {'input': enc.slot(plain_input)}
+        if it._priority is not None:
+            item_obj['priority'] = it._priority
+        if it._queue is not None:
+            item_obj['queue'] = it._queue.name
+        ret_obj = _enc_opt_ret_wire(it._retention)
+        if ret_obj is not None:
+            item_obj['retention'] = ret_obj
+        item_obj['due'] = _enc_due_wire(it._delay, enc)
+        dl_obj = _enc_task_deadline_wire(it._start_by, enc)
+        if dl_obj is not None:
+            item_obj['deadline'] = dl_obj
+        key_obj = _enc_once_wire(it._key, enc)
+        if key_obj is not None:
+            item_obj['key'] = key_obj
+        rl = _enc_run_limit_wire(run_limit, it._input, enc, CallName.SEND_BATCH, 'input') if per_item_limit else static_rl
         if isinstance(rl, InvalidCall):
             return _refused_item(index, rl)
-        wire_items.append(
-            wo.SendTaskBatchReqItemsItem(
-                input=plain_input,
-                priority=it._priority,
-                queue=it._queue.name if it._queue is not None else None,
-                retention=_encode_opt_ret(it._retention, wo.SendTaskBatchReqItemsItemRetentionDays, wo.SendTaskBatchReqItemsItemRetentionForever),
-                due=_encode_due(it._delay, wo.SendTaskBatchReqItemsItemDueNow, wo.SendTaskBatchReqItemsItemDueAt, wo.SendTaskBatchReqItemsItemDueAfter),
-                deadline=_encode_task_deadline(it._start_by, wo.SendTaskBatchReqItemsItemDeadlineAt, wo.SendTaskBatchReqItemsItemDeadlineAfterDue),
-                key=_encode_once(it._key, wo.SendTaskBatchReqItemsItemKey, wo.SendTaskBatchReqItemsItemKeyKeepWindow, wo.SendTaskBatchReqItemsItemKeyKeepForever),
-                run_limit=rl,
-            )
-        )
-    req = wo.SendTaskBatchReq(task=wo.SendTaskBatchReqTask(name=task.name), trace=trace_of(wo.SendTaskBatchReqTrace), items=wire_items)
-    return wo.encode_send_task_batch(req)
+        if rl is not None:
+            item_obj['run_limit'] = rl
+        wire_items.append(item_obj)
+    args['items'] = wire_items
+    return enc.finish({'op': 'send_task_batch', 'args': args})
 
 
 def decode_send_batch_reply(
@@ -597,8 +708,13 @@ def decode_send_batch_reply(
             decoder=lambda r: r,
         ))
 
-    ans = wo.decode_send_task_batch_answer(meta, values)
-    return BatchSent(tuple(Sent(task.ref(TaskRunId._from_uuid(it.run)), send_replayed(it)) for it in ans.items))
+    raw_answer = decode_answer_envelope(meta)
+    dec = WireDecoder(values, 'send_task_batch.answer')
+    obj = dec.expect_dict(raw_answer, 'SendTaskBatchAns')
+    if 'items' not in obj:
+        raise WireDecodeError(dec.in_answer('missing member SendTaskBatchAns.items'))
+    raw_items = dec.expect_list(obj['items'], 'SendTaskBatchAns.items')
+    return BatchSent(tuple(_decode_sent_item_wire(it, dec, task) for it in raw_items))
 
 
 # SAFETY: `input_val` is the caller's input of any type; `_encoded` refuses a value that cannot cross the wire before the call is built.
@@ -621,31 +737,30 @@ def build_start_workflow_call(
     refused_key = key_refusal(CallName.START, 'key', key)
     if refused_key is not None:
         return refused_key
-    rl = encode_run_limit(
-        workflow._run_limit,
-        input_val,
-        wo.StartWorkflowReqItemRunLimitWhole,
-        wo.StartWorkflowReqItemRunLimitInputField,
-        wo.StartWorkflowReqItemRunLimitCreatingRun,
-        CallName.START,
-        'input',
-    )
+    enc = WireEncoder()
+    wf_form = _WF_FORM_GRAPH_WIRE if isinstance(workflow, Graph) else _WF_FORM_DURABLE_WIRE
+    args: dict[str, object] = {'workflow': {'name': workflow.name, 'version': workflow.version, 'form': wf_form}}
+    trace_obj = _enc_trace_wire(enc)
+    if trace_obj is not None:
+        args['trace'] = trace_obj
+    item: dict[str, object] = {'input': enc.slot(plain_input)}
+    if priority is not None:
+        item['priority'] = priority
+    ret_obj = _enc_opt_ret_wire(retention)
+    if ret_obj is not None:
+        item['retention'] = ret_obj
+    item['due'] = _enc_due_wire(delay, enc)
+    item['deadline'] = _enc_wf_deadline_wire(deadline, enc)
+    key_obj = _enc_once_wire(key, enc)
+    if key_obj is not None:
+        item['key'] = key_obj
+    rl = _enc_run_limit_wire(workflow._run_limit, input_val, enc, CallName.START, 'input')
     if isinstance(rl, InvalidCall):
         return rl
-    req = wo.StartWorkflowReq(
-        workflow=wo.StartWorkflowReqWorkflow(name=workflow.name, version=workflow.version, form=_form_of(workflow, wo.StartWorkflowReqWorkflowFormGraph, wo.StartWorkflowReqWorkflowFormDurableFunction)),
-        trace=trace_of(wo.StartWorkflowReqTrace),
-        item=wo.StartWorkflowReqItem(
-            input=plain_input,
-            priority=priority,
-            retention=_encode_opt_ret(retention, wo.StartWorkflowReqItemRetentionDays, wo.StartWorkflowReqItemRetentionForever),
-            due=_encode_due(delay, wo.StartWorkflowReqItemDueNow, wo.StartWorkflowReqItemDueAt, wo.StartWorkflowReqItemDueAfter),
-            deadline=_encode_wf_deadline(deadline, wo.StartWorkflowReqItemDeadlineOfVersion, wo.StartWorkflowReqItemDeadlineAt, wo.StartWorkflowReqItemDeadlineAfterDue),
-            key=_encode_once(key, wo.StartWorkflowReqItemKey, wo.StartWorkflowReqItemKeyKeepWindow, wo.StartWorkflowReqItemKeyKeepForever),
-            run_limit=rl,
-        ),
-    )
-    return wo.encode_start_workflow(req)
+    if rl is not None:
+        item['run_limit'] = rl
+    args['item'] = item
+    return enc.finish({'op': 'start_workflow', 'args': args})
 
 
 def decode_start_workflow_reply(
@@ -661,28 +776,30 @@ def decode_start_workflow_reply(
             decoder=lambda r: r,
         ))
 
-    ans = wo.decode_start_workflow_answer(meta, values)
-    item = ans.answer.item
-    return Started(workflow.ref(WorkflowRunId._from_uuid(item.run)), start_replayed(item))
+    raw_answer = decode_answer_envelope(meta)
+    dec = WireDecoder(values, 'start_workflow.answer')
+    obj = dec.expect_dict(raw_answer, 'StartWorkflowAns')
+    if 'answer' not in obj:
+        raise WireDecodeError(dec.in_answer('missing member StartWorkflowAns.answer'))
+    ans_obj = dec.expect_dict(obj['answer'], 'StartWorkflowAnsAnswer')
+    if 'item' not in ans_obj:
+        raise WireDecodeError(dec.in_answer('missing member StartWorkflowAnsAnswer.item'))
+    return _decode_started_item_wire(ans_obj['item'], dec, workflow)
 
 
 def build_start_batch_call(workflow: WorkflowDefinition, items: Sequence[StartItem[Any] | KeyedStartItem[Any]]) -> tuple[bytes, bytes] | BatchItemRefused:
     run_limit = workflow._run_limit
     per_item_limit = _run_limit_depends_on_input(run_limit)
-    static_rl = (
-        None
-        if per_item_limit
-        else encode_run_limit(
-            run_limit,
-            None,
-            wo.StartWorkflowBatchReqItemsItemRunLimitWhole,
-            wo.StartWorkflowBatchReqItemsItemRunLimitInputField,
-            wo.StartWorkflowBatchReqItemsItemRunLimitCreatingRun,
-            CallName.START_BATCH,
-            'input',
-        )
-    )
-    wire_items: list[wo.StartWorkflowBatchReqItemsItem] = []
+    enc = WireEncoder()
+    wf_form = _WF_FORM_GRAPH_WIRE if isinstance(workflow, Graph) else _WF_FORM_DURABLE_WIRE
+    args: dict[str, object] = {'workflow': {'name': workflow.name, 'version': workflow.version, 'form': wf_form}}
+    trace_obj = _enc_trace_wire(enc)
+    if trace_obj is not None:
+        args['trace'] = trace_obj
+    static_rl = None if per_item_limit else _enc_run_limit_wire(run_limit, None, enc, CallName.START_BATCH, 'input')
+    if isinstance(static_rl, InvalidCall):
+        return _refused_item(0, static_rl)
+    wire_items: list[dict[str, object]] = []
     for index, it in enumerate(items):
         plain_input = _encoded(it._input, CallName.START_BATCH, 'input', declared=workflow._input_type)
         if isinstance(plain_input, InvalidCall):
@@ -693,38 +810,25 @@ def build_start_batch_call(workflow: WorkflowDefinition, items: Sequence[StartIt
         refused_key = key_refusal(CallName.START_BATCH, 'key', getattr(it, '_key', None))
         if refused_key is not None:
             return _refused_item(index, refused_key)
-        rl = (
-            encode_run_limit(
-                run_limit,
-                it._input,
-                wo.StartWorkflowBatchReqItemsItemRunLimitWhole,
-                wo.StartWorkflowBatchReqItemsItemRunLimitInputField,
-                wo.StartWorkflowBatchReqItemsItemRunLimitCreatingRun,
-                CallName.START_BATCH,
-                'input',
-            )
-            if per_item_limit
-            else static_rl
-        )
+        item_obj: dict[str, object] = {'input': enc.slot(plain_input)}
+        if it._priority is not None:
+            item_obj['priority'] = it._priority
+        ret_obj = _enc_opt_ret_wire(it._retention)
+        if ret_obj is not None:
+            item_obj['retention'] = ret_obj
+        item_obj['due'] = _enc_due_wire(it._delay, enc)
+        item_obj['deadline'] = _enc_wf_deadline_wire(it._deadline, enc)
+        key_obj = _enc_once_wire(it._key, enc)
+        if key_obj is not None:
+            item_obj['key'] = key_obj
+        rl = _enc_run_limit_wire(run_limit, it._input, enc, CallName.START_BATCH, 'input') if per_item_limit else static_rl
         if isinstance(rl, InvalidCall):
             return _refused_item(index, rl)
-        wire_items.append(
-            wo.StartWorkflowBatchReqItemsItem(
-                input=plain_input,
-                priority=it._priority,
-                retention=_encode_opt_ret(it._retention, wo.StartWorkflowBatchReqItemsItemRetentionDays, wo.StartWorkflowBatchReqItemsItemRetentionForever),
-                due=_encode_due(it._delay, wo.StartWorkflowBatchReqItemsItemDueNow, wo.StartWorkflowBatchReqItemsItemDueAt, wo.StartWorkflowBatchReqItemsItemDueAfter),
-                deadline=_encode_wf_deadline(it._deadline, wo.StartWorkflowBatchReqItemsItemDeadlineOfVersion, wo.StartWorkflowBatchReqItemsItemDeadlineAt, wo.StartWorkflowBatchReqItemsItemDeadlineAfterDue),
-                key=_encode_once(it._key, wo.StartWorkflowBatchReqItemsItemKey, wo.StartWorkflowBatchReqItemsItemKeyKeepWindow, wo.StartWorkflowBatchReqItemsItemKeyKeepForever),
-                run_limit=rl,
-            )
-        )
-    req = wo.StartWorkflowBatchReq(
-        workflow=wo.StartWorkflowBatchReqWorkflow(name=workflow.name, version=workflow.version, form=_form_of(workflow, wo.StartWorkflowBatchReqWorkflowFormGraph, wo.StartWorkflowBatchReqWorkflowFormDurableFunction)),
-        trace=trace_of(wo.StartWorkflowBatchReqTrace),
-        items=wire_items,
-    )
-    return wo.encode_start_workflow_batch(req)
+        if rl is not None:
+            item_obj['run_limit'] = rl
+        wire_items.append(item_obj)
+    args['items'] = wire_items
+    return enc.finish({'op': 'start_workflow_batch', 'args': args})
 
 
 def decode_start_batch_reply(
@@ -739,10 +843,16 @@ def decode_start_batch_reply(
             decoder=lambda r: r,
         ))
 
-    ans = wo.decode_start_workflow_batch_answer(meta, values)
-    return BatchStarted(
-        tuple(Started(workflow.ref(WorkflowRunId._from_uuid(it.run)), start_replayed(it)) for it in ans.answer.items)
-    )
+    raw_answer = decode_answer_envelope(meta)
+    dec = WireDecoder(values, 'start_workflow_batch.answer')
+    obj = dec.expect_dict(raw_answer, 'StartWorkflowBatchAns')
+    if 'answer' not in obj:
+        raise WireDecodeError(dec.in_answer('missing member StartWorkflowBatchAns.answer'))
+    ans_obj = dec.expect_dict(obj['answer'], 'StartWorkflowBatchAnsAnswer')
+    if 'items' not in ans_obj:
+        raise WireDecodeError(dec.in_answer('missing member StartWorkflowBatchAnsAnswer.items'))
+    raw_items = dec.expect_list(ans_obj['items'], 'StartWorkflowBatchAnsAnswer.items')
+    return BatchStarted(tuple(_decode_started_item_wire(it, dec, workflow) for it in raw_items))
 
 
 def build_signal_call(

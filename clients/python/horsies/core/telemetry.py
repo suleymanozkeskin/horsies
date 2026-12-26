@@ -160,6 +160,15 @@ def _active_trace() -> tuple[uuid.UUID, str] | None:
     return uuid.UUID(int=span_context.trace_id), text
 
 
+def active_trace_wire() -> tuple[uuid.UUID, bytes] | None:
+    """The context of the active OpenTelemetry span as `(trace_id, carrier_ascii_bytes)`, or None."""
+    active = _active_trace()
+    if active is None:
+        return None
+    trace_id, text = active
+    return trace_id, text.encode('ascii')
+
+
 def trace_of(trace_type: type[_TraceT]) -> _TraceT | None:
     """The context of the active OpenTelemetry span as the send wire type `trace_type` (`trace_id`, `carrier` bytes), or None."""
     active = _active_trace()
