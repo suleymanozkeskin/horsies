@@ -56,6 +56,7 @@ use crate::broker::terminalization::{
     EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome, EndTaskRunRetry,
 };
 use crate::catalog::{BuiltInCode, SeatEndCode};
+use crate::core::codec::JsonText;
 use crate::core::config::payload::{enforce_payload_policy, PayloadKind, PayloadPolicy};
 use crate::core::lifecycle::{decide_solo_probation, AttemptFence, ExitFacts};
 use crate::core::task::error::TaskError;
@@ -233,7 +234,7 @@ fn read_value(task: &ClaimedTask, value: ReportedValue, policy: &PayloadPolicy) 
 fn read_error(task: &ClaimedTask, error: TaskError) -> ReadEnd {
     let error_code = error.error_code.to_string();
     let retry_delay = compute_retry_delay(task, Some(&error_code));
-    let error_data = error.data.as_ref().and_then(|v| serde_json::to_vec(v).ok());
+    let error_data = error.data.map(JsonText::into_bytes);
     ReadEnd::Failed {
         seat_end: SeatEndCode::BodyEnded,
         exit_facts: None,

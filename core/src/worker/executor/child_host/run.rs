@@ -161,17 +161,16 @@ impl RunFacts {
 }
 
 /// The text of the envelope of a task error.
-fn error_envelope_text(error: TaskError) -> String {
-    crate::core::codec::task_result_to_json_string(&TaskResult::<serde_json::Value>::Err(error))
+fn error_envelope_text(failed: &TaskResult<serde_json::Value>) -> String {
+    crate::core::codec::task_result_to_json_string(failed)
         .expect("a task error holds only JSON values, so its envelope encodes")
 }
 
 /// The envelope of a task error.
 fn error_envelope(error: TaskError) -> RunEnd {
-    let envelope = error_envelope_text(error.clone());
-    RunEnd::Result(ReportedResult::Error(ReportedError::written(
-        error, envelope,
-    )))
+    let failed = TaskResult::Err(error);
+    let envelope = error_envelope_text(&failed);
+    RunEnd::Result(ReportedResult::Error(ReportedError::written(envelope)))
 }
 
 /// The end of a run of task `task_name` whose stored options the worker
