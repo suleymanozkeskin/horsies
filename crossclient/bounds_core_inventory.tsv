@@ -153,6 +153,7 @@ core/src/broker/outbox/held_workflow_calls.rs	ANSWER_TAG_WORKFLOW_STARTED	u8	6	n
 core/src/broker/outbox/held_workflow_reruns.rs	ANSWER_TAG_WORKFLOW_RERUN_KEY_REPLAYED	u8	13	no
 core/src/broker/outbox/held_workflow_reruns.rs	ANSWER_TAG_WORKFLOW_RERUN_STARTED	u8	12	no
 core/src/broker/outbox/names_test_rows.rs	FIXTURE_RETENTION	OutboxRetention	OutboxRetention::Days(14)	no
+core/src/broker/output_chunks.rs	LAST_CHUNK_NUMBER	i32	i32::MAX - 1	no
 core/src/broker/owed_notices.rs	COMMIT_WATCH_SHORTEST_DELAY	Duration	Duration::from_millis(1)	no
 core/src/broker/owed_notices.rs	DRAINS_PER_RUN	u32	OUTBOX_ROW_BOUND.div_ceil(DRAIN_ROW_LIMIT as u32) + 1	no
 core/src/broker/owed_notices.rs	DRAIN_MEMORY_BOUND_BYTES	usize	8 * 1024 * 1024	no
@@ -212,6 +213,7 @@ core/src/check/types.rs	CHECK_PROBLEM_LIST_MAXIMUM	usize	10_000	no
 core/src/check/types.rs	CHECK_REMEDY_MAXIMUM_BYTES	usize	240	no
 core/src/check/types.rs	CHECK_TEXT_MAXIMUM_BYTES	usize	1_024	no
 core/src/client/config.rs	OTLP_ENDPOINT_MAXIMUM_BYTES	usize	2_048	yes
+core/src/client/connected/cut_outputs.rs	REMEMBERED_ATTEMPTS	usize	256	no
 core/src/client/connected/schema_watch.rs	SCHEMA_CHECK_INTERVAL	Duration	Duration::from_secs(30)	no
 core/src/client/defaults.rs	DAY_SECONDS	u64	86_400	no
 core/src/client/give_up.rs	RETRY_PAUSE_CEILING	Duration	Duration::from_millis(500)	no
@@ -508,6 +510,9 @@ core/src/core/task/options.rs	MIN_RETRY_INTERVAL_MICROS	u64	1_000_000	yes
 core/src/core/task/options.rs	NANOS_PER_MICRO	u32	1_000	no
 core/src/core/task/options.rs	RETRY_POLICY_ATTEMPTS_MAXIMUM	i64	MAX_RETRIES as i64 + 1	yes
 core/src/core/task/options.rs	RETRY_POLICY_ATTEMPTS_MINIMUM	i64	MIN_RETRIES as i64 + 1	yes
+core/src/core/task/output_limit.rs	DEFAULT_OUTPUT_LIMIT_BYTES	NonZeroU64	NonZeroU64::new(1_073_741_824).unwrap()	no
+core/src/core/task/output_limit.rs	OUTPUT_CHUNK_ROW_BYTES	u64	112	no
+core/src/core/task/output_limit.rs	OUTPUT_LIMIT_MAXIMUM_BYTES	u64	i64::MAX.unsigned_abs()	no
 core/src/core/task/result_blocks.rs	MIN_STORED_SIZE	u64	2 * 1024 * 1024	no
 core/src/core/task/result_blocks.rs	RESULT_BLOCK_BYTES	usize	1 << 20	no
 core/src/core/value_codec.rs	CODEC_HEADER_CUSTOM	u8	0x01	no
@@ -706,6 +711,7 @@ core/src/test_support/isolation.rs	LOCK_WAIT_LIMIT	Duration	Duration::from_secs(
 core/src/test_support/listening.rs	LISTEN_WAIT	Duration	Duration::from_secs(20)	no
 core/src/test_support/listening.rs	POLL	Duration	Duration::from_millis(10)	no
 core/src/test_support/listening.rs	READ_AFTER_LISTEN	Duration	Duration::from_millis(150)	no
+core/src/test_support/lock_waits.rs	SEEN_WITHIN	Duration	Duration::from_secs(10)	no
 core/src/test_support/log_capture.rs	MAX_CAPTURED_EVENTS	usize	10_000	no
 core/src/test_support/mod.rs	MIGRATED_POOL_CONNECTIONS	u32	5	no
 core/src/test_support/mod.rs	TEST_KEY_HORIZON	crate::KeyHorizon	match crate::KeyHorizon::from_days(1) {	no

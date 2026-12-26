@@ -13,11 +13,12 @@
 //!   ([`effective_default_retention`]: `DeclaredDefinitions::default_retention`,
 //!   or [`DEFAULT_DEFINITION_RETENTION_DAYS`] when not set);
 //! - cancel grace: [`DEFAULT_CANCEL_GRACE_MICROS`] for `SHARED_ASYNC` and for
-//!   `ISOLATED` unless `on_stop_request` is `LeaveToBody`.
+//!   `ISOLATED` unless `on_stop_request` is `LeaveToBody`;
+//! - output limit: [`DEFAULT_OUTPUT_LIMIT_BYTES`] for each attempt.
 //!
 //! Each option applies where its definition has it: a queued task has the
-//! queue, the retry, the retention and (when its mode and stop policy take a
-//! grace) the cancel grace; a database step task has the retry; a workflow
+//! queue, the retry, the retention, the output limit and (when its mode and
+//! stop policy take a grace) the cancel grace; a database step task has the retry; a workflow
 //! version has the queue of its wake-ups and the retention.
 
 #![deny(
@@ -33,11 +34,11 @@ use crate::broker::registries::ExecutionMode;
 use crate::check::client_problem::CheckSubject;
 use crate::check::declared::{
     DeclaredCancelGrace, DeclaredDefinitions, DeclaredNumber, DeclaredOnStopRequest,
-    DeclaredRetention, DeclaredTask, DeclaredTaskPlacement, DeclaredTaskRetry,
+    DeclaredOutputLimit, DeclaredRetention, DeclaredTask, DeclaredTaskPlacement, DeclaredTaskRetry,
     DeclaredWorkflowVersion,
 };
 use crate::core::config::queue::{DEFAULT_QUEUE_NAME, DEFAULT_QUEUE_PRIORITY};
-use crate::core::task::DEFAULT_CANCEL_GRACE_MICROS;
+use crate::core::task::{DEFAULT_CANCEL_GRACE_MICROS, DEFAULT_OUTPUT_LIMIT_BYTES};
 
 pub use super::generated_defaults::DEFAULT_DEFINITION_RETENTION_DAYS;
 
@@ -48,15 +49,17 @@ pub enum DefaultedOption {
     Retry,
     Retention,
     CancelGrace,
+    OutputLimit,
 }
 
 impl DefaultedOption {
     /// Every option, in the order that a definition lists them.
-    pub const ALL: [DefaultedOption; 4] = [
+    pub const ALL: [DefaultedOption; 5] = [
         DefaultedOption::Queue,
         DefaultedOption::Retry,
         DefaultedOption::Retention,
         DefaultedOption::CancelGrace,
+        DefaultedOption::OutputLimit,
     ];
 
     /// The wire text of the option. Pure.
@@ -66,6 +69,7 @@ impl DefaultedOption {
             DefaultedOption::Retry => "RETRY",
             DefaultedOption::Retention => "RETENTION",
             DefaultedOption::CancelGrace => "CANCEL_GRACE",
+            DefaultedOption::OutputLimit => "OUTPUT_LIMIT",
         }
     }
 }
@@ -82,6 +86,8 @@ pub enum UsedDefault {
     Retention(DeclaredRetention),
     /// The cancel grace [`DEFAULT_CANCEL_GRACE_MICROS`].
     CancelGrace,
+    /// The output limit [`DEFAULT_OUTPUT_LIMIT_BYTES`].
+    OutputLimit,
 }
 
 impl UsedDefault {
@@ -92,11 +98,12 @@ impl UsedDefault {
             UsedDefault::Retry => DefaultedOption::Retry,
             UsedDefault::Retention(_) => DefaultedOption::Retention,
             UsedDefault::CancelGrace => DefaultedOption::CancelGrace,
+            UsedDefault::OutputLimit => DefaultedOption::OutputLimit,
         }
     }
 
     /// The value as `check` prints it: `default (priority 50)`,
-    /// `none (at most one attempt)`, `7 days`, `forever`, `5 s`. Pure.
+    /// `none (at most one attempt)`, `7 days`, `forever`, `5 s`, `1 GiB`. Pure.
     pub fn value_text(&self) -> String {
         match self {
             UsedDefault::Queue => {
@@ -109,6 +116,9 @@ impl UsedDefault {
             }
             UsedDefault::Retention(DeclaredRetention::Days(days)) => format!("{days} days"),
             UsedDefault::CancelGrace => seconds_text(DEFAULT_CANCEL_GRACE_MICROS),
+            UsedDefault::OutputLimit => {
+                format!("{} GiB", DEFAULT_OUTPUT_LIMIT_BYTES.get() >> 30)
+            }
         }
     }
 }
@@ -223,6 +233,7 @@ fn task_defaults(definitions: &DeclaredDefinitions, task: &DeclaredTask) -> Vec<
             execution_mode,
             cancel_grace,
             on_stop_request,
+            output_limit,
             retention,
             ..
         } => {
@@ -239,6 +250,9 @@ fn task_defaults(definitions: &DeclaredDefinitions, task: &DeclaredTask) -> Vec<
             }
             if uses_default_cancel_grace(cancel_grace, *execution_mode, *on_stop_request) {
                 used.push(UsedDefault::CancelGrace);
+            }
+            if *output_limit == DeclaredOutputLimit::NotSet {
+                used.push(UsedDefault::OutputLimit);
             }
         }
         DeclaredTaskPlacement::DatabaseStep => {
@@ -358,6 +372,7 @@ mod tests {
                         UsedDefault::Retry,
                         UsedDefault::Retention(days(7)),
                         UsedDefault::CancelGrace,
+                        UsedDefault::OutputLimit,
                     ],
                 },
                 DefinitionDefaults {
@@ -367,6 +382,7 @@ mod tests {
                         UsedDefault::Retry,
                         UsedDefault::Retention(days(7)),
                         UsedDefault::CancelGrace,
+                        UsedDefault::OutputLimit,
                     ],
                 },
                 DefinitionDefaults {
@@ -385,10 +401,18 @@ mod tests {
     fn an_explicit_value_equal_to_the_default_is_not_listed_as_a_default() {
         let declared = DeclaredDefinitions::widened_for_test(&clean_definitions());
         // `widened_for_test` sets queue, retention, and retry explicitly, and
-        // leaves cancel_grace NotSet.
+        // leaves cancel_grace and output_limit NotSet.
         let mut explicit = declared;
         for task in &mut explicit.tasks {
-            if let DeclaredTaskPlacement::Queued { cancel_grace, .. } = &mut task.placement {
+            if let DeclaredTaskPlacement::Queued {
+                cancel_grace,
+                output_limit,
+                ..
+            } = &mut task.placement
+            {
+                *output_limit = DeclaredOutputLimit::AtMost(DeclaredNumber::Whole(
+                    i64::try_from(DEFAULT_OUTPUT_LIMIT_BYTES.get()).expect("fits"),
+                ));
                 *cancel_grace = DeclaredCancelGrace::Microseconds(DeclaredNumber::Whole(
                     i64::try_from(DEFAULT_CANCEL_GRACE_MICROS).expect("fits"),
                 ));
@@ -434,6 +458,7 @@ mod tests {
                 UsedDefault::Queue,
                 UsedDefault::Retry,
                 UsedDefault::Retention(days(7)),
+                UsedDefault::OutputLimit,
             ]
         );
     }
@@ -493,13 +518,27 @@ mod tests {
                 DefaultedOption::CancelGrace,
                 "5 s",
             ),
+            (
+                UsedDefault::OutputLimit,
+                DefaultedOption::OutputLimit,
+                "1 GiB",
+            ),
         ];
         for (used, option, text) in cases {
             assert_eq!(used.option(), option);
             assert_eq!(used.value_text(), text);
         }
         let texts: Vec<&str> = DefaultedOption::ALL.map(DefaultedOption::as_text).to_vec();
-        assert_eq!(texts, ["QUEUE", "RETRY", "RETENTION", "CANCEL_GRACE"]);
+        assert_eq!(
+            texts,
+            [
+                "QUEUE",
+                "RETRY",
+                "RETENTION",
+                "CANCEL_GRACE",
+                "OUTPUT_LIMIT"
+            ]
+        );
     }
 
     #[test]

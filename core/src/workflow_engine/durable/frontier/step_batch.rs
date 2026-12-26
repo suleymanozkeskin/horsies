@@ -11,8 +11,9 @@
 //! between two groups leaves the items of the first one recorded, and the replay starts
 //! the rest.
 //!
-//! A full run limit that refuses and a passed deadline end the step of their item with
-//! that failure, as at a single start. The other items start.
+//! A full run limit that refuses, a passed deadline and an input above the stored value
+//! limit end the step of their item with that failure, as at a single start. The other
+//! items start.
 
 #![deny(
     clippy::too_many_lines,
@@ -30,6 +31,9 @@ use super::step_task::RegisteredStepTask;
 use super::*;
 use crate::broker::run_limits::{arrive_new_runs, NewRun, NewRunArrival, NewRunKind};
 use crate::core::defaults::{BATCH_ITEM_MAXIMUM, START_STEPS_ITEM_MAXIMUM};
+use crate::workflow_engine::durable::invalid_call::{
+    step_input_not_encoded, StepInputNotStored, StepInputTooLarge,
+};
 use crate::workflow_engine::durable::step_deadline::ResolvedStepDeadline;
 use crate::workflow_engine::durable::step_hooks::read_declared_step_hook_plans_in;
 use crate::workflow_engine::hooks::model::EndHookList;
@@ -65,7 +69,8 @@ pub(super) struct NewBatchStep {
     pub(super) step_seq: i32,
     pub(super) task_run_id: Uuid,
     pub(super) input_digest: Uuid,
-    pub(super) encoded_input: Vec<u8>,
+    /// The input in its stored form; one above the limit fails its step alone.
+    pub(super) input: Result<Vec<u8>, StepInputTooLarge>,
     pub(super) hooks: DeclaredEndHooks,
     priority_override: Option<i16>,
     limit_key_json: Option<CanonicalKeyText>,
@@ -151,7 +156,10 @@ impl DurableContext {
                 .check_room_for(batch.items_after)
                 .map_err(|mismatch| self.replay_mismatch_error(mismatch))?;
             let steps = self.prepare_steps(new_items).await?;
-            let sizes: Vec<usize> = steps.iter().map(|step| step.encoded_input.len()).collect();
+            let sizes: Vec<usize> = steps
+                .iter()
+                .map(|step| step.input.as_ref().map_or(0, Vec::len))
+                .collect();
             for group in groups_of(&sizes, self.stored_value_limit) {
                 self.start_group(&task_name, &batch.candidates, &steps[group])
                     .await?;
@@ -202,13 +210,15 @@ impl DurableContext {
                 },
                 Some(self.stored_value_limit),
             );
-            let encoded_input = match encoded {
-                Ok(encoded) => encoded,
-                Err(err) => {
-                    let refused = step_input_not_encoded(step_seq, &err);
-                    let refused = self.refusal_on_an_active_run(refused, stop).await;
-                    return Err(self.with_its_suspend_armed(refused));
-                }
+            let input = match encoded {
+                Ok(encoded) => Ok(encoded),
+                Err(err) => match step_input_not_encoded(step_seq, &err) {
+                    StepInputNotStored::TooLarge(too_large) => Err(too_large),
+                    StepInputNotStored::CallEnds(end) => {
+                        let end = self.refusal_on_an_active_run(end, stop).await;
+                        return Err(self.with_its_suspend_armed(end));
+                    }
+                },
             };
             let hooks = self
                 .step_end_hooks(step_seq, StepCallKind::RunStep, &item.end_hooks)
@@ -221,7 +231,7 @@ impl DurableContext {
                     step_seq,
                 )?,
                 input_digest,
-                encoded_input,
+                input,
                 hooks,
                 priority_override: item.priority_override,
                 limit_key_json: item.limit_key_json,
@@ -374,7 +384,9 @@ impl DurableContext {
         steps: &[NewBatchStep],
     ) -> Result<Option<StepHookPlan>, BrokerError> {
         let can_be_refused = |step: &NewBatchStep| {
-            limit.is_some() || resolve_step_deadline(step.deadline, facts.now).is_err()
+            limit.is_some()
+                || step.input.is_err()
+                || resolve_step_deadline(step.deadline, facts.now).is_err()
         };
         let lists: BTreeMap<i32, EndHookList> = steps
             .iter()
@@ -393,6 +405,30 @@ impl DurableContext {
             .map(Some)
     }
 
+    /// The runs that ask for a place of `limit`: the steps that nothing else refuses. Pure.
+    fn runs_that_arrive(
+        &self,
+        limit: Option<TargetRunLimit<'_>>,
+        steps: &[NewBatchStep],
+        at_start: &[Result<ResolvedStepDeadline, DateTime<Utc>>],
+        digests: &[Option<Uuid>],
+    ) -> Vec<NewRun> {
+        steps
+            .iter()
+            .zip(at_start)
+            .zip(digests)
+            .filter_map(|((step, resolved), digest)| {
+                let (limit, digest) = (limit?, (*digest)?);
+                (resolved.is_ok() && step.input.is_ok()).then_some(NewRun {
+                    run_id: step.task_run_id,
+                    retention_class_id: self.wake_up.retention_class_id(),
+                    run_limit_id: limit.run_limit_id,
+                    limit_key_digest: digest,
+                })
+            })
+            .collect()
+    }
+
     /// Decides for each step whether it starts, waits for a limit place or is refused, in
     /// item order.
     ///
@@ -406,25 +442,18 @@ impl DurableContext {
         steps: &'a [NewBatchStep],
     ) -> Result<Vec<PlacedStep<'a>>, DurableBodyError> {
         let at_start = deadlines_at_start(steps, facts.now)?;
-        let arriving: Vec<NewRun> = steps
-            .iter()
-            .zip(&at_start)
-            .zip(digests)
-            .filter_map(|((step, resolved), digest)| {
-                let (limit, digest) = (limit?, (*digest)?);
-                resolved.is_ok().then_some(NewRun {
-                    run_id: step.task_run_id,
-                    retention_class_id: self.wake_up.retention_class_id(),
-                    run_limit_id: limit.run_limit_id,
-                    limit_key_digest: digest,
-                })
-            })
-            .collect();
+        let arriving = self.runs_that_arrive(limit, steps, &at_start, digests);
         let kind = NewRunKind::TaskRuns;
         let arrivals = arrive_new_runs(tx, self.log, kind, &arriving, facts.deadline).await?;
         let mut next_rank = facts.next_ended_rank;
         let mut placed = Vec::with_capacity(steps.len());
         for ((step, resolved), digest) in steps.iter().zip(at_start).zip(digests) {
+            if let Err(too_large) = &step.input {
+                let code = BuiltInCode::StepInputRefused.as_str();
+                let place = BatchPlace::refused(code, &too_large.message(), &mut next_rank);
+                placed.push(PlacedStep { step, place });
+                continue;
+            }
             let place = match (resolved, limit, digest) {
                 (Err(passed), _, _) => BatchPlace::refused(
                     DeadlineCause::DeadlinePassedBeforeAttempt.as_str(),
@@ -493,6 +522,16 @@ fn deadlines_at_start(
 }
 
 impl NewBatchStep {
+    /// The stored input of a step that starts. Pure.
+    ///
+    /// Panics (a defect): the input is above the limit, and such a step is refused.
+    pub(super) fn input_of_a_start(&self) -> &[u8] {
+        match &self.input {
+            Ok(input) => input,
+            Err(too_large) => panic!("step {} starts, but {}", self.step_seq, too_large.message()),
+        }
+    }
+
     /// The queue entry and the task run of a step that starts, due at `due_at`, or that
     /// waits for a limit place with the number `wait_seq`. Pure.
     fn entry(

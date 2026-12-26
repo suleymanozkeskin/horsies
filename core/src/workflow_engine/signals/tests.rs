@@ -65,7 +65,7 @@ pub(super) async fn fixture() -> GraphTestHarness {
                 GraphSignalWaitNodeSpec {
                     signal_name: "approval".to_owned(),
                     match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
-                    match_key_digest: None,
+                    match_key: crate::workflow_engine::signals::WaitMatchKey::NotGiven,
                     until: GraphTimerTarget::after_duration(Duration::from_secs(3600)),
                     publish_as: None,
                 },
@@ -1222,4 +1222,15 @@ async fn waits_on_member(
     let answer = ctx.wait_first(&[member], until_hour()).await?;
     *seen.lock().expect("seen") = Some(answer);
     Ok(DurableBodyResult::Completed(b"null".to_vec()))
+}
+
+#[test]
+fn a_match_key_rule_keeps_its_stored_code_and_another_code_is_no_rule() {
+    use crate::workflow_engine::signals::MatchKeyRule;
+
+    for rule in [MatchKeyRule::NotTaken, MatchKeyRule::Required] {
+        assert_eq!(MatchKeyRule::of_stored_code(rule.stored_code()), Ok(rule));
+    }
+    let refused = MatchKeyRule::of_stored_code(3).expect_err("3 is no rule");
+    assert!(refused.contains("the match key rule 3"), "{refused}");
 }

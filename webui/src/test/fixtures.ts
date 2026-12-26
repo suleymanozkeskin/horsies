@@ -114,6 +114,7 @@ export const taskDetail: TaskDetail = {
     },
   },
   attempts: [retried, completed],
+  output: { kind: 'stored', cuts: [] },
   published_values: [
     { name: 'progress', publish_count: 2, published_at: NOW, value: { kind: 'shown', json: '{"pct":80}' } },
   ],

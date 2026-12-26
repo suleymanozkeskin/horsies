@@ -255,10 +255,12 @@ check passed: 3 definitions, 0 builders
 [DEFAULT] retry (task price_item): none (at most one attempt)
 [DEFAULT] retention (task price_item): 7 days
 [DEFAULT] cancel_grace (task price_item): 5 s
+[DEFAULT] output_limit (task price_item): 1 GiB
 [DEFAULT] queue (task check_stock): default (priority 50)
 [DEFAULT] retry (task check_stock): none (at most one attempt)
 [DEFAULT] retention (task check_stock): 7 days
 [DEFAULT] cancel_grace (task check_stock): 5 s
+[DEFAULT] output_limit (task check_stock): 1 GiB
 [DEFAULT] queue (workflow checkout version 1): default (priority 50)
 [DEFAULT] retention (workflow checkout version 1): 7 days
 [WORKER] a lost worker is declared dead after 185 s (self_stop_after 120 s + beat_interval 30 s + kill of the children 5 s + liveness_margin 30 s); its running work is recovered within 310 s (+ beat_interval 30 s + kill of the children 5 s + 3 recovery turns of 30 s)
@@ -544,7 +546,7 @@ For work that must go on after the run, use `ctx.send` or `ctx.start`. The run t
 
 ## Segments
 
-A run record holds up to `max_steps_per_segment` calls (1 to 10,000, default 1,000). A body that loops without end, such as a polling loop or a subscription, must end its segment before the record is full. `ctx.new_segment(workflow, input)` is not awaited. It returns `Ok(NewSegment)` or `Err(NewSegmentWithOpenSteps)`. Return the `NewSegment` value from the body: the run goes on from line 1 of the function with the new input, a fresh record and the same run id. It needs every step of the old segment to be ended (`NEW_SEGMENT_WITH_OPEN_STEPS`). A full record quarantines the run with `SEGMENT_FULL`. A segment keeps the limit that your code declared when the segment began: a deploy with a lower limit holds from the next segment. After a deploy with a higher limit, you can unblock a run that was quarantined with `SEGMENT_FULL`. A new segment can name another version of the workflow. That version must have the same run limit and must accept each signal that waits in the buffer of the run. Otherwise the run is quarantined with `NEW_SEGMENT_CHANGES_RUN_LIMIT` or `NEW_SEGMENT_DROPS_BUFFERED_SIGNAL`.
+A run record holds up to `max_steps_per_segment` calls (1 to 10,000, default 1,000). A body that loops without end, such as a polling loop or a subscription, must end its segment before the record is full. `ctx.new_segment(workflow, input)` is not awaited. It returns `Ok(NewSegment)`, `Err(NewSegmentWithOpenSteps)` or `Err(InvalidCall)`. Return the `NewSegment` value from the body: the run goes on from line 1 of the function with the new input, a fresh record and the same run id. It needs every step of the old segment to be ended (`NEW_SEGMENT_WITH_OPEN_STEPS`). An input over the size limit of a stored value gives `VALUE_TOO_LARGE`: the size is known when the body has returned, so horsies records the refusal and runs the body again at once. Return the segment right after the call: a body that makes another `ctx` call between the two is held (`WORKFLOW_CODE_RAISED`) when the input is over the limit. A full record quarantines the run with `SEGMENT_FULL`. A segment keeps the limit that your code declared when the segment began: a deploy with a lower limit holds from the next segment. After a deploy with a higher limit, you can unblock a run that was quarantined with `SEGMENT_FULL`. A new segment can name another version of the workflow. That version must have the same run limit and must accept each signal that waits in the buffer of the run. Otherwise the run is quarantined with `NEW_SEGMENT_CHANGES_RUN_LIMIT` or `NEW_SEGMENT_DROPS_BUFFERED_SIGNAL`.
 
 ## Versions and Patches
 

@@ -633,6 +633,7 @@ mod tests {
         bad_graph.signal_names.push(SignalDeclaration {
             name: "sig".to_owned(),
             buffer_limit: 10,
+            match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
         });
         assert_eq!(
             bad_graph.validate(),
@@ -653,6 +654,7 @@ mod tests {
         durable.signal_names.push(SignalDeclaration {
             name: "approved".to_owned(),
             buffer_limit: 16,
+            match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
         });
         durable.published_value_names.push("progress".to_owned());
         assert!(durable.validate().is_ok());
@@ -661,6 +663,7 @@ mod tests {
         reserved.signal_names.push(SignalDeclaration {
             name: RESERVED_END_REQUEST_SIGNAL.to_owned(),
             buffer_limit: 1,
+            match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
         });
         assert_eq!(
             reserved.validate(),

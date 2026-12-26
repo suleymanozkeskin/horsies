@@ -373,7 +373,7 @@ fn newest_attempt(detail: &TaskRunDetail) -> Option<i16> {
 }
 
 /// The chunks of `rows` without the end marker, and the number of the end
-/// marker row when `rows` hold it: the output reached its bound there.
+/// marker row when `rows` hold it: the output of the attempt was cut there.
 fn split_end_marker(
     rows: Vec<crate::broker::output_chunks::OutputChunkRow>,
 ) -> (
@@ -479,13 +479,24 @@ async fn wait_output_once(
                 return run_end_after_attempt(on, ctx, op).await;
             }
             let (chunks, end_marker) = split_end_marker(chunks);
-            Ok(OutputStep::Answered(OutputWaitAnswer::Chunks {
-                attempt,
-                chunks,
-                end_marker,
-                has_more,
-                attempt_ended,
-            }))
+            Ok(OutputStep::Answered(
+                match (chunks.is_empty(), end_marker) {
+                    (true, Some(seq)) => OutputWaitAnswer::Cut { attempt, seq },
+                    // The next read, after the last of these chunks, answers the cut.
+                    (false, Some(_)) => OutputWaitAnswer::Chunks {
+                        attempt,
+                        chunks,
+                        has_more: true,
+                        attempt_ended,
+                    },
+                    (_, None) => OutputWaitAnswer::Chunks {
+                        attempt,
+                        chunks,
+                        has_more,
+                        attempt_ended,
+                    },
+                },
+            ))
         }
         TaskOutputWaitOutcome::Ended(end) => Ok(OutputStep::Answered(OutputWaitAnswer::Done(
             Box::new(PublicTaskRunEnd::from(end.as_ref())),

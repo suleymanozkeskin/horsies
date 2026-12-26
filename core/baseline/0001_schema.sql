@@ -554,10 +554,12 @@ CREATE TABLE horsies_signal_names (
     workflow_id integer NOT NULL,
     buffer_limit integer NOT NULL,        -- buffered signals of this name per workflow run; 1 for the reserved name
                                           -- of the end request
+    match_key_rule smallint NOT NULL,     -- whether each send and each wait gives a match key: 1 no, 2 yes
     name text NOT NULL,
     CONSTRAINT horsies_signal_names_pkey PRIMARY KEY (signal_name_id),
     CONSTRAINT horsies_signal_names_identity UNIQUE (workflow_id, name),
     CONSTRAINT horsies_signal_names_buffer_range CHECK (buffer_limit BETWEEN 1 AND 10000),
+    CONSTRAINT horsies_signal_names_match_key_rule_known CHECK (match_key_rule IN (1, 2)),
     CONSTRAINT horsies_signal_names_name_length CHECK (octet_length(name) BETWEEN 1 AND 255)
 );
 

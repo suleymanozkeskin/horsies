@@ -315,6 +315,21 @@ pub fn live_problems_of(finding: &LiveFinding, sites: &LiveSites<'_>) -> CheckPr
             &format!("{awaiting_runs} runs await it; this build does not declare it"),
             removed(),
         ),
+        LiveFinding::SignalMatchKeyRuleDiffers {
+            workflow,
+            signal,
+            stored,
+            declared,
+        } => advice(
+            CheckProblemCode::SignalMatchKeyRuleChanged,
+            &format!("workflow {workflow} signal {signal}"),
+            &format!(
+                "the registry holds the match key rule {}, this build declares {}",
+                stored.word(),
+                declared.word()
+            ),
+            sites.workflow(workflow),
+        ),
         LiveFinding::TaskRemovedWhileReferenced {
             task,
             workflow,
