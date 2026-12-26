@@ -1075,7 +1075,7 @@ id = "the-one-statement-of-a-send-holds-the-lock-of-its-call"
 file = "core/src/broker/send_in_one_statement/one_item.rs"
 find = "WHEN pg_try_advisory_xact_lock($29::integer, hashtext($1::uuid::text)) \\"
 replace = "WHEN $29::integer > 0 \\"
-command = 'cargo test -p horsies-core --lib -- sql_tests::v57::races::late_sends::a_repeat_that_is_refused_while_the_first_copy_runs_does_not_say_that_nothing_is_written --exact'
+command = 'cargo test -p horsies-core --lib -- sql_tests::v57::races::late_sends::a_repeat_beside_a_first_copy_that_runs_waits_for_it_and_gives_its_run --exact'
 expect = "fail"
 timeout_minutes = 45
 
@@ -1089,11 +1089,11 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
-id = "a-repeat-takes-the-lock-of-its-call-before-it-commits"
+id = "a-repeat-waits-for-the-lock-of-its-call-in-its-first-statement"
 file = "core/src/broker/enqueue_task.rs"
-find = "    if let CallLockState::HeldByAnotherCopy(first_id) = applied.call_lock {"
-replace = "    if let CallLockState::HeldByAnotherCopy(first_id) = CallLockState::NotAsked {"
-command = 'cargo test -p horsies-core --lib -- sql_tests::v57::races::late_sends::a_repeat_beside_another_copy_waits_for_the_call_lock_before_it_commits --exact'
+find = "              ELSE pg_advisory_xact_lock($1::integer, hashtext($2::uuid::text)) IS NOT NULL \\"
+replace = "              ELSE pg_try_advisory_xact_lock($1::integer, hashtext($2::uuid::text)) \\"
+command = 'cargo test -p horsies-core --lib -- sql_tests::v57::races::late_sends::two_repeats_of_one_call_give_one_run_and_no_false_refusal --exact'
 expect = "fail"
 timeout_minutes = 45
 
