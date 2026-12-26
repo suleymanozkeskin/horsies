@@ -187,6 +187,15 @@ jobs:
       - name: Run the unit tests of the cross-client harnesses
         run: .github/scripts/crossclient-unit.sh
 
+      # Also: every entry of ci/revert-checks.toml names a file that exists and
+      # a text that stands in it once. A change of that code makes it stale.
+      - name: Run the tests of the CI scripts
+        run: >-
+          uv run --no-sync pytest -c clients/python/pyproject.toml --rootdir . -v --tb=short
+          .github/scripts/test_revert_checks_apply.py
+          .github/scripts/test_group_verify.py
+          ci/test_select_tests.py
+
       - name: Cancel the run, because this job is red
         if: ${{ failure() && !inputs.report_every_job }}
         env:
