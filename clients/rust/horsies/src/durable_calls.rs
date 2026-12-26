@@ -48,7 +48,7 @@ use crate::definitions::{
     DatabaseStepCall, EndHook, HorsiesError, InlineStepCall, PublishedValue, StepCall, Value,
 };
 use crate::error_codec::{EndReasonWire, EndWire};
-use crate::json_values::{EncodedInput, json_bytes_of, value_of_json};
+use crate::json_values::{EncodedInput, json_bytes_of, record_text_of, value_of_json};
 use crate::outcomes::{NotCompleted, StepError};
 use crate::panics::UnreadableRecordDefect;
 use crate::reasons::*;
@@ -1144,8 +1144,9 @@ pub(crate) fn new_segment<In: Value>(
             format!("the target version {target_version} is above 32,767"),
         )
     };
-    let carry = match json_bytes_of(input) {
-        Ok(bytes) => bytes,
+    // The input of an end hook can be carried too.
+    let carry = match record_text_of(input) {
+        Ok(text) => text.into_bytes(),
         Err(cause) => crate::link::defect(
             "new_segment".to_owned(),
             format!("the carried input does not encode: {cause}"),

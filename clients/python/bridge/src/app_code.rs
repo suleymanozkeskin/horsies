@@ -29,15 +29,16 @@ use horsies_core::events::{encode_event, AnyEvent, FeedNotice};
 use horsies_core::host::step_statements::run_step_statement;
 use horsies_core::host::HostLoop;
 use horsies_core::host::{
-    current_attempt, current_run, run_cancel_signal, run_task_attempt, with_host_callback_mark,
-    AppCodeParts, AppCodec, AsyncTaskFn, BlockingTaskFn, ChildHookFailure, ChildStartFacts,
-    ChildStartFuture, ChildStartHook, CustomCode, DatabaseStepBody, DatabaseStepBodyError,
-    DatabaseStepFuture, DatabaseStepTx, DurableBody, DurableBodyFuture, DurableBodyResult,
-    DurableContextHandle, EndRunCancelled, EventHandlerRefused, EventHandlerSet, GraphBuildContext,
-    GraphBuildUserError, GraphInputUnreadable, GraphTextBuilder, GraphTextFailure, GraphTextFuture,
-    HandlerError, HostBodyEnd, HostWork, HostWorkRefused, NamedChildStartHook, OperationalCode,
-    RawTaskResult, RegisteredTask, ResultBlocks, ReturnedFailedOutcome, RunHandleRefused,
-    StoredValueOwner, StoredValueTypeCheck, TaskError, TaskErrorCode, TaskErrorKind, TaskMetadata,
+    current_attempt, current_run, returned_step_output, returned_workflow_output,
+    run_cancel_signal, run_task_attempt, with_host_callback_mark, AppCodeParts, AppCodec,
+    AsyncTaskFn, BlockingTaskFn, ChildHookFailure, ChildStartFacts, ChildStartFuture,
+    ChildStartHook, CustomCode, DatabaseStepBody, DatabaseStepBodyError, DatabaseStepFuture,
+    DatabaseStepTx, DurableBody, DurableBodyFuture, DurableBodyResult, DurableContextHandle,
+    EndRunCancelled, EventHandlerRefused, EventHandlerSet, GraphBuildContext, GraphBuildUserError,
+    GraphInputUnreadable, GraphTextBuilder, GraphTextFailure, GraphTextFuture, HandlerError,
+    HostBodyEnd, HostWork, HostWorkRefused, NamedChildStartHook, OperationalCode, RawTaskResult,
+    RegisteredTask, ResultBlocks, ReturnedFailedOutcome, RunHandleRefused, StoredValueOwner,
+    StoredValueTypeCheck, TaskError, TaskErrorCode, TaskErrorKind, TaskMetadata,
     TaskRegistrationRefused, TaskRegistry, TextGraphBuilder, TypeMismatch, UnhandledFailedOutcome,
     UnhandledMaybeOutcome, UnreadableRecord, WorkflowCode, WorkflowCodeKey, WorkflowVersionNumber,
     MAX_RESULT_VALUE_BYTES,
@@ -1676,7 +1677,7 @@ fn decode_db_step_result(
     match kind.as_str() {
         "OK" => match d.get_item("output").ok().flatten() {
             Some(val) => match extract_output_vec(&val) {
-                Some(bytes) => Ok(bytes),
+                Some(bytes) => returned_step_output(bytes),
                 None => Err(DatabaseStepBodyError::Unhandled(
                     "database step OK output must be bytes".to_owned(),
                 )),
@@ -1727,11 +1728,9 @@ fn decode_db_step_result(
 
 fn decode_durable_returned(kind: &str, d: &Bound<'_, PyDict>) -> HostBodyEnd {
     match kind {
-        "COMPLETED" => HostBodyEnd::Returned(DurableBodyResult::Completed(required_bytes(
-            d,
-            "output",
-            "durable body result COMPLETED",
-        ))),
+        "COMPLETED" => {
+            returned_workflow_output(required_bytes(d, "output", "durable body result COMPLETED"))
+        }
         "FAILED" => {
             let subject = "durable body result FAILED";
             let error_code = required_text(d, "error_code", subject);

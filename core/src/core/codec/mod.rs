@@ -63,7 +63,7 @@ pub fn from_json_bytes_with<T: DeserializeOwned>(
 
 /// Serialize a value to a JSON string. Strict, as [`to_json_bytes`].
 pub fn to_json_string<T: Serialize>(value: &T) -> Result<String, serde_json::Error> {
-    match strict::strict_text_of(value) {
+    match strict::strict_text_of(value, TextRule::Stored) {
         Ok((text, _shape)) => Ok(text),
         Err(JsonTextRefused::NotJsonNative(refused)) => Err(refused),
         Err(JsonTextRefused::NotStrictJson(refused)) => {

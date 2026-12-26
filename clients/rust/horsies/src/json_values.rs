@@ -6,17 +6,33 @@
 //! `null`, and a value that was written reads back. An object keeps its members in the order in which the value gives
 //! them, so two `HashMap`s with the same entries can have two texts.
 
-use horsies_core::values::JsonText;
+use horsies_core::values::{JsonText, TextRule};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 
-/// The stored JSON text of `value`, written by the strict writer of the core.
+/// The stored JSON text of the user value `value`, written by the strict writer of the core.
 ///
 /// Errors: the text of why `value` has no such text: a float that is not finite (`NaN`, an infinity), a map key that
-/// is no text, a repeated key, more levels than `horsies_core::values::MAX_JSON_DEPTH`, or a `Serialize` that fails.
-/// Pure.
+/// is no text or that only the engine writes, a repeated key, more levels than
+/// `horsies_core::values::MAX_VALUE_JSON_DEPTH`, or a `Serialize` that fails. Pure.
 pub(crate) fn json_text_of<V: Serialize + ?Sized>(value: &V) -> Result<JsonText, String> {
-    JsonText::of(&value).map_err(|refused| refused.to_string())
+    JsonText::of(&value, TextRule::UserValue).map_err(|refused| refused.to_string())
+}
+
+/// The stored JSON text of a record that horsies puts around user values, such as the input of an end hook: it can have
+/// the keys and the levels of the engine.
+///
+/// Errors: as [`json_text_of`], without the two rules of a user value. Pure.
+pub(crate) fn record_text_of<V: Serialize + ?Sized>(value: &V) -> Result<JsonText, String> {
+    JsonText::of(&value, TextRule::Stored).map_err(|refused| refused.to_string())
+}
+
+/// The encoded input `input` of a call. The call does not know yet what takes it: a run judges it as a user value, and a
+/// graph node takes stand-ins for the outcomes of other nodes out of it, which have a key of the engine.
+///
+/// Errors: the first fault of the input as a user value, when it does not encode. Pure.
+pub(crate) fn input_text_of<V: Serialize + ?Sized>(input: &V) -> EncodedInput {
+    record_text_of(input).map_err(|refused| json_text_of(input).err().unwrap_or(refused))
 }
 
 /// The encoded input of a call: its text, which passed the strict rule of a stored text, or why it does not encode. No

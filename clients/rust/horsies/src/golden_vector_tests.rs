@@ -349,6 +349,29 @@ fn each_task_input_text_that_does_not_fit_its_type_is_refused() {
     }
 }
 
+/// The writer of this client refuses the outputs that the core refuses.
+#[test]
+fn each_returned_output_is_written_or_refused_as_the_core_judges_it() {
+    let form = fixture("stored_forms/result_envelope.json");
+    for output in rows(&form, "returned_outputs") {
+        let (name, output_text) = (text(output, "name"), text(output, "text"));
+        // A text that is no JSON of one value has no value in this client.
+        let Ok(value) = value_of_json::<Value>(output_text.as_bytes()) else {
+            assert_eq!(text(output, "judged"), "refused", "{name}");
+            continue;
+        };
+        // A `Value` keeps the last of two members with one name, so it does not hold this fault.
+        if name == "repeated_key" {
+            continue;
+        }
+        let judged = match json_text_of(&value) {
+            Ok(_) => "stored",
+            Err(_) => "refused",
+        };
+        assert_eq!(judged, text(output, "judged"), "{name}");
+    }
+}
+
 #[test]
 fn each_ok_value_of_a_result_envelope_decodes_to_its_value() {
     let form = fixture("stored_forms/result_envelope.json");

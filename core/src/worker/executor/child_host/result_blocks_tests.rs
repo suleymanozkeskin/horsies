@@ -103,7 +103,7 @@ fn the_envelope_of_a_value_in_several_blocks_is_the_prefix_the_value_and_the_suf
     output.append(value.as_bytes()).unwrap();
     output.append(b" \n").unwrap();
     assert!(output.block_count() >= 3);
-    output.check_json().unwrap();
+    output.check_output().unwrap();
 
     assert_eq!(envelope_text_of(output), format!("{PREFIX}{value}{SUFFIX}"));
 }
@@ -117,5 +117,5 @@ fn a_check_of_blocks_refuses_text_that_is_not_one_json_value() {
     output.append(&vec![b' '; RESULT_BLOCK_BYTES]).unwrap();
     output.append(b"] 7").unwrap();
 
-    assert!(output.check_json().is_err());
+    assert!(output.check_output().is_err());
 }

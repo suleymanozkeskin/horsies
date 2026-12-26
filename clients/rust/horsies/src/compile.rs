@@ -1702,7 +1702,7 @@ fn compile_code_schedule(
         pattern_text,
         time_zone: entry.timezone.name().to_owned(),
         catch_up: DeclaredNumber::from(entry.catch_up),
-        input,
+        input: input.into_bytes(),
         site: entry.site.clone(),
     })
 }

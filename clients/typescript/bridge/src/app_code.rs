@@ -13,17 +13,18 @@ use horsies_core::client::{AttemptHandle, ClientFamily};
 use horsies_core::events::{encode_event, AnyEvent, FeedNotice};
 use horsies_core::host::step_statements::run_step_statement;
 use horsies_core::host::{
-    current_attempt, end_path_latch, run_cancel_signal, run_task_attempt, AppCodeParts, AppCodec,
-    AsyncTaskFn, BlockingTaskFn, BuiltInTaskCode, ChildHookFailure, ChildStartFacts,
-    ChildStartFuture, ChildStartHook, CodeRegistrationRefused, CustomCode, DatabaseStepBody,
-    DatabaseStepBodyError, DatabaseStepFuture, DatabaseStepTx, DurableBody, DurableBodyFuture,
-    DurableBodyResult, DurableContextHandle, EndRunCancelled, EventHandlerRefused, EventHandlerSet,
-    GraphBuildContext, GraphBuildUserError, GraphInputUnreadable, GraphTextBuilder,
-    GraphTextFailure, GraphTextFuture, HandlerError, HostBodyEnd, NamedChildStartHook,
-    OperationalCode, RawTaskResult, RegisteredTask, ResultBlocks, ReturnedFailedOutcome,
-    StoredValueOwner, StoredValueTypeCheck, TaskError, TaskErrorCode, TaskErrorKind, TaskMetadata,
-    TaskRegistrationRefused, TaskRegistry, TextGraphBuilder, UnhandledFailedOutcome,
-    UnhandledMaybeOutcome, UnreadableRecord, WorkflowCode, WorkflowCodeKey,
+    current_attempt, end_path_latch, returned_step_output, returned_workflow_output,
+    run_cancel_signal, run_task_attempt, AppCodeParts, AppCodec, AsyncTaskFn, BlockingTaskFn,
+    BuiltInTaskCode, ChildHookFailure, ChildStartFacts, ChildStartFuture, ChildStartHook,
+    CodeRegistrationRefused, CustomCode, DatabaseStepBody, DatabaseStepBodyError,
+    DatabaseStepFuture, DatabaseStepTx, DurableBody, DurableBodyFuture, DurableBodyResult,
+    DurableContextHandle, EndRunCancelled, EventHandlerRefused, EventHandlerSet, GraphBuildContext,
+    GraphBuildUserError, GraphInputUnreadable, GraphTextBuilder, GraphTextFailure, GraphTextFuture,
+    HandlerError, HostBodyEnd, NamedChildStartHook, OperationalCode, RawTaskResult, RegisteredTask,
+    ResultBlocks, ReturnedFailedOutcome, StoredValueOwner, StoredValueTypeCheck, TaskError,
+    TaskErrorCode, TaskErrorKind, TaskMetadata, TaskRegistrationRefused, TaskRegistry,
+    TextGraphBuilder, UnhandledFailedOutcome, UnhandledMaybeOutcome, UnreadableRecord,
+    WorkflowCode, WorkflowCodeKey,
 };
 use horsies_core::refusal::{BoundedText, RegisteredName};
 use horsies_core::testing::{
@@ -1234,7 +1235,7 @@ fn decode_stand_in_answer(ans: NativeTaskAnswer) -> StandInResult {
 
 fn decode_db_step_answer(ans: NativeTaskAnswer) -> Result<Vec<u8>, DatabaseStepBodyError> {
     match ans.kind.as_str() {
-        "OK" => Ok(answer_bytes(
+        "OK" => returned_step_output(answer_bytes(
             ans.output,
             "database step answer OK",
             "output",
@@ -1321,11 +1322,11 @@ fn decode_durable_answer(ans: NativeDurableAnswer) -> HostBodyEnd {
                 )),
             }
         }
-        "COMPLETED" => HostBodyEnd::Returned(DurableBodyResult::Completed(answer_bytes(
+        "COMPLETED" => returned_workflow_output(answer_bytes(
             ans.output,
             "durable answer COMPLETED",
             "output",
-        ))),
+        )),
         "FAILED" => HostBodyEnd::Returned(DurableBodyResult::Failed {
             error_code: answer_text(ans.error_code, "durable answer FAILED", "error_code"),
             error_message: ans.error_message,

@@ -31,9 +31,12 @@ use crate::client::connected::ConnectedScope;
 use crate::client::{AttemptApp, AttemptAppFacts, AttemptHandle, Connected, FaultSeam};
 use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::task::result_blocks::result_over_bound_error;
-use crate::core::task::{RawTaskResult, RefusedOutcome, RegisteredTask, TaskError, TaskErrorCode};
+use crate::core::task::{
+    OperationalCode, RawTaskResult, RefusedOutcome, RegisteredTask, TaskError, TaskErrorCode,
+};
 use crate::host::attempt_scope::{with_async_attempt, with_blocking_attempt};
 use crate::host::code::{AppCode, DatabaseStepBody};
+use crate::host::returned_output::output_refused_message;
 use crate::host::step_statements::{
     run_step_statement, StepStatement, StepStatementOutcome, StepStatementRefusal,
 };
@@ -354,7 +357,13 @@ fn inline_end_of(task_name: &str, raw: RawTaskResult) -> Result<Vec<u8>, InlineS
         || failed_end_of(result_over_bound_error(task_name, &RefusedOutcome::Value));
     match raw {
         RawTaskResult::Ok(blocks) if blocks.is_above_the_result_bound() => Err(above_the_bound()),
-        RawTaskResult::Ok(blocks) => Ok(blocks.into_vec()),
+        RawTaskResult::Ok(blocks) => match blocks.check_output() {
+            Ok(()) => Ok(blocks.into_vec()),
+            Err(refused) => Err(failed_end_of(TaskError::built_in(
+                OperationalCode::WorkerSerializationError,
+                output_refused_message(&refused),
+            ))),
+        },
         RawTaskResult::OverBound(_) => Err(above_the_bound()),
         RawTaskResult::StopRequested => Err(InlineStepBodyError::StopRequested),
         RawTaskResult::Err(error) => Err(failed_end_of(error)),

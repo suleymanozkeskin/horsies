@@ -210,7 +210,15 @@ pub(crate) struct TextShape {
     /// 1; a text with no array and no object is level 0.
     pub(crate) deepest: usize,
     /// The first key, in text order, that only the engine writes.
-    pub(crate) engine_key: Option<String>,
+    pub(crate) engine_key: Option<EngineKeyFound>,
+}
+
+/// A key that only the engine writes, and where it stands beside the depth of its text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct EngineKeyFound {
+    pub(crate) key: String,
+    /// The deepest nesting before the key, with the object that holds it.
+    pub(crate) deepest_before: usize,
 }
 
 /// The shape of a text that passes the strict read rule of a stored text.
@@ -1296,7 +1304,7 @@ fn read_slice_text(
     let mut stack: Vec<Frame> = Vec::new();
     let max_depth = rule.max_depth();
     let mut deepest: usize = 0;
-    let mut engine_key: Option<String> = None;
+    let mut engine_key: Option<EngineKeyFound> = None;
 
     scanner.skip_ws();
     loop {
@@ -1430,7 +1438,10 @@ fn read_slice_text(
                         return Err(StrictJsonError::EngineKey { offset: key_offset });
                     }
                     if engine_written && engine_key.is_none() {
-                        engine_key = Some(key_str.to_owned());
+                        engine_key = Some(EngineKeyFound {
+                            key: key_str.to_owned(),
+                            deepest_before: deepest,
+                        });
                     }
                     if !keys.insert(mark, input, span) {
                         return Err(StrictJsonError::DuplicateKey { offset: key_offset });
@@ -1757,7 +1768,7 @@ struct StreamReader<'a, R: std::io::Read> {
     rule: TextRule,
     keys: KeyTracker,
     deepest: usize,
-    engine_key: Option<String>,
+    engine_key: Option<EngineKeyFound>,
 }
 
 impl<R: std::io::Read> StreamReader<'_, R> {
@@ -2127,7 +2138,10 @@ fn read_stream<R: std::io::Read>(
                         return Err(StrictJsonError::EngineKey { offset: key_offset });
                     }
                     if engine_written && reader.engine_key.is_none() {
-                        reader.engine_key = Some(key_str.to_owned());
+                        reader.engine_key = Some(EngineKeyFound {
+                            key: key_str.to_owned(),
+                            deepest_before: reader.deepest,
+                        });
                     }
                     let span = KeySpan::Arena {
                         start: arena_start,

@@ -25,7 +25,7 @@ use crate::context::{
     RunStop, SignalArrival, SignalReceived, WorkflowContext,
 };
 use crate::graph::{GraphBuilder, GraphEnd};
-use crate::json_values::{EncodedInput, json_text_of};
+use crate::json_values::{EncodedInput, input_text_of};
 use crate::outcomes::{MaybeSent, MaybeStarted};
 use crate::reasons::*;
 use crate::registry::{
@@ -3213,7 +3213,7 @@ impl GraphDraft {
 
 /// The input as the JSON the core stores, or the reason it does not encode.
 fn encode_input<In: Serialize>(input: &In) -> EncodedInput {
-    json_text_of(input)
+    input_text_of(input)
 }
 
 fn wait_target_of<R>(definition: &DefinitionRef<R>) -> WaitTargetData {
