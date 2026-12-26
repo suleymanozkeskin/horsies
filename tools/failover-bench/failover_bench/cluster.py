@@ -220,6 +220,8 @@ def run_failover_experiment(spec: RunSpec) -> RunReport:
     t_standby_rejoined_mono: float | None = None
     blackhole_backend = ''
     primary_fenced = False
+    silent_cut_proven = False
+    silent_cut_probe: dict[str, Any] = {}
     pre_timeline = 0
     post_timeline = 0
 
@@ -458,6 +460,18 @@ def run_failover_experiment(spec: RunSpec) -> RunReport:
                 raise RuntimeError(f'promoted timeline {post_timeline} did not advance past {pre_timeline}')
             active_db_url = standby_direct_url
 
+            # Step 7c-verify: actively prove pg-primary:5432 drops new SYNs silently (zero delay to promotion).
+            silent_cut_probe = _docker_json(
+                c_admin,
+                'python', '-m', 'failover_bench.db_ops', 'probe-silent',
+                '--host', 'pg-primary',
+                '--port', '5432',
+                '--timeout-s', '1.5',
+            )
+            silent_cut_proven = bool(silent_cut_probe.get('silent'))
+            if not silent_cut_proven:
+                raise RuntimeError(f'cut on pg-primary:5432 was not silent: {silent_cut_probe}')
+
             # Step 7d (short cut): rebuild old primary as synchronous standby after rejoin_delay_s.
             if spec.scenario is ScenarioKind.SHORT_CUT and spec.timings.rejoin_delay_s is not None:
                 _sleep_until(t_cut_mono + spec.timings.rejoin_delay_s)
@@ -566,6 +580,8 @@ def run_failover_experiment(spec: RunSpec) -> RunReport:
             },
             'blackhole_backend': blackhole_backend,
             'primary_fenced': primary_fenced,
+            'silent_cut_proven': silent_cut_proven,
+            'silent_cut_probe': silent_cut_probe,
             'pre_timeline': pre_timeline,
             'post_timeline': post_timeline,
             't_cut_mono': round(t_cut_mono, 6) if t_cut_mono is not None else None,

@@ -31,6 +31,7 @@ from faults.tier2.harness.replication import (
     promote_standby,
     wait_sync_standby_ready,
 )
+from failover_bench.net_blackhole import SilentCutBroken, SilentCutProven, probe_tcp_silent
 from failover_bench.workload import WorkflowInput, build_client_app, failover_seq_10
 
 CONNECT_TIMEOUT_S: Final[int] = 5
@@ -363,6 +364,15 @@ async def _run_invariants(
         await app.close()
 
 
+def _cmd_probe_silent(args: argparse.Namespace) -> dict[str, Any]:
+    outcome = probe_tcp_silent(str(args.host), int(args.port), timeout_s=float(args.timeout_s))
+    match outcome:
+        case SilentCutProven(elapsed_s=elapsed_s):
+            return {'silent': True, 'elapsed_s': elapsed_s}
+        case SilentCutBroken(cause=cause, elapsed_s=elapsed_s):
+            return {'silent': False, 'cause': cause, 'elapsed_s': elapsed_s}
+
+
 def _cmd_collect(args: argparse.Namespace) -> dict[str, Any]:
     out_dir = Path(args.out_dir)
     all_durable, acked_durable, all_task, acked_task = _read_submitted_uuids(out_dir / 'attempts.jsonl')
@@ -437,6 +447,11 @@ def main(argv: list[str] | None = None) -> int:
     p_rejoin.add_argument('--standby-app', default='pg_primary_standby')
     p_rejoin.add_argument('--timeout-s', type=float, default=120.0)
 
+    p_probe = sub.add_parser('probe-silent')
+    p_probe.add_argument('--host', default='pg-primary')
+    p_probe.add_argument('--port', type=int, default=5432)
+    p_probe.add_argument('--timeout-s', type=float, default=1.5)
+
     p_collect = sub.add_parser('collect')
     p_collect.add_argument('--db-url', required=True)
     p_collect.add_argument('--out-dir', required=True)
@@ -451,6 +466,7 @@ def main(argv: list[str] | None = None) -> int:
         'promote': _cmd_promote,
         'create-slot': _cmd_create_slot,
         'enable-sync-rejoined': _cmd_enable_sync_rejoined,
+        'probe-silent': _cmd_probe_silent,
         'collect': _cmd_collect,
     }
     result = handlers[args.cmd](args)

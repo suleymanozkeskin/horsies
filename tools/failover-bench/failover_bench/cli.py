@@ -132,10 +132,9 @@ def _cmd_build(args: argparse.Namespace) -> int:
         cmd = [
             'uvx', '--offline', '--python', '3.13', '--from', 'maturin==1.16.0',
             'maturin', 'build', '--release', '--offline',
-            '--manifest-path', str(REPO_ROOT / 'clients' / 'python' / 'Cargo.toml'),
             '--out', str(wheel_dir),
         ]
-        done = subprocess.run(cmd, cwd=str(REPO_ROOT), check=False)
+        done = subprocess.run(cmd, cwd=str(REPO_ROOT / 'clients' / 'python'), check=False)
         if done.returncode != 0:
             raise SystemExit(f'maturin build failed with code {done.returncode}')
 

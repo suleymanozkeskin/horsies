@@ -16,8 +16,10 @@ import socket
 import struct
 import subprocess
 import sys
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Final
+from typing import Any, Final
 
 TABLE_NAME: Final[str] = 'horsies_failover_drop'
 CHAIN_IN: Final[str] = 'input'
@@ -134,11 +136,16 @@ def pack_nf_msg(
 
 
 def build_nft_cut_batch(table_name: str = TABLE_NAME) -> tuple[bytes, tuple[int, ...]]:
-    """Build one ``nf_tables`` batch creating IPv4 INPUT and OUTPUT DROP chains. Pure."""
+    """Build one ``nf_tables`` batch creating IPv4 INPUT and OUTPUT DROP chains. Pure.
+
+    Linux ``nfnetlink_rcv_batch`` strips ``NFNL_MSG_BATCH_BEGIN`` and stops on
+    ``NFNL_MSG_BATCH_END`` without emitting per-delimiter ACKs, so only the inner
+    ``NEWTABLE`` / ``NEWCHAIN`` messages carry ``NLM_F_ACK`` (seqs 2, 3, 4).
+    """
     begin = pack_nf_msg(
         NFNL_SUBSYS_NONE,
         NFNL_MSG_BATCH_BEGIN,
-        NLM_F_REQUEST | NLM_F_ACK,
+        NLM_F_REQUEST,
         1,
         family=NFPROTO_UNSPEC,
         res_id=NFNL_SUBSYS_NFTABLES,
@@ -196,13 +203,13 @@ def build_nft_cut_batch(table_name: str = TABLE_NAME) -> tuple[bytes, tuple[int,
     end = pack_nf_msg(
         NFNL_SUBSYS_NONE,
         NFNL_MSG_BATCH_END,
-        NLM_F_REQUEST | NLM_F_ACK,
+        NLM_F_REQUEST,
         5,
         family=NFPROTO_UNSPEC,
         res_id=NFNL_SUBSYS_NFTABLES,
         attrs=b'',
     )
-    return begin + new_table + in_chain + out_chain + end, (1, 2, 3, 4, 5)
+    return begin + new_table + in_chain + out_chain + end, (2, 3, 4)
 
 
 def build_nft_restore_batch(table_name: str = TABLE_NAME) -> tuple[bytes, tuple[int, ...]]:
@@ -210,7 +217,7 @@ def build_nft_restore_batch(table_name: str = TABLE_NAME) -> tuple[bytes, tuple[
     begin = pack_nf_msg(
         NFNL_SUBSYS_NONE,
         NFNL_MSG_BATCH_BEGIN,
-        NLM_F_REQUEST | NLM_F_ACK,
+        NLM_F_REQUEST,
         1,
         family=NFPROTO_UNSPEC,
         res_id=NFNL_SUBSYS_NFTABLES,
@@ -228,13 +235,13 @@ def build_nft_restore_batch(table_name: str = TABLE_NAME) -> tuple[bytes, tuple[
     end = pack_nf_msg(
         NFNL_SUBSYS_NONE,
         NFNL_MSG_BATCH_END,
-        NLM_F_REQUEST | NLM_F_ACK,
+        NLM_F_REQUEST,
         3,
         family=NFPROTO_UNSPEC,
         res_id=NFNL_SUBSYS_NFTABLES,
         attrs=b'',
     )
-    return begin + del_table + end, (1, 2, 3)
+    return begin + del_table + end, (2,)
 
 
 def build_nft_get_table(table_name: str = TABLE_NAME, seq: int = 10) -> bytes:
@@ -374,26 +381,72 @@ def _apply_via_nft(action: str) -> BlackholeOutcome:
 
 def _apply_via_iptables(action: str) -> BlackholeOutcome:
     backend = 'iptables'
-    in_rule = ['-p', 'tcp', '--dport', str(PG_PORT), '-j', 'DROP']
-    out_rule = ['-p', 'tcp', '--sport', str(PG_PORT), '-j', 'DROP']
+    drop_rule = ['-j', 'DROP']
     if action == 'cut':
-        for chain, rule in (('INPUT', in_rule), ('OUTPUT', out_rule)):
-            present = _run_cmd(['iptables', '-C', chain, *rule])
+        for chain in ('INPUT', 'OUTPUT'):
+            present = _run_cmd(['iptables', '-C', chain, *drop_rule])
             if present.returncode != 0:
-                added = _run_cmd(['iptables', '-I', chain, '1', *rule])
+                added = _run_cmd(['iptables', '-I', chain, '1', *drop_rule])
                 if added.returncode != 0:
                     return BlackholeFailed(backend=backend, cause=added.stderr.strip() or f'rc={added.returncode}')
         return BlackholeOk(backend=backend, active=True)
     if action == 'restore':
-        for chain, rule in (('INPUT', in_rule), ('OUTPUT', out_rule)):
+        for chain in ('INPUT', 'OUTPUT'):
             for _ in range(8):
-                if _run_cmd(['iptables', '-C', chain, *rule]).returncode != 0:
+                if _run_cmd(['iptables', '-C', chain, *drop_rule]).returncode != 0:
                     break
-                _ = _run_cmd(['iptables', '-D', chain, *rule])
+                _ = _run_cmd(['iptables', '-D', chain, *drop_rule])
         return BlackholeOk(backend=backend, active=False)
-    in_ok = _run_cmd(['iptables', '-C', 'INPUT', *in_rule]).returncode == 0
-    out_ok = _run_cmd(['iptables', '-C', 'OUTPUT', *out_rule]).returncode == 0
+    in_ok = _run_cmd(['iptables', '-C', 'INPUT', *drop_rule]).returncode == 0
+    out_ok = _run_cmd(['iptables', '-C', 'OUTPUT', *drop_rule]).returncode == 0
     return BlackholeOk(backend=backend, active=in_ok and out_ok)
+
+
+@dataclass(frozen=True, slots=True)
+class SilentCutProven:
+    """TCP SYN to the cut primary timed out silently without RST, FIN, or DNS error."""
+
+    elapsed_s: float
+
+
+@dataclass(frozen=True, slots=True)
+class SilentCutBroken:
+    """TCP connect to the cut primary did not time out silently."""
+
+    cause: str
+    elapsed_s: float
+
+
+type SilentProbeOutcome = SilentCutProven | SilentCutBroken
+
+
+def probe_tcp_silent(
+    host: str,
+    port: int,
+    *,
+    timeout_s: float = 1.5,
+    connector: Callable[[tuple[str, int], float], Any] = socket.create_connection,
+) -> SilentProbeOutcome:
+    """Verify that a new TCP connection to ``host:port`` times out silently. Pure when injected."""
+    started = time.monotonic()
+    try:
+        sock = connector((host, port), timeout_s)
+    except TimeoutError:
+        return SilentCutProven(elapsed_s=round(time.monotonic() - started, 3))
+    except OSError as exc:
+        return SilentCutBroken(
+            cause=f'{type(exc).__name__}: {exc}',
+            elapsed_s=round(time.monotonic() - started, 3),
+        )
+    else:
+        try:
+            sock.close()
+        except OSError:
+            pass
+        return SilentCutBroken(
+            cause='TCP connect succeeded against cut host',
+            elapsed_s=round(time.monotonic() - started, 3),
+        )
 
 
 def apply_blackhole(action: str) -> BlackholeOutcome:

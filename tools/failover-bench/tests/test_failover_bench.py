@@ -41,10 +41,15 @@ from failover_bench.net_blackhole import (  # noqa: E402
     NFT_MSG_GETTABLE,
     NFT_MSG_NEWCHAIN,
     NFT_MSG_NEWTABLE,
+    NLM_F_ACK,
+    NLM_F_REQUEST,
+    SilentCutBroken,
+    SilentCutProven,
     build_nft_cut_batch,
     build_nft_get_table,
     build_nft_restore_batch,
     parse_netlink_messages,
+    probe_tcp_silent,
 )
 from failover_bench.types import (  # noqa: E402
     STEP_PAYLOAD_BYTES,
@@ -98,7 +103,8 @@ def _attempt(
 
 def test_netlink_cut_and_restore_batches_encode_expected_messages() -> None:
     cut_bytes, cut_seqs = build_nft_cut_batch('test_drop')
-    assert cut_seqs == (1, 2, 3, 4, 5)
+    # Only inner NEWTABLE/NEWCHAIN messages carry NLM_F_ACK; BATCH_BEGIN/END never do.
+    assert cut_seqs == (2, 3, 4)
     msgs = parse_netlink_messages(cut_bytes)
     assert len(msgs) == 5
     types = [m[0] for m in msgs]
@@ -109,26 +115,59 @@ def test_netlink_cut_and_restore_batches_encode_expected_messages() -> None:
         (NFNL_SUBSYS_NFTABLES << 8) | NFT_MSG_NEWCHAIN,
         NFNL_MSG_BATCH_END,
     ]
-    # Table and chains target NFPROTO_IPV4.
+    assert msgs[0][1] == NLM_F_REQUEST
+    assert msgs[4][1] == NLM_F_REQUEST
     for msg in msgs[1:4]:
+        assert (msg[1] & NLM_F_ACK) == NLM_F_ACK
         family, version, _res_id = struct.unpack_from('!BBH', msg[3], 0)
         assert family == NFPROTO_IPV4
         assert version == 0
 
     restore_bytes, restore_seqs = build_nft_restore_batch('test_drop')
-    assert restore_seqs == (1, 2, 3)
+    assert restore_seqs == (2,)
     restore_msgs = parse_netlink_messages(restore_bytes)
     assert [m[0] for m in restore_msgs] == [
         NFNL_MSG_BATCH_BEGIN,
         (NFNL_SUBSYS_NFTABLES << 8) | NFT_MSG_DELTABLE,
         NFNL_MSG_BATCH_END,
     ]
+    assert restore_msgs[0][1] == NLM_F_REQUEST
+    assert restore_msgs[2][1] == NLM_F_REQUEST
+    assert (restore_msgs[1][1] & NLM_F_ACK) == NLM_F_ACK
 
     get_bytes = build_nft_get_table('test_drop', seq=77)
     get_msgs = parse_netlink_messages(get_bytes)
     assert len(get_msgs) == 1
     assert get_msgs[0][0] == (NFNL_SUBSYS_NFTABLES << 8) | NFT_MSG_GETTABLE
     assert get_msgs[0][2] == 77
+
+
+def test_probe_tcp_silent_classifies_timeout_refused_and_connect() -> None:
+    def _raise_timeout(_addr: tuple[str, int], _timeout: float) -> object:
+        raise TimeoutError('timed out')
+
+    def _raise_refused(_addr: tuple[str, int], _timeout: float) -> object:
+        raise ConnectionRefusedError('connection refused')
+
+    class _DummySock:
+        def __init__(self) -> None:
+            self.closed = False
+
+        def close(self) -> None:
+            self.closed = True
+
+    sock = _DummySock()
+
+    proven = probe_tcp_silent('pg-primary', 5432, timeout_s=1.0, connector=_raise_timeout)
+    assert isinstance(proven, SilentCutProven)
+
+    refused = probe_tcp_silent('pg-primary', 5432, timeout_s=1.0, connector=_raise_refused)
+    assert isinstance(refused, SilentCutBroken)
+    assert 'ConnectionRefusedError' in refused.cause
+
+    connected = probe_tcp_silent('pg-primary', 5432, timeout_s=1.0, connector=lambda _a, _t: sock)
+    assert isinstance(connected, SilentCutBroken)
+    assert sock.closed is True
 
 
 def test_cpuset_and_urls_and_timings() -> None:
@@ -410,6 +449,54 @@ def test_percentile_bounds() -> None:
     assert percentile([], 99.0) is None
     assert percentile([1.0, 2.0, 3.0, 4.0, 5.0], 50.0) == 3.0
     assert percentile([1.0, 2.0, 3.0, 4.0, 5.0], 99.0) == 5.0
+    assert percentile([float(n) for n in range(1, 201)], 99.0) == 198.0
+
+
+def test_exact_60s_and_1800s_outcome_boundaries() -> None:
+    base_wall = 1_700_000_000.0
+    attempts = [
+        _attempt('ok-fast', scheduled_mono=0.0, ended_mono=1.0, run_uuid='u1'),
+        _attempt('ack-at-60', scheduled_mono=0.0, ended_mono=60.0, run_uuid='u2'),
+        _attempt('ack-at-60.1', scheduled_mono=0.0, ended_mono=60.1, run_uuid='u3'),
+        _attempt('never-ack-but-ran', scheduled_mono=0.0, ended_mono=10.0, outcome=AttemptOutcomeKind.MAYBE_ACCEPTED, run_uuid='u4'),
+        _attempt('late-exec-1800.1', scheduled_mono=0.0, ended_mono=1.0, run_uuid='u5'),
+        _attempt('never-exec', scheduled_mono=0.0, ended_mono=10.0, outcome=AttemptOutcomeKind.NOT_ACCEPTED, run_uuid=''),
+    ]
+    db_outcomes = {
+        'u1': DbRunOutcome('u1', True, 'COMPLETED', base_wall + 1.0, base_wall + 2.0),
+        'u2': DbRunOutcome('u2', True, 'COMPLETED', base_wall + 60.0, base_wall + 61.0),
+        'u3': DbRunOutcome('u3', True, 'COMPLETED', base_wall + 60.1, base_wall + 90.0),
+        'u4': DbRunOutcome('u4', True, 'COMPLETED', base_wall + 10.0, base_wall + 100.0),
+        'u5': DbRunOutcome('u5', True, 'COMPLETED', base_wall + 1.0, base_wall + 1800.1),
+    }
+    m = analyze_stream(
+        stream=StreamKind.DURABLE,
+        attempts=attempts,
+        db_outcomes=db_outcomes,
+        t_start_mono=0.0,
+        t_start_wall=base_wall,
+        t_load_end_mono=100.0,
+        t_cut_mono=None,
+        t_promote_end_mono=None,
+    )
+    assert m.offered_count == 6
+    assert m.not_acknowledged_count == 3
+    assert m.not_executed_count == 2
+    assert m.completion_p99_s == 100.0
+
+    no_result = analyze_stream(
+        stream=StreamKind.DURABLE,
+        attempts=[_attempt('open', scheduled_mono=0.0, ended_mono=1.0, run_uuid='u-open')],
+        db_outcomes={'u-open': DbRunOutcome('u-open', False, 'ACTIVE', base_wall + 1.0, None)},
+        t_start_mono=0.0,
+        t_start_wall=base_wall,
+        t_load_end_mono=100.0,
+        t_cut_mono=None,
+        t_promote_end_mono=None,
+    )
+    assert no_result.not_acknowledged_count == 0
+    assert no_result.not_executed_count == 1
+    assert no_result.completion_p99_s is None
 
 
 def test_payload_helper_is_always_128_bytes() -> None:
