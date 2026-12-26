@@ -955,7 +955,7 @@ describe("RunFilter (9 builders) and ChangeOf (5 builders)", () => {
     // SAFETY: constructing a minimal branded SignalAwaitingReply stand-in to test ChangeOf.reply builder.
     const fakeSent = {
       [brand]: "SignalAwaitingReply",
-      run: parsedWfId.value,
+      runId: parsedWfId.value,
       signal: "approve",
       sentAt: Instant.fromDate(new Date("2026-07-01T00:00:00.000Z")),
     } as unknown as SignalAwaitingReply<string>;

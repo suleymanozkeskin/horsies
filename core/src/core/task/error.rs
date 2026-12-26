@@ -304,7 +304,7 @@ impl CustomCode {
         }
         match RESERVED_NON_TASK_CODES
             .into_iter()
-            .chain(RESERVED_DECLARED_ERROR_CODES)
+            .chain(RESERVED_DECLARED_ERROR_CODES.iter().copied())
             .chain(each_engine_written_error_code())
             .find(|reserved| *reserved == text)
         {
