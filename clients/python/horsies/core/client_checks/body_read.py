@@ -7,6 +7,7 @@ import ast
 import dataclasses
 import inspect
 import textwrap
+import weakref
 from collections.abc import Callable
 from typing import Final
 
@@ -52,8 +53,26 @@ def _tree_depth_above(tree: ast.AST, limit: int) -> bool:
     return False
 
 
+_READ_BODY_CACHE: weakref.WeakKeyDictionary[Callable[..., object], BodyRead] = weakref.WeakKeyDictionary()
+
+
 def read_body(fn: Callable[..., object]) -> BodyRead:
     """Reads the source of `fn` and parses it. Does not scan it. Pure."""
+    try:
+        cached = _READ_BODY_CACHE.get(fn)
+    except TypeError:
+        cached = None
+    if cached is not None:
+        return cached
+    result = _read_body_uncached(fn)
+    try:
+        _READ_BODY_CACHE[fn] = result
+    except TypeError:
+        pass
+    return result
+
+
+def _read_body_uncached(fn: Callable[..., object]) -> BodyRead:
     try:
         src = inspect.getsource(fn)
     except (OSError, TypeError) as exc:

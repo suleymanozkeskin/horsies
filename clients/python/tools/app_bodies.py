@@ -770,19 +770,20 @@ def create(
     )
 
     telemetry = telemetry if telemetry is not None else _DEFAULT_TELEMETRY
+    settings = client_settings_of(
+        database=database,
+        worker=worker,
+        scheduler=scheduler,
+        app_databases=app_databases,
+        telemetry=telemetry,
+        refuse_sends_and_starts=refuse_sends_and_starts,
+        give_up_after=give_up_after,
+    )
     refusal = client_refusal(
         definitions,
         CallName.CREATE,
         give_up_after=give_up_after,
-        settings=client_settings_of(
-            database=database,
-            worker=worker,
-            scheduler=scheduler,
-            app_databases=app_databases,
-            telemetry=telemetry,
-            refuse_sends_and_starts=refuse_sends_and_starts,
-            give_up_after=give_up_after,
-        ),
+        settings=settings,
     )
     if refusal is not None:
         return _Err(refusal)
@@ -796,6 +797,7 @@ def create(
         value_codec=value_codec,
         refuse_sends_and_starts=refuse_sends_and_starts,
         give_up_after=give_up_after,
+        compiled_config=settings.config,
     )
     core_client, err_dict = _core.CoreClient.create(inputs)
     if core_client is None:
@@ -955,12 +957,15 @@ APP_BODIES[(_H, 'close')] = 'await self._core.close_async()'
 APP_BODIES[(_H, 'with_give_up_after')] = '''\
 from horsies._give_up import give_up_micros
 
-app = AsyncHorsies(
-    self._core.with_give_up_after(give_up_micros(give_up_after)), self._definitions, self._database, self._worker, self._value_codec,
-)
-app._notice_handlers = self._notice_handlers
-app._ops = AsyncOps(app._core, self._worker, self._notice_handlers, _workflow_segment_limits(self._definitions))
-return app'''
+return AsyncHorsies(
+    self._core.with_give_up_after(give_up_micros(give_up_after)),
+    self._definitions,
+    self._database,
+    self._worker,
+    self._value_codec,
+    _notice_handlers=self._notice_handlers,
+    _segment_limits=self._ops._segment_limits,
+)'''
 
 # ---------------------------------------------------------------------------------------------- caller transactions
 _TX_NOW = 'AsyncCallsNow'
@@ -1270,6 +1275,9 @@ def __init__(
     database: Database,
     worker: Worker | None,
     value_codec: ValueCodec | None,
+    *,
+    _notice_handlers: list[tuple[str, Callable[[object], None]]] | None = None,
+    _segment_limits: list[tuple[str, int, int]] | None = None,
 ) -> None:
     super().__init__(core_client)
     self._core: _core.CoreClient = core_client
@@ -1277,10 +1285,12 @@ def __init__(
     self._database = database
     self._worker = worker
     self._value_codec = value_codec
-    self._notice_handlers: list[tuple[str, Callable[[object], None]]] = []
+    self._notice_handlers: list[tuple[str, Callable[[object], None]]] = (
+        [] if _notice_handlers is None else _notice_handlers
+    )
     self._schedules = AsyncSchedules(core_client)
     self._queues = AsyncQueues(core_client)
-    segment_limits = _workflow_segment_limits(definitions)
+    segment_limits = _workflow_segment_limits(definitions) if _segment_limits is None else _segment_limits
     self._limits = AsyncLimits(core_client)
     self._feed = AsyncFeed(core_client)
     self._ops = AsyncOps(core_client, worker, self._notice_handlers, segment_limits)
@@ -1536,12 +1546,15 @@ BLOCKING_BODIES[('Horsies', 'close')] = 'self._core.close_blocking()'
 BLOCKING_BODIES[('Horsies', 'with_give_up_after')] = '''\
 from horsies._give_up import give_up_micros
 
-app = Horsies(
-    self._core.client.with_give_up_after(give_up_micros(give_up_after)), self._definitions, self._database, self._worker, self._value_codec,
-)
-app._notice_handlers = self._notice_handlers
-app._ops = Ops(app._core, self._worker, self._notice_handlers, _workflow_segment_limits(self._definitions))
-return app'''
+return Horsies(
+    self._core.client.with_give_up_after(give_up_micros(give_up_after)),
+    self._definitions,
+    self._database,
+    self._worker,
+    self._value_codec,
+    _notice_handlers=self._notice_handlers,
+    _segment_limits=self._ops._segment_limits,
+)'''
 BLOCKING_BODIES[('Ops', 'web_ui')] = '''\
 from horsies.core.web import AsgiWebUi
 
@@ -1602,6 +1615,9 @@ def __init__(
     database: Database,
     worker: Worker | None,
     value_codec: ValueCodec | None,
+    *,
+    _notice_handlers: list[tuple[str, Callable[[object], None]]] | None = None,
+    _segment_limits: list[tuple[str, int, int]] | None = None,
 ) -> None:
     wire = _ClientWire(core_client)
     super().__init__(wire)
@@ -1610,10 +1626,12 @@ def __init__(
     self._database = database
     self._worker = worker
     self._value_codec = value_codec
-    self._notice_handlers: list[tuple[str, Callable[[object], None]]] = []
+    self._notice_handlers: list[tuple[str, Callable[[object], None]]] = (
+        [] if _notice_handlers is None else _notice_handlers
+    )
     self._schedules = Schedules(wire)
     self._queues = Queues(wire)
-    segment_limits = _workflow_segment_limits(definitions)
+    segment_limits = _workflow_segment_limits(definitions) if _segment_limits is None else _segment_limits
     self._limits = Limits(wire)
     self._feed = Feed(wire)
     self._ops = Ops(wire, worker, self._notice_handlers, segment_limits)

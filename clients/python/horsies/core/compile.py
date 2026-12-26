@@ -209,12 +209,12 @@ def _queue_declarations(definitions: Definitions) -> list[BridgeDict]:
     # SAFETY: `AnyWorkflow` has one subclass, `_WorkflowBase`, whose subclasses are `DurableFunction` and `Graph`; `WorkflowDefinition` is that union.
     queues.extend(cast('WorkflowDefinition', wf)._execution.queue for wf in definitions._workflows)
     distinct: list[BridgeDict] = []
-    seen: list[BridgeDict] = []
+    seen: set[tuple[tuple[str, object], ...]] = set()
     for queue in queues:
         declaration = _queue_declaration(queue)
-        key = {k: v for k, v in declaration.items() if k != 'site'}
+        key = tuple((k, v) for k, v in declaration.items() if k != 'site')
         if key not in seen:
-            seen.append(key)
+            seen.add(key)
             distinct.append(declaration)
     return distinct
 
@@ -313,6 +313,8 @@ def compile_app_definitions(
                 error_codes.append(code)
                 error_code_sites.append(_class_site_of(cls))
 
+    seen_run_limits: set[tuple[tuple[str, object], ...]] = set()
+
     def _add_run_limit(rl: RunLimit | KeyedRunLimit | None) -> None:
         """Lists the run limit declaration of `rl` once: two identical declarations are one entry; two declarations of
         one name with other settings (or another scope) are two entries, and the core reports the name
@@ -334,9 +336,9 @@ def compile_app_definitions(
             'scope': scope,
             'site': _site_of(base),
         }
-        if {k: v for k, v in declaration.items() if k != 'site'} not in [
-            {k: v for k, v in existing.items() if k != 'site'} for existing in run_limits
-        ]:
+        key = tuple((k, v) for k, v in declaration.items() if k != 'site')
+        if key not in seen_run_limits:
+            seen_run_limits.add(key)
             run_limits.append(declaration)
 
     for t in definitions._tasks:
@@ -513,9 +515,12 @@ class _WorkflowDeclaration:
 
         A version of another form is not merged into the form: the core reports `WORKFLOW_FORM_MISMATCH`. The client
         reports none of these codes itself. Effects: it changes this declaration only."""
-        self.signals.extend(
-            signal for signal in signals if all(signal.facts() != existing.facts() for existing in self.signals)
-        )
+        seen_signal_facts = {tuple(sorted(existing.facts().items())) for existing in self.signals}
+        for signal in signals:
+            facts = tuple(sorted(signal.facts().items()))
+            if facts not in seen_signal_facts:
+                seen_signal_facts.add(facts)
+                self.signals.append(signal)
         for index, entry in enumerate(published):
             value_name = entry[0]
             times_in_version = sum(1 for name, _ in published[: index + 1] if name == value_name)
@@ -869,6 +874,7 @@ def compile_app_code(
     worker: Worker | None = None,
     value_codec: ValueCodec | None = None,
     event_loop: asyncio.AbstractEventLoop | None = None,
+    body_scans: list[DurableBodyScan] | None = None,
 ) -> BridgeDict:
     """Compile Python task/db-step/workflow bodies, value checks, hooks, and codec for `parse_app_code`.
 
@@ -909,6 +915,9 @@ def compile_app_code(
             value_types.append({'kind': 'TASK_INPUT', 'name': db_impl.name, 'check': _make_value_checker(db_impl._input_type)})
             value_types.append({'kind': 'TASK_OUTCOME', 'name': db_impl.name, 'check': _make_value_checker(db_impl._ok_type)})
 
+    scans_by_key: dict[tuple[str, int], DurableBodyScan] = (
+        {(scan['workflow_name'], scan['version']): scan for scan in body_scans} if body_scans is not None else {}
+    )
     seen_wf_keys: set[tuple[str, int]] = set()
     for wf in definitions._workflows:
         wf_key = (wf.name, wf.version)
@@ -935,7 +944,9 @@ def compile_app_code(
                     'body': wrap_body(df_impl, value_codec=value_codec),
                 }
             )
-            scan, _scan_problems = scan_durable_body(df_impl)
+            scan = scans_by_key.get(wf_key)
+            if scan is None:
+                scan, _scan_problems = scan_durable_body(df_impl)
             step_candidates: list[tuple[str, str]] = [(item['kind'], item['name']) for item in scan['step_calls']]
             step_candidates.extend(('TASK', name) for name in scan['inline_step_tasks'])
             step_candidates.extend(
@@ -1322,7 +1333,7 @@ def compile_check_inputs(definitions: Definitions) -> BridgeDict:
     app_defs = compile_app_definitions(definitions)
     found = run_client_checks(definitions)
     _enrich_workflow_version_targets(app_defs, definitions, found)
-    code = compile_app_code(definitions)
+    code = compile_app_code(definitions, body_scans=found.body_scans)
     return {
         'code': code,
         'definitions': app_defs,
@@ -1344,19 +1355,24 @@ def compile_client_inputs(
     value_codec: ValueCodec | None,
     refuse_sends_and_starts: bool,
     give_up_after: timedelta | None,
+    compiled_config: Mapping[str, object] | None = None,
 ) -> BridgeDict:
     app_defs = compile_app_definitions(definitions)
     found = run_client_checks(definitions)
     _enrich_workflow_version_targets(app_defs, definitions, found)
-    code = compile_app_code(definitions, worker=worker, value_codec=value_codec)
-    config = compile_client_config(
-        database=database,
-        worker=worker,
-        scheduler=scheduler,
-        app_databases=app_databases,
-        telemetry=telemetry,
-        refuse_sends_and_starts=refuse_sends_and_starts,
-        give_up_after=give_up_after,
+    code = compile_app_code(definitions, worker=worker, value_codec=value_codec, body_scans=found.body_scans)
+    config = (
+        compiled_config
+        if compiled_config is not None
+        else compile_client_config(
+            database=database,
+            worker=worker,
+            scheduler=scheduler,
+            app_databases=app_databases,
+            telemetry=telemetry,
+            refuse_sends_and_starts=refuse_sends_and_starts,
+            give_up_after=give_up_after,
+        )
     )
     return {
         'config': config,
@@ -1373,7 +1389,7 @@ def compile_test_runtime_inputs(definitions: Definitions) -> BridgeDict:
     app_defs = compile_app_definitions(definitions)
     found = run_client_checks(definitions)
     _enrich_workflow_version_targets(app_defs, definitions, found)
-    code = compile_app_code(definitions)
+    code = compile_app_code(definitions, body_scans=found.body_scans)
     return {
         'code': code,
         'definitions': app_defs,
