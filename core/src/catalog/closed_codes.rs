@@ -941,11 +941,7 @@ pub enum DeployCode {
 }
 
 impl DeployCode {
-<<<<<<< origin/program/durable-execution
-    pub const ALL: [Self; 76] = [
-=======
-    pub const ALL: [Self; 77] = [
->>>>>>> e28442ed33
+    pub const ALL: [Self; 78] = [
         Self::DatabaseServerDiskFull,
         Self::DatabaseAuthenticationRefused,
         Self::DatabasePermissionDenied,
@@ -3556,11 +3552,7 @@ mod tests {
         assert_eq!(DeadlineCause::ALL.len(), 6);
         assert_eq!(QuarantineReason::ALL.len(), 18);
         assert_eq!(TransientCode::ALL.len(), 30);
-<<<<<<< origin/program/durable-execution
-        assert_eq!(DeployCode::ALL.len(), 76);
-=======
-        assert_eq!(DeployCode::ALL.len(), 77);
->>>>>>> e28442ed33
+        assert_eq!(DeployCode::ALL.len(), 78);
         assert_eq!(InvalidCallCode::ALL.len(), 52);
         assert_eq!(RetryCondition::ALL.len(), 10);
         assert_eq!(RunEndKind::ALL.len(), 4);

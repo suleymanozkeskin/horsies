@@ -50,11 +50,7 @@ pub(super) const TRANSIENT_CODES: [RefusalCode; 30] = [
 ];
 
 /// Every code of the `DeployError` class.
-<<<<<<< origin/program/durable-execution
-pub(super) const DEPLOY_CODES: [RefusalCode; 76] = [
-=======
-pub(super) const DEPLOY_CODES: [RefusalCode; 77] = [
->>>>>>> e28442ed33
+pub(super) const DEPLOY_CODES: [RefusalCode; 78] = [
     RefusalCode::DatabaseServerDiskFull,
     RefusalCode::DatabaseAuthenticationRefused,
     RefusalCode::DatabasePermissionDenied,

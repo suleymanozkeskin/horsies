@@ -961,13 +961,8 @@ codes = [
 
 [profile.send]
 TransientError = ["t_database", "t_id_range"]
-<<<<<<< origin/program/durable-execution
 DeployError = ["d_database", "d_database_write", "d_connect", "d_task_target", "d_options_left_out", "d_store_value", "d_new_runs"]
-InvalidCall = ["i_input", "i_time", "i_duration", "i_count", "i_due", "i_id_generation", "i_text_nul"]
-=======
-DeployError = ["d_database", "d_database_write", "d_connect", "d_task_target", "d_store_value", "d_new_runs"]
-InvalidCall = ["i_input", "i_time", "i_duration", "i_count", "i_due", "i_id_generation", "i_text_nul", "i_option_key"]
->>>>>>> e28442ed33
+InvalidCall = ["i_input", "i_time", "i_duration", "i_count", "i_due", "i_id_generation", "i_option_key", "i_text_nul"]
 
 [profile.keyed_send]
 from = "send"
@@ -986,13 +981,8 @@ add_InvalidCall = ["i_batch"]
 
 [profile.start]
 TransientError = ["t_database", "t_id_range"]
-<<<<<<< origin/program/durable-execution
 DeployError = ["d_database", "d_database_write", "d_connect", "d_workflow_target", "d_options_left_out", "d_store_value", "d_new_runs"]
-InvalidCall = ["i_input", "i_time", "i_duration", "i_count", "i_due", "i_id_generation"]
-=======
-DeployError = ["d_database", "d_database_write", "d_connect", "d_workflow_target", "d_store_value", "d_new_runs"]
 InvalidCall = ["i_input", "i_time", "i_duration", "i_count", "i_due", "i_id_generation", "i_option_key"]
->>>>>>> e28442ed33
 
 [profile.keyed_start]
 from = "start"

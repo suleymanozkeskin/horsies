@@ -1027,12 +1027,9 @@ pub const fn deploy_code_number(code: DeployCode) -> u8 {
         DeployCode::RunLimitWaitCycleWithAnotherBuild => 73,
         DeployCode::AppPreloadRefused => 74,
         DeployCode::ScheduleNameOwnedByOtherSet => 75,
-<<<<<<< origin/program/durable-execution
         DeployCode::OptionsOfDefinitionDiffer => 76,
-=======
-        DeployCode::DatabasePasswordMissing => 76,
-        DeployCode::DatabaseAuthenticationFailedInClient => 77,
->>>>>>> e28442ed33
+        DeployCode::DatabasePasswordMissing => 77,
+        DeployCode::DatabaseAuthenticationFailedInClient => 78,
     }
 }
 
