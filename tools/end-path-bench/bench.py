@@ -25,14 +25,16 @@ new global out-of-memory kill.
 
 Environment: ``BENCH_WORKER_MEMORY`` and ``BENCH_PG_MEMORY`` set the memory
 caps (default 4 GiB and 2,816 MiB: their sum stays below the 7.5 GiB of the
-lab host).
+lab host). ``BENCH_KEEP_VALUES=1`` makes the Python child keep each value
+after its last task, so the end path never drops the last reference.
 
-A cell is one client (``rs``), one execution class
+A cell is one client (``py``, ``rs``, ``ts``), one execution class
 (``async``, ``thread``, ``isolated``), one load and one scenario. The worker
 has one child (16 seats in a shared class). The big tasks of the scenario
 return values that the child start hook built, at a set time. In a shared
 class, short tasks with a 1,000 ms timeout run on the other seats during the
-ends. The image ``end-path-bench-rs`` must exist (``lab.sh`` builds it).
+ends. The images ``end-path-bench-py``, ``end-path-bench-rs`` and
+``end-path-bench-ts`` must exist (``lab.sh`` builds them).
 """
 
 import argparse
@@ -74,8 +76,14 @@ GLOBAL_OOM_MARK: Final = 'Out of memory: Killed process'
 # With the worker, 2 runnable processes per vCPU on the 2-vCPU lab host:
 # 3 busy loops plus the worker process.
 BURNERS_WITH_WORKER_AT_TWO_PER_VCPU: Final = 3
+NODE_HEAP_MB: Final = 3584
+TS_PRELOAD: Final = '/workspace/tools/end-path-bench/typescript/dev_addon_preload.ts'
 # The clients with a bench app, and the image of each.
-IMAGES: Final = {'rs': 'end-path-bench-rs:bench'}
+IMAGES: Final = {
+    'py': 'end-path-bench-py:bench',
+    'rs': 'end-path-bench-rs:bench',
+    'ts': 'end-path-bench-ts:bench',
+}
 CELL_DB: Final = 'bench_cell'
 LEAD_S: Final = 4.0
 RETURN_AFTER_SEND_S: Final = 6.0
@@ -154,8 +162,12 @@ def shared_scenarios(client: str, load: str) -> list[tuple[str, tuple[Big, ...],
         ('ints', one('ints', INTS), True),
     ]
     match client:
+        case 'py':
+            scenarios.append(('dict', one('dict', ROWS), True))
         case 'rs':
             scenarios.append(('page', one('page', ROWS), True))
+        case 'ts':
+            scenarios.append(('record', one('record', ROWS), True))
         case _:
             raise ValueError(f'unknown client {client!r}')
     reception16 = (Big('str', 900 * MIB, 0.0),) + tuple(Big('rows_at', RECEPTION_ROWS, 0.0) for _ in range(15))
@@ -172,6 +184,8 @@ def isolated_scenarios(client: str, load: str) -> list[tuple[str, tuple[Big, ...
     match client:
         case 'rs':
             scenarios.append(('page', one('page', ROWS), False))
+        case 'py' | 'ts':
+            pass
         case _:
             raise ValueError(f'unknown client {client!r}')
     if load == 'idle':
@@ -330,7 +344,9 @@ def install_template(client: str) -> None:
     psql(f'DROP DATABASE IF EXISTS {template}')
     psql(f'CREATE DATABASE {template}')
     command = {
+        'py': ['python', '/app/bench_app.py', 'install'],
         'rs': ['end-path-bench', 'install'],
+        'ts': ['node', 'bench.ts', 'install'],
     }[client]
     done = sh([
         'docker', 'run', '--rm', '--network', NETWORK, '--memory', '1g',
@@ -357,16 +373,24 @@ def set_load(load: str) -> None:
 
 def worker_command(cell: Cell) -> list[str]:
     match cell.client:
+        case 'py':
+            return ['python', '/app/bench_app.py', 'worker', '--profile', cell.mode]
         case 'rs':
             return ['end-path-bench', 'worker', '--profile', cell.mode]
+        case 'ts':
+            return ['node', 'bench.ts', 'worker', '--profile', cell.mode]
         case _:
             raise ValueError(f'unknown client {cell.client!r}')
 
 
 def sender_command(cell: Cell) -> list[str]:
     match cell.client:
+        case 'py':
+            return ['python', '/app/bench_app.py', 'send', '/out/plan.json']
         case 'rs':
             return ['end-path-bench', 'send', '/out/plan.json']
+        case 'ts':
+            return ['node', 'bench.ts', 'send', '/out/plan.json']
         case _:
             raise ValueError(f'unknown client {cell.client!r}')
 
@@ -630,10 +654,23 @@ def storage_columns() -> list[list[str]]:
     return [line.split('\t') for line in psql(STORAGE_CHECK_SQL, CELL_DB).splitlines()]
 
 
+def client_environment(client: str) -> list[str]:
+    match client:
+        case 'py':
+            return ['-e', f"BENCH_KEEP_VALUES={os.environ.get('BENCH_KEEP_VALUES', '0')}"]
+        case 'ts':
+            return ['-e', f'NODE_OPTIONS=--max-old-space-size={NODE_HEAP_MB} --import={TS_PRELOAD}']
+        case 'rs':
+            return []
+        case _:
+            raise ValueError(f'unknown client {client!r}')
+
+
 def start_worker(cell: Cell, cell_dir: Path, caps: Caps) -> None:
     environment = [
         '-e', f'BENCH_MODE={cell.mode}', '-e', f'BENCH_VALUES={json.dumps(value_specs(cell))}',
         '-e', 'BENCH_OUT=/out', '-e', f'BENCH_DB_URL={database_url(CELL_DB)}',
+        *client_environment(cell.client),
     ]
     sh([
         'docker', 'run', '-d', '--name', WORKER, '--network', NETWORK, '--memory', caps.worker,
@@ -648,7 +685,7 @@ def run_separate_sender(cell: Cell, cell_dir: Path) -> dict[str, Any]:
     worker starts."""
     sh(['docker', 'rm', '-f', '-v', SENDER], check=False)
     environment = ['-e', 'BENCH_OUT=/out', '-e', f'BENCH_DB_URL={database_url(CELL_DB)}',
-                   '-e', f'BENCH_MODE={cell.mode}']
+                   '-e', f'BENCH_MODE={cell.mode}', *client_environment(cell.client)]
     sent = sh([
         'docker', 'run', '--name', SENDER, '--network', NETWORK, '--memory', SENDER_MEMORY,
         '--memory-swap', SENDER_MEMORY, '-v', f'{cell_dir.resolve()}:/out', *environment,
@@ -883,7 +920,9 @@ def analyze(cell_dir: Path) -> dict[str, Any]:
     result['gap_ms'] = max((line['gap_ms'] for line in in_window), default=None)
     result['slice_ms'] = max((line['slice_ms'] for line in windows), default=0.0)
     result['slices'] = sum(line['slices'] for line in windows)
-    result['l_ms'] = result['slice_ms']
+    keys = [line['ms'] for line in children if line.get('ev') == 'keys']
+    result['keys_ms'] = max(keys, default=None)
+    result['l_ms'] = max([result['slice_ms'], *(keys or [0.0])])
 
     by_task_return = {line['task_id']: line for line in returns}
     result['end_wall_s'] = max(
@@ -955,6 +994,11 @@ def analyze(cell_dir: Path) -> dict[str, Any]:
                 v_mib[index] = v_by_kind.get(big.kind, 0.0) / counts[big.kind]
             case _:
                 v_mib[index] = v_by_kind.get(big.kind, 0.0)
+    if cell.client == 'ts' and cell.mode == 'thread':
+        for index, task_id in enumerate(big_ids):
+            line = by_task_return.get(task_id)
+            if line is not None:
+                v_mib[index] = line.get('v_kb', 0) / KIB
     result['bigs'] = [
         {'kind': big.kind, 'size': big.size, 'stored_mib': payload_mib.get(index), 'v_mib': v_mib.get(index, 0.0)}
         for index, big in enumerate(cell.bigs)
@@ -1101,19 +1145,28 @@ def tables(out: Path) -> str:
                      f"{r['scenario']} | {fmt(r.get('gap_ms'))} | {fmt(r.get('l_ms'))} | {fmt(limit)} | "
                      f"{', '.join(over) or '-'} | {verdict(not over)} |")
 
-    lines += ['', '### Idle: longest slice ≤ 20 ms', '',
-              '| client | mode | longest slice ms (cell) | cells over 20 ms | verdict |',
-              '| --- | --- | --- | --- | --- |']
+    lines += ['', '### Idle: longest slice ≤ 20 ms; dict entry read ≤ 20 ms; map keys pass recorded', '',
+              '| client | mode | longest slice ms (cell) | cells over 20 ms | dict cell longest slice ms '
+              '| keys of 1,000,000 entries ms (hook; record cell bracket) | verdict |',
+              '| --- | --- | --- | --- | --- | --- | --- |']
     for client in IMAGES:
         for mode in ('async', 'thread'):
             group = [r for r in results if r['client'] == client and r['mode'] == mode and r['load'] == 'idle']
             if not group:
                 continue
-            worst = max(group, key=lambda r: r.get('slice_ms') or 0.0)
-            over = [f"{r['scenario']} ({fmt(r.get('slice_ms'), 1)})" for r in group
+            sliced = [r for r in group if r['scenario'] != 'record'] or group
+            worst = max(sliced, key=lambda r: r.get('slice_ms') or 0.0)
+            over = [f"{r['scenario']} ({fmt(r.get('slice_ms'), 1)})" for r in sliced
                     if (r.get('slice_ms') or 0.0) > IDLE_SLICE_BOUND_MS]
+            dict_cell = next((r for r in group if r['scenario'] == 'dict'), None)
+            keys_cell = next((r for r in group if r['scenario'] == 'record'), None)
+            passed = not over and (
+                dict_cell is None or (dict_cell.get('slice_ms') or 0.0) <= IDLE_SLICE_BOUND_MS)
             slice_text = 'no slices (L = 0)' if client == 'rs' else f"{fmt(worst.get('slice_ms'), 2)} ({worst['scenario']})"
-            lines.append(f"| {client} | {mode} | {slice_text} | {', '.join(over) or '-'} | {verdict(not over)} |")
+            keys_text = (f"{fmt(keys_cell.get('keys_ms'), 1)}; {fmt(keys_cell.get('slice_ms'), 1)}"
+                         if keys_cell else '-')
+            lines.append(f"| {client} | {mode} | {slice_text} | {', '.join(over) or '-'} | "
+                         f"{fmt(dict_cell.get('slice_ms'), 2) if dict_cell else '-'} | {keys_text} | {verdict(passed)} |")
 
     lines += ['', '### DeadlineFired latency of each short task ≤ baseline latency + L', '',
               '| client | mode | load | baseline max (b1, b2) ms | worst cell | its latency ms | its L ms | its limit ms '
@@ -1184,13 +1237,13 @@ def tables(out: Path) -> str:
 def cell_table(out: Path) -> str:
     """Every cell, one row: the records of the cell."""
     results = load_results(out)
-    header = ('| cell | kills | cap hits | bigs COMPLETED | gap ms | slice ms | L ms | latency ms | end wall s '
+    header = ('| cell | kills | cap hits | bigs COMPLETED | gap ms | slice ms | keys ms | L ms | latency ms | end wall s '
               '| RSS before MiB | growth MiB | limit MiB | S MiB | CPU per end s | worker peak MiB | postgres peak MiB |')
-    lines = [header, '|' + ' --- |' * 16]
+    lines = [header, '|' + ' --- |' * 17]
     for r in results:
         lines.append(f"| {r['name']} | {r.get('kill_count')} | {', '.join(r.get('cap_hits') or []) or '-'} | "
                      f"{fmt(r.get('bigs_completed'))} | {fmt(r.get('gap_ms'))} | "
-                     f"{fmt(r.get('slice_ms'), 2)} | {fmt(r.get('l_ms'), 2)} | "
+                     f"{fmt(r.get('slice_ms'), 2)} | {fmt(r.get('keys_ms'))} | {fmt(r.get('l_ms'), 2)} | "
                      f"{fmt(r.get('latency_ms'))} | {fmt(r.get('end_wall_s'), 2)} | {fmt(r.get('rss_before_mib'))} | "
                      f"{fmt(r.get('rss_growth_mib'))} | {fmt(r.get('rss_limit_mib'))} | {fmt(r.get('s_mib'))} | "
                      f"{fmt(r.get('cpu_per_end_s'), 2)} | {fmt(r.get('worker_peak_mib'), 0)} | "

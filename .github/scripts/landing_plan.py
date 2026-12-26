@@ -114,6 +114,8 @@ def named_tests(names: Sequence[str], repository: Path) -> NamedTests | NameRefu
                 python.append(name)
             elif re.fullmatch(r'clients/rust/horsies/tests/\w+\.rs', name):
                 client_files.append(Path(name).stem)
+            elif re.fullmatch(r'core/tests/\w+\.rs', file):
+                return NameRefused(name, 'a landing run of Rust code runs each test of core/tests/ that needs no server, and no other one')
             else:
                 return NameRefused(name, 'no landing job runs this file')
         elif re.fullmatch(r'horsies::[\w:]+', name):

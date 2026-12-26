@@ -2342,7 +2342,9 @@ impl RefusedWakeUp {
             return None;
         };
         match EngineFailure::of(error) {
-            EngineFailure::DatabaseFailed | EngineFailure::RecordUnreadable(_) => None,
+            EngineFailure::DatabaseFailed
+            | EngineFailure::RecordUnreadable(_)
+            | EngineFailure::EndNotEncoded(_) => None,
             EngineFailure::StatementRefused(detail) => Some(Self {
                 claimed: claimed.clone(),
                 refused,

@@ -846,14 +846,14 @@ export function workInputOf(work: Work, stepKind: StepKindName): JsonObject {
     path: work.path,
     script: work.script.map((entry) => {
       if (entry.t === "ScriptOk") {
-        return { behaviour: "ok", error_code: null };
+        return { behaviour: "ok" };
       }
 
       if (entry.t === "ScriptDeclaredError") {
         return { behaviour: "declared", error_code: entry.code };
       }
 
-      return { behaviour: "raises", error_code: null };
+      return { behaviour: "raises" };
     }),
     step_kind: stepKind,
     bind: [],
