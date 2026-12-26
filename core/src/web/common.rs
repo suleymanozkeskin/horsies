@@ -535,7 +535,7 @@ mod tests {
         }
     }
 
-    const EVERY_CODE: [ApiCode; 48] = [
+    const EVERY_CODE: [ApiCode; 49] = [
         ApiCode::NotAuthorized,
         ApiCode::IntentHeaderMissing,
         ApiCode::InvalidInput,
@@ -599,7 +599,7 @@ mod tests {
             serde_json::to_value(ApiCode::UnexpectedRefusal).expect("JSON"),
             wire_text(ApiCode::UnexpectedRefusal)
         );
-        assert_eq!(seen.len(), 48);
+        assert_eq!(seen.len(), 49);
     }
 
     #[test]

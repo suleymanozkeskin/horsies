@@ -8,7 +8,7 @@
 # from an id alone can name a graph run: the two calls answer RunOfAnotherDefinition, and `found` names the graph.
 
 [reason_group]
-READ = ["RunNotFound", "RunDroppedByRetention", "RunNotFoundMayStillCommit", "RunOfAnotherDefinition"]
+READ = ["RunNotFound", "RunDroppedByRetention", "RunDroppedOutsideRetention", "RunNotFoundMayStillCommit", "RunOfAnotherDefinition"]
 
 [[call]]
 id = "app.cancel.task"

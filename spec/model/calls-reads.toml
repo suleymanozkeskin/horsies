@@ -1,10 +1,10 @@
 # horsies API v10: reads and waits (capability rows RD-*, WT-*). A read gives Found(value) or a named answer, or
 # NotRead(reason). A wait gives the end of the run, StillOpen (or the wait's own "nothing yet" answer), or NotRead.
 # `@declared` stands for the declared errors E of the run's definition: they come as themselves.
-# `READ` in a reason list: RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition.
+# `READ` in a reason list: RunNotFound, RunDroppedByRetention, RunDroppedOutsideRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition.
 
 [reason_group]
-READ = ["RunNotFound", "RunDroppedByRetention", "RunNotFoundMayStillCommit", "RunOfAnotherDefinition"]
+READ = ["RunNotFound", "RunDroppedByRetention", "RunDroppedOutsideRetention", "RunNotFoundMayStillCommit", "RunOfAnotherDefinition"]
 
 [[call]]
 id = "app.state.task"
@@ -38,7 +38,7 @@ name = "workflow_run"
 family = "read"
 blocking = true
 inputs = [{ name = "id", type = "WorkflowRunId" }]
-outcomes = ["Found", { name = "NotRead", reasons = ["RunNotFound", "RunDroppedByRetention", "RunNotFoundMayStillCommit", "DeployError", "TransientError"] }]
+outcomes = ["Found", { name = "NotRead", reasons = ["RunNotFound", "RunDroppedByRetention", "RunDroppedOutsideRetention", "RunNotFoundMayStillCommit", "DeployError", "TransientError"] }]
 codes = ["read_by_id"]
 note = "new row RD-18: the ref of the form that the run has, from its id alone (the two forms have distinct ref types)"
 
@@ -307,7 +307,7 @@ name = "wait_reply"
 family = "wait"
 blocking = true
 inputs = [{ name = "sent", type = "SignalAwaitingReply[R]" }, { name = "max_wait", type = "duration", bound = ">= 0, no maximum; 0 reads the current answer once (zero is a length, not a sentinel)" }]
-outcomes = ["Replied", "ReplyNotComing", "StillOpen", { name = "NotRead", reasons = ["RunDroppedByRetention", "ValueErased", "InvalidCall", "DeployError", "TransientError"] }]
+outcomes = ["Replied", "ReplyNotComing", "StillOpen", { name = "NotRead", reasons = ["RunDroppedByRetention", "RunDroppedOutsideRetention", "ValueErased", "InvalidCall", "DeployError", "TransientError"] }]
 codes = ["reply_wait"]
 
 [[call]]

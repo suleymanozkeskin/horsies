@@ -343,7 +343,7 @@ inputs = [
 ]
 outcomes = [
   "Signaled",
-  { name = "NotSignaled", reasons = ["RunNotFound", "RunDroppedByRetention", "RunNotFoundMayStillCommit", "RunOfAnotherDefinition", "RunAlreadyEnded", "SignalRefusedWorkflowRunEnding", "SignalBufferFull", "SignalDedupKeyConflict", "InvalidCall", "DeployError", "TransientError"] },
+  { name = "NotSignaled", reasons = ["RunNotFound", "RunDroppedByRetention", "RunDroppedOutsideRetention", "RunNotFoundMayStillCommit", "RunOfAnotherDefinition", "RunAlreadyEnded", "SignalRefusedWorkflowRunEnding", "SignalBufferFull", "SignalDedupKeyConflict", "InvalidCall", "DeployError", "TransientError"] },
   { name = "MaybeSignaled", reasons = ["LostReply"] },
 ]
 lost_reply = { key_input = "dedup_key", with_key = "SAME_CALL_AGAIN", without_key = "ONLY_AS_REPEAT" }
@@ -365,7 +365,7 @@ inputs = [
 ]
 outcomes = [
   "Signaled",
-  { name = "NotSignaled", reasons = ["RunNotFound", "RunDroppedByRetention", "RunNotFoundMayStillCommit", "RunOfAnotherDefinition", "RunAlreadyEnded", "SignalRefusedWorkflowRunEnding", "SignalBufferFull", "SignalDedupKeyConflict", "AttemptLostClaim", "InvalidCall", "DeployError", "TransientError"] },
+  { name = "NotSignaled", reasons = ["RunNotFound", "RunDroppedByRetention", "RunDroppedOutsideRetention", "RunNotFoundMayStillCommit", "RunOfAnotherDefinition", "RunAlreadyEnded", "SignalRefusedWorkflowRunEnding", "SignalBufferFull", "SignalDedupKeyConflict", "AttemptLostClaim", "InvalidCall", "DeployError", "TransientError"] },
   { name = "MaybeSignaled", reasons = ["LostReply"] },
 ]
 lost_reply = { key_input = "dedup_key", with_key = "SAME_CALL_AGAIN", without_key = "ONLY_AS_REPEAT" }
@@ -428,7 +428,7 @@ blocking = true
 inputs = [{ name = "source", type = "TaskRunRef[In, T, E]" }, { name = "reason", type = "text", bound = "1..1,024 bytes" }]
 outcomes = [
   "Rerun",
-  { name = "NotRerun", reasons = ["RerunRefusedSourceCompleted", "RerunRefusedSourceNotEnded", "RunLimitFull", "RunNotFound", "RunDroppedByRetention", "RunNotFoundMayStillCommit", "RunOfAnotherDefinition", "InvalidCall", "DeployError", "TransientError"] },
+  { name = "NotRerun", reasons = ["RerunRefusedSourceCompleted", "RerunRefusedSourceNotEnded", "RunLimitFull", "RunNotFound", "RunDroppedByRetention", "RunDroppedOutsideRetention", "RunNotFoundMayStillCommit", "RunOfAnotherDefinition", "InvalidCall", "DeployError", "TransientError"] },
   { name = "MaybeRerun", reasons = ["LostReply"] },
 ]
 lost_reply = "ONLY_AS_REPEAT"
@@ -445,7 +445,7 @@ blocking = true
 inputs = [{ name = "source", type = "DurableRunRef or GraphRunRef" }, { name = "reason", type = "text", bound = "1..1,024 bytes" }]
 outcomes = [
   "Rerun",
-  { name = "NotRerun", reasons = ["RerunRefusedSourceCompleted", "RerunRefusedSourceNotEnded", "RerunSourceIsChild", "RunLimitFull", "RunNotFound", "RunDroppedByRetention", "RunNotFoundMayStillCommit", "RunOfAnotherDefinition", "InvalidCall", "DeployError", "TransientError"] },
+  { name = "NotRerun", reasons = ["RerunRefusedSourceCompleted", "RerunRefusedSourceNotEnded", "RerunSourceIsChild", "RunLimitFull", "RunNotFound", "RunDroppedByRetention", "RunDroppedOutsideRetention", "RunNotFoundMayStillCommit", "RunOfAnotherDefinition", "InvalidCall", "DeployError", "TransientError"] },
   { name = "MaybeRerun", reasons = ["LostReply"] },
 ]
 lost_reply = "ONLY_AS_REPEAT"
@@ -462,7 +462,7 @@ blocking = true
 inputs = [{ name = "source", type = "TaskRunRef[In, T, E]" }, { name = "reason", type = "text" }, { name = "key", type = "Once" }]
 outcomes = [
   "Rerun", "KeyConflict",
-  { name = "NotRerun", reasons = ["RerunRefusedSourceCompleted", "RerunRefusedSourceNotEnded", "RunLimitFull", "RunNotFound", "RunDroppedByRetention", "RunNotFoundMayStillCommit", "RunOfAnotherDefinition", "InvalidCall", "DeployError", "TransientError"] },
+  { name = "NotRerun", reasons = ["RerunRefusedSourceCompleted", "RerunRefusedSourceNotEnded", "RunLimitFull", "RunNotFound", "RunDroppedByRetention", "RunDroppedOutsideRetention", "RunNotFoundMayStillCommit", "RunOfAnotherDefinition", "InvalidCall", "DeployError", "TransientError"] },
   { name = "MaybeRerun", reasons = ["LostReply"] },
 ]
 lost_reply = "SAME_CALL_AGAIN"
@@ -479,7 +479,7 @@ blocking = true
 inputs = [{ name = "source", type = "DurableRunRef or GraphRunRef" }, { name = "reason", type = "text" }, { name = "key", type = "Once" }]
 outcomes = [
   "Rerun", "KeyConflict",
-  { name = "NotRerun", reasons = ["RerunRefusedSourceCompleted", "RerunRefusedSourceNotEnded", "RerunSourceIsChild", "RunLimitFull", "RunNotFound", "RunDroppedByRetention", "RunNotFoundMayStillCommit", "RunOfAnotherDefinition", "InvalidCall", "DeployError", "TransientError"] },
+  { name = "NotRerun", reasons = ["RerunRefusedSourceCompleted", "RerunRefusedSourceNotEnded", "RerunSourceIsChild", "RunLimitFull", "RunNotFound", "RunDroppedByRetention", "RunDroppedOutsideRetention", "RunNotFoundMayStillCommit", "RunOfAnotherDefinition", "InvalidCall", "DeployError", "TransientError"] },
   { name = "MaybeRerun", reasons = ["LostReply"] },
 ]
 lost_reply = "SAME_CALL_AGAIN"
@@ -639,7 +639,7 @@ repeat_of = "MaybeSignaled"
 inputs = [{ name = "maybe", type = "MaybeSignaled with LostReply ONLY_AS_REPEAT" }]
 outcomes = [
   "Signaled",
-  { name = "NotSignaled", reasons = ["RepeatRefusedFirstCallNotCommitted", "RunNotFound", "RunDroppedByRetention", "RunNotFoundMayStillCommit", "RunOfAnotherDefinition", "RunAlreadyEnded", "SignalRefusedWorkflowRunEnding", "SignalBufferFull", "SignalDedupKeyConflict", "InvalidCall", "DeployError"] },
+  { name = "NotSignaled", reasons = ["RepeatRefusedFirstCallNotCommitted", "RunNotFound", "RunDroppedByRetention", "RunDroppedOutsideRetention", "RunNotFoundMayStillCommit", "RunOfAnotherDefinition", "RunAlreadyEnded", "SignalRefusedWorkflowRunEnding", "SignalBufferFull", "SignalDedupKeyConflict", "InvalidCall", "DeployError"] },
   { name = "MaybeSignaled", reasons = ["LostReply", "OutcomeUnknowable"] },
 ]
 lost_reply = "ONLY_AS_REPEAT"
@@ -656,7 +656,7 @@ repeat_of = "MaybeSignaled"
 inputs = [{ name = "maybe", type = "MaybeSignaled with LostReply ONLY_AS_REPEAT" }]
 outcomes = [
   "Signaled",
-  { name = "NotSignaled", reasons = ["RepeatRefusedFirstCallNotCommitted", "RunNotFound", "RunDroppedByRetention", "RunNotFoundMayStillCommit", "RunOfAnotherDefinition", "RunAlreadyEnded", "SignalRefusedWorkflowRunEnding", "SignalBufferFull", "SignalDedupKeyConflict", "AttemptLostClaim", "InvalidCall", "DeployError"] },
+  { name = "NotSignaled", reasons = ["RepeatRefusedFirstCallNotCommitted", "RunNotFound", "RunDroppedByRetention", "RunDroppedOutsideRetention", "RunNotFoundMayStillCommit", "RunOfAnotherDefinition", "RunAlreadyEnded", "SignalRefusedWorkflowRunEnding", "SignalBufferFull", "SignalDedupKeyConflict", "AttemptLostClaim", "InvalidCall", "DeployError"] },
   { name = "MaybeSignaled", reasons = ["LostReply", "OutcomeUnknowable"] },
 ]
 lost_reply = "ONLY_AS_REPEAT"
@@ -674,7 +674,7 @@ repeat_of = "MaybeRerun"
 inputs = [{ name = "maybe", type = "MaybeRerun of a task run, with LostReply ONLY_AS_REPEAT" }]
 outcomes = [
   "Rerun",
-  { name = "NotRerun", reasons = ["RepeatRefusedFirstCallNotCommitted", "RerunRefusedSourceCompleted", "RerunRefusedSourceNotEnded", "RunLimitFull", "RunNotFound", "RunDroppedByRetention", "RunNotFoundMayStillCommit", "RunOfAnotherDefinition", "DeployError"] },
+  { name = "NotRerun", reasons = ["RepeatRefusedFirstCallNotCommitted", "RerunRefusedSourceCompleted", "RerunRefusedSourceNotEnded", "RunLimitFull", "RunNotFound", "RunDroppedByRetention", "RunDroppedOutsideRetention", "RunNotFoundMayStillCommit", "RunOfAnotherDefinition", "DeployError"] },
   { name = "MaybeRerun", reasons = ["LostReply", "OutcomeUnknowable"] },
 ]
 lost_reply = "ONLY_AS_REPEAT"
@@ -692,7 +692,7 @@ repeat_of = "MaybeRerun"
 inputs = [{ name = "maybe", type = "MaybeRerun of a workflow run, with LostReply ONLY_AS_REPEAT" }]
 outcomes = [
   "Rerun",
-  { name = "NotRerun", reasons = ["RepeatRefusedFirstCallNotCommitted", "RerunRefusedSourceCompleted", "RerunRefusedSourceNotEnded", "RerunSourceIsChild", "RunLimitFull", "RunNotFound", "RunDroppedByRetention", "RunNotFoundMayStillCommit", "RunOfAnotherDefinition", "DeployError"] },
+  { name = "NotRerun", reasons = ["RepeatRefusedFirstCallNotCommitted", "RerunRefusedSourceCompleted", "RerunRefusedSourceNotEnded", "RerunSourceIsChild", "RunLimitFull", "RunNotFound", "RunDroppedByRetention", "RunDroppedOutsideRetention", "RunNotFoundMayStillCommit", "RunOfAnotherDefinition", "DeployError"] },
   { name = "MaybeRerun", reasons = ["LostReply", "OutcomeUnknowable"] },
 ]
 lost_reply = "ONLY_AS_REPEAT"

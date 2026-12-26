@@ -245,6 +245,7 @@ export async function readReminderResult(
     case "NOT_READ":
       switch (waited.reason.kind) {
         case "RUN_DROPPED_BY_RETENTION":
+        case "RUN_DROPPED_OUTSIDE_RETENTION":
           return { kind: "DROPPED_AFTER_RETENTION" };
         case "VALUE_ERASED":
         case "RUN_NOT_FOUND":

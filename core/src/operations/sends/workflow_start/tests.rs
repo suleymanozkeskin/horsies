@@ -442,6 +442,10 @@ fn each_rerun_refusal_answers_the_refusal_code_of_its_expected_class() {
             RefusalCode::RunDroppedByRetention,
         ),
         (
+            WorkflowRerunRefusal::SourceAbsent(WorkflowAbsenceReason::RunDroppedOutsideRetention),
+            RefusalCode::RunDroppedOutsideRetention,
+        ),
+        (
             WorkflowRerunRefusal::SourceAbsent(WorkflowAbsenceReason::RunNotFoundMayStillCommit),
             RefusalCode::RunNotFoundMayStillCommit,
         ),

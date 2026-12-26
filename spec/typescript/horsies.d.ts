@@ -766,6 +766,8 @@ export interface RunLimitFull extends FlatReason<"RUN_LIMIT_FULL", "AFTER_TARGET
 export interface RunNotFound extends FlatReason<"RUN_NOT_FOUND", "NEVER"> {}
 /** Retention dropped the id window; if the run existed, its record is gone. */
 export interface RunDroppedByRetention extends FlatReason<"RUN_DROPPED_BY_RETENTION", "NEVER"> {}
+/** Something other than retention dropped the partition of the run; if the run existed, its record is gone. */
+export interface RunDroppedOutsideRetention extends FlatReason<"RUN_DROPPED_OUTSIDE_RETENTION", "NEVER"> {}
 /** No run has this id yet, and its id window is still open (a transaction can still commit it). */
 export interface RunNotFoundMayStillCommit
   extends FlatReason<"RUN_NOT_FOUND_MAY_STILL_COMMIT", "AFTER_TARGET_STATE_CHANGE"> {}
@@ -928,6 +930,7 @@ export type Reason =
   | RunLimitFull
   | RunNotFound
   | RunDroppedByRetention
+  | RunDroppedOutsideRetention
   | RunNotFoundMayStillCommit
   | RunOfAnotherDefinition
   | RunAlreadyEnded
@@ -981,6 +984,7 @@ export type ReasonCode =
   | "RUN_LIMIT_FULL"
   | "RUN_NOT_FOUND"
   | "RUN_DROPPED_BY_RETENTION"
+  | "RUN_DROPPED_OUTSIDE_RETENTION"
   | "RUN_NOT_FOUND_MAY_STILL_COMMIT"
   | "RUN_OF_ANOTHER_DEFINITION"
   | "RUN_ALREADY_ENDED"
@@ -2061,6 +2065,7 @@ export type HeldCallRefusalCode =
   | "RERUN_SOURCE_IS_CHILD"
   | "RUN_NOT_FOUND"
   | "RUN_DROPPED_BY_RETENTION"
+  | "RUN_DROPPED_OUTSIDE_RETENTION"
   | "RUN_NOT_FOUND_MAY_STILL_COMMIT"
   | "RUN_OF_ANOTHER_DEFINITION"
   | "RUN_ALREADY_ENDED"
@@ -2815,7 +2820,7 @@ export interface NoStopRequest extends Outcome<"NO_STOP_REQUEST"> {}
 
 /** The target run cannot be read: it never committed, retention dropped it, it may still commit, or it is a run of
  * another definition. */
-export type TargetNotReadable = RunNotFound | RunDroppedByRetention | RunNotFoundMayStillCommit | RunOfAnotherDefinition;
+export type TargetNotReadable = RunNotFound | RunDroppedByRetention | RunDroppedOutsideRetention | RunNotFoundMayStillCommit | RunOfAnotherDefinition;
 
 // ── send ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -3117,10 +3122,10 @@ export type TokenPublishedWaitReason =
   | ValueErased
   | TokenPublishedWaitFaults;
 export type OutputWaitReason = TargetNotReadable | ValueErased | OutputWaitFaults;
-export type ReplyWaitReason = RunDroppedByRetention | ValueErased | ReplyWaitFaults;
+export type ReplyWaitReason = RunDroppedByRetention | RunDroppedOutsideRetention | ValueErased | ReplyWaitFaults;
 export type RunForKeyReason = RunForKeyFaults;
 /** `app.workflowRun`: the run of the id is not readable, or the read failed. */
-export type WorkflowRunReadReason = RunNotFound | RunDroppedByRetention | RunNotFoundMayStillCommit | ReadByIdFaults;
+export type WorkflowRunReadReason = RunNotFound | RunDroppedByRetention | RunDroppedOutsideRetention | RunNotFoundMayStillCommit | ReadByIdFaults;
 export type ListRunsReason = ListRunsFaults;
 /** `ctx.state`: a recorded read answers no passing fault. */
 export type RecordedStateReadReason = TargetNotReadable | RecordedReadFaults;
@@ -4167,7 +4172,7 @@ export declare const ChangeOf: {
   /** Waits for the reply to a signal sent with a reply type. */
   reply<R>(
     sent: SignalAwaitingReply<R>,
-  ): WaitMember<Replied<R> | ReplyNotComing | NotRead<RunDroppedByRetention | ValueErased>, "ChangeOf">;
+  ): WaitMember<Replied<R> | ReplyNotComing | NotRead<RunDroppedByRetention | RunDroppedOutsideRetention | ValueErased>, "ChangeOf">;
 };
 
 // =====================================================================================================================

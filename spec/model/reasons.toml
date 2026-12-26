@@ -69,6 +69,11 @@ code = "RUN_DROPPED_BY_RETENTION"
 retry = "NEVER"
 meaning = "Retention dropped the id window; if the run existed, its record is gone."
 
+[reason.RunDroppedOutsideRetention]
+code = "RUN_DROPPED_OUTSIDE_RETENTION"
+retry = "NEVER"
+meaning = "Something other than retention dropped the partition of the run; if the run existed, its record is gone."
+
 [reason.RunNotFoundMayStillCommit]
 code = "RUN_NOT_FOUND_MAY_STILL_COMMIT"
 retry = "AFTER_TARGET_STATE_CHANGE"

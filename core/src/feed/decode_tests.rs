@@ -607,6 +607,7 @@ fn a_refused_held_call_reads_the_code_of_every_stored_refusal_and_refuses_an_unk
             Reason::KeyRunEndedKeyKeptForever,
         ),
         (18, "", Reason::RerunSourceIsChild),
+        (19, "", Reason::RunDroppedOutsideRetention),
     ] {
         assert_eq!(
             refusal_of(tag, text),

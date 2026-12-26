@@ -76,6 +76,13 @@ fn each_absence_of_a_task_run_is_its_own_refusal() {
     );
     assert_eq!(
         refused_kind(task_absent_failure(
+            TaskAbsenceReason::RunDroppedOutsideRetention,
+            id
+        )),
+        RefusalKind::RunDroppedOutsideRetention
+    );
+    assert_eq!(
+        refused_kind(task_absent_failure(
             TaskAbsenceReason::RunNotFoundMayStillCommit,
             id
         )),
@@ -99,6 +106,13 @@ fn each_absence_of_a_workflow_run_is_its_own_refusal() {
             id
         )),
         RefusalKind::RunDroppedByRetention
+    );
+    assert_eq!(
+        refused_kind(workflow_absent_failure(
+            WorkflowAbsenceReason::RunDroppedOutsideRetention,
+            id
+        )),
+        RefusalKind::RunDroppedOutsideRetention
     );
     assert_eq!(
         refused_kind(workflow_absent_failure(
@@ -376,6 +390,13 @@ fn each_reply_wait_error_has_its_own_answer() {
             ReplyWaitError::ReceiverAbsent(WorkflowAbsenceReason::RunDroppedByRetention)
         )),
         RefusalKind::RunDroppedByRetention
+    );
+    assert_eq!(
+        refused_kind(read_failure(
+            call,
+            ReplyWaitError::ReceiverAbsent(WorkflowAbsenceReason::RunDroppedOutsideRetention)
+        )),
+        RefusalKind::RunDroppedOutsideRetention
     );
     for contract in [
         ReplyWaitError::ReceiverAbsent(WorkflowAbsenceReason::RunNotFound),

@@ -233,7 +233,7 @@ family = "write"
 targets = ["task"]
 blocking = true
 inputs = [{ name = "source", type = "TaskRunRef[In, T, E]" }, { name = "reason", type = "text", bound = "1..1,024 bytes" }]
-outcomes = ["RerunOnCommit", { name = "NotRerun", reasons = ["RerunRefusedSourceCompleted", "RerunRefusedSourceNotEnded", "RunNotFound", "RunDroppedByRetention", "RunNotFoundMayStillCommit", "RunOfAnotherDefinition", "CallerTransactionFailed", "InvalidCall", "DeployError"] }]
+outcomes = ["RerunOnCommit", { name = "NotRerun", reasons = ["RerunRefusedSourceCompleted", "RerunRefusedSourceNotEnded", "RunNotFound", "RunDroppedByRetention", "RunDroppedOutsideRetention", "RunNotFoundMayStillCommit", "RunOfAnotherDefinition", "CallerTransactionFailed", "InvalidCall", "DeployError"] }]
 codes = ["tx_rerun"]
 
 [[call]]
@@ -245,7 +245,7 @@ family = "write"
 targets = ["durable", "graph"]
 blocking = true
 inputs = [{ name = "source", type = "DurableRunRef or GraphRunRef" }, { name = "reason", type = "text", bound = "1..1,024 bytes" }]
-outcomes = ["RerunOnCommit", { name = "NotRerun", reasons = ["RerunRefusedSourceCompleted", "RerunRefusedSourceNotEnded", "RerunSourceIsChild", "RunNotFound", "RunDroppedByRetention", "RunNotFoundMayStillCommit", "RunOfAnotherDefinition", "CallerTransactionFailed", "InvalidCall", "DeployError"] }]
+outcomes = ["RerunOnCommit", { name = "NotRerun", reasons = ["RerunRefusedSourceCompleted", "RerunRefusedSourceNotEnded", "RerunSourceIsChild", "RunNotFound", "RunDroppedByRetention", "RunDroppedOutsideRetention", "RunNotFoundMayStillCommit", "RunOfAnotherDefinition", "CallerTransactionFailed", "InvalidCall", "DeployError"] }]
 codes = ["tx_rerun"]
 
 [[call]]
@@ -257,7 +257,7 @@ family = "write"
 targets = ["task", "durable", "graph"]
 blocking = true
 inputs = [{ name = "source", type = "a run ref" }, { name = "reason", type = "text" }, { name = "key", type = "Once" }]
-outcomes = ["RerunHeld", { name = "NotRerun", reasons = ["RerunRefusedSourceCompleted", "RerunRefusedSourceNotEnded", "RerunSourceIsChild", "RunNotFound", "RunDroppedByRetention", "RunNotFoundMayStillCommit", "RunOfAnotherDefinition", "CallerTransactionFailed", "InvalidCall", "DeployError"] }]
+outcomes = ["RerunHeld", { name = "NotRerun", reasons = ["RerunRefusedSourceCompleted", "RerunRefusedSourceNotEnded", "RerunSourceIsChild", "RunNotFound", "RunDroppedByRetention", "RunDroppedOutsideRetention", "RunNotFoundMayStillCommit", "RunOfAnotherDefinition", "CallerTransactionFailed", "InvalidCall", "DeployError"] }]
 held_answer = "rerun_keyed"
 codes = ["tx_keyed_rerun"]
 
@@ -498,13 +498,13 @@ outcomes = ["BatchStarted", { name = "NotStarted", reasons = ["BatchItemRunLimit
 outcomes = ["BatchStarted", { name = "NotStarted", reasons = ["BatchItemKeyConflict", "BatchItemRunLimitFull", "IdRangeClosed", "ValueErased", "ApplyRefused"] }, { name = "MaybeBatchStarted", reasons = ["OutcomeUnknowable"] }]
 
 [held_answer.signal]
-outcomes = ["Signaled", { name = "NotSignaled", reasons = ["RunNotFound", "RunDroppedByRetention", "RunNotFoundMayStillCommit", "RunOfAnotherDefinition", "RunAlreadyEnded", "SignalRefusedWorkflowRunEnding", "SignalBufferFull", "SignalDedupKeyConflict", "ValueErased", "ApplyRefused"] }, { name = "MaybeSignaled", reasons = ["OutcomeUnknowable"] }]
+outcomes = ["Signaled", { name = "NotSignaled", reasons = ["RunNotFound", "RunDroppedByRetention", "RunDroppedOutsideRetention", "RunNotFoundMayStillCommit", "RunOfAnotherDefinition", "RunAlreadyEnded", "SignalRefusedWorkflowRunEnding", "SignalBufferFull", "SignalDedupKeyConflict", "ValueErased", "ApplyRefused"] }, { name = "MaybeSignaled", reasons = ["OutcomeUnknowable"] }]
 
 [held_answer.signal_or_start]
 outcomes = ["SignaledOpenRun", "StartedWithSignal", "KeyConflict", { name = "NotSignaledOrStarted", reasons = ["KeyRunEnding", "KeyRunEndedInsideWindow", "KeyRunEndedKeyKeptForever", "RunLimitFull", "SignalBufferFull", "SignalDedupKeyConflict", "IdRangeClosed", "ValueErased", "ApplyRefused"] }, { name = "MaybeSignaledOrStarted", reasons = ["OutcomeUnknowable"] }]
 
 [held_answer.rerun]
-outcomes = ["Rerun", { name = "NotRerun", reasons = ["RerunRefusedSourceCompleted", "RerunRefusedSourceNotEnded", "RerunSourceIsChild", "RunLimitFull", "RunNotFound", "RunDroppedByRetention", "RunOfAnotherDefinition", "IdRangeClosed", "ApplyRefused"] }, { name = "MaybeRerun", reasons = ["OutcomeUnknowable"] }]
+outcomes = ["Rerun", { name = "NotRerun", reasons = ["RerunRefusedSourceCompleted", "RerunRefusedSourceNotEnded", "RerunSourceIsChild", "RunLimitFull", "RunNotFound", "RunDroppedByRetention", "RunDroppedOutsideRetention", "RunOfAnotherDefinition", "IdRangeClosed", "ApplyRefused"] }, { name = "MaybeRerun", reasons = ["OutcomeUnknowable"] }]
 
 [held_answer.rerun_keyed]
-outcomes = ["Rerun", "KeyConflict", { name = "NotRerun", reasons = ["RerunRefusedSourceCompleted", "RerunRefusedSourceNotEnded", "RerunSourceIsChild", "RunLimitFull", "RunNotFound", "RunDroppedByRetention", "RunOfAnotherDefinition", "IdRangeClosed", "ValueErased", "ApplyRefused"] }, { name = "MaybeRerun", reasons = ["OutcomeUnknowable"] }]
+outcomes = ["Rerun", "KeyConflict", { name = "NotRerun", reasons = ["RerunRefusedSourceCompleted", "RerunRefusedSourceNotEnded", "RerunSourceIsChild", "RunLimitFull", "RunNotFound", "RunDroppedByRetention", "RunDroppedOutsideRetention", "RunOfAnotherDefinition", "IdRangeClosed", "ValueErased", "ApplyRefused"] }, { name = "MaybeRerun", reasons = ["OutcomeUnknowable"] }]

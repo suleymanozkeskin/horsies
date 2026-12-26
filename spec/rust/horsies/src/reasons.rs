@@ -636,6 +636,8 @@ domain_reasons! {
     RunNotFound {} => Never;
     /// The run's id range was dropped by retention: if the run existed, its record is gone.
     RunDroppedByRetention {} => Never;
+    /// Something other than retention dropped the partition of the run; if the run existed, its record is gone.
+    RunDroppedOutsideRetention {} => Never;
     /// The run has ended. The one name for an ended run, for commands and signals alike. Commands are refused also
     /// when the run ended in the state that the command asks for.
     RunAlreadyEnded { end: RunEndKind, ended_at: Timestamp } => Never;

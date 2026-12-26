@@ -354,6 +354,10 @@ async fn the_other_stored_refusals_have_their_classes() {
             RefusalKind::RunDroppedByRetention,
         ),
         (
+            CallRefusedAtApply::RunDroppedOutsideRetention { target_id: id },
+            RefusalKind::RunDroppedOutsideRetention,
+        ),
+        (
             CallRefusedAtApply::RunNotFoundMayStillCommit { target_id: id },
             RefusalKind::RunNotFoundMayStillCommit,
         ),

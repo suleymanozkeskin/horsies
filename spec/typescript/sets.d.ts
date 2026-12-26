@@ -10,7 +10,7 @@ import type {
   HeldBatchStart, HeldKeyedBatchStart, HeldKeyedStart, IdRangeClosed, InvalidCall, KeyConflict, MaybeBatchSent,
   MaybeBatchStarted, MaybeRerun, MaybeSent, MaybeSignaled, MaybeSignaledOrStarted, MaybeStarted, NotRead, NotRerun,
   NotSent, NotSignaled, NotSignaledOrStarted, NotStarted, OutcomeUnknowable, Rerun, RerunHeld, RerunOnCommit,
-  RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild, RunDroppedByRetention, RunLimitFull,
+  RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild, RunDroppedByRetention, RunDroppedOutsideRetention, RunLimitFull,
   RunNotFound, RunOfAnotherDefinition, SendBatchHeld, SendHeld, Sent, SentOnCommit, SignalHeld, SignalOrStartHeld,
   SignalSent, Signaled, SignaledOpenRun, StartBatchHeld, StartHeld, Started, StartedOnCommit, StartedWithSignal, TargetNotReadable,
   TransientError, ValueErased,
@@ -171,6 +171,7 @@ export type HeldRerunReason =
   | RunLimitFull
   | RunNotFound
   | RunDroppedByRetention
+  | RunDroppedOutsideRetention
   | RunOfAnotherDefinition
   | IdRangeClosed
   | ApplyRefused<ApplyRefusedFaults>;

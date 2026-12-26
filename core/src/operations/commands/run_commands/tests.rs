@@ -664,6 +664,12 @@ fn every_reason_that_a_run_is_absent_has_its_class() {
     );
     assert_eq!(
         failure_kind(absence_failure(
+            WorkflowAbsenceReason::RunDroppedOutsideRetention
+        )),
+        RefusalKind::RunDroppedOutsideRetention
+    );
+    assert_eq!(
+        failure_kind(absence_failure(
             WorkflowAbsenceReason::RunNotFoundMayStillCommit
         )),
         RefusalKind::RunNotFoundMayStillCommit

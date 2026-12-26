@@ -1197,9 +1197,10 @@ pub mod command_match_forgets_command_reason {
     pub fn case(reason: N) -> &'static str {
         match reason {
             N::RunAlreadyEnded(_) => "ended",
-            N::RunNotFound(_) | N::RunDroppedByRetention(_) | N::RunNotFoundMayStillCommit(_) => {
-                "gone"
-            }
+            N::RunNotFound(_)
+            | N::RunDroppedByRetention(_)
+            | N::RunDroppedOutsideRetention(_)
+            | N::RunNotFoundMayStillCommit(_) => "gone",
             N::RunOfAnotherDefinition(_) | N::InvalidCall(_) => "call",
             N::DeployError(_) | N::TransientError(_) => "later",
         }
