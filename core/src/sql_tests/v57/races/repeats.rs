@@ -501,9 +501,17 @@ async fn a_repeated_workflow_rerun_that_meets_the_late_commit_of_its_first_copy_
     h.teardown().await;
 }
 
-#[tokio::test]
-async fn a_workflow_rerun_whose_source_leaf_drops_while_it_is_read_answers_that_retention_dropped_the_run(
-) {
+/// Who drops the leaf of a run.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DroppedBy {
+    /// It commits its state on the id range before it touches a leaf.
+    Retention,
+    /// It drops the leaf and records nothing.
+    Hand,
+}
+
+/// The answer of a workflow rerun whose source leaf is dropped while the rerun reads it.
+async fn rerun_beside_the_drop_of_its_source(dropped_by: DroppedBy) -> WorkflowAbsenceReason {
     let h = workflows().await;
     let source = failed_limited_run(&h).await;
     let observer = crate::test_support::connect(h.db.url()).await;
@@ -515,9 +523,20 @@ async fn a_workflow_rerun_whose_source_leaf_drops_while_it_is_read_answers_that_
         .await
         .expect("the leaf of the source")
         .get(0);
-    let retention = Holder::connect(h.db.url()).await;
-    retention.begin().await;
-    retention.batch(&format!("DROP TABLE {leaf}")).await;
+    if dropped_by == DroppedBy::Retention {
+        let changed = observer
+            .execute(
+                "UPDATE horsies.horsies_partition_ranges SET state = 3, closed_at = now() \
+                 WHERE retention_class_id = $1 AND lower_id <= $2 AND upper_id > $2",
+                &[&h.workflow_class_id, &source],
+            )
+            .await
+            .expect("retention records that it takes the range");
+        assert_eq!(changed, 1);
+    }
+    let dropper = Holder::connect(h.db.url()).await;
+    dropper.begin().await;
+    dropper.batch(&format!("DROP TABLE {leaf}")).await;
     let request = workflow_rerun_of(&h, source);
     let rerun = rerun_workflow_run(
         &h.pool,
@@ -527,16 +546,28 @@ async fn a_workflow_rerun_whose_source_leaf_drops_while_it_is_read_answers_that_
         &request,
         StartMode::Fresh,
     );
-    let answer =
-        beside_open_transaction(&observer, retention.pid(), retention.commit(), rerun).await;
-    assert!(
-        matches!(
-            &answer,
-            Err(WorkflowRerunError::Refused(
-                WorkflowRerunRefusal::SourceAbsent(WorkflowAbsenceReason::RunDroppedByRetention)
-            ))
-        ),
-        "retention dropped the source {source}: {answer:?}"
-    );
+    let answer = beside_open_transaction(&observer, dropper.pid(), dropper.commit(), rerun).await;
     h.teardown().await;
+    match answer {
+        Err(WorkflowRerunError::Refused(WorkflowRerunRefusal::SourceAbsent(reason))) => reason,
+        other => panic!("the source {source} is gone: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_workflow_rerun_whose_source_leaf_drops_while_it_is_read_answers_that_retention_dropped_the_run(
+) {
+    assert_eq!(
+        rerun_beside_the_drop_of_its_source(DroppedBy::Retention).await,
+        WorkflowAbsenceReason::RunDroppedByRetention
+    );
+}
+
+/// A drop with no state on the id range is not one of retention.
+#[tokio::test]
+async fn a_workflow_rerun_whose_source_leaf_is_dropped_by_hand_while_it_is_read_says_so() {
+    assert_eq!(
+        rerun_beside_the_drop_of_its_source(DroppedBy::Hand).await,
+        WorkflowAbsenceReason::RunDroppedOutsideRetention
+    );
 }
