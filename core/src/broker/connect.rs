@@ -585,8 +585,14 @@ async fn check_app_session(
             note_unchecked_session(config, &unproven);
             Ok(())
         }
-        Err(elapsed) => {
-            note_unchecked_session(config, &elapsed);
+        Err(_elapsed) => {
+            note_unchecked_session(
+                config,
+                &format_args!(
+                    "it gave no answer within {} s, the bound of the three steps of the check",
+                    bound.as_secs()
+                ),
+            );
             Ok(())
         }
     }
