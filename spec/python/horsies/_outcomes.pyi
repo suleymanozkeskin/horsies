@@ -24,7 +24,8 @@ from ._codes import (
     OpsRegisteredWorkflowInvalid, OpsRegisteredWorkflowTransient, OutboxInstallDeploy, OutboxInstallInvalid,
     OutboxInstallTransient, ParseHeldCallInvalid, ParseInvalid, QueueCommandDeploy, QueueCommandInvalid,
     QueueCommandTransient, QueueReadDeploy, QueueReadInvalid, QueueReadTransient, ReadByIdDeploy,
-    ReadByIdTransient, EndHooksReadDeploy, EndHooksReadInvalid, EndHooksReadTransient, ReadPagesDeploy,
+    ReadByIdTransient, DurableStepEndHooksReadDeploy, DurableStepEndHooksReadInvalid, DurableStepEndHooksReadTransient,
+    GraphStepEndHooksReadDeploy, GraphStepEndHooksReadInvalid, GraphStepEndHooksReadTransient, ReadPagesDeploy,
     ReadPagesInvalid, ReadPagesTransient, PublishedReadDeploy, PublishedReadInvalid, PublishedReadTransient,
     StateReadDeploy, StateReadInvalid, StateReadTransient, DurableStepReadDeploy, GraphStepReadDeploy, DurableStepReadInvalid, GraphStepReadInvalid,
     DurableStepReadTransient, GraphStepReadTransient,
@@ -1249,13 +1250,13 @@ type EndHooksReadOutcome = (
 )
 type DurableStepEndHooksReadOutcome = (
     Found[EndHooksStarted] | SubjectNotEnded | NotRead[StepNotRecordedYet] | _ReadTarget
-    | NotRead[InvalidCall[EndHooksReadInvalid]] | NotRead[DeployError[EndHooksReadDeploy]]
-    | NotRead[TransientError[EndHooksReadTransient]]
+    | NotRead[InvalidCall[DurableStepEndHooksReadInvalid]] | NotRead[DeployError[DurableStepEndHooksReadDeploy]]
+    | NotRead[TransientError[DurableStepEndHooksReadTransient]]
 )
 type GraphStepEndHooksReadOutcome = (
     Found[EndHooksStarted] | SubjectNotEnded | NotRead[StepNotInGraph] | NotRead[GraphNotBuiltYet] | _ReadTarget
-    | NotRead[InvalidCall[EndHooksReadInvalid]] | NotRead[DeployError[EndHooksReadDeploy]]
-    | NotRead[TransientError[EndHooksReadTransient]]
+    | NotRead[InvalidCall[GraphStepEndHooksReadInvalid]] | NotRead[DeployError[GraphStepEndHooksReadDeploy]]
+    | NotRead[TransientError[GraphStepEndHooksReadTransient]]
 )
 type HistoryReadOutcome = (
     Found[Page[tuple[datetime, WorkflowRunEvent]]] | _ReadTarget | NotRead[InvalidCall[ReadPagesInvalid]]

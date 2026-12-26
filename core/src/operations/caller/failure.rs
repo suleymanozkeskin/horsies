@@ -164,6 +164,9 @@ pub(crate) fn horsies_database_fault(kind: &RefusalKind) -> Option<CallerStateme
             | DeployCode::DatabaseDataCorrupted
             | DeployCode::DatabaseConnectionSettingsUnreadable
             | DeployCode::DatabaseConnectionVariableRefused
+            | DeployCode::SessionUrlKeepsNoSessionState
+            | DeployCode::DatabasePasswordMissing
+            | DeployCode::DatabaseAuthenticationFailedInClient
     );
     is_fault.then_some(CallerStatementCause::Deploy(*code))
 }
@@ -306,12 +309,14 @@ mod tests {
     }
 
     /// Only the schema install reads the version of the server, and no call
-    /// installs the schema.
+    /// installs the schema. The connect of a call checks the session URL.
     #[test]
     fn each_database_code_that_a_call_can_meet_is_a_fault_of_the_horsies_database() {
         for code in DeployCode::ALL {
-            let met_by_a_call = code.as_str().starts_with("DATABASE_")
-                && code != DeployCode::DatabaseServerVersionUnsupported;
+            let names_the_database = code.as_str().starts_with("DATABASE_")
+                || code == DeployCode::SessionUrlKeepsNoSessionState;
+            let met_by_a_call =
+                names_the_database && code != DeployCode::DatabaseServerVersionUnsupported;
             let fault = horsies_database_fault(&RefusalKind::Deploy(code));
             assert_eq!(
                 fault,

@@ -7,7 +7,6 @@ clients/python/bridge/src/bridge/completion_queue.rs	MAX_DRAIN_BATCH	usize	4_096
 clients/python/bridge/src/bridge/completion_queue.rs	WAKE_READ_BYTES	usize	64	no
 clients/python/bridge/src/encode/blocks.rs	BLOCK_BYTES	usize	1 << 20	no
 clients/python/bridge/src/encode/text.rs	HEX	&[u8; 16]	b"0123456789abcdef"	no
-clients/python/bridge/src/encode/text.rs	PYTHON_FIXED_EXPONENTS	std::ops::RangeInclusive<i32>	-4..=15	no
 clients/python/bridge/src/logging/forwarder.rs	FORWARD_BATCH	usize	256	no
 clients/python/bridge/src/logging/forwarder.rs	LEVEL_REFRESH_INTERVAL	Duration	Duration::from_secs(5)	no
 clients/python/bridge/src/logging/levels.rs	DEFAULT_THRESHOLD	u8	30	no
@@ -226,7 +225,15 @@ core/src/client/give_up.rs	RETRY_PAUSE_CEILING	Duration	Duration::from_millis(50
 core/src/client/give_up.rs	RETRY_PAUSE_DOUBLINGS_LIMIT	u32	5	no
 core/src/client/give_up.rs	RETRY_PAUSE_INITIAL	Duration	Duration::from_millis(25)	no
 core/src/core/boot_failure.rs	MAX_BOOT_FAILURE_DETAIL_CHARS	usize	2400	no
+core/src/core/codec/strict.rs	HIGH_BITS	u64	ONES << 7	no
+core/src/core/codec/strict.rs	KEYS_COMPARED_ONE_BY_ONE	usize	32	no
+core/src/core/codec/strict.rs	MIX	u64	0x9e37_79b9_7f4a_7c15	no
+core/src/core/codec/strict.rs	MOST_FLOAT_DIGITS	usize	17	no
+core/src/core/codec/strict.rs	ONES	u64	u64::MAX / 0xff	no
 core/src/core/codec/strict.rs	PYTHON_FIXED_EXPONENTS	std::ops::RangeInclusive<i32>	-4..=15	no
+core/src/core/codec/strict.rs	STORED_FLOAT_TEXT_MAXIMUM	usize	24	no
+core/src/core/codec/strict.rs	ZEROS	&str	"000000000000000"	no
+core/src/core/codec/strict/oracle.rs	PYTHON_FIXED_EXPONENTS	std::ops::RangeInclusive<i32>	-4..=15	no
 core/src/core/codec/strict_read.rs	MAX_INT_DIGITS	usize	4300	no
 core/src/core/codec/strict_read.rs	MAX_JSON_DEPTH	usize	300	yes
 core/src/core/codec/strict_read.rs	STREAM_READ_BYTES	usize	64 * 1024	no
@@ -559,7 +566,6 @@ core/src/db/feed_tap.rs	TAP_BYTES_MAXIMUM	usize	16 * 1024 * 1024	no
 core/src/db/feed_tap.rs	TAP_GROUPS_MAXIMUM	usize	1_024	no
 core/src/db/leaf_statements.rs	CLASSES_HELD	usize	4	no
 core/src/db/leaf_statements.rs	LEAVES_IN_WORK_OF_ONE_CLASS	usize	2	no
-core/src/db/leaf_statements.rs	TEXTS_OF_ONE_LEAF	usize	26	no
 core/src/db/listener.rs	DEFAULT_PAYLOAD_QUEUE_CAPACITY	usize	4096	no
 core/src/db/listener.rs	LISTENER_CLOSE_BOUND	Duration	Duration::from_secs(5)	no
 core/src/db/listener.rs	LISTENER_STATEMENT_BOUND	Duration	Duration::from_secs(5)	no

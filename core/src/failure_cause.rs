@@ -127,7 +127,10 @@ impl ConnectError {
             ConnectFailure::SessionSetupFailed { error, .. } => {
                 FailureCause::of_driver_error(error)
             }
-            ConnectFailure::RuntimeUnavailable(_) => FailureCause::PreconditionFailed,
+            ConnectFailure::PasswordMissing(_)
+            | ConnectFailure::AuthenticationFailedInClient(_)
+            | ConnectFailure::SettingsRefusedByDriver(_)
+            | ConnectFailure::RuntimeUnavailable(_) => FailureCause::PreconditionFailed,
         }
     }
 }
