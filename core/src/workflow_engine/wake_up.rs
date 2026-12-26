@@ -1274,7 +1274,9 @@ pub async fn release_unreached_wake_up(
 ///
 /// Errors: the checkout or the statement failed ([`BrokerError`]). A statement
 /// whose outcome is unknown can have given the claim back; else the entry stays
-/// claimed until the claim lease of the worker ends.
+/// claimed. The claim lease does not end the claim of a worker that gives beats,
+/// so the caller must give it back again; a reconcile
+/// ([`reconcile_worker_claimed_wake_ups`]) releases it too.
 pub async fn give_back_unbegun_wake_up(
     pool: &CorePool,
     log: StatementLog,
