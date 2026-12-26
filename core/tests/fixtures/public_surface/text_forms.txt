@@ -8,6 +8,7 @@ mod signal_or_start
 mod task_rerun
 mod workflow_rerun
 use ChangeTokenText
+use ChildProcessIncidentIdText
 use DeferredCallText
 use FeedPositionText
 use FeedPositionWithin

@@ -652,17 +652,18 @@ async fn a_value_that_json_cannot_hold_is_refused_where_a_run_writes_it() {
             }
             let text = format!("{found:#?}");
             assert!(
-                found[0].1.contains("RETURN_TYPE_MISMATCH"),
+                found[0].1.contains("RETURN_VALUE_NOT_STORABLE"),
                 "the step ends as a value that does not encode: {text}"
             );
             for (writing, end) in &found[1..] {
-                let cause = match writing {
-                    Writing::MapKeyOfAnotherKind => "key",
-                    _ => "finite",
+                let (reason, cause) = match writing {
+                    Writing::MapKeyOfAnotherKind => ("WorkflowCodeRaised", "key"),
+                    Writing::Return => ("ReturnValueNotStorable", "finite"),
+                    _ => ("WorkflowCodeRaised", "finite"),
                 };
                 assert!(
-                    end.starts_with("WorkflowCodeRaised") && end.contains(cause),
-                    "{writing:?} is a defect of the body: {text}"
+                    end.starts_with(reason) && end.contains(cause),
+                    "{writing:?} quarantines the run with {reason}: {text}"
                 );
             }
             Ok(())

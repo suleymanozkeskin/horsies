@@ -20,8 +20,9 @@ use horsies_core::host::{
     DurableBodyError, DurableBodyFuture, DurableBodyResult, DurableContextHandle, EndPathEntry,
     EndPathRefused, GraphBuildContext, GraphBuildFuture, GraphBuilder, HostBodyEnd, HostWork,
     HostWorkRefused, NamedChildStartHook, QuarantineDetail, RawTaskResult, RegisteredTask,
-    ResultBlocks, ReturnedFailedOutcome, RunHandleRefused, StoredValueTypeCheck, TaskError,
-    TaskMetadata, TypeMismatch, UnreadableRecord, current_run, enter_end_path, in_end_path,
+    ResultBlocks, ReturnFault, ReturnedFailedOutcome, RunHandleRefused, StoredValueTypeCheck,
+    TaskError, TaskMetadata, TypeMismatch, UnreadableRecord, current_run, enter_end_path,
+    in_end_path,
 };
 use horsies_core::refusal::BoundedText;
 use horsies_core::values::{
@@ -44,7 +45,7 @@ use crate::definitions::{
 };
 use crate::durable_calls::SuspendMode;
 use crate::json_values::{
-    OutputRefused, json_bytes_of, json_text_of, output_bytes_up_to, value_of_json,
+    OutputRefused, json_bytes_of, json_text_of, output_text_up_to, value_of_json,
 };
 use crate::panics::{self, DefectPayload, UnreadableRecordDefect};
 use crate::reasons::{
@@ -72,7 +73,7 @@ pub(crate) fn task_error_of<E: HorsiesError>(error: &E) -> TaskError {
             ..stored
         },
         Err(cause) => TaskError::from_built_in_code(
-            CoreBuiltInCode::ReturnTypeMismatch,
+            CoreBuiltInCode::ReturnValueNotStorable,
             format!("the declared error {code} does not encode: {cause}"),
         ),
     }
@@ -149,26 +150,19 @@ fn result_of_stop<E: HorsiesError>(stop: &AttemptStop<E>) -> RawTaskResult {
 
 /// The result of a body that returned `output`. The write stops at `STORED_VALUE_MAXIMUM` bytes. The limit that the cluster
 /// registered can be lower, and only the core knows it: the core judges the size of what this function gives.
-fn result_of_output<T: serde::Serialize>(output: &T) -> RawTaskResult {
-    let bytes = match output_bytes_up_to(output, STORED_VALUE_MAXIMUM) {
-        Ok(bytes) => bytes,
+pub(crate) fn result_of_output<T: serde::Serialize>(output: &T) -> RawTaskResult {
+    match output_text_up_to(output, STORED_VALUE_MAXIMUM) {
+        Ok(text) => RawTaskResult::Ok(ResultBlocks::of_text(text)),
         Err(OutputRefused::AboveLimit { limit }) => {
-            return RawTaskResult::Err(TaskError::from_built_in_code(
+            RawTaskResult::Err(TaskError::from_built_in_code(
                 CoreBuiltInCode::ResultTooLarge,
                 format!("the JSON text of the value is above the limit of {limit} bytes"),
-            ));
+            ))
         }
-        Err(OutputRefused::NotJson(cause)) => {
-            return RawTaskResult::Err(TaskError::from_built_in_code(
-                CoreBuiltInCode::ReturnTypeMismatch,
-                format!("the output does not encode as JSON: {cause}"),
-            ));
-        }
-    };
-    let mut blocks = ResultBlocks::new();
-    match blocks.append(&bytes) {
-        Ok(()) => RawTaskResult::Ok(blocks),
-        Err(over_bound) => RawTaskResult::OverBound(over_bound),
+        Err(OutputRefused::NotJson(cause)) => RawTaskResult::Err(TaskError::from_built_in_code(
+            CoreBuiltInCode::ReturnValueNotStorable,
+            format!("the output does not encode as JSON: {cause}"),
+        )),
     }
 }
 
@@ -301,7 +295,7 @@ fn step_declared_error<E: HorsiesError>(error: &E) -> DatabaseStepBodyError {
             error_data: Some(data),
         },
         Err(cause) => DatabaseStepBodyError::Declared {
-            error_code: CoreBuiltInCode::ReturnTypeMismatch.as_str().to_owned(),
+            error_code: CoreBuiltInCode::ReturnValueNotStorable.as_str().to_owned(),
             error_message: Some(format!(
                 "the declared error {code} does not encode: {cause}"
             )),
@@ -324,7 +318,7 @@ fn step_unreadable_input(cause: &str) -> DatabaseStepBodyError {
 /// The plain output bytes of a step body that returned `output`.
 fn step_output_bytes<T: serde::Serialize>(output: &T) -> Result<Vec<u8>, DatabaseStepBodyError> {
     json_bytes_of(output).map_err(|cause| DatabaseStepBodyError::Declared {
-        error_code: CoreBuiltInCode::ReturnTypeMismatch.as_str().to_owned(),
+        error_code: CoreBuiltInCode::ReturnValueNotStorable.as_str().to_owned(),
         error_message: Some(format!("the output does not encode as JSON: {cause}")),
         error_data: None,
     })
@@ -687,10 +681,16 @@ fn durable_result_of<T: serde::Serialize, E: HorsiesError>(
             &what,
         ))
     };
+    let not_storable = |what: String| {
+        DurableBodyError::Quarantine(QuarantineDetail::return_refused(
+            ReturnFault::ValueNotStorable,
+            &what,
+        ))
+    };
     match result {
         Ok(output) => match json_bytes_of(&output) {
             Ok(bytes) => Ok(DurableBodyResult::Completed(bytes)),
-            Err(cause) => Err(quarantine(format!(
+            Err(cause) => Err(not_storable(format!(
                 "the workflow output did not encode as JSON: {cause}"
             ))),
         },
@@ -704,7 +704,7 @@ fn durable_result_of<T: serde::Serialize, E: HorsiesError>(
                     error_code,
                     error_data: Some(bytes),
                 }),
-                Err(cause) => Err(quarantine(format!(
+                Err(cause) => Err(not_storable(format!(
                     "the workflow error `{error_code}` did not encode as JSON: {cause}"
                 ))),
             }

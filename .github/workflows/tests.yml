@@ -1,5 +1,8 @@
 name: Unit Tests
 
+# A run with a scope says so in its name. Every other run keeps the name that GitHub gives it.
+run-name: ${{ inputs.scope == 'landing' && format('LANDING {0}, tests {1}', github.ref_name, inputs.tests) || inputs.scope && inputs.scope != 'full' && format('PRE-PROOF, only the scope {0}, no landing proof ({1})', inputs.scope, github.ref_name) || '' }}
+
 on:
   push:
     branches: [main]
@@ -11,6 +14,36 @@ on:
     branches: [main]
   workflow_dispatch:
     inputs:
+      # A pre-proof of a branch runs a part of the jobs, so it holds fewer
+      # runners. Each job names the scopes in which it runs.
+      #   full     every job: the runs of a night and before a release
+      #   landing  the shortest proof of a change: the compile, the lints, the
+      #            formats and the generated files that its paths need, and the
+      #            tests that `tests` names
+      scope:
+        description: The jobs that run
+        required: false
+        default: full
+        type: choice
+        options:
+          - full
+          - landing
+          - compile
+          - core
+          - clients
+          # Checks nothing: runs the programs that write generated files, and
+          # gives their difference as a patch.
+          - writers
+      tests:
+        description: Scope landing only. The tests of the change, or none (.github/scripts/landing_plan.py names the forms)
+        required: false
+        default: ''
+        type: string
+      landing_base:
+        description: Scope landing only. The branch that the change lands on
+        required: false
+        default: program/durable-execution
+        type: string
       postgres_majors:
         description: The PostgreSQL majors of the core tests, as a JSON list of strings
         required: false
@@ -44,8 +77,9 @@ on:
 
 # In a called run github.workflow is the name of the calling workflow, so a run
 # of the full suite and a run of this workflow on one ref do not cancel each other.
+# A run with a smaller scope does not cancel a run of every job either.
 concurrency:
-  group: unit-tests-${{ github.workflow }}-${{ github.ref }}
+  group: unit-tests-${{ github.workflow }}-${{ github.ref }}-${{ inputs.scope || 'full' }}
   cancel-in-progress: true
 
 permissions: {}
@@ -66,7 +100,7 @@ jobs:
   # builds the extension again, and no test imports the source folder.
   python-wheel:
     needs: scope
-    if: needs.scope.outputs.run_python == 'true'
+    if: contains('full clients', inputs.scope || 'full') && needs.scope.outputs.run_python == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -121,7 +155,7 @@ jobs:
 
   unit:
     needs: [scope, python-wheel]
-    if: needs.scope.outputs.run_python == 'true'
+    if: contains('full clients', inputs.scope || 'full') && needs.scope.outputs.run_python == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -210,6 +244,7 @@ jobs:
           .github/scripts/test_revert_checks_apply.py
           .github/scripts/test_group_verify.py
           .github/scripts/test_lock_files_agree.py
+          .github/scripts/test_run_scopes.py
           ci/test_select_tests.py
 
       - name: Cancel the run, because this job is red
@@ -224,7 +259,7 @@ jobs:
 
   extension:
     needs: [scope, python-wheel]
-    if: needs.scope.outputs.run_python == 'true'
+    if: contains('full', inputs.scope || 'full') && needs.scope.outputs.run_python == 'true'
     # The tests of horsies._core itself, each case in a fresh interpreter
     # (clients/python/tests/extension/). Most cases connect to the database of
     # HORSIES_TEST_DATABASE_URL. The uvloop cases need uvloop from the dev
@@ -291,7 +326,7 @@ jobs:
 
   newest-pydantic:
     needs: [scope, python-wheel]
-    if: needs.scope.outputs.run_python == 'true'
+    if: contains('full', inputs.scope || 'full') && needs.scope.outputs.run_python == 'true'
     # The codec reads pydantic model classes and instances, and the dependency
     # has no upper bound. A user can install a newer pydantic than the lock
     # file holds. The tests are the codec unit tests and the integration tests
@@ -353,7 +388,7 @@ jobs:
 
   python-integration:
     needs: [scope, python-wheel]
-    if: needs.scope.outputs.run_python == 'true'
+    if: contains('full clients', inputs.scope || 'full') && needs.scope.outputs.run_python == 'true'
     # The Python client against a real server, on PostgreSQL 16. tests-full.yml
     # runs the same files on every supported major. The port: see `extension`.
     runs-on: ubuntu-latest
@@ -414,7 +449,7 @@ jobs:
 
   showcase:
     needs: [scope, python-wheel]
-    if: needs.scope.outputs.run_python == 'true'
+    if: contains('full', inputs.scope || 'full') && needs.scope.outputs.run_python == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -493,7 +528,7 @@ jobs:
 
   webui:
     needs: scope
-    if: needs.scope.outputs.run_python == 'true'
+    if: contains('full', inputs.scope || 'full') && needs.scope.outputs.run_python == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -577,15 +612,43 @@ jobs:
       contents: read
       actions: write
     outputs:
-      run_rust: ${{ steps.decide.outputs.run_rust }}
+      run_rust: ${{ steps.landing.outputs.run_rust || steps.decide.outputs.run_rust }}
       run_python: ${{ steps.decide.outputs.run_python }}
-      run_generated: ${{ steps.decide.outputs.run_generated }}
+      run_generated: ${{ steps.landing.outputs.run_generated || steps.decide.outputs.run_generated }}
       run_typescript: ${{ steps.decide_typescript.outputs.run_typescript }}
+      landing_python: ${{ steps.landing.outputs.landing_python }}
+      landing_typescript: ${{ steps.landing.outputs.landing_typescript }}
+      core_tests: ${{ steps.landing.outputs.core_tests }}
+      rust_client_filters: ${{ steps.landing.outputs.rust_client_filters }}
+      rust_client_files: ${{ steps.landing.outputs.rust_client_files }}
+      python_tests: ${{ steps.landing.outputs.python_tests }}
+      typescript_tests: ${{ steps.landing.outputs.typescript_tests }}
     steps:
+      - name: Name the scope of this run
+        env:
+          SCOPE: ${{ inputs.scope || 'full' }}
+        run: |
+          if [ "$SCOPE" = full ]; then
+            echo "Scope of this run: **full**, every job." >> "$GITHUB_STEP_SUMMARY"
+          elif [ "$SCOPE" = landing ]; then
+            echo "Scope of this run: **landing**. The plan below names what ran. The whole suites did not." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "## Scope of this run: $SCOPE. This is no landing proof." >> "$GITHUB_STEP_SUMMARY"
+            echo "The jobs that show as skipped did not run." >> "$GITHUB_STEP_SUMMARY"
+            echo "::warning::scope $SCOPE: this run is no landing proof"
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Plan the landing run
+        id: landing
+        if: inputs.scope == 'landing'
+        env:
+          BASE: ${{ inputs.landing_base }}
+          TESTS: ${{ inputs.tests }}
+        run: python3 -I .github/scripts/landing_plan.py --base "origin/$BASE" --tests "$TESTS" | tee -a "$GITHUB_STEP_SUMMARY"
+
       # The TypeScript client loads an addon that is built from the core. This
       # file holds the TypeScript jobs and their runtime versions. Their type
       # check covers two programs outside the client's folder
@@ -660,9 +723,11 @@ jobs:
   # The contract check (tools/contract-check): it fails when the committed
   # snapshot is not the one of the schema and the cross-build protocol of this
   # build. The release workflow also compares a patch release with the release
-  # before it. It has no `scope` dependency and no `if`: no change skips it. It
-  # is a required check of main (a branch-protection setting of the owner).
+  # before it. It has no `scope` dependency: no change skips it, only a run with a
+  # smaller scope. It is a required check of main (a branch-protection setting
+  # of the owner).
   contract-check:
+    if: contains('full landing', inputs.scope || 'full')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -719,6 +784,7 @@ jobs:
           gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || echo "::warning::the run was not cancelled"
 
   rust-fmt:
+    if: contains('full compile core clients landing', inputs.scope || 'full')
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -750,7 +816,7 @@ jobs:
   # this job and the job `rust` repeat only the dependencies.
   rust-lint:
     needs: scope
-    if: needs.scope.outputs.run_rust == 'true'
+    if: contains('full compile core clients landing', inputs.scope || 'full') && needs.scope.outputs.run_rust == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -800,11 +866,13 @@ jobs:
       # features that change its code (none, web, web and the metrics endpoint);
       # a finding fails the job. It reports each compile error too, so no `cargo
       # check` of the workspace runs before it. The lint levels: [workspace.lints]
-      # of Cargo.toml.
+      # of Cargo.toml. A landing run takes the largest set of features only.
       - name: Lint the workspace with clippy
+        if: inputs.scope != 'landing'
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Lint the workspace with clippy, core web feature
+        if: inputs.scope != 'landing'
         run: cargo clippy --workspace --all-targets --features horsies-core/web -- -D warnings
 
       - name: Lint the workspace with clippy, core web and metrics endpoint features
@@ -814,6 +882,7 @@ jobs:
         run: cargo clippy -p horsies --features tokio-postgres,sqlx --lib --tests -- -D warnings
 
       - name: Check the core without the web feature
+        if: inputs.scope != 'landing'
         run: cargo check -p horsies-core --all-targets
 
       - name: Cancel the run, because this job is red
@@ -831,7 +900,7 @@ jobs:
   # (clients/rust/tests/, each with its own manifest, run by --manifest-path).
   rust:
     needs: scope
-    if: needs.scope.outputs.run_rust == 'true'
+    if: contains('full clients', inputs.scope || 'full') && needs.scope.outputs.run_rust == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -967,7 +1036,7 @@ jobs:
   # red. The script takes the list of crates from the repository.
   outside-crates:
     needs: scope
-    if: needs.scope.outputs.run_rust == 'true'
+    if: contains('full compile core clients', inputs.scope || 'full') && needs.scope.outputs.run_rust == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -1011,7 +1080,7 @@ jobs:
   # the job core-tests.
   core-tests-build:
     needs: scope
-    if: needs.scope.outputs.run_rust == 'true'
+    if: contains('full compile core clients', inputs.scope || 'full') && needs.scope.outputs.run_rust == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     permissions:
@@ -1068,7 +1137,7 @@ jobs:
   # it run, and the last part skips only that, so every test is in one part.
   core-tests:
     needs: [scope, core-tests-build]
-    if: needs.scope.outputs.run_rust == 'true'
+    if: contains('full core', inputs.scope || 'full') && needs.scope.outputs.run_rust == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -1166,7 +1235,7 @@ jobs:
   # fix is `cargo run -p horsies-codegen -- write clients/python/horsies`.
   generated-files:
     needs: scope
-    if: needs.scope.outputs.run_generated == 'true'
+    if: contains('full landing', inputs.scope || 'full') && needs.scope.outputs.run_generated == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -1188,6 +1257,11 @@ jobs:
 
       - name: Check the generated Python files
         run: cargo run -p horsies-codegen -- check clients/python/horsies
+
+      # In a full run the job rust has it, with the other tests from outside the core.
+      - name: Compare the public surface of the core
+        if: inputs.scope == 'landing' && needs.scope.outputs.run_rust == 'true'
+        run: cargo test --locked -p horsies-core --features web,metrics-endpoint --test public_surface
 
       # The scripts render three files of the Rust client from the spec model,
       # the core enums and the async surface. They need rustfmt and no build.
@@ -1222,13 +1296,444 @@ jobs:
           echo "::error::the job $JOB is red, so the run ends here"
           gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || echo "::warning::the run was not cancelled"
 
+  # The jobs of the scope landing. Each takes what the plan of the job `scope`
+  # gives it, and compiles for itself, so none waits for another one.
+  landing-core-tests:
+    needs: scope
+    if: inputs.scope == 'landing' && needs.scope.outputs.core_tests != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: write
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: testpassword
+          POSTGRES_DB: horsies
+        ports:
+          - 55433:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the Rust toolchain
+        run: |
+          rustup toolchain install
+          rustc --version
+
+      - name: Cache Cargo builds
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Set the test server up
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: .github/scripts/prepare-test-server.sh "$POSTGRES_CONTAINER"
+
+      # The named tests, and those that compare a generated file with the code.
+      - name: Test the core
+        env:
+          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/horsies
+          TESTS: ${{ needs.scope.outputs.core_tests }}
+        run: .github/scripts/cargo-test.sh --locked -p horsies-core --features web,metrics-endpoint --lib -- --test-threads 4 $TESTS
+
+      - name: Cancel the run, because this job is red
+        if: ${{ failure() && !inputs.report_every_job }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOB: ${{ github.job }}
+        # A run of a fork has no right to cancel; it goes on.
+        run: |
+          echo "::error::the job $JOB is red, so the run ends here"
+          gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || echo "::warning::the run was not cancelled"
+
+  landing-rust-client-tests:
+    needs: scope
+    if: inputs.scope == 'landing' && (needs.scope.outputs.rust_client_filters != '' || needs.scope.outputs.rust_client_files != '')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: write
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: testpassword
+          POSTGRES_DB: horsies
+        ports:
+          - 55433:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the Rust toolchain
+        run: |
+          rustup toolchain install
+          rustc --version
+
+      - name: Cache Cargo builds
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Set the test server up
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: .github/scripts/prepare-test-server.sh "$POSTGRES_CONTAINER"
+
+      - name: Test the library of the Rust client
+        if: needs.scope.outputs.rust_client_filters != ''
+        env:
+          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/horsies
+          TESTS: ${{ needs.scope.outputs.rust_client_filters }}
+        run: .github/scripts/cargo-test.sh --locked -p horsies --features tokio-postgres,sqlx --lib -- --test-threads 4 $TESTS
+
+      - name: Run the named test files of the Rust client
+        if: needs.scope.outputs.rust_client_files != ''
+        env:
+          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/horsies
+          FILES: ${{ needs.scope.outputs.rust_client_files }}
+        run: .github/scripts/cargo-test.sh --locked -p horsies --features tokio-postgres,sqlx --no-fail-fast $FILES -- --test-threads 4
+
+      - name: Cancel the run, because this job is red
+        if: ${{ failure() && !inputs.report_every_job }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOB: ${{ github.job }}
+        # A run of a fork has no right to cancel; it goes on.
+        run: |
+          echo "::error::the job $JOB is red, so the run ends here"
+          gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || echo "::warning::the run was not cancelled"
+
+  landing-generated:
+    needs: scope
+    if: inputs.scope == 'landing' && needs.scope.outputs.run_generated == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: 0.11.14
+          enable-cache: true
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.TYPESCRIPT_NODE_VERSION }}
+          package-manager-cache: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: ${{ env.TYPESCRIPT_BUN_VERSION }}
+
+      # The comparisons that need no Rust build; the job generated-files has the others.
+      - name: Compare the generated files with their sources
+        run: .github/scripts/check-generated-files.sh
+
+      - name: Run the tests of the CI scripts
+        run: uv run --no-project --python 3.13 --with pytest --with pyyaml pytest -c clients/python/pyproject.toml --rootdir . -q .github/scripts ci
+
+      - name: Cancel the run, because this job is red
+        if: ${{ failure() && !inputs.report_every_job }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOB: ${{ github.job }}
+        # A run of a fork has no right to cancel; it goes on.
+        run: |
+          echo "::error::the job $JOB is red, so the run ends here"
+          gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || echo "::warning::the run was not cancelled"
+
+  landing-python:
+    needs: scope
+    if: inputs.scope == 'landing' && needs.scope.outputs.landing_python == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: write
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: testpassword
+          POSTGRES_DB: horsies
+        ports:
+          - 55433:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: 0.11.14
+          enable-cache: true
+
+      - name: Install the dependencies
+        run: uv sync --dev --no-install-project
+
+      - name: Typecheck the package, the tools and the tests
+        working-directory: clients/python
+        run: >-
+          uv run --no-sync pyright -p pyproject.toml horsies tools
+          tests/*.py tests/docs_examples tests/e2e
+          tests/extension tests/integration tests/typing tests/unit
+
+      - name: Typecheck doc examples
+        working-directory: clients/python
+        run: uv run --no-sync python -m tests.docs_examples.check
+
+      - name: Install the Rust toolchain
+        if: needs.scope.outputs.python_tests != ''
+        run: |
+          rustup toolchain install
+          rustc --version
+
+      - name: Cache Cargo builds
+        if: needs.scope.outputs.python_tests != ''
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Build the native module of the client
+        if: needs.scope.outputs.python_tests != ''
+        env:
+          MATURIN_PEP517_ARGS: --profile dev
+        run: |
+          uv build clients/python --wheel --python 3.13 --out-dir dist
+          uv pip install --python clients/python/.venv --no-deps dist/horsies-*.whl
+          unzip -o -j dist/horsies-*.whl 'horsies/_core*.so' -d clients/python/horsies
+
+      - name: Run the named tests
+        if: needs.scope.outputs.python_tests != ''
+        env:
+          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/horsies
+          TESTS: ${{ needs.scope.outputs.python_tests }}
+        run: uv run --no-sync pytest $TESTS -v --tb=short
+
+      - name: Cancel the run, because this job is red
+        if: ${{ failure() && !inputs.report_every_job }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOB: ${{ github.job }}
+        # A run of a fork has no right to cancel; it goes on.
+        run: |
+          echo "::error::the job $JOB is red, so the run ends here"
+          gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || echo "::warning::the run was not cancelled"
+
+  landing-typescript:
+    needs: scope
+    if: inputs.scope == 'landing' && needs.scope.outputs.landing_typescript == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: write
+    env:
+      HORSIES_NATIVE_ADDON_PATH: ${{ github.workspace }}/clients/typescript/bridge/horsies.linux-x64-gnu.node
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: testpassword
+          POSTGRES_DB: horsies
+        ports:
+          - 55433:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.TYPESCRIPT_NODE_VERSION }}
+          package-manager-cache: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: ${{ env.TYPESCRIPT_BUN_VERSION }}
+
+      - name: Install the workspace from bun.lock
+        working-directory: clients/typescript
+        run: bun install --frozen-lockfile
+
+      - name: Type check the client
+        working-directory: clients/typescript
+        run: bun check
+
+      - name: Lint with Oxlint
+        working-directory: clients/typescript
+        run: bun run lint
+
+      - name: Install the Rust toolchain
+        if: needs.scope.outputs.typescript_tests != ''
+        run: |
+          rustup toolchain install
+          rustc --version
+
+      - name: Cache Cargo builds
+        if: needs.scope.outputs.typescript_tests != ''
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Set the test server up
+        if: needs.scope.outputs.typescript_tests != ''
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: .github/scripts/prepare-test-server.sh "$POSTGRES_CONTAINER"
+
+      - name: Build the dev addon
+        if: needs.scope.outputs.typescript_tests != ''
+        run: bun run --cwd clients/typescript/bridge build:dev
+
+      - name: Run the named test files
+        if: needs.scope.outputs.typescript_tests != ''
+        env:
+          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/horsies
+          TESTS: ${{ needs.scope.outputs.typescript_tests }}
+        run: clients/typescript/ci/native_tests.sh 4 $TESTS
+
+      - name: Cancel the run, because this job is red
+        if: ${{ failure() && !inputs.report_every_job }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOB: ${{ github.job }}
+        # A run of a fork has no right to cancel; it goes on.
+        run: |
+          echo "::error::the job $JOB is red, so the run ends here"
+          gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || echo "::warning::the run was not cancelled"
+
+  # Not a check. After a merge, generated files of two branches can be stale
+  # together; this job writes them again, so no build host is needed for it:
+  #   gh workflow run tests.yml --ref <branch> -f scope=writers
+  #   gh run download <run> --name generated-files-patch
+  #   git apply --index generated-files.patch
+  write-generated-files:
+    if: inputs.scope == 'writers'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: write
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: testpassword
+          POSTGRES_DB: horsies
+        ports:
+          - 55433:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the Rust toolchain
+        run: |
+          rustup toolchain install
+          rustc --version
+
+      - name: Cache Cargo builds
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: 0.11.14
+          enable-cache: true
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          # As the job `webui`, for the format of webui/bun.lock.
+          bun-version: "1.3.14"
+
+      - name: Run every program that writes a generated file
+        env:
+          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/horsies
+        run: scripts/write_generated_files.sh
+
+      - name: Make the patch
+        run: |
+          git add --all
+          git diff --cached --binary > generated-files.patch
+          {
+            if [ -s generated-files.patch ]; then
+              echo "## Stale generated files"
+              git diff --cached --stat
+              echo "Apply them: gh run download $GITHUB_RUN_ID --name generated-files-patch && git apply --index generated-files.patch"
+            else
+              echo "## Every generated file is current"
+            fi
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the patch
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: generated-files-patch
+          path: generated-files.patch
+          retention-days: 7
+
+      - name: Cancel the run, because this job is red
+        if: ${{ failure() && !inputs.report_every_job }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOB: ${{ github.job }}
+        # A run of a fork has no right to cancel; it goes on.
+        run: |
+          echo "::error::the job $JOB is red, so the run ends here"
+          gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || echo "::warning::the run was not cancelled"
+
   # The TypeScript client (clients/typescript/) on Node 26 and Bun 1.4. The
   # steps are in clients/typescript/ci/unit.sh; the ts-unit job of
   # tests-full.yml runs the same script. The unit tests load the dev addon of
   # typescript-addon.
   typescript:
     needs: [scope, typescript-addon]
-    if: needs.scope.outputs.run_typescript == 'true'
+    if: contains('full clients', inputs.scope || 'full') && needs.scope.outputs.run_typescript == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -1276,7 +1781,7 @@ jobs:
   # the addon twice in one run.
   typescript-addon:
     needs: scope
-    if: needs.scope.outputs.run_typescript == 'true'
+    if: contains('full clients', inputs.scope || 'full') && needs.scope.outputs.run_typescript == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -1379,7 +1884,7 @@ jobs:
   # the renderer's own tests.
   typescript-codegen:
     needs: scope
-    if: needs.scope.outputs.run_typescript == 'true'
+    if: contains('full', inputs.scope || 'full') && needs.scope.outputs.run_typescript == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -1433,7 +1938,7 @@ jobs:
   # runs it.
   typescript-e2e:
     needs: [scope, typescript-addon]
-    if: needs.scope.outputs.run_typescript == 'true'
+    if: contains('full', inputs.scope || 'full') && needs.scope.outputs.run_typescript == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -1497,7 +2002,7 @@ jobs:
   # executing any test or connecting to a database.
   fault-manifest-resolve:
     needs: [scope, python-wheel]
-    if: needs.scope.outputs.run_python == 'true' && needs.scope.outputs.run_rust == 'true'
+    if: contains('full', inputs.scope || 'full') && needs.scope.outputs.run_python == 'true' && needs.scope.outputs.run_rust == 'true'
     runs-on: ubuntu-latest
     # It compiles nothing: the runner finds the Rust tests of the manifest in the
     # source text. The job takes about 2 minutes; the bound ends a job that hangs.

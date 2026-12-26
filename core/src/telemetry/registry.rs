@@ -57,13 +57,10 @@
 //! - a series of a gauge: a 0 before the first reading is a false value;
 //! - a series of a histogram.
 //!
-//! The bound of the closed-label series is the sum, over the counters, of
-//! the product of the sizes of their label sets (`catalog_snapshot.txt`):
-//! 584 series of 26 worker counters, at most 392 for one counter
-//! (`horsies.held_calls.refused`: 7 calls × 56 codes),
-//! and 8 series of the fleet collector counter. A test holds these numbers,
-//! and that each product is under [`MAX_SERIES_PER_METRIC`], so a zero
-//! series never takes the place of a sampled series.
+//! The closed-label series of a counter are the product of the sizes of its
+//! label sets (`catalog_snapshot.txt`). A test holds that each product is
+//! under [`MAX_SERIES_PER_METRIC`], so a zero series never takes the place of
+//! a sampled series.
 //! `horsies.telemetry.series.dropped` has one series per metric of the
 //! registry from the build as well.
 //!
