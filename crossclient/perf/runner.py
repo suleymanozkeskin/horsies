@@ -24,6 +24,7 @@ no telemetry and the candidate side with the level.
 from __future__ import annotations
 
 import json
+import os
 import time
 from collections.abc import Callable, Iterator
 from itertools import islice
@@ -86,6 +87,7 @@ from crossclient.perf.scenarios import (
     seed_terminal_ballast,
 )
 from crossclient.perf.telemetry_levels import (
+    OTLP_TRACE_ENDPOINT_VARIABLE,
     AppTelemetry,
     ListenOn,
     NoEndpoint,
@@ -624,7 +626,15 @@ def _measure_drains_interleaved(
         Side.CANDIDATE: worker_telemetry(telemetry),
     }
     sides: dict[Side, _DrainSide] = {}
+    otlp_receiver = None
+    previous_otlp_env = os.environ.get(OTLP_TRACE_ENDPOINT_VARIABLE)
     try:
+        if workers[Side.CANDIDATE].app is not AppTelemetry.NONE:
+            from crossclient.perf.telemetry_apps import DiscardingOtlpReceiver
+
+            otlp_receiver = DiscardingOtlpReceiver()
+            otlp_receiver.start()
+            os.environ[OTLP_TRACE_ENDPOINT_VARIABLE] = otlp_receiver.url
         for side, worker in workers.items():
             sides[side] = _DrainSide(
                 sender=scenario.open_sender(dsn, worker.app),
@@ -655,6 +665,12 @@ def _measure_drains_interleaved(
     finally:
         for drain_side in sides.values():
             drain_side.sender.close()
+        if otlp_receiver is not None:
+            otlp_receiver.stop()
+            if previous_otlp_env is None:
+                os.environ.pop(OTLP_TRACE_ENDPOINT_VARIABLE, None)
+            else:
+                os.environ[OTLP_TRACE_ENDPOINT_VARIABLE] = previous_otlp_env
     return (
         Measurement(
             samples_ms=samples[Side.BASELINE],

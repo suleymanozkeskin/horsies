@@ -93,7 +93,8 @@ describe("VER-03 workers serve the versions they register, a move replays first 
           `P workers: ${JSON.stringify(pWorkers.map((workerId) => workerId.toText()))}`,
         );
 
-        // move: recorded now; the version of the run changes when the next wake-up replays on version 2.
+        // move: recorded now, and it wakes the run: the version changes when that wake-up replays on version 2, which can be
+        // before the next read.
         const moved = await app.moveToVersion(pRun, { version: 2, reason: "P moves to version 2" });
 
         assert.equal(moved.kind, "VERSION_MOVE_RECORDED", JSON.stringify(moved));
@@ -107,8 +108,11 @@ describe("VER-03 workers serve the versions they register, a move replays first 
         assert.equal(pState.kind, "FOUND", JSON.stringify(pState));
 
         if (pState.kind === "FOUND") {
-          assert.equal(pState.value.workflowVersion, 1, JSON.stringify(pState.value));
-          assert.equal(pState.value.pendingVersionMove, 2, JSON.stringify(pState.value));
+          const { workflowVersion, pendingVersionMove } = pState.value;
+          const recorded = workflowVersion === 1 && pendingVersionMove === 2;
+          const replayed = workflowVersion === 2 && pendingVersionMove === undefined;
+
+          assert.ok(recorded || replayed, JSON.stringify(pState.value));
         }
 
         const qRun = await helpersH.startWorkflow(app, price1, { label: "Q" });

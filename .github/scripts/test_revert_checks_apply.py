@@ -47,15 +47,38 @@ def test_a_check_names_an_existing_file_and_a_find_text_that_occurs_once(check_f
 
 
 @cache
-def _rust_functions() -> frozenset[str]:
-    """The name of every function in the Rust sources of the workspace."""
-    folders = ('core', 'clients', 'tools', 'faults')
-    sources = (path for folder in folders for path in (REPOSITORY / folder).rglob('*.rs') if 'target' not in path.parts)
-    return frozenset(name for path in sources for name in re.findall(r'\bfn (\w+)', path.read_text(encoding='utf-8')))
+def _root_file_of(package: str, integration_test: str | None) -> Path | None:
+    """The file in which the module paths of a package start: its library, or one of its integration tests."""
+    for manifest in REPOSITORY.rglob('Cargo.toml'):
+        if {'target', 'node_modules', '.venv'} & set(manifest.parts):
+            continue
+        if tomllib.loads(manifest.read_text(encoding='utf-8')).get('package', {}).get('name') == package:
+            folder = manifest.parent
+            return folder / 'src' / 'lib.rs' if integration_test is None else folder / 'tests' / f'{integration_test}.rs'
+    return None
+
+
+def _files_of_module(root: Path, module: list[str]) -> list[Path]:
+    """The files that can hold the items of `module`, from the `mod` declarations on the way to it."""
+    files = [root]
+    for name in module:
+        found: list[Path] = []
+        for file in files:
+            text = file.read_text(encoding='utf-8')
+            folder = file.parent if file.name in ('lib.rs', 'mod.rs') or file == root else file.with_suffix('')
+            if re.search(rf'\bmod {name}\s*\{{', text):
+                found.append(file)
+            for path in re.findall(rf'#\[path = "([^"]+)"\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))? )?mod {name};', text):
+                found += [file.parent / path, folder / path]
+            if re.search(rf'\bmod {name};', text):
+                found += [folder / f'{name}.rs', folder / name / 'mod.rs']
+        files = [file for file in dict.fromkeys(found) if file.is_file()]
+    return files
 
 
 def _missing_tests(command: str) -> list[str]:
-    """The tests that `command` names and that no source has. A filter of `cargo test` that is a module is not judged."""
+    """The tests that `command` names and that do not stand where it names them. With `--exact`, cargo runs nothing for a
+    test that moved to another module, and passes. A filter with no `--exact` is not judged."""
     in_python = re.findall(r'([\w/.-]+\.py)::(\w+)', command)
     if in_python:
         return [
@@ -64,10 +87,20 @@ def _missing_tests(command: str) -> list[str]:
             if not (REPOSITORY / file).is_file()
             or re.search(rf'\bdef {name}\b', (REPOSITORY / file).read_text(encoding='utf-8')) is None
         ]
-    if '--exact' not in command:
+    package = re.search(r'cargo test .*?-p (\S+)', command)
+    if '--exact' not in command or package is None:
         return []
-    paths = re.findall(r'(?<![\w/.])(?:\w+::)+(\w+)', command)
-    return [name for name in paths if name not in _rust_functions()]
+    integration_test = re.search(r'--test (\S+)', command)
+    root = _root_file_of(package[1], integration_test[1] if integration_test else None)
+    paths = re.findall(r'(?<![\w/.])(?:\w+::)+\w+', command)
+    if root is None or not root.is_file():
+        return paths
+    return [
+        path
+        for path in paths
+        for *module, name in [path.split('::')]
+        if not any(re.search(rf'\bfn {name}\b', file.read_text(encoding='utf-8')) for file in _files_of_module(root, module))
+    ]
 
 
 @pytest.mark.parametrize(('check_file', 'check'), _checks(), ids=lambda value: value['id'] if isinstance(value, dict) else value)

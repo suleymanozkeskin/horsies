@@ -1,13 +1,9 @@
 """Public operations of the library, called as an application calls them.
 
-Each call here is public API of horsies 0.7.0 and of the current release, with
-the same signature in both: ``Horsies``, ``AppConfig``, ``PostgresConfig``,
-``app.task``, ``send``, ``TaskNode``, ``app.workflow``, ``WorkflowSpec.start``,
-``PostgresBroker.close``. The harness of each release makes the same calls
-(``crossclient/perf/releases/README.md``), so a comparison of two releases
-measures the same call through the product of each release. With a telemetry
-level, the app of the call is built by ``telemetry_apps.py`` with its tracing
-setting; only such a level imports that module.
+Each call uses the 0.9.0 Python API: ``Horsies.create``, ``Definitions``,
+``Database``, ``@task``, ``@graph``, ``app.send``, ``app.start``, and
+``app.close``. With a telemetry level, the app and producer span wrapper come
+from ``telemetry_apps.py``; only such a level imports that module.
 
 A call writes new rows with ids that the library mints. The rows of a scenario
 carry a task name or a workflow name that only that scenario uses; its cleanup
@@ -16,21 +12,31 @@ deletes them by that name.
 
 from __future__ import annotations
 
-from typing import Final, assert_never
+from collections.abc import Callable
+from contextlib import AbstractContextManager, nullcontext
+from datetime import timedelta
+from typing import Final, Never, assert_never
 
-from pydantic import SecretStr
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
 from horsies import (
-    AppConfig,
+    AllOf,
+    Attempt,
+    Database,
+    Definitions,
     Err,
+    Execution,
+    GraphBuilder,
+    GraphEnd,
     Horsies,
     Ok,
-    PostgresConfig,
-    Result,
-    TaskError,
-    TaskNode,
+    Retention,
+    Sent,
+    Started,
+    TaskResult,
+    graph,
+    task,
 )
 from crossclient.perf.telemetry_levels import AppTelemetry
 
@@ -43,39 +49,143 @@ SEND_TASK_NAME: Final = 'perf.public.send'
 WORKFLOW_NAME: Final = 'perf.public.workflow'
 """The workflow of the start scenario. No other code starts it."""
 
-WORKFLOW_DEFINITION_KEY: Final = 'perf.public.workflow.v1'
-
 WORKFLOW_TASK_NAME: Final = 'perf.public.workflow-node'
 """The task of the one node of the started workflow."""
 
-_DELETE_TASKS_BY_NAME_SQL = text("""
-    DELETE FROM horsies_tasks WHERE task_name = :task_name
+_TASK_TIMEOUT: Final = timedelta(seconds=30)
+_WORKFLOW_DEADLINE: Final = timedelta(minutes=5)
+
+
+@task(
+    SEND_TASK_NAME,
+    execution=Execution.ISOLATED,
+    timeout=_TASK_TIMEOUT,
+    retention=Retention.forever(),
+)
+def perf_public_send(_attempt: Attempt, text: str) -> TaskResult[str, Never]:
+    return Ok(text)
+
+
+@task(
+    WORKFLOW_TASK_NAME,
+    execution=Execution.ISOLATED,
+    timeout=_TASK_TIMEOUT,
+    retention=Retention.forever(),
+)
+def perf_public_workflow_node(_attempt: Attempt, text: str) -> TaskResult[str, Never]:
+    return Ok(text)
+
+
+@graph(
+    WORKFLOW_NAME,
+    version=1,
+    execution=Execution.ISOLATED,
+    deadline=_WORKFLOW_DEADLINE,
+    retention=Retention.forever(),
+    check_inputs=('x' * INPUT_TEXT_BYTES,),
+)
+def perf_public_workflow(g: GraphBuilder, text: str) -> GraphEnd[str]:
+    node = g.task('node', perf_public_workflow_node, text)
+    return g.end(output=node, completes_when=AllOf(node))
+
+
+_DELETE_ATTEMPTS_BY_TASK_NAME_SQL = text("""
+    DELETE FROM horsies.horsies_attempt_queue
+    WHERE task_run_id IN (
+        SELECT r.id
+        FROM horsies.horsies_task_runs r
+        JOIN horsies.horsies_task_names n ON n.task_name_id = r.task_name_id
+        WHERE n.name = :task_name
+    )
 """)
 
-# The delete of a workflow row cascades to its node rows (ON DELETE CASCADE).
-_DELETE_WORKFLOWS_BY_NAME_SQL = text("""
-    DELETE FROM horsies_workflows WHERE name = :workflow_name
+_DELETE_ENDS_BY_TASK_NAME_SQL = text("""
+    DELETE FROM horsies.horsies_task_run_ends
+    WHERE task_name_id IN (
+        SELECT task_name_id FROM horsies.horsies_task_names WHERE name = :task_name
+    )
+""")
+
+_DELETE_RUNS_BY_TASK_NAME_SQL = text("""
+    DELETE FROM horsies.horsies_task_runs
+    WHERE task_name_id IN (
+        SELECT task_name_id FROM horsies.horsies_task_names WHERE name = :task_name
+    )
+""")
+
+_DELETE_WAKE_UPS_BY_WORKFLOW_NAME_SQL = text("""
+    DELETE FROM horsies.horsies_wake_up_queue
+    WHERE workflow_run_id IN (
+        SELECT r.id
+        FROM horsies.horsies_workflow_runs r
+        JOIN horsies.horsies_workflow_versions v ON v.workflow_version_id = r.workflow_version_id
+        JOIN horsies.horsies_workflows w ON w.workflow_id = v.workflow_id
+        WHERE w.name = :workflow_name
+    )
+""")
+
+_DELETE_WORKFLOW_EVENTS_BY_NAME_SQL = text("""
+    DELETE FROM horsies.horsies_workflow_run_events
+    WHERE workflow_run_id IN (
+        SELECT r.id
+        FROM horsies.horsies_workflow_runs r
+        JOIN horsies.horsies_workflow_versions v ON v.workflow_version_id = r.workflow_version_id
+        JOIN horsies.horsies_workflows w ON w.workflow_id = v.workflow_id
+        WHERE w.name = :workflow_name
+    )
+""")
+
+_DELETE_WORKFLOW_STEPS_BY_NAME_SQL = text("""
+    DELETE FROM horsies.horsies_workflow_run_steps
+    WHERE workflow_run_id IN (
+        SELECT r.id
+        FROM horsies.horsies_workflow_runs r
+        JOIN horsies.horsies_workflow_versions v ON v.workflow_version_id = r.workflow_version_id
+        JOIN horsies.horsies_workflows w ON w.workflow_id = v.workflow_id
+        WHERE w.name = :workflow_name
+    )
+""")
+
+_DELETE_WORKFLOW_RUNS_BY_NAME_SQL = text("""
+    DELETE FROM horsies.horsies_workflow_runs
+    WHERE workflow_version_id IN (
+        SELECT v.workflow_version_id
+        FROM horsies.horsies_workflow_versions v
+        JOIN horsies.horsies_workflows w ON w.workflow_id = v.workflow_id
+        WHERE w.name = :workflow_name
+    )
 """)
 
 
-def public_call_broker(dsn: str) -> PostgresConfig:
-    """The broker config of the app of a public call. Pure."""
-    return PostgresConfig(database_url=SecretStr(dsn))
+def public_call_definitions() -> Definitions:
+    """The definitions shared by the send and workflow-start scenarios."""
+    return Definitions(
+        tasks=(perf_public_send, perf_public_workflow_node),
+        workflows=(perf_public_workflow,),
+    )
 
 
 def public_call_app(dsn: str, app_telemetry: AppTelemetry) -> Horsies:
-    """An app whose broker connects to ``dsn``, with the telemetry of
+    """An app that connects to ``dsn``, with the telemetry of
     ``app_telemetry``. No I/O."""
     match app_telemetry:
         case AppTelemetry.NONE:
-            return Horsies(AppConfig(database=public_call_broker(dsn)))
+            created = Horsies.create(
+                public_call_definitions(),
+                database=Database(url=dsn),
+            )
+            match created:
+                case Ok(value=app):
+                    return app
+                case Err(error=invalid):
+                    raise RuntimeError(f'Horsies.create refused: {invalid}')
         case (
             AppTelemetry.TRACING
             | AppTelemetry.TRACING_AND_HANDLER
             | AppTelemetry.TRACING_HANDLER_AND_WORKER_ENDED_SPANS
         ):
-            # Imported here, not at the top: a build of the library without
-            # telemetry has no tracing setting, and runs the level `off` only.
+            # Imported here, not at the top: the level `off` must not import
+            # OpenTelemetry or telemetry_apps.
             from crossclient.perf.telemetry_apps import telemetry_public_app
 
             return telemetry_public_app(dsn, app_telemetry)
@@ -83,67 +193,67 @@ def public_call_app(dsn: str, app_telemetry: AppTelemetry) -> Horsies:
             assert_never(unreachable)
 
 
+def _span_factory(
+    app_telemetry: AppTelemetry,
+    span_name: str,
+) -> Callable[[], AbstractContextManager[object]]:
+    match app_telemetry:
+        case AppTelemetry.NONE:
+            return nullcontext
+        case (
+            AppTelemetry.TRACING
+            | AppTelemetry.TRACING_AND_HANDLER
+            | AppTelemetry.TRACING_HANDLER_AND_WORKER_ENDED_SPANS
+        ):
+            from crossclient.perf.telemetry_apps import producer_span_factory
+
+            return producer_span_factory(span_name)
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
 class SendCall:
     """One call is ``send`` of one task with one text argument, as a producer
-    sends it. Each call writes one PENDING task row; no worker runs it."""
+    sends it. Each call writes one task run row; no worker runs it."""
 
     def __init__(self, dsn: str, app_telemetry: AppTelemetry) -> None:
-        """Define the task on a new app of ``dsn`` with ``app_telemetry``.
-        No I/O: the broker connects at the first call."""
-        app = public_call_app(dsn, app_telemetry)
-
-        @app.task(SEND_TASK_NAME)
-        def perf_public_send(*, text: str) -> Result[str, TaskError]:
-            return Ok(text)
-
-        self._broker = app.get_broker()
-        self._task = perf_public_send
+        """Build the app of ``dsn`` with ``app_telemetry``. No I/O until the
+        first call."""
+        self._app = public_call_app(dsn, app_telemetry)
+        self._span = _span_factory(app_telemetry, 'perf.public.send')
         self._text = 'x' * INPUT_TEXT_BYTES
 
     def call(self) -> None:
-        """Send the task once. Writes one task row.
+        """Send the task once. Writes one task run row.
 
         Raises:
             RuntimeError: the send returned an error; it names the error. The
                 run stops: a measured operation must apply.
         """
-        match self._task.send(text=self._text):
-            case Ok():
+        with self._span():
+            outcome = self._app.send(perf_public_send, self._text)
+        match outcome:
+            case Sent():
                 return
-            case Err(err_value=error):
-                raise RuntimeError(f'send of {SEND_TASK_NAME} returned {error!r}')
+            case other:
+                raise RuntimeError(f'send of {SEND_TASK_NAME} returned {other!r}')
 
     def close(self) -> None:
-        """Close the broker. A failed close is discarded: the process of the
-        run ends after it, and the result of the run does not depend on it."""
-        _ = self._broker.close()
+        """Close the app."""
+        self._app.close()
 
 
 class WorkflowStartCall:
-    """One call is ``start`` of a one-node workflow, as an application starts
-    it. Each call writes the workflow row, its node row and the task row of
-    the node; no worker runs it."""
+    """One call is ``start`` of a one-node graph workflow, as an application
+    starts it. Each call writes the workflow run row and its initial wake-up;
+    no worker runs it."""
 
     def __init__(self, dsn: str, app_telemetry: AppTelemetry) -> None:
-        """Define the task and the workflow on a new app of ``dsn`` with
-        ``app_telemetry``. No I/O: the broker connects at the first call."""
-        app = public_call_app(dsn, app_telemetry)
-
-        @app.task(WORKFLOW_TASK_NAME)
-        def perf_public_workflow_node(*, text: str) -> Result[str, TaskError]:
-            return Ok(text)
-
-        node = TaskNode(
-            function=perf_public_workflow_node,
-            kwargs={'text': 'x' * INPUT_TEXT_BYTES},
-        )
-        self._broker = app.get_broker()
-        self._spec = app.workflow(
-            name=WORKFLOW_NAME,
-            nodes=[node],
-            output=node,
-            definition_key=WORKFLOW_DEFINITION_KEY,
-        )
+        """Build the app of ``dsn`` with ``app_telemetry``. No I/O until the
+        first call."""
+        self._app = public_call_app(dsn, app_telemetry)
+        self._span = _span_factory(app_telemetry, 'perf.public.workflow-start')
+        self._text = 'x' * INPUT_TEXT_BYTES
 
     def call(self) -> None:
         """Start the workflow once, with a workflow id that the library mints.
@@ -152,27 +262,49 @@ class WorkflowStartCall:
             RuntimeError: the start returned an error; it names the error. The
                 run stops: a measured operation must apply.
         """
-        match self._spec.start():
-            case Ok():
+        with self._span():
+            outcome = self._app.start(perf_public_workflow, self._text)
+        match outcome:
+            case Started():
                 return
-            case Err(err_value=error):
-                raise RuntimeError(f'start of {WORKFLOW_NAME} returned {error!r}')
+            case other:
+                raise RuntimeError(f'start of {WORKFLOW_NAME} returned {other!r}')
 
     def close(self) -> None:
-        """Close the broker. A failed close is discarded: the process of the
-        run ends after it, and the result of the run does not depend on it."""
-        _ = self._broker.close()
+        """Close the app."""
+        self._app.close()
+
+
+_DELETE_NOTICE_OUTBOX_SQL = text('DELETE FROM horsies.horsies_notice_outbox')
+_DELETE_NOTICE_OVERFLOW_SQL = text('DELETE FROM horsies.horsies_notice_overflow')
+_DELETE_FEED_PENDING_SQL = text('DELETE FROM horsies.horsies_feed_pending')
 
 
 def delete_sent_tasks(connection: Connection) -> None:
-    """Delete every task row of ``SEND_TASK_NAME`` and commit."""
-    connection.execute(_DELETE_TASKS_BY_NAME_SQL, {'task_name': SEND_TASK_NAME})
+    """Delete every task run row of ``SEND_TASK_NAME`` and commit."""
+    params = {'task_name': SEND_TASK_NAME}
+    connection.execute(_DELETE_ATTEMPTS_BY_TASK_NAME_SQL, params)
+    connection.execute(_DELETE_ENDS_BY_TASK_NAME_SQL, params)
+    connection.execute(_DELETE_RUNS_BY_TASK_NAME_SQL, params)
+    connection.execute(_DELETE_NOTICE_OUTBOX_SQL)
+    connection.execute(_DELETE_NOTICE_OVERFLOW_SQL)
+    connection.execute(_DELETE_FEED_PENDING_SQL)
     connection.commit()
 
 
 def delete_started_workflows(connection: Connection) -> None:
-    """Delete every workflow of ``WORKFLOW_NAME`` with its node rows, then the
-    task rows of its node, and commit."""
-    connection.execute(_DELETE_WORKFLOWS_BY_NAME_SQL, {'workflow_name': WORKFLOW_NAME})
-    connection.execute(_DELETE_TASKS_BY_NAME_SQL, {'task_name': WORKFLOW_TASK_NAME})
+    """Delete every workflow run of ``WORKFLOW_NAME`` with its wake-up, step,
+    event and task run rows, and commit."""
+    wf_params = {'workflow_name': WORKFLOW_NAME}
+    task_params = {'task_name': WORKFLOW_TASK_NAME}
+    connection.execute(_DELETE_WAKE_UPS_BY_WORKFLOW_NAME_SQL, wf_params)
+    connection.execute(_DELETE_WORKFLOW_EVENTS_BY_NAME_SQL, wf_params)
+    connection.execute(_DELETE_WORKFLOW_STEPS_BY_NAME_SQL, wf_params)
+    connection.execute(_DELETE_WORKFLOW_RUNS_BY_NAME_SQL, wf_params)
+    connection.execute(_DELETE_ATTEMPTS_BY_TASK_NAME_SQL, task_params)
+    connection.execute(_DELETE_ENDS_BY_TASK_NAME_SQL, task_params)
+    connection.execute(_DELETE_RUNS_BY_TASK_NAME_SQL, task_params)
+    connection.execute(_DELETE_NOTICE_OUTBOX_SQL)
+    connection.execute(_DELETE_NOTICE_OVERFLOW_SQL)
+    connection.execute(_DELETE_FEED_PENDING_SQL)
     connection.commit()

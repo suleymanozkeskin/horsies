@@ -435,6 +435,16 @@ async fn scenario(mode: Mode) {
     );
     check_parent_open(&app, &import_run).await;
     check_parent_open(&app, &rebuild_run).await;
+    let an_effect_is_applied = async || {
+        let effects = ledger::effects(&url).await.expect("the effects");
+        (!effects.is_empty()).then_some(())
+    };
+    wait_until(
+        an_effect_is_applied,
+        STEP_BOUND,
+        "the effect of A1, the child that build 1 serves",
+    )
+    .await;
     invariants::check_effects_once(&url, &effect_set(&[("normalize", &["A1"])])).await;
     let mut early_starts = BTreeMap::new();
     let _previous = early_starts.insert(body_key("normalize", "A1"), 1);

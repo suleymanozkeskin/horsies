@@ -359,6 +359,7 @@ fn wake_up_end_text(ended_how: i16) -> &'static str {
         26 => "database_call_failed",
         28 => "database_statement_refused",
         29 => "record_unreadable",
+        30 => "result_refused_by_value_codec",
         _ => "unknown",
     }
 }
