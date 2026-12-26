@@ -1,11 +1,10 @@
 // The options of a send or a start that the wire cannot carry: a count that is no whole number, and a time that is not
 // a safe number of microseconds. The core refuses the bounds of a count and of a time; these cases never reach it.
 
-import { firstRefusedArgument } from "./call_arguments.ts";
 import { itemKeys, unknownOption } from "./option_keys.ts";
 import type { RetentionInternal } from "./definitions.ts";
 import type { Duration, Once, Retention, StartBy } from "./types.ts";
-import { firstTextNotUtf8, onceKeyText } from "./text_utf8.ts";
+import { hasLoneSurrogate, onceKeyText } from "./text_utf8.ts";
 import { isTime, timeToMicros } from "./value_kinds.ts";
 import type { Instant } from "./value_kinds.ts";
 
@@ -41,12 +40,26 @@ export function firstSendOptionRefusal(
     return unknown;
   }
 
+  const priority = options.priority;
+
+  if (priority !== undefined && !Number.isSafeInteger(priority)) {
+    return {
+      code: "COUNT_OUT_OF_RANGE",
+      field: "priority",
+      message: `priority ${String(priority)} is not a whole number of the safe integer range`,
+    };
+  }
+
   // SAFETY: a retention is made by `Retention`, which builds a `RetentionInternal`.
   const retention = options.retention as unknown as RetentionInternal | undefined;
-  const count = firstRefusedArgument({ counts: { priority: options.priority, retention: retention?._days } });
+  const retentionDays = retention?._days;
 
-  if (count !== undefined) {
-    return { code: "COUNT_OUT_OF_RANGE", field: count.field, message: count.message };
+  if (retentionDays !== undefined && !Number.isSafeInteger(retentionDays)) {
+    return {
+      code: "COUNT_OUT_OF_RANGE",
+      field: "retention",
+      message: `retention ${String(retentionDays)} is not a whole number of the safe integer range`,
+    };
   }
 
   return (
@@ -61,9 +74,13 @@ export function firstItemRefusal(
   item: CheckedOptions & { readonly key?: Once | undefined },
   known: Readonly<Record<string, true>>,
 ): SendOptionRefusal | { readonly code: "TEXT_NOT_UTF8"; readonly field: string; readonly message: string } | undefined {
-  const notUtf8 = firstTextNotUtf8({ key: onceKeyText(item.key) });
+  const keyText = onceKeyText(item.key);
 
-  return notUtf8 !== undefined ? { code: "TEXT_NOT_UTF8", ...notUtf8 } : firstSendOptionRefusal(item, itemKeys(known));
+  if (keyText !== undefined && hasLoneSurrogate(keyText)) {
+    return { code: "TEXT_NOT_UTF8", field: "key", message: "key has a character that UTF-8 cannot encode (a lone surrogate)" };
+  }
+
+  return firstSendOptionRefusal(item, itemKeys(known));
 }
 
 /** The time that a start bound names, or `undefined` for a bound that is a length, or for none. */

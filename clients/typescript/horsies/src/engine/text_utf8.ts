@@ -26,7 +26,13 @@ export interface TextNotUtf8 {
 /** The first text of `texts` that UTF-8 cannot encode, or `undefined` when every text can be encoded. A text that
  * is `undefined` or `null` is absent and is not checked. Keys are the argument names, in the order of checking. */
 export function firstTextNotUtf8(texts: Readonly<Record<string, string | null | undefined>>): TextNotUtf8 | undefined {
-  for (const [field, text] of Object.entries(texts)) {
+  for (const field in texts) {
+    if (!Object.hasOwn(texts, field)) {
+      continue;
+    }
+
+    const text = texts[field];
+
     if (text !== undefined && text !== null && hasLoneSurrogate(text)) {
       return { field, message: `${field} has a character that UTF-8 cannot encode (a lone surrogate)` };
     }

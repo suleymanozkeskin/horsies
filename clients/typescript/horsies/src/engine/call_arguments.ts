@@ -36,21 +36,43 @@ export function firstRefusedArgument(args: CheckedArguments): RefusedArgument | 
     return unknown;
   }
 
-  const notUtf8 = firstTextNotUtf8(args.texts ?? {});
+  if (args.texts !== undefined) {
+    const notUtf8 = firstTextNotUtf8(args.texts);
 
-  if (notUtf8 !== undefined) {
-    return { code: "TEXT_NOT_UTF8", ...notUtf8 };
-  }
-
-  for (const [field, count] of Object.entries(args.counts ?? {})) {
-    if (count !== undefined && count !== null && !Number.isSafeInteger(count)) {
-      return { code: "COUNT_OUT_OF_RANGE", field, message: `${field} ${String(count)} is not a whole number of the safe integer range` };
+    if (notUtf8 !== undefined) {
+      return { code: "TEXT_NOT_UTF8", ...notUtf8 };
     }
   }
 
-  for (const [field, micros] of Object.entries(args.times ?? {})) {
-    if (micros !== undefined && micros !== null && !Number.isSafeInteger(micros)) {
-      return { code: "DUE_TIME_OVER_MAXIMUM", field, message: `${field} names a time that is not a safe number of microseconds` };
+  const counts = args.counts;
+
+  if (counts !== undefined) {
+    for (const field in counts) {
+      if (!Object.hasOwn(counts, field)) {
+        continue;
+      }
+
+      const count = counts[field];
+
+      if (count !== undefined && count !== null && !Number.isSafeInteger(count)) {
+        return { code: "COUNT_OUT_OF_RANGE", field, message: `${field} ${String(count)} is not a whole number of the safe integer range` };
+      }
+    }
+  }
+
+  const times = args.times;
+
+  if (times !== undefined) {
+    for (const field in times) {
+      if (!Object.hasOwn(times, field)) {
+        continue;
+      }
+
+      const micros = times[field];
+
+      if (micros !== undefined && micros !== null && !Number.isSafeInteger(micros)) {
+        return { code: "DUE_TIME_OVER_MAXIMUM", field, message: `${field} names a time that is not a safe number of microseconds` };
+      }
     }
   }
 
