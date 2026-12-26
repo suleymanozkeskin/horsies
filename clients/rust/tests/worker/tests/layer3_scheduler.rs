@@ -155,7 +155,7 @@ async fn test_schedule_life() {
             .ok()?;
         page.items.into_iter().find_map(|fire| match fire {
             Fire::Fired {
-                run: RunId::Task(id),
+                run_id: RunId::Task(id),
                 ..
             } => Some(id),
             Fire::Fired { .. } | Fire::Refused(_) => None,

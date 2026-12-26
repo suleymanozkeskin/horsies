@@ -117,7 +117,7 @@ async def test_cmp_06_a_returning_parent_cancels_its_cancel_children_and_release
         # The parent left its two keep children running, and no other run has such a step.
         # guarantee: E11p
         assert sorted((e.step, e.child.to_text()) for e in released) == sorted((STEP_OF[label], children[label].id.to_text()) for label in KEPT), released
-        assert {e.run for e in released} == {root.id}, released
+        assert {e.run_id for e in released} == {root.id}, released
         release_events = inv.events_of(await inv.history(app, root), horsies.ChildStepKeptRunningEvent)
         assert sorted((e.step, e.child) for e in release_events) == sorted(
             (STEP_OF[label], children[label].id) for label in KEPT
@@ -142,7 +142,7 @@ async def test_cmp_06_a_returning_parent_cancels_its_cancel_children_and_release
             assert hook_end == horsies.Completed(HookDone(hook=hook_key(STEP_OF[label], children[label].id.to_text()))), (
                 label, hook_end,
             )
-            await inv.check_origin(app, hook_ref, horsies.EndHookOf(run=root.id, step=STEP_OF[label]))
+            await inv.check_origin(app, hook_ref, horsies.EndHookOf(run_id=root.id, step=STEP_OF[label]))
             finished.append((hook_ref, hook_end))
         await check_fresh_app_reads(prog.definitions, scenario.url, finished)
 
@@ -157,7 +157,7 @@ async def test_cmp_06_a_returning_parent_cancels_its_cancel_children_and_release
             task_ref = task_def.ref(inv.task_run_id_of_step(step.value.facts))
             attempts = await inv.attempts(app, task_ref)
             assert len(attempts) == 1 and isinstance(attempts[0], horsies.AttemptEnded), (label, attempts)
-            await inv.check_origin(app, task_ref, horsies.SentByRun(run=child.id, step=step.value.facts.number))
+            await inv.check_origin(app, task_ref, horsies.SentByRun(run_id=child.id, step=step.value.facts.number))
         side_step = await app.step(root, 5, prog.side_step)
         # guarantee: D16p
         assert isinstance(side_step, horsies.Found) and isinstance(side_step.value.facts, horsies.StepEnded), side_step
@@ -176,7 +176,7 @@ async def test_cmp_06_a_returning_parent_cancels_its_cancel_children_and_release
         announce_ref = prog.announce_step.ref(inv.task_run_id_of_step(announce_step.value.facts))
         announce_attempts = await inv.attempts(app, announce_ref)
         assert len(announce_attempts) == 1 and isinstance(announce_attempts[0].end, horsies.AttemptCompleted), announce_attempts
-        await inv.check_origin(app, announce_ref, horsies.SentByRun(run=root.id, step=6))
+        await inv.check_origin(app, announce_ref, horsies.SentByRun(run_id=root.id, step=6))
         # The kept steps of the parent stay KEPT_RUNNING after their children complete.
         for label in KEPT:
             released_after = await app.step(root, STEP_OF[label], definition_of(prog, label))  # pyright: ignore[reportCallIssue, reportArgumentType]  # SAFETY: the definition is a task, durable function or graph; each overload of app.step returns the step state of that definition kind, and all step states carry facts and outcomes
@@ -202,7 +202,7 @@ async def test_cmp_06_a_returning_parent_cancels_its_cancel_children_and_release
         # lineage and no_stuck_run.
         await inv.check_origin(app, root, horsies.SentByCaller())
         for label, child in children.items():
-            await inv.check_origin(app, child, horsies.SentByRun(run=root.id, step=STEP_OF[label]))
+            await inv.check_origin(app, child, horsies.SentByRun(run_id=root.id, step=STEP_OF[label]))
         await inv.check_no_stuck_run(app)
 
 

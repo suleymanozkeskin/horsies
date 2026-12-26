@@ -232,11 +232,11 @@ describe("CTL-04 task cancel scopes on runs that a durable function made", () =>
           assert.equal(hookCancel.kind, "APPLIED", JSON.stringify(hookCancel));
           await waitCancelled(app, archiveRef, "archive_case");
           assert.deepEqual(await invariants.attempts(app, archiveRef), [], "the cancelled hook run has an attempt");
-          await invariants.checkOrigin(app, archiveRef, { kind: "END_HOOK_OF", run: root.id });
+          await invariants.checkOrigin(app, archiveRef, { kind: "END_HOOK_OF", runId: root.id });
 
           // lineage, effects_once, outcome_everywhere (fresh app), no_stuck_run.
           await invariants.checkOrigin(app, root, { kind: "SENT_BY_CALLER" });
-          await invariants.checkOrigin(app, notifyRef, { kind: "SENT_BY_RUN", run: root.id, step: 1 });
+          await invariants.checkOrigin(app, notifyRef, { kind: "SENT_BY_RUN", runId: root.id, step: 1 });
           const freshReads: [invariants.AnyWorkflowRunRef | invariants.AnyTaskRunRef, unknown][] = [[root, end]];
 
           for (const ref of [notifyRef, archiveRef]) {

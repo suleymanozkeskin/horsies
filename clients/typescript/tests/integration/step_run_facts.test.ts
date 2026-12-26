@@ -280,7 +280,7 @@ describe("the run of a step read, on real runs", () => {
         assert.equal(endedSleep.text, "ENDED SUCCEEDED COMPLETED");
         assert.ok(endedTask.state === "ENDED");
         assert.equal(endedTask.run.kind, "RUN");
-        assert.equal(endedTask.run.kind === "RUN" ? endedTask.run.run.kind : undefined, "TASK_RUN_ID");
+        assert.equal(endedTask.run.kind === "RUN" ? endedTask.run.runId.kind : undefined, "TASK_RUN_ID");
         assert.equal(endedTask.text, "ENDED SUCCEEDED COMPLETED");
       } finally {
         await rt.close();
@@ -308,7 +308,7 @@ describe("the run of a step read, on real runs", () => {
         const listed = assertOk(await rt.app.ops.listRuns(RunFilter.openWorkflowRuns({ workflow: parentFlow }), { pageSize: 20 }));
         const pausedSummary = listed.items.find((item) => item.kind === "WORKFLOW" && item.name === "sr_parent");
         assert.ok(pausedSummary !== undefined && pausedSummary.kind === "WORKFLOW");
-        assert.equal(pausedSummary.run.toText(), started.run.id.toText());
+        assert.equal(pausedSummary.runId.toText(), started.run.id.toText());
         assert.equal(pausedSummary.state.kind, "PAUSED");
         assert.ok(pausedSummary.state.kind === "PAUSED");
         assert.equal(pausedSummary.state.pauseReason, "OPERATOR");
@@ -339,7 +339,7 @@ describe("the run of a step read, on real runs", () => {
 
         assert.ok(open.state !== "ENDED" && open.state !== "SKIPPED" && open.state !== "KEPT_RUNNING");
         assert.equal(open.run.kind, "RUN");
-        assert.equal(open.run.kind === "RUN" ? open.run.run.kind : undefined, "WORKFLOW_RUN_ID");
+        assert.equal(open.run.kind === "RUN" ? open.run.runId.kind : undefined, "WORKFLOW_RUN_ID");
 
         const cancelling = assertOk(await rt.app.start(parentFlow, { mode: "CANCEL_CHILD" }));
 

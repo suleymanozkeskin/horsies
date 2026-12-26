@@ -641,7 +641,7 @@ async fn scenario(mode: Mode) {
         &app,
         &inner,
         &Origin::SentByRun {
-            run: RunId::Workflow(deep_id),
+            run_id: RunId::Workflow(deep_id),
             step: Some(1),
         },
     )
@@ -795,7 +795,7 @@ async fn scenario(mode: Mode) {
     for (node, child) in &children {
         let number = node_step_number(&app, &root, node).await;
         let expected = Origin::SentByRun {
-            run: RunId::Workflow(root.id().clone()),
+            run_id: RunId::Workflow(root.id().clone()),
             step: Some(number),
         };
         child.check_origin(&app, &expected).await;

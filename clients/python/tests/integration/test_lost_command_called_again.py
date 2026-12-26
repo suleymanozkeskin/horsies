@@ -410,7 +410,7 @@ async def test_schedule_writes_called_again_after_a_lost_reply_answer_the_name_t
     assert isinstance(changed, horsies.Applied), changed
     assert isinstance(fire_after_a_change, horsies.NotFired), fire_after_a_change
     assert isinstance(fire_after_a_change.reason, horsies.FireTimeTakenByAnotherRun), fire_after_a_change
-    assert fire_after_a_change.reason.run == fire_again.run.id, (fire_after_a_change, fire_again)
+    assert fire_after_a_change.reason.run_id == fire_again.run.id, (fire_after_a_change, fire_again)
     assert isinstance(remove_again, horsies.NotApplied) and isinstance(remove_again.reason, horsies.ScheduleWasRemoved), remove_again
     assert isinstance(first_remove, horsies.Applied), first_remove
 

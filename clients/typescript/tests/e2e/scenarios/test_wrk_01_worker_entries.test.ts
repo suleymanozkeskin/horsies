@@ -436,14 +436,14 @@ async function runWorkerCase(
       if (node.kind === "FOUND") {
         await invariants.checkOrigin(app, orderRun, {
           kind: "SENT_BY_RUN",
-          run: root.id,
+          runId: root.id,
           step: node.value.facts.number,
         });
       }
 
       await invariants.checkOrigin(app, helpersH.must(childGraphs.get(order.orderId), `missing graph ${order.orderId}`), {
         kind: "SENT_BY_RUN",
-        run: orderRun.id,
+        runId: orderRun.id,
         step: 2,
       });
     }

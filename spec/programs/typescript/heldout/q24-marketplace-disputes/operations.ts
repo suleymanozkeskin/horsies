@@ -103,7 +103,7 @@ function startedRunOf(step: Exclude<StepFacts, StepSkipped>): TaskRunId | Workfl
     case "PENDING":
     case "READY":
     case "STARTED":
-      return step.run.kind === "RUN" ? step.run.run : undefined;
+      return step.run.kind === "RUN" ? step.run.runId : undefined;
     default:
       return step satisfies never;
   }

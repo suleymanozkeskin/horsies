@@ -329,8 +329,8 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
         assert.equal(cancelledChildStep.end, "CANCELLED");
         assert.equal(cancelledChildStep.text, "ENDED CANCELLED CANCELLED");
         assert.equal(cancelledChildStep.run.kind, "RUN");
-        assert.equal(cancelledChildStep.run.run.kind, "WORKFLOW_RUN_ID");
-        const cancelledChildRef = slowChild.ref(cancelledChildStep.run.run);
+        assert.equal(cancelledChildStep.run.runId.kind, "WORKFLOW_RUN_ID");
+        const cancelledChildRef = slowChild.ref(cancelledChildStep.run.runId);
         const cancelledChildOut = await rt.app.wait(cancelledChildRef, { maxWait: Duration.seconds(5) });
         assert.equal(cancelledChildOut.kind, "NOT_COMPLETED");
         assert.equal(cancelledChildOut.kind === "NOT_COMPLETED" ? cancelledChildOut.reason.kind : undefined, "CANCELLED");

@@ -83,7 +83,11 @@ def _run_id_of(value: RawValue, depth: int = 0) -> str | None:
         return str(identifier.to_text())
     if isinstance(value, (horsies.TaskRunRef, horsies.DurableRunRef, horsies.GraphRunRef)):
         return str(value.id.to_text())
-    members: tuple[RawValue, RawValue] = (getattr(value, 'run', None), getattr(value, 'value', None))
+    members: tuple[RawValue, RawValue, RawValue] = (
+        getattr(value, 'run', None),
+        getattr(value, 'run_id', None),
+        getattr(value, 'value', None),
+    )
     for inner in members:
         if inner is not None and inner is not value:
             found = _run_id_of(inner, depth + 1)
@@ -203,47 +207,47 @@ class Recorder:
 
 def _event_raw(event: RawValue) -> RawRecord:
     match event:
-        case horsies.WorkflowRunStartedEvent(run=run, workflow_name=name, workflow_version=version):
+        case horsies.WorkflowRunStartedEvent(run_id=run, workflow_name=name, workflow_version=version):
             return {'event': 'WorkflowRunStartedEvent', 'run': _to_text(run), 'workflow_name': name, 'workflow_version': version}
-        case horsies.WorkflowRunEndedEvent(run=run, end=end, cause=cause):
+        case horsies.WorkflowRunEndedEvent(run_id=run, end=end, cause=cause):
             return {'event': 'WorkflowRunEndedEvent', 'run': _to_text(run), 'end': end.value, 'cause': _cause_text(cause)}
-        case horsies.SignalAcceptedEvent(run=run, signal=signal, delivery=delivery):
+        case horsies.SignalAcceptedEvent(run_id=run, signal=signal, delivery=delivery):
             return {'event': 'SignalAcceptedEvent', 'run': _to_text(run), 'signal': signal, 'delivery': delivery.value}
-        case horsies.SignalConsumedEvent(run=run, signal=signal, step=step):
+        case horsies.SignalConsumedEvent(run_id=run, signal=signal, step=step):
             return {'event': 'SignalConsumedEvent', 'run': _to_text(run), 'signal': signal, 'step': step}
-        case horsies.SignalNotConsumedAtEndEvent(run=run, signal=signal):
+        case horsies.SignalNotConsumedAtEndEvent(run_id=run, signal=signal):
             return {'event': 'SignalNotConsumedAtEndEvent', 'run': _to_text(run), 'signal': signal}
         case horsies.WakeUpEndedEvent(
-            run=run, worker=worker, generation=generation, steps_recorded=steps_recorded, ended_how=ended_how
+            run_id=run, worker=worker, generation=generation, steps_recorded=steps_recorded, ended_how=ended_how
         ):
             return {
                 'event': 'WakeUpEndedEvent', 'run': _to_text(run), 'generation': generation,
                 'worker': _to_text(worker), 'steps_recorded': steps_recorded, 'ended_how': ended_how.value,
             }
-        case horsies.WorkflowRunStateChangedEvent(run=run, state=state, cause=cause):
+        case horsies.WorkflowRunStateChangedEvent(run_id=run, state=state, cause=cause):
             return {'event': 'WorkflowRunStateChangedEvent', 'run': _to_text(run), 'state': state.value, 'cause': cause.value}
-        case horsies.WorkflowRunQuarantinedEvent(run=run, reason=reason):
+        case horsies.WorkflowRunQuarantinedEvent(run_id=run, reason=reason):
             return {'event': 'WorkflowRunQuarantinedEvent', 'run': _to_text(run), 'reason': _cause_text(reason)}
-        case horsies.CommandAppliedEvent(run=run, command=command, reason=reason, issued_by=issued_by):
+        case horsies.CommandAppliedEvent(run_id=run, command=command, reason=reason, issued_by=issued_by):
             return {
                 'event': 'CommandAppliedEvent', 'run': _to_text(run), 'command': command.value,
                 'reason': reason, 'issued_by': None if issued_by is None else _to_text(issued_by),
             }
-        case horsies.EndRequestedEvent(run=run, reason=horsies.EndRequestReasonErased()):
+        case horsies.EndRequestedEvent(run_id=run, reason=horsies.EndRequestReasonErased()):
             return {'event': 'EndRequestedEvent', 'run': _to_text(run), 'reason': {'kind': 'END_REQUEST_REASON_ERASED'}}
-        case horsies.EndRequestedEvent(run=run, reason=reason):
+        case horsies.EndRequestedEvent(run_id=run, reason=reason):
             return {'event': 'EndRequestedEvent', 'run': _to_text(run), 'reason': reason}
-        case horsies.EndHookNotStartedEvent(run=run, step=step, hook=hook, code=code):
+        case horsies.EndHookNotStartedEvent(run_id=run, step=step, hook=hook, code=code):
             return {'event': 'EndHookNotStartedEvent', 'run': _to_text(run), 'step': step, 'hook': hook, 'code': code}
-        case horsies.StepRecordedEvent(run=run, step=step, kind=kind, state=state):
+        case horsies.StepRecordedEvent(run_id=run, step=step, kind=kind, state=state):
             return {'event': 'StepRecordedEvent', 'run': _to_text(run), 'step': step, 'kind': kind.value, 'state': state.value}
-        case horsies.ChildStepKeptRunningEvent(run=run, step=step, child=child):
+        case horsies.ChildStepKeptRunningEvent(run_id=run, step=step, child=child):
             return {'event': 'ChildStepKeptRunningEvent', 'run': _to_text(run), 'step': step, 'child': _to_text(child)}
-        case horsies.DuplicateInboxItemDroppedEvent(run=run, item_kind=item_kind):
+        case horsies.DuplicateInboxItemDroppedEvent(run_id=run, item_kind=item_kind):
             return {'event': 'DuplicateInboxItemDroppedEvent', 'run': _to_text(run), 'item_kind': item_kind}
-        case horsies.VersionMovedEvent(run=run, version=version):
+        case horsies.VersionMovedEvent(run_id=run, version=version):
             return {'event': 'VersionMovedEvent', 'run': _to_text(run), 'version': version}
-        case horsies.VersionMoveRefusedEvent(run=run, version=version, detail=detail):
+        case horsies.VersionMoveRefusedEvent(run_id=run, version=version, detail=detail):
             return {'event': 'VersionMoveRefusedEvent', 'run': _to_text(run), 'version': version, 'detail': detail}
         case _:
             raise TypeError(f'not a workflow history event: {type(event).__name__}')
@@ -252,7 +256,7 @@ def _event_raw(event: RawValue) -> RawRecord:
 def _linked_run(step: RawValue) -> str | None:
     run_facts = getattr(step, 'run', None)
     if isinstance(run_facts, horsies.StepHasRun):
-        return _to_text(run_facts.run)
+        return _to_text(run_facts.run_id)
     return None
 
 

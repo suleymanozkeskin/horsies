@@ -68,13 +68,13 @@ function workflowRefOf(pal: Palette, summary: any): unknown {
 
   switch (summary.form) {
     case "GRAPH":
-      return workflows.graph.ref(summary.run);
+      return workflows.graph.ref(summary.runId);
     case "DURABLE_FUNCTION": {
       switch (summary.workflowVersion) {
         case 1:
-          return workflows.durableV1.ref(summary.run);
+          return workflows.durableV1.ref(summary.runId);
         case 2:
-          return workflows.durableV2.ref(summary.run);
+          return workflows.durableV2.ref(summary.runId);
         default:
           throw new Error(`a gen_durable of version ${String(summary.workflowVersion)}`);
       }
@@ -145,7 +145,7 @@ async function markChildren(
   }
 
   for (const item of children as any[]) {
-    const runKey = item.run.toText() as string;
+    const runKey = item.runId.toText() as string;
     const path = pathOfRun.get(runKey);
 
     if (path === undefined) {
@@ -179,7 +179,7 @@ async function addTasks(
       continue;
     }
 
-    const taskRef = H.TaskRunRef.ofId(item.run);
+    const taskRef = H.TaskRunRef.ofId(item.runId);
     const path = await pathOfTask(app, taskRef);
 
     if (typeof path !== "string") {
@@ -370,7 +370,7 @@ async function indexPass(app: any, pal: Palette): Promise<Map<string, RunHandle>
     }
 
     for (const row of rows as readonly H.RunSummary[]) {
-      listed.set(row.run.toText(), row);
+      listed.set(row.runId.toText(), row);
     }
   }
 
@@ -396,7 +396,7 @@ async function indexPass(app: any, pal: Palette): Promise<Map<string, RunHandle>
       taskRef: null,
       maker: null,
     });
-    pathOfRun.set(item.run.toText() as string, path);
+    pathOfRun.set(item.runId.toText() as string, path);
     makers.push({ path, ref });
   }
 

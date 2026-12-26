@@ -202,7 +202,7 @@ The health check `FEED_READER_LAG` of `app.ops.health()` fails before a reader r
 
 | Kind | Written when |
 |------|--------------|
-| `TASK_RUN_SENT_EVENT` | A task run is sent. Has `run`, `taskName`, `origin`. |
+| `TASK_RUN_SENT_EVENT` | A task run is sent. Has `runId`, `taskName`, `origin`. |
 | `ATTEMPT_SUPERSEDED_EVENT` | An attempt failed with a retryable code and a retry attempt follows. Has `attempt` (from 1) and `code`. |
 | `TASK_RUN_ENDED_EVENT` | A task run ends. `ended.end` is `COMPLETED`, `FAILED`, `CANCELLED` or `DEADLINE_PASSED`; the last three have a `cause`. The event holds the code of a declared error, not its data. |
 | `WORKFLOW_RUN_STARTED_EVENT` | A graph run or a durable run starts. |

@@ -518,7 +518,7 @@ macro_rules! async_program {
                     let tag = step_outcome_tag(&value.end, "label_refused");
                     let key = format!(
                         "{}|{}|{}|{kind}|{tag}",
-                        value.run, value.step, value.input.order_id
+                        value.run_id, value.step, value.input.order_id
                     );
                     apply("label_hook", &key, &attempt).await;
                     panic!("the label hook always fails");
@@ -546,7 +546,7 @@ macro_rules! async_program {
                     let tag = step_outcome_tag(&value.end, "unexpected");
                     let key = format!(
                         "{}|{}|{}|{kind}|{tag}",
-                        value.run, value.step, value.input.order_id
+                        value.run_id, value.step, value.input.order_id
                     );
                     apply("charge_hook", &key, &attempt).await;
                     Ok(HookDone {

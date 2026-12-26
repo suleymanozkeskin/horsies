@@ -222,7 +222,7 @@ async fn the_input_state_and_run_lists_read_what_the_send_stored() -> TestResult
             assert_eq!(page.items.len(), 1);
             match &page.items[0] {
                 RunSummary::Task(row) => assert_eq!(
-                    (row.name.as_str(), &row.run),
+                    (row.name.as_str(), &row.run_id),
                     ("send_welcome_email", sent.run.id())
                 ),
                 other => return Err(format!("a task run lists as {other:?}").into()),

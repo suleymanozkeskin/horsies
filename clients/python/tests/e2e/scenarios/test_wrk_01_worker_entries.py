@@ -265,11 +265,11 @@ async def test_wrk_01_every_worker_entry_serves_the_batch_with_interpreter_optio
             assert isinstance(node, horsies.Found), node
             await inv.check_origin(
                 app, orders[order.order_id],
-                horsies.SentByRun(run=root.id, step=node.value.facts.number),
+                horsies.SentByRun(run_id=root.id, step=node.value.facts.number),
             )
             await inv.check_origin(
                 app, child_graphs[order.order_id],
-                horsies.SentByRun(run=orders[order.order_id].id, step=2),
+                horsies.SentByRun(run_id=orders[order.order_id].id, step=2),
             )
         await inv.check_no_stuck_run(app)
 

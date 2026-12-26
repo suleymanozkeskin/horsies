@@ -175,7 +175,7 @@ async def check_dag_nodes(app: horsies.AsyncHorsies, prog: Program, run: horsies
             assert isinstance(facts, horsies.StepSkipped), f'node {node} is not skipped: {facts}'
         if isinstance(facts, horsies.StepEnded):
             assert isinstance(facts.run, horsies.StepHasRun), facts
-            runs[node] = inv.ref_of_definition(definition_of(prog, node), facts.run.run)
+            runs[node] = inv.ref_of_definition(definition_of(prog, node), facts.run.run_id)
     return runs
 
 

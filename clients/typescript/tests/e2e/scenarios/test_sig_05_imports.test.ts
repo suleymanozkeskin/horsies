@@ -255,12 +255,12 @@ describe("SIG-05 end requests reach durable parents with every kind of open chil
                 throw new Error(`flush step has no run: ${JSON.stringify(flushFacts)}`);
               }
 
-              flushRun = prog.flush.ref(flushFacts.run.run as never);
+              flushRun = prog.flush.ref(flushFacts.run.runId as never);
               flushRunSeen = true;
               taskRuns.set(invariants.pairKey("flush", "JA"), flushRun);
               taskOrigins.set(invariants.pairKey("flush", "JA"), {
                 kind: "SENT_BY_RUN",
-                run: root.id,
+                runId: root.id,
                 step: onlyFlush.number,
               });
             }
@@ -290,10 +290,10 @@ describe("SIG-05 end requests reach durable parents with every kind of open chil
               if (childFacts !== undefined && childFacts.state === "ENDED" && childFacts.run.kind === "RUN") {
                 const label = childLabel(job, role);
 
-                taskRuns.set(invariants.pairKey("child", label), prog.childStep.ref(childFacts.run.run as never));
+                taskRuns.set(invariants.pairKey("child", label), prog.childStep.ref(childFacts.run.runId as never));
                 taskOrigins.set(invariants.pairKey("child", label), {
                   kind: "SENT_BY_RUN",
-                  run: child.id,
+                  runId: child.id,
                   step: childFacts.number,
                 });
               }
@@ -333,10 +333,10 @@ describe("SIG-05 end requests reach durable parents with every kind of open chil
             if (keepFacts !== undefined && keepFacts.state === "ENDED" && keepFacts.run.kind === "RUN") {
               const label = childLabel(job, "keep");
 
-              taskRuns.set(invariants.pairKey("child", label), prog.childStep.ref(keepFacts.run.run as never));
+              taskRuns.set(invariants.pairKey("child", label), prog.childStep.ref(keepFacts.run.runId as never));
               taskOrigins.set(invariants.pairKey("child", label), {
                 kind: "SENT_BY_RUN",
-                run: keep.id,
+                runId: keep.id,
                 step: keepFacts.number,
               });
             }
@@ -361,7 +361,7 @@ describe("SIG-05 end requests reach durable parents with every kind of open chil
               const number = CHILD_STEP_NUMBER[role];
 
               assert.ok(number !== undefined, `no step number of ${role}`);
-              await invariants.checkOrigin(app, child, { kind: "SENT_BY_RUN", run: root.id, step: number });
+              await invariants.checkOrigin(app, child, { kind: "SENT_BY_RUN", runId: root.id, step: number });
             }
 
             await invariants.checkOrigin(app, root, { kind: "SENT_BY_CALLER" });

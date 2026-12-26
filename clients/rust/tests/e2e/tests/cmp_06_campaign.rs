@@ -396,7 +396,7 @@ async fn scenario(mode: Mode) {
     let mut released: Vec<(u32, String)> = Vec::new();
     let mut releasing: BTreeSet<String> = BTreeSet::new();
     for event in feed_since(&app, "cmp06", &feed_start).await {
-        if let FeedEvent::WorkflowRun(WorkflowRunEvent::ChildStepKeptRunning { run, step, child }) =
+        if let FeedEvent::WorkflowRun(WorkflowRunEvent::ChildStepKeptRunning { run_id: run, step, child }) =
             event
         {
             released.push((step, child.to_string()));
@@ -604,7 +604,7 @@ async fn scenario(mode: Mode) {
     for label in WAVE_LABELS {
         let child = &children[label];
         let expected = Origin::SentByRun {
-            run: RunId::Workflow(root.id().clone()),
+            run_id: RunId::Workflow(root.id().clone()),
             step: Some(step_of(label)),
         };
         child.check_origin(&app, &expected).await;

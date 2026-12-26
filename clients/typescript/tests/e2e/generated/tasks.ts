@@ -278,10 +278,10 @@ async function taskBody(attempt: {
   readonly operationKey: string;
   readonly number: number;
   readonly fencingToken: number;
-  readonly run: { readonly toText?: () => string } | string;
+  readonly runId: { readonly toText?: () => string } | string;
 }, value: WorkInput): Promise<unknown> {
   const facts = factsOfAttempt(attempt);
-  const runId = typeof attempt.run === "string" ? attempt.run : typeof attempt.run.toText === "function" ? attempt.run.toText() : String(attempt.run);
+  const runId = typeof attempt.runId === "string" ? attempt.runId : typeof attempt.runId.toText === "function" ? attempt.runId.toText() : String(attempt.runId);
 
   await ledger.recordStart(
     value.step_kind,
@@ -428,16 +428,16 @@ function defineHookTask(
       readonly operationKey: string;
       readonly number: number;
       readonly fencingToken: number;
-      readonly run: { readonly toText: () => string };
+      readonly runId: { readonly toText: () => string };
     },
     value: { readonly input: { readonly path: string } },
   ): Promise<unknown> => {
     const subject = value.input.path;
     const path = `${subject}.hook`;
 
-    hookLog.records.push({ path, subject, run: TaskRunRef.ofId(attempt.run as never) });
+    hookLog.records.push({ path, subject, run: TaskRunRef.ofId(attempt.runId as never) });
     const facts = factsOfAttempt(attempt);
-    await ledger.recordStart("hook", path, facts, attempt.run.toText(), null);
+    await ledger.recordStart("hook", path, facts, attempt.runId.toText(), null);
     await ledger.applyEffect("hook", path, facts);
 
     return ok({ path });

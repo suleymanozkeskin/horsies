@@ -77,7 +77,7 @@ fn forms_of(items: &[RunSummary]) -> HashMap<String, WorkflowForm> {
     items
         .iter()
         .filter_map(|item| match item {
-            RunSummary::Workflow(summary) => Some((summary.run.to_string(), summary.form)),
+            RunSummary::Workflow(summary) => Some((summary.run_id.to_string(), summary.form)),
             RunSummary::Task(_) => None,
         })
         .collect()

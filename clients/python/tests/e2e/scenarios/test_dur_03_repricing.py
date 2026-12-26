@@ -224,5 +224,5 @@ async def test_dur_03_a_per_creating_run_limit_paces_forty_steps_through_a_worke
         for number, ref in zip(task_numbers, (*price_refs, *probe_refs), strict=True):
             state = await app.state(ref)
             assert isinstance(state, horsies.Found), state
-            assert state.value.origin == horsies.SentByRun(run=run.id, step=number), (number, state.value.origin)
+            assert state.value.origin == horsies.SentByRun(run_id=run.id, step=number), (number, state.value.origin)
         await inv.check_no_stuck_run(app)

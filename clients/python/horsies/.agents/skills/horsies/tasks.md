@@ -183,7 +183,7 @@ The first argument of a body is the attempt. It is `AsyncAttempt` for `async def
 |---|---|
 | `attempt.operation_key` | Same in every attempt of the run. The equality key for outside systems. |
 | `attempt.fencing_token` | Strictly grows per attempt. |
-| `attempt.number`, `attempt.run`, `attempt.worker` | The 1-based attempt number, the run id, the worker id (`WorkerId`, or `RanOnTestRuntime` on the test runtime). |
+| `attempt.number`, `attempt.run_id`, `attempt.worker` | The 1-based attempt number, the run id, the worker id (`WorkerId`, or `RanOnTestRuntime` on the test runtime). |
 | `attempt.origin` | What made this run (`SentByCaller`, `ScheduledFire`, `SentByRun`, `RerunOf`, `EndHookOf`). |
 | `attempt.root_origin` | The origin of the root run of the run tree of this attempt. A rerun starts a new tree: every attempt in it reads `RerunOf` with the direct source of the rerun. |
 | `attempt.app` | The calls that a body may make. They never wait for another run. In a worker child, call only `attempt.app`: a call on the module-level app raises `HorsiesDefect`. The test runtime does not show this. A call that writes commits only while the attempt holds its claim: after that it gives `AttemptLostClaim`, and nothing was written. |

@@ -685,7 +685,7 @@ function domainRefusalOf(record: DomainRefusalRecord, subject: ReasonSubject): W
         retry: "AFTER_CALL_CHANGE",
         subject,
         detail,
-        run: parseRunId(p["run"], "run"),
+        runId: parseRunId(p["run"], "run"),
       };
     case "FEED_POSITION_AHEAD_OF_READER":
       return {
@@ -985,7 +985,7 @@ function domainRefusalOf(record: DomainRefusalRecord, subject: ReasonSubject): W
         retry: "AFTER_TARGET_STATE_CHANGE",
         subject,
         detail,
-        run: makers.workflowRunId(recordText(p, "run")),
+        runId: makers.workflowRunId(recordText(p, "run")),
       };
     case "KEY_RUN_ENDED_INSIDE_WINDOW":
       return {

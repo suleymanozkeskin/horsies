@@ -352,7 +352,7 @@ async fn scenario(mode: Mode) {
         &app,
         &archive_ref,
         &Origin::EndHookOf {
-            run: root.id().clone(),
+            run_id: root.id().clone(),
             step: None,
         },
     )
@@ -364,7 +364,7 @@ async fn scenario(mode: Mode) {
         &app,
         &notify_ref,
         &Origin::SentByRun {
-            run: RunId::Workflow(root.id().clone()),
+            run_id: RunId::Workflow(root.id().clone()),
             step: Some(1),
         },
     )

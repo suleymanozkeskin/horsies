@@ -69,13 +69,13 @@ def _workflow_ref(
 ) -> horsies.DurableRunRef[object, object, object] | horsies.GraphRunRef[object, object]:
     match summary.form:
         case horsies.RunForm.GRAPH:
-            return pal.workflows.graph.ref(summary.run)
+            return pal.workflows.graph.ref(summary.run_id)
         case horsies.RunForm.DURABLE_FUNCTION:
             match summary.workflow_version:
                 case 1:
-                    return pal.workflows.durable_v1.ref(summary.run)
+                    return pal.workflows.durable_v1.ref(summary.run_id)
                 case 2:
-                    return pal.workflows.durable_v2.ref(summary.run)
+                    return pal.workflows.durable_v2.ref(summary.run_id)
                 case other:
                     raise AssertionError(f'a gen_durable of version {other}')
 
@@ -138,7 +138,7 @@ async def _index_pass(app: horsies.AsyncHorsies, pal: Palette) -> dict[str, RunH
             return rows
         for row in rows:
             assert isinstance(row, horsies.WorkflowRunSummary), row
-            listed[row.run] = row
+            listed[row.run_id] = row
     found: dict[str, RunHandle] = {}
     makers: list[tuple[str, horsies.DurableRunRef[object, object, object] | horsies.GraphRunRef[object, object]]] = []
     path_of_run: dict[object, str] = {}
@@ -149,7 +149,7 @@ async def _index_pass(app: horsies.AsyncHorsies, pal: Palette) -> dict[str, RunH
             return path
         kind: Literal['durable', 'graph'] = 'graph' if summary.form is horsies.RunForm.GRAPH else 'durable'
         found[path] = RunHandle(path, kind, summary.name, ref, None, None)
-        path_of_run[summary.run] = path
+        path_of_run[summary.run_id] = path
         makers.append((path, ref))
     for sent in pal.send_log.records():
         # the same sent run is named by every execution of its send (a replay of the body, an equal keyed send)
@@ -310,9 +310,9 @@ async def _mark_children(
         return children
     for item in children:
         assert isinstance(item, horsies.WorkflowRunSummary), item
-        if item.run not in path_of_run:
+        if item.run_id not in path_of_run:
             return _RunMadeDuringIndexing()
-        path = path_of_run[item.run]
+        path = path_of_run[item.run_id]
         handle = found[path]
         found[path] = RunHandle(handle.path, handle.kind, handle.name, handle.workflow_ref, handle.task_ref, maker)
     return None
@@ -330,7 +330,7 @@ async def _add_tasks(
     for item in steps:
         if not isinstance(item, horsies.TaskRunSummary):
             continue
-        task_ref = horsies.TaskRunRef.of_id(item.run)
+        task_ref = horsies.TaskRunRef.of_id(item.run_id)
         path = await _path_of_task(app, task_ref)
         if isinstance(path, EngineFailure):
             return path

@@ -27,10 +27,10 @@ export function recordingHandler(event: H.FeedEvent): void {
     throw new Error(`${NOTICES_VARIABLE} is not set in this process`);
   }
 
-  const run = (event as { readonly run?: { toText(): string } }).run;
+  const runId = (event as { readonly runId?: { toText(): string } }).runId;
   const typeName = eventTypeName(event.kind);
 
-  appendFileSync(path, `${typeName} ${run === undefined ? "-" : run.toText()}\n`, "utf8");
+  appendFileSync(path, `${typeName} ${runId === undefined ? "-" : runId.toText()}\n`, "utf8");
 }
 
 export function installNoticeHandlers(app: H.Horsies): void {

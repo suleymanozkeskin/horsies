@@ -99,7 +99,7 @@ describe("SCH-02 fire atomicity and database-clock due detection", () => {
         assert.equal(new Set(fires.map((fire) => fire.fireTime.toDate().getTime())).size, fires.length, JSON.stringify(fires));
 
         for (const fire of fires) {
-          const ref = prog.task.ref(fire.run as H.TaskRunId);
+          const ref = prog.task.ref(fire.runId as H.TaskRunId);
           const found = await app.state(ref);
 
           // guarantee: SC1
@@ -169,7 +169,7 @@ describe("SCH-02 fire atomicity and database-clock due detection", () => {
         );
 
         assert.ok(Date.now() < dueAt.toDate().getTime() - HALF_DAY_MS, JSON.stringify(dueAt));
-        assert.deepEqual(await app.wait(prog.task.ref(fire.run as H.TaskRunId), { maxWait: STEP_BOUND }), {
+        assert.deepEqual(await app.wait(prog.task.ref(fire.runId as H.TaskRunId), { maxWait: STEP_BOUND }), {
           kind: "COMPLETED",
           value: { label: "daily" },
         });

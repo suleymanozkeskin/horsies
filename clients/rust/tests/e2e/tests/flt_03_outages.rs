@@ -99,11 +99,11 @@ fn step_has_run(step: &StepFacts) -> bool {
 fn step_run(step: &StepFacts) -> RunId {
     match step {
         StepFacts::Open(open) => match &open.run {
-            horsies::OpenStepRun::StepHasRun(made) => made.run.clone(),
+            horsies::OpenStepRun::StepHasRun(made) => made.run_id.clone(),
             other => panic!("step run: {other:?}"),
         },
         StepFacts::Ended(ended) => match &ended.run {
-            horsies::StepRun::StepHasRun(made) => made.run.clone(),
+            horsies::StepRun::StepHasRun(made) => made.run_id.clone(),
             other => panic!("step run: {other:?}"),
         },
         other => panic!("step has no run: {other:?}"),

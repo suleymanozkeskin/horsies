@@ -752,7 +752,7 @@ pub(crate) async fn wait_reply<R: Value>(
         .await
     {
         Ok(ReplyAnswer::Replied(plain)) => {
-            let receiver = RunId::Workflow(signaled.run.clone());
+            let receiver = RunId::Workflow(signaled.run_id.clone());
             decoded(call, receiver, plain.as_bytes()).map(ReplyWaitAnswer::Replied)
         }
         Ok(ReplyAnswer::NotComing {

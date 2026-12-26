@@ -436,7 +436,7 @@ function decodeRunSummary(item: WireRunSummaryLike): RunSummary {
   if (item.run.kind === "task" && item.state.kind === "task") {
     return {
       kind: "TASK",
-      run: makeTaskRunIdFromUuid(item.run.id),
+      runId: makeTaskRunIdFromUuid(item.run.id),
       form: "TASK",
       name: item.name,
       state: taskRunStatus(item.state.state, item.end ?? undefined, "ops.listRuns"),
@@ -450,7 +450,7 @@ function decodeRunSummary(item: WireRunSummaryLike): RunSummary {
 
   return {
     kind: "WORKFLOW",
-    run: makeWorkflowRunIdFromUuid(item.run.id),
+    runId: makeWorkflowRunIdFromUuid(item.run.id),
     form: item.form,
     name: item.name,
     workflowVersion: item.workflowVersion,
@@ -1298,7 +1298,7 @@ export function createSchedules(
           return {
             kind: "FIRED_RUN",
             fireTime,
-            run: makeTaskRunIdFromUuid(k.taskRunId),
+            runId: makeTaskRunIdFromUuid(k.taskRunId),
             skippedBefore: k.skippedBefore,
           };
         }
@@ -1307,7 +1307,7 @@ export function createSchedules(
           return {
             kind: "FIRED_RUN",
             fireTime,
-            run: makeWorkflowRunIdFromUuid(k.workflowRunId),
+            runId: makeWorkflowRunIdFromUuid(k.workflowRunId),
             skippedBefore: k.skippedBefore,
           };
         }

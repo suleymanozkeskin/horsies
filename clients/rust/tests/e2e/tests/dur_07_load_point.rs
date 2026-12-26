@@ -258,7 +258,7 @@ async fn check_load_end(
             StepRun::StepHasRun(made) => made,
             other => panic!("member step {} made no run: {other:?}", ended.number),
         };
-        let id = match &made.run {
+        let id = match &made.run_id {
             RunId::Task(id) => id.clone(),
             other => panic!(
                 "member step {} made {other:?}, not a task run",
@@ -539,7 +539,7 @@ async fn scenario_kill(mode: Mode) {
         if let StepFacts::Ended(ended) = step
             && ended.kind == StepKind::Task
             && let StepRun::StepHasRun(made) = &ended.run
-            && let RunId::Task(id) = &made.run
+            && let RunId::Task(id) = &made.run_id
         {
             let key = (ended.number - 1).to_string();
             let _previous = refs.insert(key, program::member_ref(id.clone()));

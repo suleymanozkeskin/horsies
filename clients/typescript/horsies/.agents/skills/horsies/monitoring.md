@@ -99,9 +99,9 @@ async function listFailed(app: Horsies): Promise<readonly RunSummary[]> {
 function runText(summary: RunSummary): string {
   switch (summary.kind) {
     case "TASK":
-      return `task ${summary.name} ${summary.run.toText()} ${summary.state.text}`;
+      return `task ${summary.name} ${summary.runId.toText()} ${summary.state.text}`;
     case "WORKFLOW":
-      return `workflow ${summary.name} v${summary.workflowVersion} ${summary.run.toText()} ${summary.state.text}`;
+      return `workflow ${summary.name} v${summary.workflowVersion} ${summary.runId.toText()} ${summary.state.text}`;
     default:
       return summary satisfies never;
   }
@@ -304,7 +304,7 @@ export async function runMonitoringExample(url: string): Promise<void> {
 
     assert.ok(failed.kind === "FOUND");
     assert.deepEqual(
-      failed.value.items.map((summary) => (summary.kind === "TASK" ? summary.run.toText() : "")),
+      failed.value.items.map((summary) => (summary.kind === "TASK" ? summary.runId.toText() : "")),
       [sent.run.id.toText()],
     );
     assert.match(runText(failed.value.items[0] as RunSummary), /^task checked_job /);
@@ -355,7 +355,7 @@ export async function runMonitoringExample(url: string): Promise<void> {
     assert.equal(row.state.quarantine.reason, "WORKFLOW_CODE_RAISED");
 
     CODE.broken = false;
-    assert.equal(await repairIfQuarantined(app, DurableRunRef.ofId(row.run)), "unblock: APPLIED");
+    assert.equal(await repairIfQuarantined(app, DurableRunRef.ofId(row.runId)), "unblock: APPLIED");
     ignore(await runtime.runUntilIdle({ maxItems: 50 }));
 
     const repaired = await app.wait(started.run, { maxWait: Duration.seconds(0) });

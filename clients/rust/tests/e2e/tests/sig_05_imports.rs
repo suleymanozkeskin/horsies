@@ -356,7 +356,7 @@ async fn scenario(mode: Mode) {
         }
         for role in ROLES {
             let expected = Origin::SentByRun {
-                run: RunId::Workflow(root.id().clone()),
+                run_id: RunId::Workflow(root.id().clone()),
                 step: Some(step_of_role(role)),
             };
             kids[job][role].check_origin(&app, &expected).await;

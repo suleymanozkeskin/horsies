@@ -212,8 +212,8 @@ async def test_a_value_of_an_earlier_node_that_the_child_input_does_not_accept_q
         step = await node_of(runtime, run, 'inner', _child)
         assert isinstance(step.facts, horsies.StepOpen), step.facts
         assert isinstance(step.facts.run, horsies.StepHasRun), step.facts
-        assert isinstance(step.facts.run.run, horsies.WorkflowRunId), step.facts
-        found = await runtime.app.workflow_run(step.facts.run.run)
+        assert isinstance(step.facts.run.run_id, horsies.WorkflowRunId), step.facts
+        found = await runtime.app.workflow_run(step.facts.run.run_id)
         assert isinstance(found, horsies.Found), found
         child_run = found.value
         child_quarantine = await _quarantine_of(runtime, child_run)

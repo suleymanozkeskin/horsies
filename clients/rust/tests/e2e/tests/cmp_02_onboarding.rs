@@ -114,7 +114,7 @@ fn expected_body_starts() -> std::collections::BTreeMap<invariants::BodyKey, usi
 
 fn sent_by(run: &WorkflowRunId, step: u32) -> Origin {
     Origin::SentByRun {
-        run: RunId::Workflow(run.clone()),
+        run_id: RunId::Workflow(run.clone()),
         step: Some(step),
     }
 }
@@ -1136,20 +1136,20 @@ async fn cmp_02_a_child_graph_has_the_nodes_that_its_parents_values_name_and_eve
     .await;
     let parents = [
         Origin::SentByRun {
-            run: RunId::Workflow(root.id().clone()),
+            run_id: RunId::Workflow(root.id().clone()),
             step: Some(step_number_of(&root_steps, "visits")),
         },
         Origin::SentByRun {
-            run: RunId::Workflow(visits.id().clone()),
+            run_id: RunId::Workflow(visits.id().clone()),
             step: Some(step_number_of(&visit_steps, "report")),
         },
         Origin::SentByRun {
-            run: RunId::Workflow(report.id().clone()),
+            run_id: RunId::Workflow(report.id().clone()),
             step: Some(1),
         },
     ];
     let started_by = Origin::SentByRun {
-        run: RunId::Task(opener.id().clone()),
+        run_id: RunId::Task(opener.id().clone()),
         step: None,
     };
     invariants::check_origin(&app, &root, &started_by).await;

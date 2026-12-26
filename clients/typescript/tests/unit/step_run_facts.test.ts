@@ -74,7 +74,7 @@ describe("the run of a step read", () => {
 
     assert.ok(facts.state === "STARTED");
     assert.equal(facts.run.kind, "RUN");
-    assert.equal(facts.run.kind === "RUN" ? facts.run.run.kind : undefined, "TASK_RUN_ID");
+    assert.equal(facts.run.kind === "RUN" ? facts.run.runId.kind : undefined, "TASK_RUN_ID");
   });
 
   it("an open sleep step has no run", () => {

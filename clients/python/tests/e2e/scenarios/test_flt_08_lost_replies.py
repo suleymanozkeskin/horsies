@@ -46,7 +46,7 @@ async def listed_task_runs(app: horsies.AsyncHorsies) -> set[horsies.TaskRunId]:
     found = await app.ops.list_runs(horsies.RunFilter.open_task_runs(), page_size=LIST_PAGE)
     # guarantee: P8-8
     assert isinstance(found, horsies.Found), found
-    return {row.run for row in found.value.items if isinstance(row.run, horsies.TaskRunId)}
+    return {row.run_id for row in found.value.items if isinstance(row.run_id, horsies.TaskRunId)}
 
 
 async def listed_workflow_runs(app: horsies.AsyncHorsies) -> set[horsies.WorkflowRunId]:
@@ -54,7 +54,7 @@ async def listed_workflow_runs(app: horsies.AsyncHorsies) -> set[horsies.Workflo
     for run_filter in (horsies.RunFilter.open_workflow_runs(), horsies.RunFilter.ended_workflow_runs(children=horsies.ChildRuns.INCLUDED)):
         found = await app.ops.list_runs(run_filter, page_size=LIST_PAGE)
         assert isinstance(found, horsies.Found), found
-        runs.update(row.run for row in found.value.items if isinstance(row.run, horsies.WorkflowRunId))
+        runs.update(row.run_id for row in found.value.items if isinstance(row.run_id, horsies.WorkflowRunId))
     return runs
 
 

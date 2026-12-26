@@ -311,7 +311,7 @@ describe("FLT-10 fleet churn", () => {
               continue;
             }
 
-            const made = step.run.run as H.TaskRunId;
+            const made = step.run.runId as H.TaskRunId;
             const ref = prog.step.ref(made);
             const key = `${label}:${String(step.number)}`;
 
@@ -350,7 +350,7 @@ describe("FLT-10 fleet churn", () => {
             lossCount += lossHere;
             attemptsByKey[key] = attempts;
             expectedStarts[invariants.pairKey("step", key)] = attempts.length;
-            await invariants.checkOrigin(app, ref, { kind: "SENT_BY_RUN", run: root.id, step: step.number });
+            await invariants.checkOrigin(app, ref, { kind: "SENT_BY_RUN", runId: root.id, step: step.number });
           }
         }
 

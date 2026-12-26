@@ -386,7 +386,7 @@ async fn scenario(plan: Plan) {
             // guarantee: D64p
             assert_eq!(ended.end, RunEndKind::Failed, "pack_g facts: {ended:?}");
             match &ended.run {
-                horsies::StepRun::StepHasRun(made) => made.run.clone(),
+                horsies::StepRun::StepHasRun(made) => made.run_id.clone(),
                 other => panic!("pack_g run: {other:?}"),
             }
         }
@@ -529,7 +529,7 @@ async fn scenario(plan: Plan) {
             .await
             .expect("the order node");
         let expected = Origin::SentByRun {
-            run: RunId::Workflow(root.id().clone()),
+            run_id: RunId::Workflow(root.id().clone()),
             step: Some(node.facts.number()),
         };
         invariants::check_origin(&app, run, &expected).await;

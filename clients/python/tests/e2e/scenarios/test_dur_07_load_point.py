@@ -137,8 +137,8 @@ async def _check_load_end(
     # Every member ended once: each task step made one task run and each task run is ended COMPLETED.
     member_runs: list[horsies.TaskRunId] = []
     for step in task_steps:
-        assert isinstance(step.run, horsies.StepHasRun) and isinstance(step.run.run, horsies.TaskRunId), step
-        member_runs.append(step.run.run)
+        assert isinstance(step.run, horsies.StepHasRun) and isinstance(step.run.run_id, horsies.TaskRunId), step
+        member_runs.append(step.run.run_id)
     assert len(set(member_runs)) == MEMBER_COUNT, len(member_runs)
     for run_id in member_runs:
         read = await app.state(horsies.TaskRunRef.of_id(run_id))
