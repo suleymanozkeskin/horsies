@@ -29,7 +29,10 @@ function fieldOfInput(schema: SchemaInternal<unknown>, field: string): FieldOfIn
         pending.push(kind.inner);
         break;
       case "union":
-        pending.push(...kind.variants);
+        pending.push(...kind.union.members);
+        break;
+      case "recursive":
+        pending.push(kind.recursion.body);
         break;
       case "json":
       case "map":

@@ -5,7 +5,8 @@ import { describe, it } from "node:test";
 
 import { h } from "../../horsies/src/index.ts";
 import { requireDevAddon } from "../../horsies/src/native/dev-addon.ts";
-import { fromWireJsonValue, toWireJsonValue } from "../../horsies/src/engine/schema.ts";
+import { fromWireJsonValue } from "../../horsies/src/engine/schema.ts";
+import { toWireJsonValue } from "../support/schema_throwing.ts";
 
 requireDevAddon();
 
