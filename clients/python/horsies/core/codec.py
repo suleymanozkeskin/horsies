@@ -56,7 +56,6 @@ from horsies._reasons import (
     ValueErased,
 )
 from horsies._outcome_support import reason_code_of_failed_outcome
-from horsies.core.body_log import AppCode, log_raised
 from horsies.core.end_kind import run_end_kind_of
 from horsies.core.graph_mistake import GraphBuildMistake, GraphBuildMistakeCode
 from horsies.core.pieces import Pieces, at_once
@@ -3619,8 +3618,10 @@ def _codec_root_of_text(text: str) -> CodecRoot:
 def log_codec_failure(operation: Literal['encode', 'decode'], context: CodecContext, error: Exception) -> None:
     """Writes the exception of a codec to the log. The refusal that the caller gets names only its type, because its text can
     hold a part of the value."""
-    code = AppCode(f'the value codec, in its {operation} of the role {context.role.value} for {context.root.to_text()},')
-    log_raised(code, error, logger_name='horsies.codec')
+    code = _body_log_mod.AppCode(
+        f'the value codec, in its {operation} of the role {context.role.value} for {context.root.to_text()},'
+    )
+    _body_log_mod.log_raised(code, error, logger_name='horsies.codec')
 
 
 class ValueCodecBridgeAdapter:
@@ -3683,3 +3684,4 @@ class ValueCodecBridgeAdapter:
 import horsies._app as _app_mod  # noqa: E402
 import horsies._context as _ctx_mod  # noqa: E402
 import horsies._definitions as _defs_mod  # noqa: E402
+import horsies.core.body_log as _body_log_mod  # noqa: E402

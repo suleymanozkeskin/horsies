@@ -629,7 +629,7 @@ mod tests {
         let (res, stats) = crate::efficiency_counts::measure_allocs(|| {
             attribute_name("task_run_id", taken_among(&["name"]))
         });
-        assert_eq!(res, Ok(Some("task_run_id".to_owned())));
+        assert_eq!(res, Ok(Some(Cow::Borrowed("task_run_id"))));
         assert_eq!(
             stats.allocs, 0,
             "F-C10: attribute_name made {} heap allocation(s) ({} bytes) for uncontested static field name",
