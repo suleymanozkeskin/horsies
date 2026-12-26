@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { HealthView } from '@/components/views/health-view';
 import { FEED_EVENTS_KEY, type FollowedFeed } from '@/hooks/use-feed-stream';
 import { withEvents } from '@/lib/feed-events';
-import { healthChecks } from '@/test/fixtures';
+import { health, healthChecks } from '@/test/fixtures';
 import { stubServer } from '@/test/render';
 import { feedGroup } from '@/test/server-views';
 
@@ -27,7 +27,7 @@ afterEach(() => {
 
 describe('the health page', () => {
   it('has a tile for each check with its words, the failing one first', async () => {
-    stubServer({ '/health': { checks: healthChecks } });
+    stubServer({ '/health': health });
     renderHealth();
     expect(await screen.findByLabelText('Feed readers: failing')).toBeTruthy();
     const tiles = within(screen.getByRole('list', { name: 'Health checks' })).getAllByRole('listitem');
@@ -35,6 +35,16 @@ describe('the health page', () => {
     expect(tiles[0]?.textContent).toContain('reader audit is 900 positions behind');
     expect(screen.getByText('1 failing')).toBeTruthy();
     expect(screen.getAllByRole('img', { name: 'passing' })).toHaveLength(7);
+  });
+
+  it('has the refused held calls as a fact beside the checks, never as a failing one', async () => {
+    const checks = healthChecks.filter(check => check.status === 'PASSING');
+    stubServer({ '/health': { ...health, checks } });
+    renderHealth();
+    const tile = await screen.findByLabelText('Held calls refused');
+    expect(within(tile).getByText('RUN_LIMIT_FULL')).toBeTruthy();
+    expect(within(screen.getByRole('list', { name: 'Health checks' })).getAllByRole('listitem')).toHaveLength(checks.length);
+    expect(screen.queryByText(/failing/)).toBeNull();
   });
 
   it('shows the failure of a read, and no tile', async () => {
@@ -47,7 +57,7 @@ describe('the health page', () => {
 
 describe('the feed on the health page', () => {
   it('has a row for each kind of event that the page received', () => {
-    stubServer({ '/health': { checks: healthChecks } });
+    stubServer({ '/health': health });
     renderHealth({ sinceMs: Date.parse(feedGroup.sequenced_at) - 5_000, events: withEvents([], feedGroup.events) });
     const kinds = new Set(feedGroup.events.map(event => event.kind));
     const rows = within(screen.getByRole('list', { name: 'Feed events by kind' })).getAllByRole('listitem');
@@ -56,7 +66,7 @@ describe('the feed on the health page', () => {
   });
 
   it('says when no event came yet, and when the page does not follow the feed', () => {
-    stubServer({ '/health': { checks: healthChecks } });
+    stubServer({ '/health': health });
     const { unmount } = renderHealth({ sinceMs: Date.now(), events: [] });
     expect(screen.getByText('no event yet')).toBeTruthy();
     unmount();
