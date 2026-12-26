@@ -89,8 +89,8 @@ class Program:
 
 
 async def _wait_for_go(ctx: horsies.AsyncWorkflowContext, value: PlaceIn) -> horsies.WorkflowResult[Placed]:
-    match await ctx.wait_first(Go.arrival(), until=GO_WITHIN):
-        case horsies.First():
+    match await ctx.wait(Go.arrival(), until=GO_WITHIN):
+        case horsies.SignalReceived():
             return horsies.Ok(Placed(key=value.key))
         case horsies.TimeReached():
             raise AssertionError(f'{value.key}: no Go within {GO_WITHIN}')

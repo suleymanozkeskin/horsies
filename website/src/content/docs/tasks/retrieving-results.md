@@ -226,7 +226,7 @@ The answer of a task run is one of these:
 | `NotCompleted(BuiltInFailure)` | The run failed with a horsies code, such as `UNHANDLED_EXCEPTION` or `TASK_TIMEOUT`. |
 | `NotCompleted(FailedOutcomeReturned)` | The body returned the failed outcome of one of its calls (`FAILED_OUTCOME_RETURNED`). `cause` holds the returned outcome. |
 | `NotCompleted(Cancelled)` | The run was cancelled. |
-| `NotCompleted(DeadlinePassed)` | The deadline passed before an attempt began. |
+| `NotCompleted(DeadlinePassed)` | The start bound (`start_by`) passed before an attempt began. |
 | `StillOpen(state)` | `max_wait` passed and the run is open. `state` is a `TaskRunStateCode`. |
 | `NotRead(reason)` | The wait could not read: the run does not exist or retention dropped it (`RunDroppedByRetention`), its value was erased (`ValueErased`), the call is invalid, or the database failed. |
 
@@ -234,7 +234,7 @@ The type checker knows this list from the ref. A task with no declared error has
 
 ## State
 
-`app.state(run)` reads the state of a run once. `Found(TaskRunFacts)` carries `state` (open with a code, or ended with its end), the task name, the queue, the origin, the times `sent_at` and `due_at`, the `deadline`, the `idempotency_key`, the `operation_key`, the `priority`, the `limit_place` and the `trace_id`. The task run codes are `WAITING`, `WAITS_FOR_WORKFLOW_RUN`, `CLAIMED`, `RUNNING`, `CANCELLING` and `ENDED`.
+`app.state(run)` reads the state of a run once. `Found(TaskRunFacts)` carries `state` (open with a code, or ended with its end), the task name, the queue, the origin, the times `sent_at` and `due_at`, the start bound `start_by`, the `idempotency_key`, the `operation_key`, the `priority`, the `limit_place` and the `trace_id`. The task run codes are `WAITING`, `WAITS_FOR_WORKFLOW_RUN`, `CLAIMED`, `RUNNING`, `CANCELLING` and `ENDED`.
 
 ## Published Values
 

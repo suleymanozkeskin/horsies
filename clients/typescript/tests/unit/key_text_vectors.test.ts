@@ -5,9 +5,9 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 
-import type { RunLimitInternal } from "../../horsies/src/engine/definitions.ts";
+import { RunLimit, type RunLimitInternal } from "../../horsies/src/engine/definitions.ts";
 import { HorsiesDefect } from "../../horsies/src/engine/results.ts";
-import { limitKeyJsonText } from "../../horsies/src/engine/run_limit_key.ts";
+import { limitKeyJsonText, runLimitOrRefusal } from "../../horsies/src/engine/run_limit_key.ts";
 
 const FIXTURE = new URL("../../../../core/tests/fixtures/key_text/vectors.json", import.meta.url);
 
@@ -22,20 +22,59 @@ const vectors = (JSON.parse(readFileSync(FIXTURE, "utf8")) as { readonly vectors
 const accepted = vectors.filter((vector) => vector.refused !== true);
 const refused = vectors.filter((vector) => vector.refused === true);
 
-function fakeLimit(value: unknown): RunLimitInternal {
-  return { name: "keyed", _keyFn: () => value } as unknown as RunLimitInternal;
-}
+/** A limit keyed by the input field `key`. */
+// SAFETY: `perKey` makes a `RunLimitInternal`; its public type hides the parts that the encoder reads.
+const KEYED = RunLimit("keyed", { initialMaxOpen: 1, whenFull: "WAIT" }).perKey({ field: "key" }) as unknown as RunLimitInternal;
 
 describe("golden key text vectors", () => {
   for (const vector of accepted) {
     it(`writes the key text of ${vector.name} byte for byte`, () => {
-      assert.equal(limitKeyJsonText(fakeLimit(vector.value), undefined, "test"), vector.key_text);
+      assert.equal(limitKeyJsonText(KEYED, { key: vector.value }, "test"), vector.key_text);
     });
   }
 
   for (const vector of refused) {
     it(`refuses the key kind of ${vector.name}`, () => {
-      assert.throws(() => limitKeyJsonText(fakeLimit(vector.value), undefined, "test"), HorsiesDefect);
+      assert.throws(() => limitKeyJsonText(KEYED, { key: vector.value }, "test"), HorsiesDefect);
     });
   }
+});
+
+describe("the run limit of a send", () => {
+  it("has the key text of the input", () => {
+    const read = runLimitOrRefusal(KEYED, { key: "a" }, "test");
+
+    assert.deepEqual(read, { ok: true, value: { kind: "input_field", limit: "keyed", field: "key", value: new TextEncoder().encode('"a"') } });
+  });
+
+  it("refuses an input whose key is a number with a fraction, with the field and the kind", () => {
+    const read = runLimitOrRefusal(KEYED, { key: 1.5 }, "test");
+
+    assert.ok(!read.ok);
+    assert.equal(read.error.kind, "VALUE_DOES_NOT_FIT");
+    assert.match(read.error.message, /input field key .* a non-integer number/);
+  });
+
+  it("is a defect, and no refusal, for a limit that names no key field", () => {
+    const { _keyField: _removed, ...noField } = KEYED;
+
+    assert.throws(() => runLimitOrRefusal(noField, { key: "a" }, "test"), HorsiesDefect);
+  });
+});
+
+describe("the key field of an input", () => {
+  it("takes an h.int64() value of the signed 64-bit range", () => {
+    assert.equal(limitKeyJsonText(KEYED, { key: 2n ** 63n - 1n }, "test"), "9223372036854775807");
+    assert.equal(limitKeyJsonText(KEYED, { key: -(2n ** 63n) }, "test"), "-9223372036854775808");
+  });
+
+  it("refuses an integer outside that range", () => {
+    assert.throws(() => limitKeyJsonText(KEYED, { key: 2n ** 63n }, "test"), HorsiesDefect);
+  });
+
+  it("refuses an input that does not have it, by its name", () => {
+    for (const input of [{ other: "a" }, { key: undefined }, "a", null]) {
+      assert.throws(() => limitKeyJsonText(KEYED, input, "test"), (error) => error instanceof HorsiesDefect && error.message.includes("input field key"));
+    }
+  });
 });

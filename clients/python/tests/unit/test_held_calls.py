@@ -23,7 +23,7 @@ from horsies.core.held_calls import (
     TaskRunsOf,
     WorkflowRunsOf,
     decode_rerun_in_caller_reply,
-    deferred_call_of,
+    held_call_of,
     held_facts,
 )
 from horsies.core.refusals import KeyConflictWire
@@ -32,7 +32,7 @@ from horsies._runs import TaskRunId, TaskRunRef, WorkflowRunId
 _RUN_A = uuid.UUID('01900000-0000-7000-8000-00000000000a')
 _RUN_B = uuid.UUID('01900000-0000-7000-8000-00000000000b')
 _COMMAND = uuid.UUID('01900000-0000-7000-8000-0000000000c0')
-_SUBJECT = ReasonSubject(call=CallName.CALL_ANSWER, target=None)
+_SUBJECT = ReasonSubject(call=CallName.HELD_ANSWER, target=None)
 
 
 def _task_ref(run: uuid.UUID) -> TaskRunRef[Any, Any, Any]:
@@ -377,29 +377,29 @@ def test_a_workflow_rerun_that_the_core_made_of_another_workflow_or_form_is_a_de
         _ = decode_rerun_in_caller_reply(True, meta, b'', _flow_ref(1), keyed=keyed)
 
 
-# --- The deferred call of each verb
+# --- The held call of each verb
 
 
-def test_each_verb_has_its_own_deferred_call_type() -> None:
-    kinds = {verb: type(deferred_call_of(verb, 'dc_text', _apply(verb))) for verb in HeldVerb}
-    assert kinds[HeldVerb.TASK_SEND] is horsies.DeferredSend
-    assert kinds[HeldVerb.TASK_SEND_KEYED] is horsies.DeferredSendKeyed
-    assert kinds[HeldVerb.TASK_SEND_BATCH] is horsies.DeferredSendBatch
-    assert kinds[HeldVerb.TASK_SEND_BATCH_KEYED] is horsies.DeferredSendBatchKeyed
-    assert kinds[HeldVerb.WORKFLOW_START] is horsies.DeferredStart
-    assert kinds[HeldVerb.WORKFLOW_START_KEYED] is horsies.DeferredStartKeyed
-    assert kinds[HeldVerb.WORKFLOW_START_BATCH] is horsies.DeferredStartBatch
-    assert kinds[HeldVerb.WORKFLOW_START_BATCH_KEYED] is horsies.DeferredStartBatchKeyed
-    assert kinds[HeldVerb.SIGNAL] is horsies.DeferredSignal
-    assert kinds[HeldVerb.SIGNAL_OR_START] is horsies.DeferredSignalOrStart
-    assert kinds[HeldVerb.TASK_RERUN] is horsies.DeferredRerun and kinds[HeldVerb.WORKFLOW_RERUN] is horsies.DeferredRerun
-    assert kinds[HeldVerb.TASK_RERUN_KEYED] is horsies.DeferredRerunKeyed
-    assert kinds[HeldVerb.WORKFLOW_RERUN_KEYED] is horsies.DeferredRerunKeyed
+def test_each_verb_has_its_own_held_call_type() -> None:
+    kinds = {verb: type(held_call_of(verb, 'dc_text', _apply(verb))) for verb in HeldVerb}
+    assert kinds[HeldVerb.TASK_SEND] is horsies.HeldSend
+    assert kinds[HeldVerb.TASK_SEND_KEYED] is horsies.HeldKeyedSend
+    assert kinds[HeldVerb.TASK_SEND_BATCH] is horsies.HeldBatchSend
+    assert kinds[HeldVerb.TASK_SEND_BATCH_KEYED] is horsies.HeldKeyedBatchSend
+    assert kinds[HeldVerb.WORKFLOW_START] is horsies.HeldStart
+    assert kinds[HeldVerb.WORKFLOW_START_KEYED] is horsies.HeldKeyedStart
+    assert kinds[HeldVerb.WORKFLOW_START_BATCH] is horsies.HeldBatchStart
+    assert kinds[HeldVerb.WORKFLOW_START_BATCH_KEYED] is horsies.HeldKeyedBatchStart
+    assert kinds[HeldVerb.SIGNAL] is horsies.HeldSignal
+    assert kinds[HeldVerb.SIGNAL_OR_START] is horsies.HeldSignalOrStart
+    assert kinds[HeldVerb.TASK_RERUN] is horsies.HeldRerun and kinds[HeldVerb.WORKFLOW_RERUN] is horsies.HeldRerun
+    assert kinds[HeldVerb.TASK_RERUN_KEYED] is horsies.HeldKeyedRerun
+    assert kinds[HeldVerb.WORKFLOW_RERUN_KEYED] is horsies.HeldKeyedRerun
     assert len(set(kinds.values())) == 12
 
 
 def test_a_text_that_is_no_held_call_is_an_invalid_call_not_a_defect() -> None:
-    parsed = horsies.DeferredCall.parse('dc_not-a-held-call')
+    parsed = horsies.HeldCall.parse('dc_not-a-held-call')
     assert isinstance(parsed, horsies.Err) and isinstance(parsed.error, horsies.InvalidCall)
 
 

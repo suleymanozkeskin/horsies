@@ -78,8 +78,8 @@ def program() -> Program:
         'txn01_fulfil', version=1, execution=horsies.Execution.SHARED, deadline=WORKFLOW_DEADLINE, signals=(Paid,),
     )
     async def fulfil(ctx: horsies.AsyncWorkflowContext, value: OrderRef) -> horsies.WorkflowResult[Done, Any]:
-        match await ctx.wait_first(Paid.arrival(match_key=value.order_id), until=PAID_WINDOW):
-            case horsies.First(horsies.SignalReceived()):
+        match await ctx.wait(Paid.arrival(match_key=value.order_id), until=PAID_WINDOW):
+            case horsies.SignalReceived():
                 pass
             case horsies.TimeReached():
                 raise RuntimeError(f'{value.order_id}: no Paid signal within the bound')

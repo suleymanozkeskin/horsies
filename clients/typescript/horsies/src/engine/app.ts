@@ -15,14 +15,14 @@ import { codecRootOfText } from "./codec_root.ts";
 import { workerEntryOf, type ProcessCommand } from "./worker_entry.ts";
 import { firstRefusedArgument, refusedReply, type CheckedArguments } from "./call_arguments.ts";
 import { firstItemRefusal, firstSendOptionRefusal } from "./send_option_checks.ts";
-import { runLimitWireOf } from "./run_limit_key.ts";
+import { runLimitOrRefusal } from "./run_limit_key.ts";
 import { readThrown } from "../thrown-facts.ts";
 import { whileRunning } from "./detached_failures.ts";
 import { logThrown, runOfOccupant } from "./thrown_log.ts";
 import { withLeftWork } from "./left_work.ts";
 import { definitionTextProblems } from "./definition_texts.ts";
 import { configProblemOf, definitionDefaultsOf, problemsOfRefusedCheck } from "./native_problems.ts";
-import { deadlineFact, matchKeyOnWire, onceFact, retentionFact } from "./definitions.ts";
+import { startByFact, matchKeyOnWire, onceFact, retentionFact } from "./definitions.ts";
 import { CLIENT_DEFAULTS } from "../_catalog/defaults.ts";
 import {
   decodeCallAnswerAnswer,
@@ -128,7 +128,6 @@ import type {
   SendTaskReqItemDue,
   SendTaskReqItemKey,
   SendTaskReqItemRetention,
-  SendTaskReqItemRunLimit,
   SignalOrStartWorkflowAns,
   SignalWorkflowAns,
   StartWorkflowBatchReqItemsItem,
@@ -176,7 +175,6 @@ import type {
   DurableFunctionDefinitionInternal,
   GraphDefinitionInternal,
   PublishedValueInternal,
-  RunLimitInternal,
   SignalDefinitionInternal,
   TaskDefinitionInternal,
   TaskImplementationInternal,
@@ -207,8 +205,8 @@ import {
   workflowRunIdToUuid,
 } from "./ids.ts";
 import type {
-  DeferredCallInternal,
-  DeferredVerb,
+  HeldCallInternal,
+  HeldVerb,
 } from "./ids.ts";
 import { checkSubject, invalidConfig } from "../api/invalid_config.ts";
 import { makeErr, makeOk, makeOutcome } from "../api/outcomes.ts";
@@ -295,7 +293,7 @@ import type {
   AttemptEndedByHorsies,
   AttemptFacts,
   AttemptFailed,
-  AttemptsReason,
+  AttemptsReadReason,
   BuiltInCode,
   CallName,
   ChangeToken,
@@ -305,7 +303,7 @@ import type {
   ConfigProblem,
   Database,
   DatabaseStepTaskDefinition,
-  Deadline,
+  StartBy,
   DeadlineCause,
   DedupedSignalOrStartOptions,
   Definitions,
@@ -361,13 +359,13 @@ import type {
   AnyDurableRunRef,
   CancelScope,
   CommandOptions,
-  DeferredCall,
+  HeldCall,
   Err,
   DurableRunRef as DurableRunRefOf,
   GraphRunRef as GraphRunRefOf,
   InvalidCall,
   InvalidCallCode,
-  KeyedSendBatchOutcome,
+  KeyedBatchSendOutcome,
   KeyedSendItem,
   KeyedSendOptions,
   QuarantineId,
@@ -376,7 +374,7 @@ import type {
   KeyedStartOptions,
   Repeatable,
   RunningSteps,
-  SendBatchOutcome,
+  BatchSendOutcome,
   SendItem,
   SendOptions,
   SendOutcome,
@@ -1646,19 +1644,19 @@ function encodeDueOption(delay: Duration | Date | Instant | undefined): SendTask
   return { kind: "after", delay: durationToMicros(delay, "delay") };
 }
 
-export function encodeTaskDeadlineOption(deadline: Deadline | undefined): SendTaskReqItemDeadline | null {
-  if (deadline === undefined) {
+export function encodeTaskDeadlineOption(startBy: StartBy | undefined): SendTaskReqItemDeadline | null {
+  if (startBy === undefined) {
     return null;
   }
 
-  const fact = deadlineFact(deadline);
+  const fact = startByFact(startBy);
   const scope = fact.scope === "BEFORE_EVERY_ATTEMPT" ? "every_attempt" : "first_attempt";
 
   if (fact.kind === "AT") {
     return { kind: "at", at: timeToMicros(fact.instant), scope };
   }
 
-  return { kind: "after_due", after: durationToMicros(fact.duration, "deadline"), scope };
+  return { kind: "after_due", after: durationToMicros(fact.duration, "startBy"), scope };
 }
 
 function encodeWorkflowDeadlineOption(
@@ -1685,13 +1683,6 @@ export function encodeOnceOption(key: Once | undefined): SendTaskReqItemKey | nu
   return fact.keep.kind === "FOREVER"
     ? { key: fact.key, keep: { kind: "forever" } }
     : { key: fact.key, keep: { kind: "window", keep: durationToMicros(fact.keep.duration, "key.keep") } };
-}
-
-function encodeRunLimitOption(
-  limit: RunLimitInternal | undefined,
-  input: unknown,
-): SendTaskReqItemRunLimit | null {
-  return limit === undefined ? null : runLimitWireOf(limit, input, "send");
 }
 
 type WireOriginLike =
@@ -1781,7 +1772,7 @@ function decodeTaskStateAnswerRecord(ans: ReadTaskStateAns): TaskRunFacts {
     origin: decodeWireOriginStruct(run.origin),
     sentAt: microsToInstant(run.sentAt),
     dueAt: microsToInstant(run.dueAt),
-    ...(run.deadline !== null ? { deadline: microsToInstant(run.deadline) } : {}),
+    ...(run.deadline !== null ? { startBy: microsToInstant(run.deadline) } : {}),
     ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
     operationKey: run.operationKey,
     priority: run.priority,
@@ -1884,7 +1875,7 @@ function notReadOfTextNotUtf8(refused: TextNotUtf8, call: CallName, subject: str
 }
 
 /** The check that a batch item fails while its arguments are encoded: a length with a part below one microsecond, else
- * its input (its schema, or the key function of the run limit). Pure. */
+ * its input (its schema, or the key field of the run limit). Pure. */
 function refusedByEncoder(call: CallName, cause: unknown): InvalidCall {
   return cause instanceof DurationNotWholeMicroseconds
     ? makeInvalidCall(cause.code, call, cause.message, cause.field)
@@ -2550,7 +2541,7 @@ function decodeSignalOrStartAnswerObject<R>(
   };
 }
 
-function maybeKindOfVerb(verb: DeferredVerb): MaybeWrittenKind {
+function maybeKindOfVerb(verb: HeldVerb): MaybeWrittenKind {
   switch (verb) {
     case "SEND":
     case "SEND_KEYED":
@@ -2575,7 +2566,7 @@ function maybeKindOfVerb(verb: DeferredVerb): MaybeWrittenKind {
 }
 
 /** The held verbs that name an earlier run under the key of the call: their apply can answer `KEY_CONFLICT`. */
-function verbHasKeyConflict(verb: DeferredVerb): boolean {
+function verbHasKeyConflict(verb: HeldVerb): boolean {
   switch (verb) {
     case "SEND_KEYED":
     case "START_KEYED":
@@ -2600,13 +2591,13 @@ function verbHasKeyConflict(verb: DeferredVerb): boolean {
  * workflow and the version that the call records: a rerun makes a run of the version of its source run, and the
  * definition of the target can be of another version.
  */
-function refsOfHeldCall(call: DeferredCallInternal): WriteRefs {
-  // SAFETY: a deferred call keeps the definition of its target and of its signal as internal fields.
+function refsOfHeldCall(call: HeldCallInternal): WriteRefs {
+  // SAFETY: a held call keeps the definition of its target and of its signal as internal fields.
   const target = call._targetDef as
     | { readonly kind?: string; ref?(id: TaskRunId | WorkflowRunId): unknown }
     | undefined;
 
-  // SAFETY: a deferred call keeps the definition of its signal as an internal field.
+  // SAFETY: a held call keeps the definition of its signal as an internal field.
   const replySchema = (call._signalDef as { readonly _replySchema?: Schema<unknown> } | undefined)?._replySchema;
 
   const runsOf = call._runsOf;
@@ -2681,7 +2672,7 @@ function refsOfHeldCall(call: DeferredCallInternal): WriteRefs {
  * record that retention swept, or the `NOT_...` of the reason.
  */
 function heldRefusalOutcome(
-  call: DeferredCallInternal,
+  call: HeldCallInternal,
   wire: WireRefusal,
   refs: WriteRefs,
   ledger: LedgerSlot,
@@ -2756,7 +2747,7 @@ function parsedRepeatPlan(maybe: ParsedLostWrite<unknown>, ledger: LedgerSlot): 
 }
 
 /** The applied outcomes that the apply of a held verb makes. The answer of a verb reads only these. */
-function appliedKindsOfVerb(verb: DeferredVerb): readonly CallAnswerAnsAppliedOutcome["kind"][] {
+function appliedKindsOfVerb(verb: HeldVerb): readonly CallAnswerAnsAppliedOutcome["kind"][] {
   switch (verb) {
     case "SEND":
       return ["task_sent"];
@@ -2790,11 +2781,11 @@ function appliedKindsOfVerb(verb: DeferredVerb): readonly CallAnswerAnsAppliedOu
 }
 
 /**
- * The v10 outcome of an applied held call (the wire answer of `app.callAnswer`). A caller transaction gives its
- * deferred calls the decode of their verb with the refs of their definitions; a parsed call has encoded refs.
+ * The v10 outcome of an applied held call (the wire answer of `app.heldAnswer`). A caller transaction gives its
+ * held calls the decode of their verb with the refs of their definitions; a parsed call has encoded refs.
  */
-export function decodeAppliedHeldOutcome(verb: DeferredVerb, outcome: CallAnswerAnsAppliedOutcome, refs: WriteRefs): object {
-  const subject = "app.callAnswer";
+export function decodeAppliedHeldOutcome(verb: HeldVerb, outcome: CallAnswerAnsAppliedOutcome, refs: WriteRefs): object {
+  const subject = "app.heldAnswer";
   const taskRef = (uuid: string): AnyTaskRunRef => refs.task(makeTaskRunIdFromUuid(uuid));
 
   const workflowRef = (uuid: string, form?: "GRAPH" | "DURABLE_FUNCTION"): AnyWorkflowRunRef =>
@@ -3363,7 +3354,6 @@ export function createHorsiesApp(
     }
 
     let inputBytes: Uint8Array;
-    let runLimit: SendTaskReqItemRunLimit | null;
 
     try {
       const encodedInputBytes = encodeSchemaBytes(def._signature.input, input);
@@ -3373,9 +3363,14 @@ export function createHorsiesApp(
       }
 
       inputBytes = encodedInputBytes.value;
-      runLimit = encodeRunLimitOption(def._runLimit, input);
     } catch (err) {
       return record(notWritten(spec, "INPUT_REFUSED", "SEND", err, "input"));
+    }
+
+    const runLimit = runLimitOrRefusal(def._runLimit, input, "send");
+
+    if (!runLimit.ok) {
+      return record(notWritten(spec, "INPUT_REFUSED", "SEND", runLimit.error.message, "input"));
     }
 
     const encoded = encodingDurations(() =>
@@ -3388,9 +3383,9 @@ export function createHorsiesApp(
           queue: sendOptions?.queue?.name ?? null,
           retention: encodeRetentionOption(sendOptions?.retention),
           due: encodeDueOption(sendOptions?.delay),
-          deadline: encodeTaskDeadlineOption(sendOptions?.deadline),
+          deadline: encodeTaskDeadlineOption(sendOptions?.startBy),
           key: encodeOnceOption(key),
-          runLimit,
+          runLimit: runLimit.value,
         },
       }),
     );
@@ -3461,7 +3456,6 @@ export function createHorsiesApp(
     }
 
     let inputBytes: Uint8Array;
-    let runLimit: SendTaskReqItemRunLimit | null;
 
     try {
       const encodedInputBytes = encodeSchemaBytes(def._signature.input, input);
@@ -3471,9 +3465,14 @@ export function createHorsiesApp(
       }
 
       inputBytes = encodedInputBytes.value;
-      runLimit = encodeRunLimitOption(def._runLimit, input);
     } catch (err) {
       return record(notWritten(spec, "INPUT_REFUSED", "START", err, "input"));
+    }
+
+    const runLimit = runLimitOrRefusal(def._runLimit, input, "send");
+
+    if (!runLimit.ok) {
+      return record(notWritten(spec, "INPUT_REFUSED", "START", runLimit.error.message, "input"));
     }
 
     const encoded = encodingDurations(() =>
@@ -3487,7 +3486,7 @@ export function createHorsiesApp(
           due: encodeDueOption(startOptions?.delay),
           deadline: encodeWorkflowDeadlineOption(startOptions?.deadline),
           key: encodeOnceOption(key),
-          runLimit,
+          runLimit: runLimit.value,
         },
       }),
     );
@@ -3569,6 +3568,8 @@ export function createHorsiesApp(
         return record(itemNotWritten(spec, index, makeInvalidCall(refused.code, "SEND_BATCH", refused.message, refused.field)));
       }
 
+      const runLimit = runLimitOrRefusal(def._runLimit, item.input, "send");
+
       try {
         const encodedInputBytes = encodeSchemaBytes(def._signature.input, item.input);
 
@@ -3576,8 +3577,11 @@ export function createHorsiesApp(
           return record(itemNotWritten(spec, index, makeInvalidCall("INPUT_REFUSED", "SEND_BATCH", encodedInputBytes.error.message, "input")));
         }
 
+        if (!runLimit.ok) {
+          return record(itemNotWritten(spec, index, makeInvalidCall("INPUT_REFUSED", "SEND_BATCH", runLimit.error.message, "input")));
+        }
+
         const inputBytes = encodedInputBytes.value;
-        const runLimit = encodeRunLimitOption(def._runLimit, item.input);
 
         wireItems.push({
           input: inputBytes,
@@ -3585,9 +3589,9 @@ export function createHorsiesApp(
           queue: item.queue?.name ?? null,
           retention: encodeRetentionOption(item.retention),
           due: encodeDueOption(item.delay),
-          deadline: encodeTaskDeadlineOption(item.deadline),
+          deadline: encodeTaskDeadlineOption(item.startBy),
           key: encodeOnceOption("key" in item ? item.key : undefined),
-          runLimit,
+          runLimit: runLimit.value,
         });
       } catch (err) {
         return record(itemNotWritten(spec, index, refusedByEncoder("SEND_BATCH", err)));
@@ -3653,6 +3657,8 @@ export function createHorsiesApp(
         return record(itemNotWritten(spec, index, makeInvalidCall(refused.code, "START_BATCH", refused.message, refused.field)));
       }
 
+      const runLimit = runLimitOrRefusal(def._runLimit, item.input, "send");
+
       try {
         const encodedInputBytes = encodeSchemaBytes(def._signature.input, item.input);
 
@@ -3660,8 +3666,11 @@ export function createHorsiesApp(
           return record(itemNotWritten(spec, index, makeInvalidCall("INPUT_REFUSED", "START_BATCH", encodedInputBytes.error.message, "input")));
         }
 
+        if (!runLimit.ok) {
+          return record(itemNotWritten(spec, index, makeInvalidCall("INPUT_REFUSED", "START_BATCH", runLimit.error.message, "input")));
+        }
+
         const inputBytes = encodedInputBytes.value;
-        const runLimit = encodeRunLimitOption(def._runLimit, item.input);
 
         wireItems.push({
           input: inputBytes,
@@ -3670,7 +3679,7 @@ export function createHorsiesApp(
           due: encodeDueOption(item.delay),
           deadline: encodeWorkflowDeadlineOption(item.deadline),
           key: encodeOnceOption("key" in item ? item.key : undefined),
-          runLimit,
+          runLimit: runLimit.value,
         });
       } catch (err) {
         return record(itemNotWritten(spec, index, refusedByEncoder("START_BATCH", err)));
@@ -3828,7 +3837,6 @@ export function createHorsiesApp(
 
     let inputBytes: Uint8Array;
     let payloadBytes: Uint8Array;
-    let runLimit: SendTaskReqItemRunLimit | null;
 
     try {
       const encodedInputBytes = encodeSchemaBytes(wfDef._signature.input, input);
@@ -3838,9 +3846,14 @@ export function createHorsiesApp(
       }
 
       inputBytes = encodedInputBytes.value;
-      runLimit = encodeRunLimitOption(wfDef._runLimit, input);
     } catch (err) {
       return notWritten(spec, "INPUT_REFUSED", "SIGNAL_OR_START", err, "input");
+    }
+
+    const runLimit = runLimitOrRefusal(wfDef._runLimit, input, "send");
+
+    if (!runLimit.ok) {
+      return notWritten(spec, "INPUT_REFUSED", "SIGNAL_OR_START", runLimit.error.message, "input");
     }
 
     try {
@@ -3866,7 +3879,7 @@ export function createHorsiesApp(
           due: encodeDueOption(sosOptions.delay),
           deadline: encodeWorkflowDeadlineOption(sosOptions.deadline),
           key: encodeOnceOption(sosOptions.key),
-          runLimit,
+          runLimit: runLimit.value,
         },
         signal: {
           name: signalDef.name,
@@ -4092,17 +4105,17 @@ export function createHorsiesApp(
     },
 
     async sendBatch<I, O, E>(task: TaskDefinition<I, O, E>, items: readonly SendItem<NoInfer<I>>[]) {
-      // SAFETY: the result is the exact `SendBatchOutcome` of the call.
-      return (await writeTaskBatch(task, items, false)) as SendBatchOutcome<TaskRunRef<I, O, E>>;
+      // SAFETY: the result is the exact `BatchSendOutcome` of the call.
+      return (await writeTaskBatch(task, items, false)) as BatchSendOutcome<TaskRunRef<I, O, E>>;
     },
 
     async sendBatchKeyed<I, O, E>(task: TaskDefinition<I, O, E>, items: readonly KeyedSendItem<NoInfer<I>>[]) {
-      // SAFETY: the result is the exact `KeyedSendBatchOutcome` of the call.
-      return (await writeTaskBatch(task, items, true)) as KeyedSendBatchOutcome<TaskRunRef<I, O, E>>;
+      // SAFETY: the result is the exact `KeyedBatchSendOutcome` of the call.
+      return (await writeTaskBatch(task, items, true)) as KeyedBatchSendOutcome<TaskRunRef<I, O, E>>;
     },
 
     async startBatch<I, O, E>(workflow: WorkflowDefinition<I, O, E>, items: readonly StartItem<NoInfer<I>>[]) {
-      // SAFETY: the result is the exact `StartBatchOutcome` of the call.
+      // SAFETY: the result is the exact `BatchStartOutcome` of the call.
       return (await writeWorkflowBatch(workflow, items, false)) as never;
     },
 
@@ -4110,7 +4123,7 @@ export function createHorsiesApp(
       workflow: WorkflowDefinition<I, O, E>,
       items: readonly KeyedStartItem<NoInfer<I>>[],
     ) {
-      // SAFETY: the result is the exact `KeyedStartBatchOutcome` of the call.
+      // SAFETY: the result is the exact `KeyedBatchStartOutcome` of the call.
       return (await writeWorkflowBatch(workflow, items, true)) as never;
     },
 
@@ -4211,10 +4224,10 @@ export function createHorsiesApp(
     // SAFETY: `createInTransaction` builds the overloaded `inTransaction` of the public type.
     inTransaction: createInTransaction(client, definitions, { valueCodec: options.valueCodec }) as never,
 
-    async callAnswer(callRef: DeferredCall): Promise<never> {
-      const subject = "app.callAnswer";
-      // SAFETY: every deferred call (made by this client or parsed from a text) is a `DeferredCallInternal`.
-      const call = callRef as unknown as DeferredCallInternal;
+    async heldAnswer(callRef: HeldCall): Promise<never> {
+      const subject = "app.heldAnswer";
+      // SAFETY: every held call (made by this client or parsed from a text) is a `HeldCallInternal`.
+      const call = callRef as unknown as HeldCallInternal;
       const wireCall = encodeCallAnswer({ call: callRef.toText() });
       const reply = await unwrapAsync(subject, () => client.runWire(wireCall.meta, wireCall.values));
 
@@ -4232,7 +4245,7 @@ export function createHorsiesApp(
 
       const ans = decodeCallAnswerAnswer(reply.meta, reply.values);
 
-      // SAFETY: the three pending answers belong to every verb's answer type; the overloads of `callAnswer` give each
+      // SAFETY: the three pending answers belong to every verb's answer type; the overloads of `heldAnswer` give each
       // verb its own, so the implementation returns them through `never`.
       const pending = (kind: "CALL_NOT_COMMITTED_YET" | "CALL_NOT_YET_APPLIED" | "CALL_NOT_COMMITTED"): never =>
         makeOutcome(kind, {}, ledger, subject) as never;
@@ -4245,7 +4258,7 @@ export function createHorsiesApp(
         case "not_committed":
           return pending("CALL_NOT_COMMITTED");
         case "applied":
-          // SAFETY: the held outcome is decoded with the refs of the deferred call, so its type is the answer of its verb.
+          // SAFETY: the held outcome is decoded with the refs of the held call, so its type is the answer of its verb.
           return decodeAppliedHeldOutcome(call.kind, ans.outcome, refsOfHeldCall(call)) as never;
       }
     },
@@ -4728,7 +4741,7 @@ export function createHorsiesApp(
       return finish(decodeReadWorkflowPublishedAnswer(reply.meta, reply.values));
     },
 
-    async attempts(run: AnyTaskRunRef): Promise<Found<readonly AttemptFacts[]> | NotRead<AttemptsReason>> {
+    async attempts(run: AnyTaskRunRef): Promise<Found<readonly AttemptFacts[]> | NotRead<AttemptsReadReason>> {
       const meta = getTaskRefMeta(run);
 
       const call = encodeReadAttempts({

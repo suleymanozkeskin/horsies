@@ -4,8 +4,8 @@ import { describe, test } from "node:test";
 import { Client } from "pg";
 
 import {
-  DeferredCall,
-  type DeferredSendBatchKeyed,
+  HeldCall,
+  type HeldKeyedBatchSend,
   Definitions,
   Duration,
   EndHook,
@@ -31,7 +31,7 @@ import {
   implement,
   ok,
 } from "horsies";
-import type { DeferredStartKeyed, SentOnCommit, StartedOnCommit, TaskRunRef } from "horsies";
+import type { HeldKeyedStart, SentOnCommit, StartedOnCommit, TaskRunRef } from "horsies";
 
 import { assertKind, assertOk, quarantineOf, assertDone, stateCodeText } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
@@ -55,7 +55,7 @@ async function runIdle(rt: TestRuntime, maxItems = 500): Promise<number> {
 }
 
 describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, Ops, Attempt & Commands", () => {
-  test("CallerTransaction: COMMIT (send, start, sendBatch, sendBatchKeyed, startBatch, signal, rerun, rerunKeyed + DeferredCall.parse) and ROLLBACK (zero rows + CALL_NOT_COMMITTED)", async () => {
+  test("CallerTransaction: COMMIT (send, start, sendBatch, sendBatchKeyed, startBatch, signal, rerun, rerunKeyed + HeldCall.parse) and ROLLBACK (zero rows + CALL_NOT_COMMITTED)", async () => {
     await withTempDatabase("caller_tx_commit", async (dbUrl) => {
       const workTask = defineTask({
         name: "tx_work_task",
@@ -101,12 +101,12 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
         ],
         workflows: [
           implement(waitSigFlow, async (ctx, input) => {
-            const arrived = await ctx.waitFirst([ResumeSig.arrival()], {
+            const arrived = await ctx.wait(ResumeSig.arrival(), {
               until: Duration.minutes(5),
             });
 
-            if (arrived.kind === "FIRST") {
-              return ok({ name: input.name, note: arrived.value.payload.note });
+            if (arrived.kind === "SIGNAL_RECEIVED") {
+              return ok({ name: input.name, note: arrived.payload.note });
             }
 
             return ok({ name: input.name, note: "timed_out" });
@@ -189,7 +189,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
         const rerunInline = assertKind(calls.rerunInline, "RERUN_ON_COMMIT");
         const rerunKeyedDef = assertKind(calls.rerunKeyedDef, "RERUN_HELD");
 
-        // Relay deferred calls and run work to completion
+        // Relay held calls and run work to completion
         await runIdle(rt);
 
         // Verify app row committed
@@ -226,23 +226,23 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
           "TASK_FAIL_ERR",
         );
 
-        // Verify callAnswer on every deferred call
-        const keyedSendAns = assertKind(await rt.app.callAnswer(keyedSendDef.call), "SENT");
+        // Verify heldAnswer on every held call
+        const keyedSendAns = assertKind(await rt.app.heldAnswer(keyedSendDef.call), "SENT");
         assert.equal(keyedSendAns.alreadySent, false);
         assert.deepEqual(
           assertOk(await rt.app.wait(keyedSendAns.run, { maxWait: Duration.seconds(5) })),
           { done: "ok:keyed" },
         );
 
-        // DeferredCall.parse(deferred.toText()) round-trip
+        // HeldCall.parse(deferred.toText()) round-trip
         const defText = startDef.call.toText();
-        const parsedDef = assertOk(DeferredCall.parse(defText));
+        const parsedDef = assertOk(HeldCall.parse(defText));
         assert.equal(parsedDef.toText(), defText);
         // The parsed call has the verb that the text records; its answer carries the recorded definition.
         assert.equal(parsedDef.kind, "START_KEYED");
 
         // SAFETY: the test narrows the parsed union by its kind, checked above; the answer is the one of a start.
-        const parsedAnswer = (await rt.app.callAnswer(parsedDef as never)) as unknown as {
+        const parsedAnswer = (await rt.app.heldAnswer(parsedDef as never)) as unknown as {
           readonly kind: string;
           readonly run: { readonly workflowName: string; readonly workflowVersion: number; readonly form: string };
         };
@@ -254,25 +254,25 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
           [startDef.run.workflowName, startDef.run.workflowVersion, startDef.run.form],
         );
 
-        const startAns = assertKind(await rt.app.callAnswer(startDef.call), "STARTED");
+        const startAns = assertKind(await rt.app.heldAnswer(startDef.call), "STARTED");
         assert.deepEqual(assertOk(await rt.app.wait(startAns.run, { maxWait: Duration.seconds(5) })), {
           out: "wf:held_in_tx",
         });
 
-        const kbAns = assertKind(await rt.app.callAnswer(keyedBatchDef.call), "BATCH_SENT");
+        const kbAns = assertKind(await rt.app.heldAnswer(keyedBatchDef.call), "BATCH_SENT");
         assert.equal(kbAns.answers.length, 2);
 
-        const sbAns = assertKind(await rt.app.callAnswer(startBatchDef.call), "BATCH_STARTED");
+        const sbAns = assertKind(await rt.app.heldAnswer(startBatchDef.call), "BATCH_STARTED");
         assert.equal(sbAns.answers.length, 2);
 
-        const sigAns = assertKind(await rt.app.callAnswer(signalDef.call), "SIGNALED");
+        const sigAns = assertKind(await rt.app.heldAnswer(signalDef.call), "SIGNALED");
         assert.equal(sigAns.sent.delivery, "DELIVERED");
         assert.deepEqual(assertOk(await rt.app.wait(waitingWf.run, { maxWait: Duration.seconds(5) })), {
           name: "target_wf",
           note: "from_caller_tx",
         });
 
-        const rerunKeyedAns = assertKind(await rt.app.callAnswer(rerunKeyedDef.call), "RERUN");
+        const rerunKeyedAns = assertKind(await rt.app.heldAnswer(rerunKeyedDef.call), "RERUN");
         assert.ok(rerunKeyedAns.run !== undefined);
       } finally {
         await pg.end();
@@ -316,7 +316,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
 
         let inlineSent: SentOnCommit<TaskRunRef<{ readonly label: string }, { readonly ok: boolean }, never>> | undefined;
         let inlineStarted: StartedOnCommit | undefined;
-        let deferredStart: DeferredStartKeyed<unknown> | undefined;
+        let heldKeyedStart: HeldKeyedStart<unknown> | undefined;
 
         // A body that throws rolls back; the throw passes on.
         await assert.rejects(
@@ -328,14 +328,14 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
             const heldStart = await tx.afterCommit.startKeyed(quickFlow, { tag: "rolled_back_wf" }, { key: Once.forever("rb-start") });
 
             // SAFETY: the test narrows the type of this value by the kind checked next to it.
-            deferredStart = assertKind(heldStart, "START_HELD").call as DeferredStartKeyed<unknown>;
+            heldKeyedStart = assertKind(heldStart, "START_HELD").call as HeldKeyedStart<unknown>;
 
             throw new Error("roll back on purpose");
           }),
           /roll back on purpose/,
         );
 
-        assert.ok(inlineSent !== undefined && inlineStarted !== undefined && deferredStart !== undefined);
+        assert.ok(inlineSent !== undefined && inlineStarted !== undefined && heldKeyedStart !== undefined);
 
         // Zero rows committed in app table and horsies tables
         const appCount = await pg.query<{ readonly c: string }>("SELECT count(*)::text AS c FROM app_rb_items");
@@ -365,9 +365,9 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
           `expected absent run after rollback, got ${JSON.stringify(inlineState)}`,
         );
 
-        // After a rollback, callAnswer reports CALL_NOT_COMMITTED
+        // After a rollback, heldAnswer reports CALL_NOT_COMMITTED
         // SAFETY: the test narrows the type of this value by the kind checked next to it.
-        const beforeClose = (await rt.app.callAnswer(deferredStart)) as { readonly kind: string };
+        const beforeClose = (await rt.app.heldAnswer(heldKeyedStart)) as { readonly kind: string };
         assert.equal(beforeClose.kind, "CALL_NOT_COMMITTED");
 
         // Close open partition ranges (simulating range-close maintenance) -> CALL_NOT_COMMITTED
@@ -376,7 +376,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
         );
 
         // SAFETY: the test narrows the type of this value by the kind checked next to it.
-        const afterClose = (await rt.app.callAnswer(deferredStart)) as { readonly kind: string };
+        const afterClose = (await rt.app.heldAnswer(heldKeyedStart)) as { readonly kind: string };
         assert.equal(afterClose.kind, "CALL_NOT_COMMITTED");
       } finally {
         await pg.end();
@@ -582,7 +582,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
         timeout: Duration.seconds(30),
         retry: Retry.none(),
         retention: Retention.days(7),
-        runLimit: keyLim.perKey((i: { readonly tenant: string }) => i.tenant, { field: "tenant" }),
+        runLimit: keyLim.perKey({ field: "tenant" }),
       });
 
       const creatorLimitedTask = defineTask({
@@ -924,22 +924,22 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
           implement(parentWf, async (ctx, input) => {
             const s = await ctx.runStep(childSpawnedTask, { from: input.label });
             const c = await ctx.runChild(childWf, { x: 10 });
-            const sig = await ctx.waitFirst([ResumeSig.arrival()], { until: Duration.minutes(5) });
-            const note = sig.kind === "FIRST" ? sig.value.payload.note : "none";
+            const sig = await ctx.wait(ResumeSig.arrival(), { until: Duration.minutes(5) });
+            const note = sig.kind === "SIGNAL_RECEIVED" ? sig.payload.note : "none";
 
             return ok({
               done: `${s.kind === "COMPLETED" ? s.value.ack : s.kind}|${c.kind === "COMPLETED" ? c.value.y : c.kind}|${note}`,
             });
           }),
           implement(versionedWfV1, async (ctx, _input) => {
-            const sig = await ctx.waitFirst([ResumeSig.arrival()], { until: Duration.minutes(5) });
+            const sig = await ctx.wait(ResumeSig.arrival(), { until: Duration.minutes(5) });
 
-            return ok({ ver: 1, note: sig.kind === "FIRST" ? sig.value.payload.note : "none" });
+            return ok({ ver: 1, note: sig.kind === "SIGNAL_RECEIVED" ? sig.payload.note : "none" });
           }),
           implement(versionedWfV2, async (ctx, _input) => {
-            const sig = await ctx.waitFirst([ResumeSig.arrival()], { until: Duration.minutes(5) });
+            const sig = await ctx.wait(ResumeSig.arrival(), { until: Duration.minutes(5) });
 
-            return ok({ ver: 2, note: sig.kind === "FIRST" ? sig.value.payload.note : "none" });
+            return ok({ ver: 2, note: sig.kind === "SIGNAL_RECEIVED" ? sig.payload.note : "none" });
           }),
           implement(quarantineWf, async (_ctx, _input) => {
             if (quarantineShouldThrow) {
@@ -1395,7 +1395,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
 
       try {
         const unkeyedItems = [{ input: { label: "no_key" } }];
-        let held: DeferredSendBatchKeyed<TaskRunRef<{ readonly label: string }, { readonly ok: boolean }, never>> | undefined;
+        let held: HeldKeyedBatchSend<TaskRunRef<{ readonly label: string }, { readonly ok: boolean }, never>> | undefined;
 
         const committed = await rt.app.inTransaction(pg, async (tx) => {
           // @ts-expect-error a keyed batch item needs `key`
@@ -1428,7 +1428,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
 
         assert.ok(held !== undefined);
         // SAFETY: the test narrows the type of this value by the kind checked next to it.
-        const answer = await rt.app.callAnswer(held);
+        const answer = await rt.app.heldAnswer(held);
         assert.equal(answer.kind, "BATCH_SENT");
         assert.equal(answer.kind === "BATCH_SENT" ? answer.answers.length : 0, 1);
       } finally {

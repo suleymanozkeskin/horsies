@@ -7,7 +7,7 @@ import {
 } from "horsies";
 import type {
   AttemptFacts,
-  DurableStepsReason,
+  DurableStepsReadReason,
   Found,
   NotRead,
   Page,
@@ -135,7 +135,7 @@ export async function inspectDisputeSurveyAndControlHooks(
   const surveyRunIds: string[] = [];
   let cursor: PageCursor | undefined = undefined;
   for (;;) {
-    const stepsRes: Found<Page<StepFacts>> | NotRead<DurableStepsReason> = await app.steps(
+    const stepsRes: Found<Page<StepFacts>> | NotRead<DurableStepsReadReason> = await app.steps(
       ref,
       cursor !== undefined ? { pageSize: 100, after: cursor } : { pageSize: 100 },
     );

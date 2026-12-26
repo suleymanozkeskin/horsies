@@ -49,8 +49,8 @@ type SessionRunRef = H.DurableRunRef<CartRef, string, never>;
 
 interface CartCalls {
   readonly cartId: string;
-  readonly started: H.StartHeld<CheckoutRunRef, H.DeferredStart<CheckoutRunRef>>;
-  readonly sent: H.SendHeld<EmailRunRef, H.DeferredSend<EmailRunRef>>;
+  readonly started: H.StartHeld<CheckoutRunRef, H.HeldStart<CheckoutRunRef>>;
+  readonly sent: H.SendHeld<EmailRunRef, H.HeldSend<EmailRunRef>>;
   readonly session: H.SignalOrStartHeld<SessionRunRef, H.SignalSent>;
 }
 
@@ -164,12 +164,12 @@ async function commitCart(app: H.Horsies, prog: Program, appUrl: string, cartId:
 /** The answer of a held checkout start once it is STARTED (before that: not committed yet or not applied yet). */
 async function startedAnswerOf(
   app: H.Horsies,
-  call: H.DeferredStart<CheckoutRunRef>,
+  call: H.HeldStart<CheckoutRunRef>,
   what: string,
 ): Promise<H.Started<CheckoutRunRef>> {
   return await harness.waitUntil(
     async () => {
-      const answer = await app.callAnswer(call);
+      const answer = await app.heldAnswer(call);
 
       return answer.kind === "STARTED" ? answer : undefined;
     },
@@ -180,12 +180,12 @@ async function startedAnswerOf(
 /** The answer of a held email send once it is SENT (before that: not committed yet or not applied yet). */
 async function sentAnswerOf(
   app: H.Horsies,
-  call: H.DeferredSend<EmailRunRef>,
+  call: H.HeldSend<EmailRunRef>,
   what: string,
 ): Promise<H.Sent<EmailRunRef>> {
   return await harness.waitUntil(
     async () => {
-      const answer = await app.callAnswer(call);
+      const answer = await app.heldAnswer(call);
 
       return answer.kind === "SENT" ? answer : undefined;
     },
@@ -196,12 +196,12 @@ async function sentAnswerOf(
 /** The answer of a held signal_or_start once it is STARTED_WITH_SIGNAL. */
 async function sessionAnswerOf(
   app: H.Horsies,
-  call: H.DeferredSignalOrStart<SessionRunRef, H.SignalSent>,
+  call: H.HeldSignalOrStart<SessionRunRef, H.SignalSent>,
   what: string,
 ): Promise<H.StartedWithSignal<SessionRunRef, H.SignalSent>> {
   return await harness.waitUntil(
     async () => {
-      const answer = await app.callAnswer(call);
+      const answer = await app.heldAnswer(call);
 
       return answer.kind === "STARTED_WITH_SIGNAL" ? answer : undefined;
     },
@@ -290,7 +290,7 @@ describe("TXN-02 the storefront on its own database", () => {
           assert.equal(await outboxRows(appUrl), 30, "the applied rows were not deleted: the trigger holds the delete");
 
           for (const held of first.slice(1)) {
-            const pending = await app.callAnswer(held.started.call);
+            const pending = await app.heldAnswer(held.started.call);
 
             assert.equal(pending.kind, "CALL_NOT_YET_APPLIED", JSON.stringify(pending));
           }
@@ -539,7 +539,7 @@ async function applyTimes(app: H.Horsies, prog: Program, appUrl: string, cartId:
 
   for (;;) {
     const askedAt = harness.monotonicMs();
-    const answer = await app.callAnswer(cart.started.call);
+    const answer = await app.heldAnswer(cart.started.call);
     const readAt = harness.monotonicMs();
 
     if (answer.kind === "STARTED") {
@@ -768,7 +768,7 @@ describe("TXN-02 the relay wake that a worker declares", () => {
             assert.deepEqual(await deaf.leakedChildren(), []);
 
             for (const answer of [
-              await app.callAnswer(cart.started.call), await app.callAnswer(cart.sent.call), await app.callAnswer(cart.session.call),
+              await app.heldAnswer(cart.started.call), await app.heldAnswer(cart.sent.call), await app.heldAnswer(cart.session.call),
             ]) {
               assert.equal(answer.kind, "CALL_NOT_YET_APPLIED", JSON.stringify(answer));
             }

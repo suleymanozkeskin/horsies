@@ -200,7 +200,7 @@ impl AppOutboxFixture {
         let (answer, _) = answered(call_in(client, op, args, values, &mut caller).await);
         let text = answer["call"]["text"]
             .as_str()
-            .unwrap_or_else(|| panic!("a deferred call record: {answer}"));
+            .unwrap_or_else(|| panic!("a held call record: {answer}"));
         let record = DeferredCallRecord::parse(text).expect("the call record parses");
         caller.commit().await;
         (record, answer)
@@ -288,7 +288,7 @@ async fn a_names_form_outbox_send_of_an_unknown_task_is_refused_at_apply_and_rea
     )
     .await
     .expect("the relay applies the row");
-    assert_eq!((report.applied, report.refused), (0, 1));
+    assert_eq!((report.applied, report.refused.len()), (0, 1));
     assert_eq!(app.row_count().await, 0, "the row leaves after its answer");
     assert_eq!(
         call_answer_outbox(&fx.core, &app.pool, StatementLog::Off, &app.outbox, &record)
@@ -414,7 +414,7 @@ async fn an_outbox_task_send_with_no_retention_takes_the_registered_task_class()
     )
     .await
     .expect("the relay applies the task send");
-    assert_eq!((report.applied, report.refused), (1, 0));
+    assert_eq!((report.applied, report.refused.len()), (1, 0));
     let stored_class: i16 =
         sql::query_scalar("SELECT retention_class_id FROM horsies.horsies_task_runs WHERE id = $1")
             .bind(record.command_id)
@@ -490,7 +490,7 @@ async fn an_outbox_workflow_start_with_no_retention_takes_the_registered_version
     )
     .await
     .expect("the relay applies the workflow start");
-    assert_eq!((report.applied, report.refused), (1, 0));
+    assert_eq!((report.applied, report.refused.len()), (1, 0));
     let stored_class: i16 =
         h.db.client()
             .query_one(
@@ -576,7 +576,7 @@ async fn names_form_outbox_task_send_batch_and_rerun_resolve_names_and_apply() {
     )
     .await
     .expect("the relay applies the rows");
-    assert_eq!((report.applied, report.refused), (3, 0));
+    assert_eq!((report.applied, report.refused.len()), (3, 0));
     assert_eq!(app.row_count().await, 0);
     assert_eq!(
         call_answer_outbox(
@@ -675,7 +675,7 @@ async fn names_form_outbox_start_signal_and_signal_or_start_resolve_names_and_ap
     )
     .await
     .expect("the relay applies the start");
-    assert_eq!((report.applied, report.refused), (1, 0));
+    assert_eq!((report.applied, report.refused.len()), (1, 0));
     assert_eq!(
         call_answer_outbox(
             &h.pool,
@@ -712,7 +712,7 @@ async fn names_form_outbox_start_signal_and_signal_or_start_resolve_names_and_ap
     )
     .await
     .expect("the relay applies the signal");
-    assert_eq!((report.applied, report.refused), (1, 0));
+    assert_eq!((report.applied, report.refused.len()), (1, 0));
     let signal_state = call_answer_outbox(
         &h.pool,
         &app.pool,
@@ -753,7 +753,7 @@ async fn names_form_outbox_start_signal_and_signal_or_start_resolve_names_and_ap
     )
     .await
     .expect("the relay applies the signal-or-start");
-    assert_eq!((report.applied, report.refused), (1, 0));
+    assert_eq!((report.applied, report.refused.len()), (1, 0));
     let sos_state = call_answer_outbox(
         &h.pool,
         &app.pool,
@@ -879,7 +879,7 @@ async fn a_names_form_outbox_workflow_rerun_applies_with_the_one_connection_of_i
     )
     .await
     .expect("the relay applies the workflow rerun");
-    assert_eq!((report.applied, report.refused), (1, 0));
+    assert_eq!((report.applied, report.refused.len()), (1, 0));
     one.close();
     assert_eq!(
         call_answer_outbox(&h.pool, &app.pool, StatementLog::Off, &app.outbox, &record)
@@ -931,7 +931,7 @@ async fn an_outbox_task_rerun_of_an_erased_source_answers_apply_refused_run_valu
     )
     .await
     .expect("the relay answers the erased source");
-    assert_eq!((report.applied, report.refused), (0, 1));
+    assert_eq!((report.applied, report.refused.len()), (0, 1));
     let answer_client = answer_client(fx.pool.url(), app.manifest.clone());
     let refusal = wire_answer_refusal(&answer_client, &record).await;
     assert_eq!(refusal["class"], "ApplyRefused", "{refusal}");
@@ -981,7 +981,7 @@ async fn an_outbox_workflow_rerun_of_an_erased_source_answers_apply_refused_run_
     )
     .await
     .expect("the relay answers the erased source");
-    assert_eq!((report.applied, report.refused), (0, 1));
+    assert_eq!((report.applied, report.refused.len()), (0, 1));
     let answer_client = answer_client(h.db.url(), app.manifest.clone());
     let refusal = wire_answer_refusal(&answer_client, &record).await;
     assert_eq!(refusal["class"], "ApplyRefused", "{refusal}");
@@ -1028,7 +1028,7 @@ async fn an_outbox_task_send_or_batch_whose_input_decode_is_erased_answers_value
     )
     .await
     .expect("the relay answers the erased send");
-    assert_eq!((report.applied, report.refused), (0, 1));
+    assert_eq!((report.applied, report.refused.len()), (0, 1));
     let answer_client = answer_client(fx.pool.url(), app.manifest.clone());
     let refusal = wire_answer_refusal(&answer_client, &send_record).await;
     assert_eq!(
@@ -1057,7 +1057,7 @@ async fn an_outbox_task_send_or_batch_whose_input_decode_is_erased_answers_value
     )
     .await
     .expect("the relay answers the erased send batch");
-    assert_eq!((report.applied, report.refused), (0, 1));
+    assert_eq!((report.applied, report.refused.len()), (0, 1));
     let refusal = wire_answer_refusal(&answer_client, &batch_record).await;
     assert_eq!(
         (refusal["class"].as_str(), refusal["code"].as_str()),
@@ -1105,7 +1105,7 @@ async fn an_outbox_start_or_batch_whose_input_decode_is_erased_answers_value_era
     )
     .await
     .expect("the relay answers the erased start");
-    assert_eq!((report.applied, report.refused), (0, 1));
+    assert_eq!((report.applied, report.refused.len()), (0, 1));
     let answer_client = answer_client(h.db.url(), app.manifest.clone());
     let refusal = wire_answer_refusal(&answer_client, &start_record).await;
     assert_eq!(
@@ -1134,7 +1134,7 @@ async fn an_outbox_start_or_batch_whose_input_decode_is_erased_answers_value_era
     )
     .await
     .expect("the relay answers the erased start batch");
-    assert_eq!((report.applied, report.refused), (0, 1));
+    assert_eq!((report.applied, report.refused.len()), (0, 1));
     let refusal = wire_answer_refusal(&answer_client, &batch_record).await;
     assert_eq!(
         (refusal["class"].as_str(), refusal["code"].as_str()),
@@ -1179,7 +1179,7 @@ async fn an_outbox_task_rerun_of_an_open_absent_source_answers_run_not_found() {
     )
     .await
     .expect("the relay answers the absent source");
-    assert_eq!((report.applied, report.refused), (0, 1));
+    assert_eq!((report.applied, report.refused.len()), (0, 1));
     let answer_client = answer_client(fx.pool.url(), app.manifest.clone());
     let refusal = wire_answer_refusal(&answer_client, &record).await;
     assert_eq!(
@@ -1226,7 +1226,7 @@ async fn an_outbox_workflow_rerun_of_an_open_absent_source_answers_run_not_found
     )
     .await
     .expect("the relay answers the absent source");
-    assert_eq!((report.applied, report.refused), (0, 1));
+    assert_eq!((report.applied, report.refused.len()), (0, 1));
     let answer_client = answer_client(h.db.url(), app.manifest.clone());
     let refusal = wire_answer_refusal(&answer_client, &record).await;
     assert_eq!(
@@ -1277,7 +1277,7 @@ async fn an_outbox_workflow_rerun_whose_source_input_a_relay_cannot_decode_waits
         )
     };
     let without_codec = relay_with(None).await.expect("a pass without the codec");
-    assert_eq!((without_codec.applied, without_codec.refused), (0, 0));
+    assert_eq!((without_codec.applied, without_codec.refused.len()), (0, 0));
     let failed: Vec<Uuid> = without_codec
         .failed
         .iter()
@@ -1289,7 +1289,7 @@ async fn an_outbox_workflow_rerun_whose_source_input_a_relay_cannot_decode_waits
     let with_codec = relay_with(Some(&EmptyObjectCodec))
         .await
         .expect("a pass with the codec");
-    assert_eq!((with_codec.applied, with_codec.refused), (1, 0));
+    assert_eq!((with_codec.applied, with_codec.refused.len()), (1, 0));
     assert_eq!(app.row_count().await, 0);
     app.close().await;
     h.teardown().await;
@@ -1338,7 +1338,7 @@ async fn an_outbox_workflow_rerun_whose_prepare_refuses_the_input_answers_apply_
     )
     .await
     .expect("the relay answers the oversized input");
-    assert_eq!((report.applied, report.refused), (0, 1));
+    assert_eq!((report.applied, report.refused.len()), (0, 1));
     let answer_client = answer_client(h.db.url(), app.manifest.clone());
     let refusal = wire_answer_refusal(&answer_client, &record).await;
     assert_eq!(refusal["class"], "ApplyRefused", "{refusal}");
@@ -1383,7 +1383,7 @@ async fn an_outbox_task_rerun_that_names_another_task_is_refused_and_its_answer_
         .await;
     assert_eq!(answer["kind"], "queued", "{answer}");
     let report = relay_pass(&fx.core, &app).await;
-    assert_eq!((report.applied, report.refused), (0, 1), "{report:?}");
+    assert_eq!((report.applied, report.refused.len()), (0, 1), "{report:?}");
     let reader = answer_client(fx.pool.url(), app.manifest.clone());
     let refusal = wire_answer_refusal(&reader, &record).await;
     assert_eq!(refusal["class"], "RunOfAnotherDefinition", "{refusal}");
@@ -1416,7 +1416,7 @@ async fn an_outbox_workflow_rerun_that_names_another_workflow_is_refused_and_its
         .await;
     assert_eq!(answer["kind"], "deferred", "{answer}");
     let report = relay_pass(&h.pool, &app).await;
-    assert_eq!((report.applied, report.refused), (0, 1), "{report:?}");
+    assert_eq!((report.applied, report.refused.len()), (0, 1), "{report:?}");
     let reader = answer_client(h.db.url(), app.manifest.clone());
     let refusal = wire_answer_refusal(&reader, &record).await;
     assert_eq!(refusal["class"], "RunOfAnotherDefinition", "{refusal}");
@@ -1448,10 +1448,10 @@ async fn an_outbox_task_rerun_stays_queued_when_the_read_of_its_source_loses_its
     proxy.arm(WireFaultRule::ResetOnNextReplyContaining(b"plain_task"));
     let cut = relay_pass(&through_proxy, &app).await;
     assert_eq!(proxy.fired().0, 1, "the read of the source lost its reply");
-    assert_eq!((cut.applied, cut.refused), (0, 0), "{cut:?}");
+    assert_eq!((cut.applied, cut.refused.len()), (0, 0), "{cut:?}");
     assert_eq!(app.row_count().await, 1, "the call stays queued");
     let next = relay_pass(&fx.core, &app).await;
-    assert_eq!((next.applied, next.refused), (1, 0), "{next:?}");
+    assert_eq!((next.applied, next.refused.len()), (1, 0), "{next:?}");
     assert_eq!(
         call_answer_outbox(&fx.core, &app.pool, StatementLog::Off, &app.outbox, &record)
             .await
@@ -1508,7 +1508,7 @@ async fn an_id_only_outbox_task_rerun_applies_and_an_absent_one_is_not_found() {
     )
     .await
     .expect("the relay handles both id-only task reruns");
-    assert_eq!((report.applied, report.refused), (1, 1));
+    assert_eq!((report.applied, report.refused.len()), (1, 1));
     assert_eq!(
         call_answer_outbox(
             &fx.core,
@@ -1571,7 +1571,7 @@ async fn an_outbox_rerun_of_a_failed_hook_task_run_takes_the_class_of_its_task()
     )
     .await
     .expect("the relay answers the rerun of a hook run");
-    assert_eq!((report.applied, report.refused), (1, 0));
+    assert_eq!((report.applied, report.refused.len()), (1, 0));
     let class: i16 =
         h.db.client()
             .query_one(
@@ -1656,7 +1656,7 @@ async fn an_id_only_outbox_workflow_rerun_applies_and_an_absent_one_is_not_found
     )
     .await
     .expect("the relay handles the id-only workflow reruns");
-    assert_eq!((report.applied, report.refused), (1, 2));
+    assert_eq!((report.applied, report.refused.len()), (1, 2));
     assert_eq!(
         call_answer_outbox(
             &h.pool,

@@ -1333,6 +1333,42 @@ fn each_default_isolation_that_is_not_read_committed_has_the_finding_with_its_le
     }
 }
 
+/// The finding for the refused held calls names each code with its count, and it
+/// blocks nothing.
+#[test]
+fn the_refused_held_calls_are_a_finding_with_the_count_of_each_code() {
+    use crate::broker::ops::refused_calls::{RefusedCallCount, RefusedHeldCalls};
+    use crate::events::{HeldCallReasonNotice, HeldCallRefusalNotice};
+    let count = |refusal, calls| RefusedCallCount { refusal, calls };
+    let finding = LiveFinding::HeldCallsRefused {
+        refused: RefusedHeldCalls {
+            window: Duration::from_secs(24 * 60 * 60),
+            by_code: vec![
+                count(
+                    HeldCallRefusalNotice::Reason {
+                        code: HeldCallReasonNotice::RunLimitFull,
+                    },
+                    3,
+                ),
+                count(
+                    HeldCallRefusalNotice::Deploy {
+                        code: crate::catalog::DeployCode::TaskNotRegistered,
+                    },
+                    1,
+                ),
+            ],
+        },
+    };
+    let shown = super::live_problems_of(&finding, &super::LiveSites::empty());
+    assert_eq!(shown.code, crate::check::CheckProblemCode::HeldCallsRefused);
+    assert_eq!(shown.severity, crate::check::CheckSeverity::Finding);
+    assert_eq!(
+        shown.detail.as_str(),
+        "4 held calls were refused at their apply in the last 1440 minutes, and their runs were \
+         not made: RUN_LIMIT_FULL 3, TASK_NOT_REGISTERED 1"
+    );
+}
+
 /// The pool of the read sets READ COMMITTED on its own session, so the read must give the
 /// level of a new session, not the one of its own.
 #[tokio::test]

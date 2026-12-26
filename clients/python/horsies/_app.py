@@ -16,7 +16,7 @@ from horsies._catalog import wire_ops as wo
 from horsies._definitions import (
     AnyTask,
     AnyWorkflow,
-    Deadline,
+    StartBy,
     Definitions,
     Once,
     Queue,
@@ -776,10 +776,10 @@ class AsyncDbConnection(Protocol):
 class SendItem[In]:
     """One item of `send_batch`. It has no key: a keyed item goes to `send_batch_keyed`."""
 
-    __slots__ = ('_input', '_key', '_deadline', '_delay', '_priority', '_retention', '_queue')
+    __slots__ = ('_input', '_key', '_start_by', '_delay', '_priority', '_retention', '_queue')
     _input: In
     _key: Once | None
-    _deadline: Deadline | None
+    _start_by: StartBy | None
     _delay: timedelta | datetime | None
     _priority: int | None
     _retention: Retention | None
@@ -789,7 +789,7 @@ class SendItem[In]:
         self,
         input: In,
         *,
-        deadline: Deadline | None = None,
+        start_by: StartBy | None = None,
         delay: timedelta | datetime | None = None,
         priority: int | None = None,
         retention: Retention | None = None,
@@ -797,7 +797,7 @@ class SendItem[In]:
     ) -> None:
         self._input = input
         self._key = None
-        self._deadline = deadline
+        self._start_by = start_by
         self._delay = delay
         self._priority = priority
         self._retention = retention
@@ -808,10 +808,10 @@ class SendItem[In]:
 class KeyedSendItem[In]:
     """One item of `send_batch_keyed`: an input and its key."""
 
-    __slots__ = ('_input', '_key', '_deadline', '_delay', '_priority', '_retention', '_queue')
+    __slots__ = ('_input', '_key', '_start_by', '_delay', '_priority', '_retention', '_queue')
     _input: In
     _key: Once
-    _deadline: Deadline | None
+    _start_by: StartBy | None
     _delay: timedelta | datetime | None
     _priority: int | None
     _retention: Retention | None
@@ -822,7 +822,7 @@ class KeyedSendItem[In]:
         input: In,
         *,
         key: Once,
-        deadline: Deadline | None = None,
+        start_by: StartBy | None = None,
         delay: timedelta | datetime | None = None,
         priority: int | None = None,
         retention: Retention | None = None,
@@ -830,7 +830,7 @@ class KeyedSendItem[In]:
     ) -> None:
         self._input = input
         self._key = key
-        self._deadline = deadline
+        self._start_by = start_by
         self._delay = delay
         self._priority = priority
         self._retention = retention

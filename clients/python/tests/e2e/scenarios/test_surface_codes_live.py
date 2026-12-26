@@ -51,7 +51,7 @@ async def _cancel_quarantined(app: horsies.AsyncHorsies, run: horsies.AnyWorkflo
 
 
 def failed_with_no_definition(
-    read: horsies.StepReadOutcome[horsies.StepState[object, object]], code: horsies.BuiltInCode
+    read: horsies.DurableStepReadOutcome[horsies.StepState[object, object]], code: horsies.BuiltInCode
 ) -> bool:
     """Whether `app.step` refused the step because it runs no task and no workflow, and named `code` as its failure."""
     return (
@@ -264,7 +264,7 @@ async def test_surface_codes_definition_options_on_live_runs(scenario: Scenario)
             reason='test',
             retention=sc.SCHEDULE_RETENTION,
             priority=sc.SCHEDULE_PRIORITY,
-            deadline_after=sc.SCHEDULE_DEADLINE_AFTER,
+            start_within=sc.SCHEDULE_DEADLINE_AFTER,
         )
         assert isinstance(created, horsies.ScheduleCreated), created
         schedule_state = await app.schedules.state('surface_codes_options')
@@ -279,7 +279,7 @@ async def test_surface_codes_definition_options_on_live_runs(scenario: Scenario)
         state = await app.state(scheduled)
         assert isinstance(state, horsies.Found), state
         assert state.value.priority == sc.SCHEDULE_PRIORITY, state.value
-        assert state.value.deadline == fired.fire_time + sc.SCHEDULE_DEADLINE_AFTER, state.value
+        assert state.value.start_by == fired.fire_time + sc.SCHEDULE_DEADLINE_AFTER, state.value
         async with await psycopg.AsyncConnection.connect(scenario.url, autocommit=True) as connection:
             cursor = await connection.execute(
                 'SELECT c.kind, c.period_days FROM horsies.horsies_task_runs r '
@@ -306,7 +306,7 @@ async def test_surface_codes_definition_options_on_live_runs(scenario: Scenario)
         assert hook_end == horsies.Completed(sc.Done(label='hook')), hook_end
         hook_state = await app.state(hook_run)
         assert isinstance(hook_state, horsies.Found), hook_state
-        assert hook_state.value.deadline == hook_state.value.due_at + sc.HOOK_DEADLINE, f'deadline of the end hook run: {hook_state.value}'
+        assert hook_state.value.start_by == hook_state.value.due_at + sc.HOOK_DEADLINE, f'deadline of the end hook run: {hook_state.value}'
 
         sent = await when_range_open(lambda: app.send(prog.retry_task, sc.Label(label='retry')))
         assert isinstance(sent, horsies.Sent), sent
@@ -714,7 +714,7 @@ async def test_surface_codes_app_database_outbox_schema_and_value_refusals(scena
                     assert isinstance(held, horsies.SendHeld), held
 
             async def relayed() -> horsies.AnyTaskRunRef | None:
-                answer = await app.call_answer(held.call)
+                answer = await app.held_answer(held.call)
                 return answer.run if isinstance(answer, horsies.Sent) else None
 
             run = await wait_until(relayed, bound=STEP_BOUND, what='the custom-schema outbox send relayed')

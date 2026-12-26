@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use horsies::{
-    Client, DurableRunEndReason, EndRequestOutcome, Origin, RunEndKind, RunId, SignalOutcome,
+    Client, DurableRunEndReason, Origin, RequestEndOutcome, RunEndKind, RunId, SignalOutcome,
     StateChangeCause, StepFacts, WaitError, WorkflowRunEndCancel, WorkflowRunEvent,
 };
 use horsies_e2e::harness::{Scenario, producer, wait_for_workers};
@@ -204,7 +204,7 @@ async fn scenario(mode: Mode) {
             .request_end(&roots[job], WINDOW, &format!("{job}: shut down"))
             .await;
         match requested {
-            EndRequestOutcome::EndRequestRecorded { window_ends_at } => {
+            RequestEndOutcome::EndRequestRecorded { window_ends_at } => {
                 let _previous = windows.insert(job, window_ends_at);
             }
             other => panic!("{job}: request_end: {other:?}"),
@@ -218,7 +218,7 @@ async fn scenario(mode: Mode) {
         )
         .await;
     match again {
-        EndRequestOutcome::EarlierEndRequestKept { window_ends_at } => {
+        RequestEndOutcome::EarlierEndRequestKept { window_ends_at } => {
             assert_eq!(window_ends_at, windows["JD"])
         }
         other => panic!("JD second request_end: {other:?}"),
@@ -433,7 +433,7 @@ async fn sig_05_history_of_a_run_that_received_an_end_request_is_readable() {
     wait_body_keys(&url, "child", &label_refs, 1).await;
     let requested = app.request_end(&root, WINDOW, "JD: shut down").await;
     assert!(
-        matches!(requested, EndRequestOutcome::EndRequestRecorded { .. }),
+        matches!(requested, RequestEndOutcome::EndRequestRecorded { .. }),
         "{requested:?}"
     );
     let _end = wait_for_end(&app, &root, STEP_BOUND).await;

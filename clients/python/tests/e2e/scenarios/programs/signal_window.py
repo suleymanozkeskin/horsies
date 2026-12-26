@@ -96,8 +96,8 @@ def program() -> Program:
 
     async def left_in_the_buffer(ctx: horsies.AsyncWorkflowContext) -> str | None:
         """The second wait, after a member end won the first: the text of the signal that the first wait left."""
-        match await ctx.wait_first(Nudge.arrival(), until=BUFFERED_NUDGE_WINDOW):
-            case horsies.First(horsies.SignalReceived(payload=nudge)):
+        match await ctx.wait(Nudge.arrival(), until=BUFFERED_NUDGE_WINDOW):
+            case horsies.SignalReceived(payload=nudge):
                 return nudge.value
             case horsies.TimeReached():
                 return None
@@ -107,11 +107,13 @@ def program() -> Program:
     )
     async def child_vs_signal(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[WindowOut]:
         pending = await ctx.start_child(child, value, when_parent_ends=horsies.ChildAtParentEnd.CANCEL)
-        match await ctx.wait_first(pending, Nudge.arrival(), until=WAIT_WINDOW):
-            case horsies.First():
+        match await ctx.wait_first(
+            horsies.Named('ended', pending), horsies.Named('nudge', Nudge.arrival()), until=WAIT_WINDOW
+        ):
+            case horsies.First('ended', _):
                 return horsies.Ok(ended_by_member(await left_in_the_buffer(ctx)))
-            case horsies.Second(horsies.SignalReceived(payload=nudge)):
-                return horsies.Ok(ended_by_signal(nudge.value))
+            case horsies.First('nudge', nudged):
+                return horsies.Ok(ended_by_signal(nudged.payload.value))
             case horsies.TimeReached():
                 return horsies.Ok(TIMED_OUT)
 
@@ -120,11 +122,13 @@ def program() -> Program:
     )
     async def step_vs_signal(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[WindowOut]:
         pending = await ctx.start_step(step, value)
-        match await ctx.wait_first(pending, Nudge.arrival(), until=WAIT_WINDOW):
-            case horsies.First():
+        match await ctx.wait_first(
+            horsies.Named('ended', pending), horsies.Named('nudge', Nudge.arrival()), until=WAIT_WINDOW
+        ):
+            case horsies.First('ended', _):
                 return horsies.Ok(ended_by_member(await left_in_the_buffer(ctx)))
-            case horsies.Second(horsies.SignalReceived(payload=nudge)):
-                return horsies.Ok(ended_by_signal(nudge.value))
+            case horsies.First('nudge', nudged):
+                return horsies.Ok(ended_by_signal(nudged.payload.value))
             case horsies.TimeReached():
                 return horsies.Ok(TIMED_OUT)
 
@@ -145,8 +149,8 @@ def program() -> Program:
         'win_timer_vs_signal', version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE, signals=(Nudge,)
     )
     async def timer_vs_signal(ctx: horsies.AsyncWorkflowContext, value: TimerIn) -> horsies.WorkflowResult[WindowOut]:
-        match await ctx.wait_first(Nudge.arrival(), until=timedelta(milliseconds=value.timeout_ms)):
-            case horsies.First(horsies.SignalReceived(payload=nudge)):
+        match await ctx.wait(Nudge.arrival(), until=timedelta(milliseconds=value.timeout_ms)):
+            case horsies.SignalReceived(payload=nudge):
                 return horsies.Ok(ended_by_signal(nudge.value))
             case horsies.TimeReached():
                 return horsies.Ok(TIMED_OUT)

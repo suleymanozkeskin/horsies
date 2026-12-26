@@ -8,7 +8,6 @@ from horsies import (
     Completed,
     Err,
     Execution,
-    First,
     NotCompleted,
     Ok,
     Retention,
@@ -61,8 +60,8 @@ async def process_order(ctx: AsyncWorkflowContext, input: OrderInput) -> Workflo
         case NotCompleted() as failure:
             return failure  # the run ends as failed, and its cause names this step
 
-    match await ctx.wait_first(PaymentConfirmed.arrival(match_key=input.order_id), until=PAYMENT_WINDOW):
-        case First(SignalReceived(payload=PaymentConfirmed(payment_id=payment_id)) as received):
+    match await ctx.wait(PaymentConfirmed.arrival(match_key=input.order_id), until=PAYMENT_WINDOW):
+        case SignalReceived(payload=PaymentConfirmed(payment_id=payment_id)) as received:
             ack = PaymentAck(order_id=input.order_id, recorded_at=await ctx.now())
             await ctx.reply(received, ack)
         case TimeReached():

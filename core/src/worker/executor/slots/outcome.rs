@@ -61,6 +61,7 @@ use crate::core::lifecycle::{decide_solo_probation, AttemptFence, ExitFacts};
 use crate::core::task::result::{read_task_result_text, TaskResultText};
 use crate::core::value_codec::ValueCodec;
 use crate::db::CorePool;
+use crate::telemetry::labels::ClaimReleaseReason;
 use crate::worker::claim_release::{
     log_claim_release, ClaimRelease, EndOfSends, ReleaseNotWritten,
 };
@@ -545,10 +546,21 @@ impl OutcomeWriter {
     /// a resend (the worker stops by the liveness rule, and the reaper decides
     /// the row);
     /// `WriteFailed` at a failure that no send can clear. What the release came
-    /// to is logged once ([`log_claim_release`]).
-    pub async fn release_unreached(&self, claimed: &ClaimedAttempt, due: ReleaseDue) -> Settlement {
-        self.release_unreached_claim(&AttemptClaim::of_claimed(claimed), due)
-            .await
+    /// to is logged once ([`log_claim_release`]). A release that the database
+    /// confirmed counts under `reason` in the claims-released metric.
+    pub async fn release_unreached(
+        &self,
+        claimed: &ClaimedAttempt,
+        due: ReleaseDue,
+        reason: ClaimReleaseReason,
+    ) -> Settlement {
+        let settlement = self
+            .release_unreached_claim(&AttemptClaim::of_claimed(claimed), due)
+            .await;
+        if settlement == Settlement::Written(WrittenEnd::ClaimReleased) {
+            self.held_ends.telemetry().released(reason);
+        }
+        settlement
     }
 
     /// [`Self::release_unreached`] of the attempt of `claim`.

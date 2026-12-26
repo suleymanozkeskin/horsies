@@ -1,0 +1,139 @@
+# The names of the exact sets: the outcomes, the reasons and the held answers of one call. The three clients write the
+# same words in the same order.
+#
+# A name is: place, qualifiers, target, verb, kind. Each part but the verb and the kind can be absent. Examples:
+# `KeyedSendOutcome` (app.send_keyed), `TxKeyedBatchSendOutcome` (tx.after_commit.send_batch_keyed),
+# `NoWaitTaskCancelOutcome`, `HeldKeyedSendAnswer`.
+#
+# `tools/set_names.py` reads this table. `tools/check_parity.py` refuses a public type whose name is made of these words
+# only and that has them in another order, and a name with one of the refused words.
+# The rule is closed: it also refuses a set name with a word outside the table, or with no verb, unless `[[outside]]` lists
+# the name with the reason.
+
+[order]
+# Where the call is made: in a caller transaction on the horsies database, in the transaction of an app database, the
+# answer of a held call, a client that does not wait, a recorded call of a durable function, the repeat of a lost call.
+place = ["Tx", "Outbox", "Held", "NoWait", "Recorded", "Repeat"]
+# `Token`: a wait that goes on after a change token. More than one can be present, in this order.
+qualifier = ["Token", "Keyed", "Batch"]
+# A set can have two targets, in this order: `DurableStepEndHooksReadOutcome`.
+target = [
+  "Task", "WorkflowRun", "Workflow", "Run", "Version", "Worker", "Reply", "Published", "Output", "Live", "Change", "State",
+  "Attempts", "History", "Input", "DurableSteps", "GraphSteps", "DurableStep", "GraphStep", "EndHooks", "ScheduleFires",
+  "Schedule", "Queue", "LimitRuns", "Limit", "Feed",
+]
+verb = [
+  "SignalOrStart", "Send", "Start", "Signal", "Rerun", "Cancel", "Wait", "Check", "Read", "Drain", "Move", "Fire", "Pause",
+  "SetMaxOpen", "Register", "Unregister",
+]
+# After the first line: the code sets of one reason class (`TxKeyedSendDeploy`) and their unions in TypeScript.
+kind = [
+  "Outcome", "Reason", "Answer",
+  "Transient", "Deploy", "Invalid", "CallerCause",
+  "Faults", "TransactionFailure",
+]
+
+[refused_word]
+# Another word for a place, with the word of this table.
+Transaction = "Tx"
+Deferred = "Held"
+Repeated = "Repeat"
+
+[sets_module]
+# The sets that a program imports from the module of the sets (`horsies.sets`, `horsies/sets`, `horsies::sets`), and not
+# from the root: the sets with one of these places, the code sets of these profiles (`TxSendDeploy`), and the sets
+# that the caller transactions name by other words.
+place = ["Tx", "Outbox", "Held"]
+profile = [
+  "held_answer", "tx_send", "tx_begin_commit", "tx_keyed_send", "tx_batch_send", "tx_keyed_batch_send", "tx_start",
+  "tx_keyed_start", "tx_batch_start", "tx_signal", "tx_signal_or_start", "tx_rerun", "tx_keyed_rerun", "outbox_call",
+]
+also = [
+  "HeldAnswerOutcome", "HeldAnswerPending", "HeldAnswerReadReason", "HeldNewRunReason", "HeldBatchReason",
+  "HeldKeyedBatchReason", "OutboxCallReason", "OutboxBatchReason",
+]
+
+# The set names that the rule of the order does not judge, with the reason. `names`: outcomes, reasons and answers.
+# `code_sets`: the first words of the code sets of a profile (`Serve`: `ServeDeploy`, `ServeInvalid`, ...). An entry that no
+# client uses is refused, so the list holds no old name.
+
+[[outside]]
+reason = "The call has a name of its own that is no target and verb: the words are in the order of the call."
+names = [
+  "RequestEndOutcome", "RequestEndReason", "NoWaitRequestEndOutcome", "NoWaitRequestEndReason",
+  "RecordedRequestEndOutcome", "RecordedRequestEndReason", "RunForKeyOutcome", "RunForKeyReason", "RunForKeyAnswer",
+  "ListRunsOutcome", "ListRunsReason", "UnblockOutcome", "UnblockReason", "NoWaitUnblockOutcome",
+  "NoWaitUnblockReason", "RecordedUnblockOutcome", "RecordedUnblockReason", "OutboxInstallOutcome",
+  "OutboxInstallReason", "ReplayTestOutcome", "ReplayTestReason", "ReplayAnswer", "DatabaseTimeOutcome",
+  "HealthOutcome", "FeedPositionOutcome", "DedupSignalOutcome", "NoWaitDedupSignalOutcome",
+  "RegisteredWorkflowOutcome", "RegisteredWorkflowReason", "ScheduleCreateOutcome", "ScheduleCreateReason",
+  "ScheduleChangeOutcome", "ScheduleChangeReason", "ScheduleRemoveOutcome", "ScheduleRemoveReason",
+  "AttemptPublishedReadOutcome", "AttemptReadReason", "NewSegmentReason",
+]
+code_sets = [
+  "RunForKey", "ListRuns", "OutboxInstall", "ReplayTest", "OpsRegisteredWorkflow", "ScheduleCreate", "ScheduleChange",
+  "ScheduleFires", "TxBeginCommit", "RecordedRequestEnd", "CommandRequestEnd",
+]
+
+[[outside]]
+reason = "Several calls share the set, so no single call names it."
+names = [
+  "CommandOutcome", "WorkflowCommandOutcome", "WorkflowCommandReason", "NoWaitWorkflowCommandOutcome",
+  "NoWaitWorkflowCommandReason", "RecordedWorkflowCommandOutcome", "RecordedWorkflowCommandReason",
+  "QueueCommandOutcome", "QueueCommandReason", "PageReadReason", "OpsReadReason", "RecordedNewRunReason",
+  "RecordedKeyedNewRunReason", "HeldNewRunReason", "HeldBatchReason", "HeldKeyedBatchReason", "OutboxCallReason",
+  "OutboxBatchReason",
+]
+code_sets = [
+  "Command", "RecordedCommand", "QueueCommand", "ReadById", "ReadPages", "OpsRead", "ApplyRefused", "RecordedValue",
+  "OutboxCall",
+]
+
+[[outside]]
+reason = "The answer of a held call: `Held` is the target here, and `Answer` is what the call reads."
+names = [
+  "HeldAnswer", "HeldAnswerOutcome", "HeldAnswerReadReason",
+]
+code_sets = [
+  "HeldAnswer",
+]
+
+[[outside]]
+reason = "Why a run, a step or a node ended, or what its body returned: no call gives the set alone."
+names = [
+  "RunEndReason", "TaskRunEndReason", "WorkflowRunEndReason", "DurableRunEndReason", "GraphRunEndReason",
+  "ChildEndReason", "DurableChildEndReason", "GraphChildEndReason", "ChildStepEndReason", "GraphChildStepEndReason",
+  "StepEndReason", "NodeEndReason", "GraphNodeEndReason", "SignalWaitEndReason", "RunEndAnswer", "RunOutcome",
+  "StepOutcome", "NodeOutcome", "ChildOutcome", "DurableChildOutcome", "GraphChildOutcome", "GraphChildNodeOutcome",
+  "DurableWaitOutcome", "GraphWaitOutcome", "FailedOutcome", "ReturnedOutcome", "AnyOutcome", "TransactionOutcome",
+]
+code_sets = []
+
+[[outside]]
+reason = "The reason inside one outcome, one state or one reason, or the base of every reason."
+names = [
+  "Reason", "NotSentReason", "NotStartedReason", "NotSignaledReason", "NotRerunReason", "NotAppliedReason",
+  "MaybeReason", "QuarantineReason", "ReplayCouldNotTestReason", "EndRequestReason", "HeldCallReason",
+  "SignalTargetReason", "SignalOrStartTargetReason", "WaitReadReason",
+]
+code_sets = []
+
+[[outside]]
+reason = "The answer of a wait member, of a request or of a statement: a value, not the outcome of an app call."
+names = [
+  "BoundedWaitAnswer", "StopRequestAnswer", "EndRequestAnswer", "ReplyAnswer", "StatementAnswer",
+  "ChangeOfTaskEndReason", "ChangeOfWorkflowEndReason", "ChangeOfStateAfterReason", "ChangeOfPublishedReason",
+  "ChangeOfPublishedAfterReason", "ChangeOfReplyReason",
+]
+code_sets = []
+
+[[outside]]
+reason = "The worker process, the test runtime and the parse of a stored text: they are no calls on a run."
+names = [
+  "ServeReason", "TestRuntimeReason", "TestServiceReason", "ClockAdvanceReason", "ClockNowReason",
+  "RunUntilIdleReason",
+]
+code_sets = [
+  "Serve", "TestCreate", "TestClockAdvance", "TestClockNow", "TestRun", "TestRunUntilIdle", "Parse", "ParseLost",
+  "ParseHeldCall", "FireTimes",
+]

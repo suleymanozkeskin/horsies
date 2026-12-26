@@ -15,7 +15,7 @@ use crate::core::task::ExecutionMode;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use chrono::{DateTime, Utc};
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use super::kit::{
     bounded_text, catalog_choice, closed_choice, count, cut_text, raise_unwritable, SignedNumber,
@@ -25,6 +25,7 @@ use crate::broker::installation::InstallationId;
 use crate::broker::ops::child_exits::{WorkerChildExits, CHILD_EXIT_GROUPS_MAXIMUM};
 use crate::broker::ops::health::{HealthCheck, HealthCheckName, HealthReport, HealthStatus};
 use crate::broker::ops::health_facts::FeedSequencerWatch;
+use crate::broker::ops::refused_calls::{RefusedCallCount, RefusedHeldCalls};
 use crate::broker::ops::worker_facts::{
     ChildProcessFacts, SeatFacts, SnapshotFacts, UnreportedWorker, WorkerEntry, WorkerFacts,
     WorkerFactsRead, WorkerStateOfRow, WORKER_FACTS_MAXIMUM,
@@ -35,14 +36,20 @@ use crate::client::{Connected, ConnectedScope};
 use crate::core::config::app_databases::{APP_DATABASE_NAME_MAX_BYTES, MAX_APP_DATABASES};
 use crate::core::config::worker_profile::PROFILE_NAME_MAX_BYTES;
 use crate::core::defaults::{
-    DEFINITION_NAME_MAX_BYTES, MONITORING_LIST_CAP, QUEUE_NAME_MAX_BYTES, TEXT_FORM_MAX_WORKER_ID,
-    WORKER_SNAPSHOT_QUEUES_MAXIMUM,
+    DECLARED_ERROR_CODE_MAX_BYTES, DEFINITION_NAME_MAX_BYTES, MONITORING_LIST_CAP,
+    QUEUE_NAME_MAX_BYTES, TEXT_FORM_MAX_WORKER_ID, WORKER_SNAPSHOT_QUEUES_MAXIMUM,
 };
 use crate::core::lifecycle::attempt::ExitFacts;
+use crate::feed::refusal_codes::{
+    code_text, refusal_of_text, HeldCallRefusalKind, DEPLOY_CODES, INVALID_CALL_CODES, REASON_CODES,
+};
 use crate::operations::wire::families::sends::answers::{int2_of, int4_of, u32_of};
-use crate::operations::wire::read::{ReadFailure, ReadWire, Reader};
-use crate::operations::wire::scalars::{Decimal, Int, Items, Text};
-use crate::operations::wire::shape::{WireShape, WireType};
+use crate::operations::wire::families::sends::values::member;
+use crate::operations::wire::read::{
+    read_answer_member, ReadFailure, ReadWire, Reader, ShapeCause,
+};
+use crate::operations::wire::scalars::{Decimal, Int, Items, Span, Text};
+use crate::operations::wire::shape::{WireShape, WireType, JSON_INTEGER_MAXIMUM};
 use crate::operations::wire::shared::count_of_text;
 use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::worker::worker_state::{
@@ -52,7 +59,11 @@ use crate::worker::worker_state::{
 use crate::{wire_answer_rw, wire_union_rw};
 
 /// The checks of a health report: one of each [`HealthCheckName`].
-const HEALTH_CHECKS_MAXIMUM: usize = 7;
+const HEALTH_CHECKS_MAXIMUM: usize = HealthCheckName::ALL.len();
+
+/// The codes of the refused held calls: each code that an apply can store.
+const REFUSAL_CODES_MAXIMUM: usize =
+    REASON_CODES.len() + DEPLOY_CODES.len() + INVALID_CALL_CODES.len();
 
 /// The most bytes of the detail of a check on the wire. A longer detail is
 /// cut with the truncation mark.
@@ -300,14 +311,14 @@ wire_answer_rw!(ExitFacts {
     value: Option<SignedNumber> = |exit| exit.value.map(|value| Int(i64::from(value))),
 } reads ExitFacts { kind: kind.0, value: value.map(int4_of) });
 
-/// The count of the incidents of a group, at most `i64::MAX`.
-type IncidentCount = Decimal<0, { i64::MAX }>;
+/// A count of rows, at most `i64::MAX`.
+type RowCount = Decimal<0, { i64::MAX }>;
 
-/// The count of incidents on the wire. A count above `i64::MAX` is the
+/// A count of rows on the wire. A count above `i64::MAX` is the
 /// defect of an answer that does not write as its shape.
-fn incident_count(incidents: u64) -> IncidentCount {
-    match i64::try_from(incidents) {
-        Ok(incidents) => Decimal(incidents),
+fn row_count(rows: u64) -> RowCount {
+    match i64::try_from(rows) {
+        Ok(rows) => Decimal(rows),
         Err(_) => raise_unwritable(),
     }
 }
@@ -315,7 +326,7 @@ fn incident_count(incidents: u64) -> IncidentCount {
 wire_answer_rw!(WorkerChildExits {
     worker: WorkerIdText = |exits| WorkerIdText(exits.worker_id),
     latest_exit: ExitFacts = |exits| exits.latest_exit,
-    incidents: IncidentCount = |exits| incident_count(exits.incidents),
+    incidents: RowCount = |exits| row_count(exits.incidents),
     latest_at: DateTime<Utc> = |exits| exits.latest_at,
 } reads WorkerChildExits { worker_id: worker.0, latest_exit, incidents: count_of_text(incidents), latest_at });
 
@@ -325,13 +336,71 @@ wire_answer_rw!(HealthCheck {
     detail: Text<HEALTH_DETAIL_WIRE_MAXIMUM> = |check| cut_text(&check.detail),
 } reads HealthCheck { name: name.0, status: status.0, detail: detail.0 });
 
+closed_choice!(
+    /// What the refusal of a held call says about its cause.
+    RefusalKindWire(HeldCallRefusalKind) {
+        HeldCallRefusalKind::Reason => "REASON",
+        HeldCallRefusalKind::Deploy => "DEPLOY",
+        HeldCallRefusalKind::InvalidCall => "INVALID_CALL",
+    }
+);
+
+impl WireShape for RefusedCallCount {
+    const SHAPE: WireType = WireType::Record(&[
+        member::<RefusalKindWire>("kind"),
+        member::<Text<DECLARED_ERROR_CODE_MAX_BYTES>>("code"),
+        member::<RowCount>("calls"),
+    ]);
+}
+
+impl WriteWire for RefusedCallCount {
+    fn write(&self, out: &mut WireOut) -> Value {
+        let kind = RefusalKindWire(HeldCallRefusalKind::of(self.refusal));
+        let code: Text<DECLARED_ERROR_CODE_MAX_BYTES> = bounded_text(code_text(self.refusal));
+        json!({
+            "kind": kind.write(out),
+            "code": code.write(out),
+            "calls": row_count(self.calls).write(out),
+        })
+    }
+}
+
+impl ReadWire for RefusedCallCount {
+    fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
+        from.only_members(&["kind", "code", "calls"])?;
+        let kind: RefusalKindWire = read_answer_member(from, "kind")?;
+        let code: Text<DECLARED_ERROR_CODE_MAX_BYTES> = read_answer_member(from, "code")?;
+        let calls: RowCount = read_answer_member(from, "calls")?;
+        let refusal = refusal_of_text(kind.0, &code.0)
+            .ok_or_else(|| from.shape(ShapeCause::VariantUnknown))?;
+        Ok(Self {
+            refusal,
+            calls: count_of_text(calls),
+        })
+    }
+}
+
+/// The window of a count on the wire.
+type WindowSpan = Span<JSON_INTEGER_MAXIMUM>;
+
+wire_answer_rw!(RefusedHeldCalls {
+    window: WindowSpan = |refused| match Span::new(refused.window) {
+        Ok(window) => window,
+        Err(_) => raise_unwritable(),
+    },
+    by_code: Items<RefusedCallCount, REFUSAL_CODES_MAXIMUM> = |refused| {
+        Items(refused.by_code.clone())
+    },
+} reads RefusedHeldCalls { window: window.get(), by_code: by_code.0 });
+
 wire_answer_rw!(HealthReport {
     workers: WorkerFactsRead = |report| report.workers.clone(),
     child_exits: Items<WorkerChildExits, CHILD_EXIT_GROUPS_MAXIMUM> = |report| {
         Items(report.child_exits.clone())
     },
+    refused_held_calls: RefusedHeldCalls = |report| report.refused_held_calls.clone(),
     checks: Items<HealthCheck, HEALTH_CHECKS_MAXIMUM> = |report| Items(report.checks.clone()),
-} reads HealthReport { workers, child_exits: child_exits.0, checks: checks.0 });
+} reads HealthReport { workers, child_exits: child_exits.0, refused_held_calls, checks: checks.0 });
 
 #[cfg(test)]
 mod tests {

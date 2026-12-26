@@ -324,7 +324,7 @@ test("surface_codes_definition_options_on_live_runs", async () => {
         reason: "test",
         retention: sc.SCHEDULE_RETENTION,
         priority: sc.SCHEDULE_PRIORITY,
-        deadlineAfter: H.Duration.milliseconds(sc.SCHEDULE_DEADLINE_AFTER_MS),
+        startWithin: H.Duration.milliseconds(sc.SCHEDULE_DEADLINE_AFTER_MS),
       });
 
       assert.equal(created.kind, "SCHEDULE_CREATED", JSON.stringify(created));
@@ -365,7 +365,7 @@ test("surface_codes_definition_options_on_live_runs", async () => {
 
       assert.equal(state.value.priority, sc.SCHEDULE_PRIORITY, JSON.stringify(state.value));
       assert.equal(
-        state.value.deadline?.toDate().getTime(),
+        state.value.startBy?.toDate().getTime(),
         fired.fireTime.toDate().getTime() + sc.SCHEDULE_DEADLINE_AFTER_MS,
         JSON.stringify(state.value),
       );
@@ -416,7 +416,7 @@ test("surface_codes_definition_options_on_live_runs", async () => {
       }
 
       assert.equal(
-        hookState.value.deadline?.toDate().getTime(),
+        hookState.value.startBy?.toDate().getTime(),
         hookState.value.dueAt.toDate().getTime() + sc.HOOK_DEADLINE_MS,
         `deadline of the end hook run: ${JSON.stringify(hookState.value)}`,
       );
@@ -915,7 +915,7 @@ test("surface_codes_app_database_outbox_schema_and_value_refusals", async () => 
 
         const run = await harness.waitUntil(
           async () => {
-            const answer = await app.callAnswer(held.call);
+            const answer = await app.heldAnswer(held.call);
 
             return answer.kind === "SENT" ? answer.run : undefined;
           },

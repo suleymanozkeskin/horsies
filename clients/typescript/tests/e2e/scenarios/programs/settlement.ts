@@ -261,9 +261,9 @@ export function program(mode: Mode): Program {
       throw new Error(`settle_account ${value.name}: flaky step ended ${JSON.stringify(done)}`);
     }
 
-    const waited = await ctx.waitFirst([Hold.arrival()], { until: HOLD_WINDOW });
+    const waited = await ctx.wait(Hold.arrival(), { until: HOLD_WINDOW });
 
-    if (waited.kind === "FIRST") {
+    if (waited.kind === "SIGNAL_RECEIVED") {
       return ok({ name: value.name });
     }
 

@@ -56,7 +56,7 @@ export function program(): Program {
   });
 
   const body = implement(faultOnSignal, async (ctx, value) => {
-    const waited = await ctx.waitFirst([Fail.arrival()], { until: SIGNAL_WINDOW });
+    const waited = await ctx.wait(Fail.arrival(),{ until: SIGNAL_WINDOW });
 
     if (waited.kind === "TIME_REACHED") {
       return ok(value);

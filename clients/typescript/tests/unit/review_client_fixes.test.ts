@@ -28,7 +28,8 @@ import {
   mapWfWireStateToEndKind,
 } from "../../horsies/src/engine/context.ts";
 import {
-  Deadline,
+  EveryAttempt,
+  FirstAttempt,
   Definitions,
   Duration,
   Once,
@@ -88,12 +89,16 @@ describe("a missing fact of a deadline, once key or retention is a defect", () =
     assert.deepEqual(encodeCtxLocationRetention(Retention.days(30)), { kind: "days", days: 30 });
   });
 
-  it("a deadline with no instant or duration, or an unknown scope, is a defect in the context and the app", () => {
-    assert.match(defectOf(() => encodeStepDeadline({ _kind: "AT", _scope: "BEFORE_FIRST_ATTEMPT" } as never)).message, /no valid instant/);
-    assert.match(defectOf(() => encodeStepDeadline({ _kind: "AFTER", _duration: Duration.seconds(1), _scope: "MOON" } as never)).message, /scope/);
-    assert.match(defectOf(() => encodeTaskDeadlineOption({ _kind: "AT", _scope: "BEFORE_FIRST_ATTEMPT" } as never)).message, /no valid instant/);
-    assert.match(defectOf(() => encodeTaskDeadlineOption({ _kind: "AFTER", _duration: Duration.seconds(1), _scope: "MOON" } as never)).message, /scope/);
-    assert.deepEqual(encodeStepDeadline(Deadline.everyAttempt({ startBy: Duration.seconds(5) })), {
+  it("a start bound with no instant, or that no builder made, is a defect in the context and the app", () => {
+    const noInstant = { ...FirstAttempt(Duration.seconds(1)), _kind: "AT" } as never;
+    const notBuilt = { _kind: "AFTER", _duration: Duration.seconds(1) } as never;
+
+    for (const encode of [encodeStepDeadline, encodeTaskDeadlineOption]) {
+      assert.match(defectOf(() => encode(noInstant)).message, /no valid instant/);
+      assert.match(defectOf(() => encode(notBuilt)).message, /was not built by FirstAttempt/);
+    }
+
+    assert.deepEqual(encodeStepDeadline(EveryAttempt(Duration.seconds(5))), {
       kind: "after_due",
       duration: 5_000_000,
       scope: "BEFORE_EVERY_ATTEMPT",

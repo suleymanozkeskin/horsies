@@ -24,7 +24,7 @@ const NO_TEXT = new Uint8Array([0xff, 0xfe]);
 /** The text of a stored value that a value codec wrote. */
 const SEALED = "\u0001sealed";
 
-type Member = Parameters<ReturnType<typeof scriptedContextWith>["ctx"]["waitFirst"]>[0][number];
+type Member = Parameters<ReturnType<typeof scriptedContextWith>["ctx"]["wait"]>[0];
 
 const codecWithAnotherKey: ValueCodec = {
   encode: (data) => data,
@@ -102,7 +102,7 @@ describe("error data that is no UTF-8 text", () => {
     test(`of ${name} that a durable function waits for by its id: the wake-up ends as an unreadable record`, async () => {
       const { ctx } = scriptedContextWith({ workflowName: "watcher", valueCodec: codecWithAnotherKey }, failedRun(kind));
 
-      await assert.rejects(ctx.waitFirst([member], { until: Duration.hours(1) }), (thrown: unknown) => {
+      await assert.rejects(ctx.wait(member, { until: Duration.hours(1) }), (thrown: unknown) => {
         assert.ok(thrown instanceof UnreadableRecordSignal, String(thrown));
         assert.equal(thrown.record, "WAIT_ANSWER");
         assert.match(thrown.cause, /DECLINED.*not UTF-8 at byte offset 0/u);

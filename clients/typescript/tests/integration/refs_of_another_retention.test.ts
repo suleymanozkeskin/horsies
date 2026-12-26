@@ -56,15 +56,15 @@ const DEFINITIONS = Definitions({
   tasks: [implement(echo, async (_attempt, input) => ok(input)), implement(echoKept, async (_attempt, input) => ok(input))],
   workflows: [
     implement(target, async (ctx) => {
-      const received = await ctx.waitFirst([GO.arrival()], DAY);
+      const received = await ctx.wait(GO.arrival(), DAY);
 
       if (received.kind === "TIME_REACHED") {
         return ok("no signal");
       }
 
-      await ctx.reply(received.value, `ack ${received.value.payload}`);
+      await ctx.reply(received, `ack ${received.payload}`);
 
-      return ok(received.value.payload);
+      return ok(received.payload);
     }),
     implement(starts, async (ctx, input) => {
       const started = await ctx.start(target, input, { retention: ANOTHER });
@@ -75,9 +75,9 @@ const DEFINITIONS = Definitions({
 
       const state = answerText(await ctx.state(started.run));
       const signaled = answerText(await ctx.signal(started.run, GO, "hello"));
-      const ended = await ctx.waitFirst([ChangeOf.end(started.run)], DAY);
+      const ended = await ctx.wait(ChangeOf.end(started.run), DAY);
 
-      return ok(`${state}, ${signaled}, ${ended.kind === "FIRST" ? answerText(ended.value) : ended.kind}`);
+      return ok(`${state}, ${signaled}, ${ended.kind === "TIME_REACHED" ? ended.kind : answerText(ended)}`);
     }),
     implement(sends, async (ctx, input) => {
       const sent = await ctx.send(echo, input, { retention: ANOTHER });
@@ -87,9 +87,9 @@ const DEFINITIONS = Definitions({
       }
 
       const state = answerText(await ctx.state(sent.run));
-      const ended = await ctx.waitFirst([ChangeOf.end(sent.run)], DAY);
+      const ended = await ctx.wait(ChangeOf.end(sent.run), DAY);
 
-      return ok(`${state}, ${ended.kind === "FIRST" ? answerText(ended.value) : ended.kind}`);
+      return ok(`${state}, ${ended.kind === "TIME_REACHED" ? ended.kind : answerText(ended)}`);
     }),
     implement(forwards, async (ctx, input) => {
       const child = await ctx.startChild(target, input, { whenParentEnds: "CANCEL" });

@@ -52,8 +52,8 @@ async def echo_kept(attempt: horsies.AsyncAttempt, value: int) -> horsies.TaskRe
 async def target(ctx: horsies.AsyncWorkflowContext, value: int) -> horsies.WorkflowResult[str]:
     """Waits for the signal, replies, and completes with the text of the signal."""
     _ = value
-    match await ctx.wait_first(Go.arrival(), until=DAY):
-        case horsies.First(received):
+    match await ctx.wait(Go.arrival(), until=DAY):
+        case horsies.SignalReceived() as received:
             await ctx.reply(received, f'ack {received.payload.text}')
             return horsies.Ok(received.payload.text)
         case horsies.TimeReached():
@@ -85,14 +85,14 @@ async def _read_signal_and_wait(
     signaled = await ctx.signal(run, Go(text='hello'))
     if not isinstance(signaled, horsies.Signaled):
         return f'signal: {signaled!r}'
-    match await ctx.wait_first(horsies.ChangeOf.end(run), until=DAY):
-        case horsies.First(horsies.Completed('hello')):
+    match await ctx.wait(horsies.ChangeOf.end(run), until=DAY):
+        case horsies.Completed('hello'):
             return 'state signaled ended'
-        case horsies.First(other):
-            horsies.ignore(other)
-            return f'end: {other!r}'
         case horsies.TimeReached():
             return 'end: no end came'
+        case other:
+            horsies.ignore(other)
+            return f'end: {other!r}'
 
 
 @horsies.durable_function(
@@ -129,14 +129,14 @@ async def sends_with_another_retention(ctx: horsies.AsyncWorkflowContext, how: s
     state = await ctx.state(sent.run)
     if isinstance(state, horsies.NotRead):
         return horsies.Ok(f'state: {state!r}')
-    match await ctx.wait_first(horsies.ChangeOf.end(sent.run), until=DAY):
-        case horsies.First(horsies.Completed(5)):
+    match await ctx.wait(horsies.ChangeOf.end(sent.run), until=DAY):
+        case horsies.Completed(5):
             return horsies.Ok('state ended')
-        case horsies.First(other):
-            horsies.ignore(other)
-            return horsies.Ok(f'end: {other!r}')
         case horsies.TimeReached():
             return horsies.Ok('end: no end came')
+        case other:
+            horsies.ignore(other)
+            return horsies.Ok(f'end: {other!r}')
 
 
 @horsies.durable_function(

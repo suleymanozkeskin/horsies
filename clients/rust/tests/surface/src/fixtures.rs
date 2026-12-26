@@ -9,7 +9,7 @@ use horsies::{
     BlockingTaskSpec, CallerConnection, CallerStatementError, CallerTransaction, Cap,
     DatabaseStepSpec, DatabaseStepStop, DatabaseStepTask, DurableFunction, DurableFunctionSpec,
     EndHook, Execution, Graph, GraphBuilder, GraphEnd, GraphRunEndHookInput, GraphSpec,
-    HorsiesError, NoError, OnStopRequest, PROCESS_LOSS_CODES, Patch, PlaceReuseDelay,
+    HorsiesError, NoError, OnStopRequest, OutputLimit, PROCESS_LOSS_CODES, Patch, PlaceReuseDelay,
     PublishedValue, Queue, Retention, Retry, RunEndHookInput, RunLimit, RunStop, SendOutcome,
     Signal, StepEndHookInput, Task, TaskSpec, WhenFull, WorkflowContext, blocking,
 };
@@ -73,10 +73,6 @@ pub enum OrderError {
     Rejected(String),
 }
 
-pub fn account_of(order: &Order) -> String {
-    order.account.clone()
-}
-
 /// The caller's driver connection of the cases.
 pub struct TestConnection;
 
@@ -119,7 +115,7 @@ impl Task for Charge {
             .retry(retry)
             .retention(Retention::days(7))
             .publish(PROGRESS)
-            .run_limit(LIMIT.per_key("account", account_of))
+            .run_limit(LIMIT.per_key("account"))
     }
     async fn run(_attempt: Attempt, _input: Order) -> Result<Receipt, AttemptStop<ChargeError>> {
         Err(ChargeError::GatewayTimeout.into())
@@ -166,6 +162,7 @@ impl Task for Notify {
     type Error = NoError;
     fn spec() -> TaskSpec<Self> {
         TaskSpec::new(Execution::Isolated, Duration::from_secs(5))
+            .output_limit(OutputLimit::AtMost(1 << 20))
             .queue(QUEUE)
             .on_stop_request(OnStopRequest::KillAfterGrace)
             .retention(Retention::forever())
@@ -206,6 +203,7 @@ impl BlockingTask for Resize {
             )
             .publish(PROGRESS)
             .run_limit(LIMIT)
+            .output_limit(OutputLimit::Unlimited)
     }
     fn run(_attempt: blocking::Attempt, input: Order) -> Result<Receipt, AttemptStop<ChargeError>> {
         Ok(Receipt { id: input.account })
@@ -325,7 +323,7 @@ impl DurableFunction for Fulfill {
                 FulfillEnded::definition(),
                 Some(Duration::from_secs(60)),
             ))
-            .run_limit(LIMIT.per_key("account", account_of))
+            .run_limit(LIMIT.per_key("account"))
             .patch(NEW_PRICING)
             .max_steps_per_segment(500)
             .other_target(Charge::definition())

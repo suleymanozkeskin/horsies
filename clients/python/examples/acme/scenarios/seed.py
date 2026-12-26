@@ -54,7 +54,7 @@ def _catalog() -> tuple[list[Product], list[StockLevel]]:
 def run() -> int:
     """Prepare the database. Returns a process exit code."""
     heading('Acme Clothing: seed')
-    say(f'database: {DATABASE.database_name}  (resolved from {DATABASE.source})')
+    say(f'database: {DATABASE.database_name}')
 
     match store.ensure_database():
         case Err(error):

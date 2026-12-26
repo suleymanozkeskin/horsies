@@ -2313,9 +2313,19 @@
           "legendFormat": "refused fire {{schedule}} {{cause}}",
           "refId": "B",
           "range": true
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (call, code) (increase(horsies_held_calls_refused_total[$__rate_interval])) > 0",
+          "legendFormat": "refused held {{call}} {{code}}",
+          "refId": "C",
+          "range": true
         }
       ],
-      "title": "Relay commands and refused schedule fires",
+      "title": "Relay commands, refused held calls and refused schedule fires",
       "type": "timeseries"
     },
     {

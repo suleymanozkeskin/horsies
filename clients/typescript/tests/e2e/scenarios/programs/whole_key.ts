@@ -101,7 +101,7 @@ export function program(mode: Mode): Program {
     execution,
     timeout: GATED_BODY_TIMEOUT,
     retention: RETENTION,
-    runLimit: TENANT.perKey<WorkIn>((value) => value.tenant, { field: "tenant" }),
+    runLimit: TENANT.perKey({ field: "tenant" }),
   });
 
   const accountFlow = defineGraph({

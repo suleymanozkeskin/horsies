@@ -36,8 +36,8 @@ pub enum CallName {
     Repeat,
     /// The call `RUN_FOR_KEY`.
     RunForKey,
-    /// The call `CALL_ANSWER`.
-    CallAnswer,
+    /// The call `HELD_ANSWER`.
+    HeldAnswer,
     /// The call `WAIT`.
     Wait,
     /// The call `WAIT_CHANGE`.
@@ -158,7 +158,7 @@ impl CallName {
         Self::Rerun,
         Self::Repeat,
         Self::RunForKey,
-        Self::CallAnswer,
+        Self::HeldAnswer,
         Self::Wait,
         Self::WaitChange,
         Self::WaitPublished,

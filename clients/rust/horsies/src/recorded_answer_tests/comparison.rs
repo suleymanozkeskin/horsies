@@ -12,7 +12,7 @@ use serde_json::{Map, Value};
 use super::debug_tree::Tree;
 
 /// Variants of an enum whose name does not repeat the name of the enum, with the kind of the record.
-const SHORT_NAMES: [(&str, &str); 19] = [
+const SHORT_NAMES: [(&str, &str); 20] = [
     ("ATTEMPT_CANCELLED", "CANCELLED"),
     ("ATTEMPT_COMPLETED", "COMPLETED"),
     ("ATTEMPT_ENDED", "ENDED"),
@@ -20,6 +20,7 @@ const SHORT_NAMES: [(&str, &str); 19] = [
     ("ATTEMPT_FAILED", "FAILED"),
     ("ATTEMPT_OPEN", "OPEN"),
     ("FIRED_RUN", "FIRED"),
+    ("FIRST_OF_LIST", "FIRST"),
     ("HELD_CALL_DEFINITION_NOT_NAMED", "NOT_NAMED"),
     ("HELD_CALL_DEFINITION_NOT_REGISTERED", "NOT_REGISTERED"),
     ("HELD_CALL_NOT_READABLE", "CALL_NOT_READABLE"),
@@ -69,9 +70,6 @@ const HOLDERS_OF_A_REASON: [&str; 5] = [
     "NOT_SIGNALED_OR_STARTED",
     "NOT_STARTED",
 ];
-
-/// The places of a wait member, with their variants.
-const PLACES: [(&str, &str); 3] = [("FIRST", "First"), ("SECOND", "Second"), ("THIRD", "Third")];
 
 /// Members that only name the variant of the object in Python. Here the variant itself says it.
 const MEMBERS_OF_THE_VARIANT: [(&str, &str, &str); 3] = [
@@ -151,7 +149,17 @@ fn is_same_text(recorded: &str, found: &str) -> bool {
     recorded == found || recorded == kind_text(found)
 }
 
-/// Whether the token `found` is the recorded number. The record has a time as its count of milliseconds.
+/// The microseconds of the `Debug` text of a `Duration` (`1.5s`, `20ms`, `3µs`).
+fn micros_of_duration(found: &str) -> Option<f64> {
+    let units = [("ms", 1e3), ("µs", 1.0), ("ns", 1e-3), ("s", 1e6)];
+    units.iter().find_map(|(unit, micros)| {
+        let count: f64 = found.strip_suffix(unit)?.parse().ok()?;
+        Some(count * micros)
+    })
+}
+
+/// Whether the token `found` is the recorded number. The record has a time as its count of milliseconds, and a length of
+/// time as its count of microseconds.
 fn is_same_number(recorded: &serde_json::Number, found: &str) -> bool {
     let millis = || Some(found.parse::<DateTime<Utc>>().ok()?.timestamp_millis());
     recorded.to_string() == found
@@ -161,6 +169,7 @@ fn is_same_number(recorded: &serde_json::Number, found: &str) -> bool {
         || recorded
             .as_i64()
             .is_some_and(|recorded| millis() == Some(recorded))
+        || micros_of_duration(found).is_some_and(|found| recorded.as_f64() == Some(found))
 }
 
 /// Whether `found` is the list of the bytes that the record has as a base64 text.
@@ -244,7 +253,8 @@ fn members_in_recorded_form(
         .into_iter()
         .map(|(name, member)| (name, member.clone()))
         .collect();
-    let is_held_call = kind.starts_with("DEFERRED_");
+    // `HELD_CALL_REFUSED_EVENT` and the like are facts about a held call.
+    let is_held_call = kind.starts_with("HELD_") && !kind.starts_with("HELD_CALL_");
     for (name, _) in &mut members {
         if is_held_call && name == "id" {
             "text".clone_into(name);
@@ -295,9 +305,6 @@ fn in_another_form(
             None => vec![format!("{at}: the {kind} is {found:?}")],
         })
     };
-    if let Some((_, place)) = PLACES.iter().find(|(of, _)| *of == kind) {
-        return member("value", inside(found, &[*place]));
-    }
     match kind {
         _ if HOLDERS_OF_A_REASON.contains(&kind) && !part_of_kind(kind, found).1 => {
             member("reason", inside(found, &["Err"]))
@@ -490,8 +497,8 @@ mod tests {
                 r#"Err(RunLimitFull(RunLimitFull { limit: "x" }))"#,
             ),
             (
-                json!({"kind": "SECOND", "value": {"kind": "COMPLETED", "value": 1}}),
-                "Second(Ok(Ended(Ok(1))))",
+                json!({"kind": "FIRST", "member": "waited", "answer": {"kind": "COMPLETED", "value": 1}}),
+                r#"First { member: "waited", answer: Ok(Ended(Ok(1))) }"#,
             ),
             (
                 json!([{"kind": "COMPLETED", "value": 1}]),
@@ -518,8 +525,11 @@ mod tests {
             [r#"outcome.kind: "WORKFLOW" is Token("Task")"#]
         );
         assert_eq!(
-            differences(&json!({"kind": "FIRST", "value": 1}), "Second(1)"),
-            [r#"outcome.value: the FIRST is Tuple("Second", [Token("1")])"#]
+            differences(
+                &json!({"kind": "FIRST", "member": "signal", "answer": 1}),
+                r#"First { member: "waited", answer: 1 }"#
+            ),
+            [r#"outcome.member: "signal" is Text("waited")"#]
         );
     }
 

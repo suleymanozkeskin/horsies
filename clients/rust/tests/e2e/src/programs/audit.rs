@@ -17,11 +17,11 @@ use std::convert::Infallible;
 use std::time::Duration;
 
 use horsies::{
-    AllOf, Attempt, AttemptStop, DefinitionRef, Definitions, DurableFunction, DurableFunctionCall,
-    DurableFunctionSpec, DurableRunRef, Execution, FirstOf1, Graph, GraphBuilder, GraphCall,
-    GraphEnd, GraphNodeEndReason, GraphRunRef, GraphSpec, HorsiesError, NoError, NodeEndReason,
-    NodeOutcome, NodeOutcomeValue, RunDeadline, RunStop, Signal, Task, TaskRunRef, TaskSpec,
-    Worker, WorkflowContext, outcomes_of,
+    AllOf, Attempt, AttemptStop, BoundedWaitAnswer, DefinitionRef, Definitions, DurableFunction,
+    DurableFunctionCall, DurableFunctionSpec, DurableRunRef, Execution, Graph, GraphBuilder,
+    GraphCall, GraphEnd, GraphNodeEndReason, GraphRunRef, GraphSpec, HorsiesError, NoError,
+    NodeEndReason, NodeOutcome, NodeOutcomeValue, RunDeadline, RunStop, Signal, Task, TaskRunRef,
+    TaskSpec, Worker, WorkflowContext, outcomes_of,
 };
 use serde::{Deserialize, Serialize};
 
@@ -390,9 +390,9 @@ macro_rules! async_program {
                     ctx: WorkflowContext,
                     input: ChildIn,
                 ) -> Result<WorkDone, RunStop<NoError>> {
-                    match ctx.wait_first((HOLD.arrival(),), HOLD_WINDOW).await {
-                        FirstOf1::First(_received) => Ok(WorkDone { name: input.name }),
-                        FirstOf1::TimeReached(_reached) => Ok(WorkDone {
+                    match ctx.wait(HOLD.arrival(), HOLD_WINDOW).await {
+                        BoundedWaitAnswer::Member(_received) => Ok(WorkDone { name: input.name }),
+                        BoundedWaitAnswer::TimeReached(_reached) => Ok(WorkDone {
                             name: format!("{} expired", input.name),
                         }),
                     }

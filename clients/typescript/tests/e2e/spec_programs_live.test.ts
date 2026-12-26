@@ -5,7 +5,7 @@
 
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
@@ -278,21 +278,12 @@ describe("frozen v10 standard programs against a live worker", () => {
     });
   });
 
-  it("durable_order: the live worker takes the order to the payment wait, takes the signal and replies (ported waitFirst form)", { timeout: TEST_TIMEOUT_MS }, async () => {
+  it("durable_order: the live worker takes the order to the payment wait, takes the signal and replies",{ timeout: TEST_TIMEOUT_MS }, async () => {
     const root = mkdtempSync(path.join(os.tmpdir(), "horsies-v10-live-ported-"));
     const dir = path.join(root, "programs", "durable_order");
 
     try {
       cpSync(path.join(PROGRAMS_ROOT, "durable_order"), dir, { recursive: true });
-
-      let text = readFileSync(path.join(dir, "workflow.ts"), "utf8");
-
-      text = text
-        .split("paymentEvent.payload.paymentId")
-        .join("paymentEvent.value.payload.paymentId")
-        .split("ctx.reply(paymentEvent,")
-        .join("ctx.reply(paymentEvent.value,");
-      writeFileSync(path.join(dir, "workflow.ts"), text);
 
       const workflowMod = await loadModule<{
         readonly processOrder: DurableFunctionDefinition<

@@ -135,7 +135,7 @@ impl ReadWire for ScheduleTargetArgs {
                 let priority: Option<Priority> =
                     read_member(from, "priority", CallField::Priority)?;
                 let after: Option<DeadlineAfter> =
-                    read_member(from, "deadline_after", CallField::DeadlineAfter)?;
+                    read_member(from, "deadline_after", CallField::StartWithin)?;
                 Ok(Self(ScheduleTarget::Task {
                     task_name: name.as_str().to_owned(),
                     priority: priority.map(|priority| priority.0),

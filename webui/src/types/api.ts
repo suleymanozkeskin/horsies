@@ -1011,8 +1011,27 @@ export interface HealthCheck {
   detail: string;
 }
 
+/** What a refusal of a held call is about: the state of the runs, the deploy, or a wrong call. */
+export type RefusedCallKind = 'REASON' | 'DEPLOY' | 'INVALID_CALL';
+
+export interface RefusedCallCode {
+  kind: RefusedCallKind;
+  code: string;
+  calls: number;
+}
+
+/** The held calls that were refused after the commit of their transaction. */
+export interface RefusedHeldCalls {
+  /** How far back the counts go. */
+  window_seconds: number;
+  /** Each code that refused a call, the most frequent first. */
+  by_code: RefusedCallCode[];
+}
+
 export interface Health {
   checks: HealthCheck[];
+  /** A fact, never a check: a refusal is a result of the call. */
+  refused_held_calls: RefusedHeldCalls;
 }
 
 /** The lists that need no run: the run list page chooses among them. */

@@ -118,13 +118,13 @@ export function program(): Program {
   });
 
   const fulfilBody = implement(fulfil, async (ctx, value) => {
-    const waited = await ctx.waitFirst([Paid.arrival({ matchKey: value.orderId })], { until: PAID_WINDOW });
+    const waited = await ctx.wait(Paid.arrival({ matchKey: value.orderId }), { until: PAID_WINDOW });
 
     if (waited.kind === "TIME_REACHED") {
       throw new Error(`${value.orderId}: no Paid signal within the bound`);
     }
 
-    if (waited.kind !== "FIRST") {
+    if (waited.kind !== "SIGNAL_RECEIVED") {
       throw new Error(`${value.orderId}: unexpected Paid wait ${JSON.stringify(waited)}`);
     }
 
