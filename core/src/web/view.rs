@@ -148,8 +148,9 @@ pub(crate) struct TaskEntryView {
     pub sent_at: DateTime<Utc>,
     #[serde(serialize_with = "utc")]
     pub due_at: DateTime<Utc>,
+    /// The latest time at which an attempt of the run may begin.
     #[serde(serialize_with = "optional_utc")]
-    pub deadline: Option<DateTime<Utc>>,
+    pub start_by: Option<DateTime<Utc>>,
     pub state: TaskRunStateCode,
     pub end_outcome: Option<RunEndKind>,
     #[serde(serialize_with = "optional_utc")]
@@ -175,7 +176,7 @@ impl From<&TaskListEntry> for TaskEntryView {
             max_attempts: entry.max_attempts,
             sent_at: entry.sent_at,
             due_at: entry.due_at,
-            deadline: entry.deadline,
+            start_by: entry.deadline,
             state: entry.state_code,
             end_outcome: entry.end_outcome,
             ended_at: entry.ended_at,
@@ -317,8 +318,9 @@ pub(crate) struct TaskRunView {
     pub sent_at: DateTime<Utc>,
     #[serde(serialize_with = "utc")]
     pub due_at: DateTime<Utc>,
+    /// The latest time at which an attempt of the run may begin.
     #[serde(serialize_with = "optional_utc")]
-    pub deadline: Option<DateTime<Utc>>,
+    pub start_by: Option<DateTime<Utc>>,
     pub lifecycle: LifecycleView,
 }
 
@@ -349,7 +351,7 @@ impl TaskRunView {
             trace_id: run.trace_id,
             sent_at: run.sent_at,
             due_at: run.due_at,
-            deadline: run.deadline,
+            start_by: run.deadline,
             lifecycle,
         })
     }

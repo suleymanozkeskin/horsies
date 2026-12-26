@@ -47,7 +47,7 @@ export function SeatCells({ busy, seats, stuck }: { busy: number; seats: number;
 function childWords(child: ChildFacts, seats: number | null): string {
   const deadline = child.drain.kind === 'running' ? ` Deadline ${formatRelative(child.drain.deadline)}.` : '';
   const of = seats === null ? '' : ` of ${seats}`;
-  return `${statusLabel(child.mode)} process ${child.pid}, ${statusLabel(child.state)}: ${child.occupants}${of} seats busy, ${child.stuck} stuck. ${CHILD_STATES[child.state].hint}${deadline}`;
+  return `${statusLabel(child.execution)} process ${child.pid}, ${statusLabel(child.state)}: ${child.occupants}${of} seats busy, ${child.stuck} stuck. ${CHILD_STATES[child.state].hint}${deadline}`;
 }
 
 function ChildBox({ child, seats }: { child: ChildFacts; seats: number | null }): ReactNode {
@@ -65,7 +65,7 @@ function ChildBox({ child, seats }: { child: ChildFacts; seats: number | null })
           ))}
         </span>
         <span className="font-mono text-10 whitespace-nowrap text-muted-foreground" aria-hidden>
-          {MODE_WORDS[child.mode]} {child.pid} · <b className="text-foreground">{seats === null ? child.occupants : `${child.occupants} / ${seats}`}</b>
+          {MODE_WORDS[child.execution]} {child.pid} · <b className="text-foreground">{seats === null ? child.occupants : `${child.occupants} / ${seats}`}</b>
           {child.state !== 'SERVING' && ` · ${statusLabel(child.state)}`}
           {child.drain.kind === 'running' && `, ${formatRelative(child.drain.deadline)}`}
         </span>
@@ -80,7 +80,7 @@ export function ChildProcesses({ snapshot, start }: { snapshot: WorkerSnapshot; 
   ) : (
     <ul className="flex flex-wrap gap-2" aria-label="Child processes">
       {snapshot.children.map(child => (
-        <ChildBox key={child.pid} child={child} seats={childrenOfMode(start, child.mode)?.seats_per_child ?? null} />
+        <ChildBox key={child.pid} child={child} seats={childrenOfMode(start, child.execution)?.seats_per_child ?? null} />
       ))}
     </ul>
   );
