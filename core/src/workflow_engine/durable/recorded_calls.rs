@@ -428,7 +428,7 @@ impl DurableContext {
     ) -> Result<ReplayDecision, DurableBodyError> {
         self.advance_cursor(&DurableReplayOp::RecordedCall {
             kind,
-            target: target_text.to_owned(),
+            target: target_text,
             input_digest: Some(input_digest),
         })
         .await

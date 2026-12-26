@@ -11,6 +11,8 @@
     clippy::unused_result_ok
 )]
 
+use std::sync::Arc;
+
 use crate::workflow_engine::durable::invalid_call::{InvalidDurableCall, StepHandleArgument};
 use chrono::{DateTime, Utc};
 
@@ -241,7 +243,7 @@ impl DurableContext {
     async fn wait_step_row(
         &mut self,
         plan: &WaitPlan,
-    ) -> Result<RecordedStepRow, DurableBodyError> {
+    ) -> Result<Arc<RecordedStepRow>, DurableBodyError> {
         self.validate_step_members(plan)?;
         let op = match plan.kind {
             StoredWaitKind::First => DurableReplayOp::WaitFirst {
@@ -252,7 +254,7 @@ impl DurableContext {
             },
         };
         match self.advance_cursor(&op).await? {
-            ReplayDecision::Replayed(row) => Ok(*row),
+            ReplayDecision::Replayed(row) => Ok(row),
             ReplayDecision::NewStep { step_seq } => self.record_new_wait(plan, step_seq).await,
         }
     }
@@ -261,7 +263,7 @@ impl DurableContext {
         &mut self,
         plan: &WaitPlan,
         step_seq: i32,
-    ) -> Result<RecordedStepRow, DurableBodyError> {
+    ) -> Result<Arc<RecordedStepRow>, DurableBodyError> {
         let _phase = self.phase.enter(WakeUpPhase::HorsiesDbCall);
         let deadline = self.database.work_deadline();
         let mut conn = self
@@ -275,9 +277,10 @@ impl DurableContext {
         tx.commit(deadline).await.map_err(BrokerError::from)?;
         self.open_steps = recorded.open_steps;
         self.next_ended_rank = recorded.next_ended_rank;
+        let row = Arc::new(recorded.row);
         self.cursor
-            .register_persisted_step(recorded.row.clone(), recorded.outcome);
-        Ok(recorded.row)
+            .register_persisted_step_shared(Arc::clone(&row), recorded.outcome);
+        Ok(row)
     }
 
     pub(in crate::workflow_engine::durable) fn own_location(&self) -> WorkflowRunLocation {

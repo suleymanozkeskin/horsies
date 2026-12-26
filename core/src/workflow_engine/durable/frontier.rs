@@ -1725,7 +1725,7 @@ impl DurableContext {
             req.plain_input.replay_bytes(),
         );
         let op = DurableReplayOp::TaskStep {
-            task_name: req.task_name.clone(),
+            task_name: &req.task_name,
             input_digest,
         };
         let step_seq = match self
@@ -2340,7 +2340,7 @@ impl DurableContext {
             req.plain_input.replay_bytes(),
         );
         let op = DurableReplayOp::ChildWorkflow {
-            workflow_name: req.workflow_name.clone(),
+            workflow_name: &req.workflow_name,
             version: req.version,
             input_digest,
         };
@@ -3264,7 +3264,7 @@ impl DurableContext {
         }
 
         let op = DurableReplayOp::StopSteps {
-            member_step_seqs: member_seqs.clone(),
+            member_step_seqs: &member_seqs,
         };
         let step_seq = match self.advance_cursor(&op).await? {
             ReplayDecision::Replayed(row) => {
@@ -3856,9 +3856,7 @@ impl DurableContext {
     /// (`DurableBodyError::Quarantine`); a swallowed suspend, a full segment,
     /// a lost claim and a failed statement as for [`Self::record`].
     pub async fn patch(&mut self, patch_id: &str) -> Result<bool, DurableBodyError> {
-        let op = DurableReplayOp::Patch {
-            patch_id: patch_id.to_owned(),
-        };
+        let op = DurableReplayOp::Patch { patch_id };
         self.cursor
             .guard_not_suspended()
             .map_err(|mismatch| self.replay_mismatch_error(mismatch))?;
@@ -4034,10 +4032,7 @@ impl DurableContext {
     ) -> Result<(), DurableBodyError> {
         let input_digest =
             compute_durable_input_digest(DurableStepKind::PublishedValue, name, plain_value);
-        let op = DurableReplayOp::Publish {
-            name: name.to_owned(),
-            input_digest,
-        };
+        let op = DurableReplayOp::Publish { name, input_digest };
         let step_seq = match self.advance_with_input(&op, plain_value).await? {
             ReplayDecision::Replayed(row) => {
                 if row.state == DurableStepState::Succeeded {
@@ -4214,7 +4209,7 @@ impl DurableContext {
         let input_digest =
             compute_durable_input_digest(DurableStepKind::InlineTask, task_name, &plain_input);
         let op = DurableReplayOp::InlineStep {
-            task_name: task_name.to_owned(),
+            task_name,
             input_digest,
         };
         let advanced = self.advance_start(&op, &plain_input).await?;
@@ -4534,7 +4529,7 @@ impl DurableContext {
         let input_digest =
             compute_durable_input_digest(DurableStepKind::DatabaseTask, task_name, &plain_input);
         let op = DurableReplayOp::DatabaseStep {
-            task_name: task_name.to_owned(),
+            task_name,
             input_digest,
         };
         let advanced = self.advance_start(&op, &plain_input).await?;
@@ -4941,7 +4936,7 @@ impl DurableContext {
     /// The decision of the journal for a call that stores no input.
     pub(super) async fn advance_cursor(
         &mut self,
-        op: &DurableReplayOp,
+        op: &DurableReplayOp<'_>,
     ) -> Result<ReplayDecision, DurableBodyError> {
         self.advance_call(op, None).await
     }
@@ -4951,7 +4946,7 @@ impl DurableContext {
     /// changed.
     pub(super) async fn advance_with_input(
         &mut self,
-        op: &DurableReplayOp,
+        op: &DurableReplayOp<'_>,
         live_input: &[u8],
     ) -> Result<ReplayDecision, DurableBodyError> {
         self.advance_call(op, Some(live_input)).await
@@ -4962,7 +4957,7 @@ impl DurableContext {
     /// accepted stop ([`StopCheck::WithTheLock`]).
     async fn advance_start(
         &mut self,
-        op: &DurableReplayOp,
+        op: &DurableReplayOp<'_>,
         live_input: &[u8],
     ) -> Result<ReplayDecision, DurableBodyError> {
         self.advance_journal(op, Some(live_input)).await
@@ -4973,14 +4968,14 @@ impl DurableContext {
     /// ([`Self::persist_recorded_value`]).
     async fn advance_record(
         &mut self,
-        op: &DurableReplayOp,
+        op: &DurableReplayOp<'_>,
     ) -> Result<ReplayDecision, DurableBodyError> {
         self.advance_journal(op, None).await
     }
 
     async fn advance_call(
         &mut self,
-        op: &DurableReplayOp,
+        op: &DurableReplayOp<'_>,
         live_input: Option<&[u8]>,
     ) -> Result<ReplayDecision, DurableBodyError> {
         let decision = self.advance_journal(op, live_input).await?;
@@ -4989,7 +4984,7 @@ impl DurableContext {
 
     async fn advance_journal(
         &mut self,
-        op: &DurableReplayOp,
+        op: &DurableReplayOp<'_>,
         live_input: Option<&[u8]>,
     ) -> Result<ReplayDecision, DurableBodyError> {
         self.write_staged_segment_refusals().await?;
