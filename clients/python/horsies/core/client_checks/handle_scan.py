@@ -33,6 +33,17 @@ def _first_parameter(function: Callable[..., object]) -> str | None:
 class HandleScanner(ABC):
     """The scan of one function whose parameter `handle` holds the horsies object of the scan."""
 
+    __slots__ = (
+        '_called_members',
+        '_followed_names',
+        '_function',
+        '_handle',
+        '_helpers',
+        '_local_names',
+        '_source',
+        '_visited',
+    )
+
     def __init__(self, function: Callable[..., object], function_tree: ast.AST) -> None:
         self._function = function
         self._handle = _first_parameter(function)

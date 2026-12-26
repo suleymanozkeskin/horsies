@@ -1114,7 +1114,7 @@ def _read_never(value: object, errors: Mapping[str, type] | None) -> Never:
 
 
 class _Sentinel:
-    pass
+    __slots__ = ()
 
 
 _NOT_HANDLED: Final[_Sentinel] = _Sentinel()

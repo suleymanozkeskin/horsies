@@ -453,14 +453,14 @@ def config_bound_problems(
         for key, value in worker_settings.items():
             if key not in ('launch', 'parent_cpu', 'child_preload'):
                 _unreadable_values(f'worker.{key}', value, found)
-    for name in map(_shown, duplicate_app_databases):
-        found.append(
-            _problem(
-                CheckProblemCode.APP_DATABASE_NAME_REPEATED,
-                f'config app_databases.{name}',
-                f'app database `{name}` is listed twice; each app database has one entry',
-            )
+    found.extend(
+        _problem(
+            CheckProblemCode.APP_DATABASE_NAME_REPEATED,
+            f'config app_databases.{name}',
+            f'app database `{name}` is listed twice; each app database has one entry',
         )
+        for name in map(_shown, duplicate_app_databases)
+    )
     # SAFETY: `compile_client_config` always writes the `telemetry` section as a mapping.
     telemetry = cast('Mapping[str, object]', config['telemetry'])
     logs = _choice_problem('telemetry.logs', telemetry['logs'], LogFormat)

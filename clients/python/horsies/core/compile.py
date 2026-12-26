@@ -206,9 +206,8 @@ def _queue_declarations(definitions: Definitions) -> list[BridgeDict]:
     from horsies._definitions import Task
 
     queues: list[Queue] = [t._execution.queue for t in definitions._tasks if isinstance(t, Task)]
-    for wf in definitions._workflows:
-        # SAFETY: `AnyWorkflow` has one subclass, `_WorkflowBase`, whose subclasses are `DurableFunction` and `Graph`; `WorkflowDefinition` is that union.
-        queues.append(cast('WorkflowDefinition', wf)._execution.queue)
+    # SAFETY: `AnyWorkflow` has one subclass, `_WorkflowBase`, whose subclasses are `DurableFunction` and `Graph`; `WorkflowDefinition` is that union.
+    queues.extend(cast('WorkflowDefinition', wf)._execution.queue for wf in definitions._workflows)
     distinct: list[BridgeDict] = []
     seen: list[BridgeDict] = []
     for queue in queues:
@@ -514,9 +513,9 @@ class _WorkflowDeclaration:
 
         A version of another form is not merged into the form: the core reports `WORKFLOW_FORM_MISMATCH`. The client
         reports none of these codes itself. Effects: it changes this declaration only."""
-        for signal in signals:
-            if all(signal.facts() != existing.facts() for existing in self.signals):
-                self.signals.append(signal)
+        self.signals.extend(
+            signal for signal in signals if all(signal.facts() != existing.facts() for existing in self.signals)
+        )
         for index, entry in enumerate(published):
             value_name = entry[0]
             times_in_version = sum(1 for name, _ in published[: index + 1] if name == value_name)
@@ -1267,9 +1266,7 @@ def _add_scanned_graph_targets(
     (`DEFINITION_REFERENCED_NOT_LISTED`). A target of a checked graph is not added here: `_merge_listed_targets` added a
     listed one, and the core refuses an unlisted one at its node (`NODE_DEFINITION_NOT_IN_DEFINITIONS`)."""
     known = {(item['kind'], item['name']) for item in step_definitions} | set(in_checked_graphs)
-    for kind, name in dict.fromkeys(named):
-        if (kind, name) not in known:
-            step_definitions.append({'kind': kind, 'name': name})
+    step_definitions.extend({'kind': kind, 'name': name} for kind, name in dict.fromkeys(named) if (kind, name) not in known)
 
 
 def _enrich_workflow_version_targets(app_defs: BridgeDict, definitions: Definitions, found: ClientCheckFindings) -> None:

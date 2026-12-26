@@ -161,6 +161,8 @@ def _shared_literals(place: str, values: Sequence[object]) -> Iterator[SharedFor
 class _EncodedValueBesideNone:
     """Stands for the `EncodedValue` of a union that has `None` too: in such a union, a null is `None`."""
 
+    __slots__ = ()
+
 
 # SAFETY: `members` are the members of a union: Python type expressions, which the standard library has no type for.
 def _compared_members(members: Sequence[object]) -> list[tuple[object, object]]:
@@ -361,6 +363,8 @@ class _CommonForms:
     A type can hold itself, so the answer for a pair of types can need the answer for the same pair. A pair starts with no
     common form, and all pairs are read again with the answers so far until no answer changes. An answer changes at most
     twice (nothing, one value, two values), so the rounds end."""
+
+    __slots__ = ('_answers', '_compared', '_has_new_answer', '_read_in_this_round')
 
     def __init__(self) -> None:
         self._answers: dict[object, _CommonForm] = {}
