@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { Definitions, defineTask, Duration, h, Horsies, HorsiesDefect, Queue, RunFilter, ScheduleSet } from "../../horsies/src/index.ts";
+import { Definitions, defineTask, Duration, h, Horsies, HorsiesDefect, OutputLimit, Queue, RunFilter, ScheduleSet } from "../../horsies/src/index.ts";
 
 /** An object that the type of the call refuses, as a program with no type check gives it. */
 function untyped(value: object): never {
@@ -22,6 +22,10 @@ test("a definition function refuses an unknown key and names the definition", ()
   assert.throws(() => Queue("typo_queue", untyped({ priority: 1, prio: 2 })), defectNames("typo_queue", "prio"));
   assert.throws(() => ScheduleSet(untyped({ name: "typo_set", schedules: [], schedule: [] })), defectNames("typo_set", "schedule"));
   assert.throws(() => Definitions(untyped({ task: [] })), defectNames("Definitions", "task"));
+});
+
+test("a task with an output limit is accepted", () => {
+  assert.doesNotThrow(() => defineTask({ ...task, outputLimit: OutputLimit.UNLIMITED }));
 });
 
 test("a run filter builder refuses an unknown key, so a typo never widens a list", () => {

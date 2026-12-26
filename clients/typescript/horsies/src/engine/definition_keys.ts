@@ -31,7 +31,7 @@ import type { OptionKeys } from "./option_keys.ts";
 
 export const TASK_KEYS: OptionKeys<TaskDeclarationParts<unknown, unknown, never> & TaskExecution> = {
   name: true, input: true, output: true, errors: true, timeout: true, queue: true, retry: true, retention: true,
-  published: true, runLimit: true, execution: true, cancelGrace: true, onStopRequest: true,
+  published: true, runLimit: true, execution: true, cancelGrace: true, onStopRequest: true, outputLimit: true,
 };
 
 export const DATABASE_STEP_TASK_KEYS: OptionKeys<Parameters<defineDatabaseStepTaskApi>[0]> = {
