@@ -62,7 +62,7 @@ use crate::core::history::identity::keys::input_field_limit_key_digest;
 use crate::core::history::identity::uuid7::mint_task_id;
 use crate::core::value_codec::{
     decode_stored_bytes, encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec,
-    ValueCodecError, RECORDED_VALUE_MAXIMUM,
+    ValueCodecError, RECORDED_VALUE_MAXIMUM, STORED_VALUE_MAXIMUM,
 };
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, Transaction, TypedStatement, WorkDeadline,
@@ -919,6 +919,9 @@ pub enum RecordBegun {
 pub enum RecordComputed {
     /// The plain bytes of the computed value.
     Value(Vec<u8>),
+    /// The JSON of the computed value is above `STORED_VALUE_MAXIMUM`: the host stopped to write it, so its size is
+    /// not known.
+    AboveStoredMaximum,
     /// The compute function raised.
     Raised {
         error_type: BoundedText,
@@ -3651,8 +3654,10 @@ impl DurableContext {
     }
 
     /// Ends a recorded value with what the host computed. A value is stored
-    /// (`RECORDED_VALUE_MAXIMUM` = 1 MiB); a raised compute quarantines the
-    /// run with the code raised in the compute function.
+    /// (`RECORDED_VALUE_MAXIMUM` = 1 MiB); a value above that bound, or above
+    /// the bound of the host's encoder, ends the step failed
+    /// `VALUE_TOO_LARGE_TO_RECORD`; a raised compute quarantines the run with
+    /// the code raised in the compute function.
     ///
     /// Errors: the quarantine of a raised compute; the errors of storing the
     /// value as in any recorded call.
@@ -3662,8 +3667,22 @@ impl DurableContext {
         computed: RecordComputed,
     ) -> Result<DurableStepOutcome, DurableBodyError> {
         self.pending_record = None;
+        let max_recorded = RECORDED_VALUE_MAXIMUM.min(self.stored_value_limit);
+        let meta =
+            DurableStepMetadata::for_record(USER_RECORD_NAME, DurableRecordSubtype::UserRecord);
         let plain_bytes = match computed {
             RecordComputed::Value(bytes) => bytes,
+            RecordComputed::AboveStoredMaximum => {
+                let refused = RecordFailure::TooLarge {
+                    message: format!(
+                        "recorded value {:?} is above {STORED_VALUE_MAXIMUM} bytes and exceeds limit {max_recorded}",
+                        meta.target_name
+                    ),
+                };
+                return self
+                    .persist_record(slot.step_seq, meta, &[], Err(refused))
+                    .await;
+            }
             RecordComputed::Raised {
                 error_type,
                 message,
@@ -3674,9 +3693,6 @@ impl DurableContext {
                 )))
             }
         };
-        let max_recorded = RECORDED_VALUE_MAXIMUM.min(self.stored_value_limit);
-        let meta =
-            DurableStepMetadata::for_record(USER_RECORD_NAME, DurableRecordSubtype::UserRecord);
         self.persist_recorded_value(slot.step_seq, meta, &plain_bytes, max_recorded)
             .await
     }
@@ -4071,7 +4087,8 @@ impl DurableContext {
         F: FnMut(InlineAttemptFacts, Vec<u8>) -> Fut,
         Fut: Future<Output = Result<Vec<u8>, InlineStepBodyError>> + Send,
     {
-        config.stored_value_limit = config.stored_value_limit.min(self.stored_value_limit);
+        // The limit that the cluster registered judges the output, not the one that the client declares.
+        config.stored_value_limit = self.stored_value_limit;
         let input_digest =
             compute_durable_input_digest(DurableStepKind::InlineTask, task_name, &plain_input);
         let op = DurableReplayOp::InlineStep {
@@ -4373,7 +4390,8 @@ impl DurableContext {
             Box<dyn Future<Output = Result<Vec<u8>, DatabaseStepBodyError>> + Send + 'a>,
         >,
     {
-        config.stored_value_limit = config.stored_value_limit.min(self.stored_value_limit);
+        // The limit that the cluster registered judges the output, not the one that the client declares.
+        config.stored_value_limit = self.stored_value_limit;
         let input_digest =
             compute_durable_input_digest(DurableStepKind::DatabaseTask, task_name, &plain_input);
         let op = DurableReplayOp::DatabaseStep {
@@ -5387,8 +5405,7 @@ impl DurableContext {
         plain_bytes: &[u8],
         max_bytes: usize,
     ) -> Result<DurableStepOutcome, DurableBodyError> {
-        let meta_bytes = meta.encode();
-        let encoded_res = encode_stored_bytes(
+        let encoded = encode_stored_bytes(
             Some(self.codec.as_ref()),
             plain_bytes,
             &CodecContext {
@@ -5396,7 +5413,24 @@ impl DurableContext {
                 role: CodecRole::RecordedValue,
             },
             Some(max_bytes),
-        );
+        )
+        .map_err(|cause| RecordFailure::of_codec(cause, &meta));
+        self.persist_record(step_seq, meta, plain_bytes, encoded)
+            .await
+    }
+
+    /// Writes the step of a recorded value: succeeded with its stored bytes, or failed `VALUE_TOO_LARGE_TO_RECORD`.
+    /// `plain_bytes` are the answer of a value that was stored.
+    ///
+    /// Errors: the codec refused the value for another cause than its size, and the errors of the transaction.
+    async fn persist_record(
+        &mut self,
+        step_seq: i32,
+        meta: DurableStepMetadata,
+        plain_bytes: &[u8],
+        encoded: Result<Vec<u8>, RecordFailure>,
+    ) -> Result<DurableStepOutcome, DurableBodyError> {
+        let meta_bytes = meta.encode();
 
         let _phase = self.phase.enter(WakeUpPhase::HorsiesDbCall);
         let deadline = self.database.work_deadline();
@@ -5418,7 +5452,7 @@ impl DurableContext {
                 read_clock_and_stored_value_limit_in(&mut tx, self.log, deadline).await?;
             let rank = run.next_ended_rank;
 
-            match encoded_res {
+            match encoded {
                 Ok(stored_bytes) => {
                     let ins_step_sql = format!(
                         "INSERT INTO horsies.{} ( \
@@ -5549,24 +5583,10 @@ impl DurableContext {
                         false,
                     ))
                 }
-                Err(
-                    ValueCodecError::RecordedValueTooLarge {
-                        actual: stored_bytes,
-                        limit: limit_bytes,
-                    }
-                    | ValueCodecError::StoredSizeExceeded {
-                        actual: stored_bytes,
-                        limit: limit_bytes,
-                        ..
-                    },
-                ) => {
+                Err(RecordFailure::TooLarge { message: msg }) => {
                     let code = ERROR_CODE_VALUE_TOO_LARGE_TO_RECORD;
                     let err_id =
                         lookup_engine_error_code_id_in(&mut tx, self.log, code, deadline).await?;
-                    let msg = format!(
-                        "recorded value {:?} size {} exceeds limit {}",
-                        meta.target_name, stored_bytes, limit_bytes
-                    );
                     let env = encode_step_error_envelope(code, Some(&msg), None);
                     self.insert_failed_step_in_tx(
                         &mut tx,
@@ -5622,7 +5642,7 @@ impl DurableContext {
                         true,
                     ))
                 }
-                Err(cause) => Err(end_of_codec_refusal(
+                Err(RecordFailure::Codec(cause)) => Err(end_of_codec_refusal(
                     step_seq,
                     UnreadableRecord::ValueToStore,
                     "the recorded value",
@@ -5646,6 +5666,36 @@ impl DurableContext {
                 let _ = tx.roll_back(deadline).await;
                 Err(err)
             }
+        }
+    }
+}
+
+/// Why a recorded value is not stored.
+#[derive(Debug)]
+enum RecordFailure {
+    /// The value is above a size limit. The step ends failed `VALUE_TOO_LARGE_TO_RECORD` with this message.
+    TooLarge { message: String },
+    /// The value codec refused the value for another cause.
+    Codec(ValueCodecError),
+}
+
+impl RecordFailure {
+    /// The failure for the refusal `cause` of the value of the record `meta`. Pure.
+    fn of_codec(cause: ValueCodecError, meta: &DurableStepMetadata) -> Self {
+        match cause {
+            ValueCodecError::RecordedValueTooLarge { actual, limit }
+            | ValueCodecError::StoredSizeExceeded { actual, limit, .. } => Self::TooLarge {
+                message: format!(
+                    "recorded value {:?} size {actual} exceeds limit {limit}",
+                    meta.target_name
+                ),
+            },
+            other @ (ValueCodecError::KeyTextTooLong { .. }
+            | ValueCodecError::CodecPanicked { .. }
+            | ValueCodecError::CodecReturnedFailure { .. }
+            | ValueCodecError::CodecMissingForEncodedValue { .. }
+            | ValueCodecError::MalformedHeader { .. }
+            | ValueCodecError::Erased(_)) => Self::Codec(other),
         }
     }
 }
@@ -6852,7 +6902,7 @@ async fn run_and_write_end(
 
 /// The message of the failure of a run whose result is above the stored
 /// value limit.
-const RESULT_TOO_LARGE_MESSAGE: &str =
+pub(crate) const RESULT_TOO_LARGE_MESSAGE: &str =
     "the result of the durable function is above the stored value limit";
 
 /// Whether the result `plain_output` of the run is above its stored value

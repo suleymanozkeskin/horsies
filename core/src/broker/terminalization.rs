@@ -37,7 +37,9 @@ use self::batch_statement::{
     answer_of_rows, broken_answer, BatchAnswer, BatchArguments, EndColumns, CALL_END_TASK_RUN_BATCH,
 };
 use crate::broker::contract_breach::ContractBreach;
-use crate::broker::core_rows::{query_in, query_leaf_in, query_on, RowDecodeError, StatementLog};
+use crate::broker::core_rows::{
+    column, query_in, query_leaf_in, query_on, RowDecodeError, StatementLog,
+};
 use crate::broker::error::BrokerError;
 use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
@@ -57,6 +59,7 @@ use crate::db::{
     BoundStatement, CheckoutClass, CorePool, IsolationLevel, NotSentCause, ParameterType,
     PooledConnection, StatementFailure, ToSql, Transaction, TypedStatement, WorkDeadline,
 };
+use crate::workflow_engine::engine_clock::stored_value_limit_bytes;
 
 static CALL_END_DIRECT_STEP_TASK_BATCH: TypedStatement = TypedStatement::new(
     "terminalization_call_end_direct_step_task_batch",
@@ -121,6 +124,12 @@ static CALL_END_DIRECT_STEP_TASK_BATCH: TypedStatement = TypedStatement::new(
 
 /// Locks the entries of ends that need more than one batch, in the ascending
 /// id order in which every writer of several entries locks them.
+static READ_REGISTERED_LIMIT: TypedStatement = TypedStatement::new(
+    "terminalization_read_registered_limit",
+    "SELECT stored_value_limit FROM horsies.horsies_cluster_settings LIMIT 1",
+    &[],
+);
+
 static LOCK_ENTRIES_OF_SEVERAL_BATCHES: TypedStatement = TypedStatement::new(
     "terminalization_lock_entries_of_several_batches",
     "SELECT task_run_id \
@@ -379,6 +388,20 @@ impl EndBatchTime {
     }
 }
 
+/// Whether a value above [`EndBatchOptions::stored_value_limit`] is refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ValueAboveLimit {
+    /// The end is recorded with `RESULT_TOO_LARGE`.
+    Refused,
+    /// The write reads the limit that the cluster registered, and refuses the
+    /// value only above that one. A worker that declares a lower limit than a
+    /// newer registration so refuses no value that the cluster takes. A write
+    /// with no value above its limit reads nothing: a worker that declares a
+    /// higher limit than a newer registration keeps its own limit until it
+    /// stops, because a read for each end costs more than that window.
+    JudgedByTheRegisteredLimit,
+}
+
 /// What a batch does at the lock of a workflow run or of a limit key that another transaction holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HeldLocks {
@@ -406,6 +429,9 @@ pub struct EndBatchOptions {
     /// Stored byte limit enforced on `result` and `error_data` after codec framing.
     /// Defaults to [`STORED_VALUE_MAXIMUM`] (256 MiB).
     pub stored_value_limit: usize,
+    /// What a value above `stored_value_limit` gives (defaults to
+    /// [`ValueAboveLimit::Refused`]).
+    pub above_limit: ValueAboveLimit,
     /// Pool checkout class (defaults to [`CheckoutClass::Reserved`] so end writes
     /// never wait behind the reserve gate).
     pub checkout_class: CheckoutClass,
@@ -419,6 +445,7 @@ impl Default for EndBatchOptions {
     fn default() -> Self {
         Self {
             stored_value_limit: STORED_VALUE_MAXIMUM,
+            above_limit: ValueAboveLimit::Refused,
             checkout_class: CheckoutClass::Reserved,
             time: EndBatchTime::ReadByTheEnd,
             held_locks: HeldLocks::WaitUntilFree,
@@ -436,16 +463,19 @@ impl EndBatchOptions {
         }
     }
 
-    /// The options of a worker of a cluster whose registered stored value
-    /// limit is `limit_bytes` (registration keeps it from
-    /// `STORED_VALUE_MIN_BYTES` to [`STORED_VALUE_MAXIMUM`]).
+    /// The options of a worker whose definitions declare the stored value
+    /// limit `limit_bytes` (registration keeps it from
+    /// `STORED_VALUE_MIN_BYTES` to [`STORED_VALUE_MAXIMUM`]). The limit that the
+    /// cluster registered last judges a value above it
+    /// ([`ValueAboveLimit::JudgedByTheRegisteredLimit`]).
     ///
     /// Defect: a `limit_bytes` that does not fit `usize`; registration
     /// never lets one through.
-    pub fn of_registered_limit(limit_bytes: u64) -> Self {
+    pub fn of_declared_limit(limit_bytes: u64) -> Self {
         Self {
             stored_value_limit: usize::try_from(limit_bytes)
                 .expect("a registered stored value limit fits usize"),
+            above_limit: ValueAboveLimit::JudgedByTheRegisteredLimit,
             ..Self::default()
         }
     }
@@ -1052,6 +1082,52 @@ fn encode_error_data(
     }
 }
 
+/// Whether the registered limit must be read before `prepared` is written: a
+/// value of it is above the limit of `options`, and that limit is not the last
+/// word. Pure.
+fn needs_the_registered_limit(options: EndBatchOptions, prepared: &[PreparedEndItem]) -> bool {
+    match options.above_limit {
+        ValueAboveLimit::Refused => false,
+        ValueAboveLimit::JudgedByTheRegisteredLimit => prepared
+            .iter()
+            .any(|item| item.converted_to_result_too_large),
+    }
+}
+
+/// `prepared` under the registered limit in `rows`, the answer of
+/// [`READ_REGISTERED_LIMIT`]. A registered limit that is not higher than the one
+/// of `options`, or a cluster with no settings row, changes nothing. Pure but for
+/// the codec.
+///
+/// Errors: as [`prepare_items`], and a row that does not decode.
+fn prepared_under_registered_limit(
+    rows: &[tokio_postgres::Row],
+    codec: Option<&dyn ValueCodec>,
+    items: &[EndTaskRunItem],
+    options: EndBatchOptions,
+    prepared: Vec<PreparedEndItem>,
+) -> Result<Vec<PreparedEndItem>, TerminalizationError> {
+    let Some(row) = rows.first() else {
+        return Ok(prepared);
+    };
+    let stored: i64 =
+        column(row, &READ_REGISTERED_LIMIT, "stored_value_limit").map_err(BrokerError::from)?;
+    let registered = stored_value_limit_bytes(READ_REGISTERED_LIMIT.name(), stored)
+        .map_err(BrokerError::from)?;
+    if registered <= options.effective_stored_value_limit() {
+        return Ok(prepared);
+    }
+    prepare_items(
+        codec,
+        items,
+        EndBatchOptions {
+            stored_value_limit: registered,
+            above_limit: ValueAboveLimit::Refused,
+            ..options
+        },
+    )
+}
+
 /// Executes a unified end batch (up to [`END_BATCH_MAXIMUM`] items) inside an
 /// existing `READ COMMITTED` transaction without committing it.
 ///
@@ -1070,6 +1146,11 @@ pub async fn end_task_run_batch_in_tx(
     }
 
     let mut prepared = prepare_items(codec, items, options)?;
+    if needs_the_registered_limit(options, &prepared) {
+        let read = READ_REGISTERED_LIMIT.bind().finish();
+        let rows = query_in(tx, log, &read, deadline).await?;
+        prepared = prepared_under_registered_limit(&rows, codec, items, options, prepared)?;
+    }
 
     prepared.sort_by_key(|item| item.task_run_id);
     end_prepared_in_tx(tx, log, &prepared, options, deadline).await
@@ -1118,6 +1199,11 @@ pub(crate) async fn end_task_run_batch_on(
         return Ok(EndTaskRunBatchOutcome::default());
     }
     let mut prepared = prepare_items(codec, items, options)?;
+    if needs_the_registered_limit(options, &prepared) {
+        let read = READ_REGISTERED_LIMIT.bind().finish();
+        let rows = query_on(connection, log, &read, deadline).await?;
+        prepared = prepared_under_registered_limit(&rows, codec, items, options, prepared)?;
+    }
     prepared.sort_by_key(|item| item.task_run_id);
     if !pool.commit_has_a_duty() {
         let columns = EndColumns::of(&prepared);
@@ -1879,17 +1965,64 @@ mod tests {
         }
     }
 
-    /// The options of a registered limit carry that limit, and keep the
+    /// The options of a declared limit carry that limit, and keep the
     /// pool class of the default.
     #[test]
-    fn options_of_a_registered_limit_carry_the_limit() {
-        let options = EndBatchOptions::of_registered_limit(65_536);
+    fn options_of_a_declared_limit_carry_the_limit() {
+        let options = EndBatchOptions::of_declared_limit(65_536);
         assert_eq!(options.stored_value_limit, 65_536);
         assert_eq!(options.effective_stored_value_limit(), 65_536);
         assert_eq!(
             options.checkout_class,
             EndBatchOptions::default().checkout_class
         );
+    }
+
+    /// A worker that declares 1 KiB ends a run in a cluster that registered
+    /// `registered` bytes. The JSON text of the result has `text` bytes, and the
+    /// stored value has one byte more. The answer: whether the result is stored.
+    async fn result_is_stored(
+        fx: &TaskSendFixture,
+        name: &str,
+        registered: i64,
+        text: usize,
+    ) -> bool {
+        sql::query("UPDATE horsies.horsies_cluster_settings SET stored_value_limit = $1")
+            .bind(registered)
+            .execute(&fx.pool)
+            .await
+            .expect("the settings row is written");
+        let fence = send_and_begin(fx, name, 1, None, None).await;
+        let result = Some(vec![b'1'; text]);
+        let items = [EndTaskRunItem::worker_completed(
+            fence,
+            fx.period_14d_class,
+            result,
+        )];
+        let options = EndBatchOptions::of_declared_limit(1_024);
+        let ended = end_task_run_batch(&fx.core, StatementLog::Off, None, &items, options, None)
+            .await
+            .expect("the batch ends");
+        match ended.results.as_slice() {
+            [(
+                _,
+                EndTaskRunItemOutcome::Applied {
+                    converted_to_result_too_large,
+                    ..
+                },
+            )] => !converted_to_result_too_large,
+            other => panic!("the end is applied: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn the_registered_limit_judges_a_result_above_the_limit_that_the_worker_declares() {
+        let fx = TaskSendFixture::new().await;
+        seed_error_codes(&fx).await;
+        assert!(result_is_stored(&fx, "raised", 4_096, 4_095).await);
+        assert!(!result_is_stored(&fx, "over-raised", 4_096, 4_096).await);
+        assert!(result_is_stored(&fx, "same", 1_024, 1_023).await);
+        assert!(!result_is_stored(&fx, "over-same", 1_024, 1_024).await);
     }
 
     #[tokio::test]

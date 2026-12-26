@@ -427,6 +427,12 @@ impl EndPathLatch {
     pub fn enter(&self) -> EndPathEntry {
         self.latch.enter(&self.cancel)
     }
+
+    /// The answer of [`end_path_step`] for the run of this latch: adds
+    /// `work` to the count of that run, then reads its stop.
+    pub fn step(&self, work: u64) -> EndPathStep {
+        self.cancel.end_path_step(work)
+    }
 }
 
 /// The latch of the current run, read as [`enter_end_path`] reads the run.

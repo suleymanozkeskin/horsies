@@ -1,6 +1,7 @@
 // Horsies application runtime: static `check`, native host callbacks,
 // `createHorsiesApp`, and `Horsies.create`.
 
+import { STORED_VALUE_MAXIMUM } from "../_catalog/defaults.ts";
 import { withChildStartHook } from "./child_start_hook.ts";
 import { applyLogFormat } from "./log_format.ts";
 import { readSeatMarker } from "./seat_marker.ts";
@@ -138,8 +139,10 @@ import type {
   WaitWorkflowRunAnsEndedDetail,
   WorkflowRunForKeyAns,
 } from "../_catalog/wire_ops.ts";
-import { bodyOutcomeEndAnswer, encodeReturnedFailedOutcomeCause, judgeBodyEnd, thrownEndText } from "./body_end.ts";
+import { bodyOutcomeEndAnswer, judgeBodyEnd, returnedOutcomeAnswer, thrownEndText } from "./body_end.ts";
 import { LOOP_MARKS_OFF } from "./loop_marks.ts";
+import { WalkWork, atOnce, inTurns } from "./pieces.ts";
+import type { Pieces } from "./pieces.ts";
 import type { LoopMarks } from "./loop_marks.ts";
 import { createAttempt, registerNoWaitAppFactory } from "./attempt.ts";
 import { getAddon, LARGEST_BRIDGE_COUNT, unwrapAsync, unwrapSync, wrapNativeCallback } from "./bridge.ts";
@@ -234,7 +237,9 @@ import {
   completed,
   decodeEncodedError,
   decodeEncodedValue,
+  decodeInPieces,
   decodeSchemaBytes,
+  encodeInPieces,
   encodeSchemaBytes,
   endReason,
   notCompleted,
@@ -242,7 +247,8 @@ import {
   reviveDeclaredOrSystemError,
   schemaTypeText,
 } from "./schema.ts";
-import { schemaFailed, schemaOk } from "./schema.ts";
+import { encodeRefusalCode, h, schemaFailed, schemaOk } from "./schema.ts";
+import type { JsonValue } from "../api/types.ts";
 import type { SchemaFailure, SchemaResult } from "./schema.ts";
 import { serializeDatabaseConfig, serializeDefinitions } from "./serialize.ts";
 import { readSourceFile } from "./source_text.ts";
@@ -842,11 +848,28 @@ export function check(definitions: Definitions): Ok<CheckPassed> | Err<InvalidCo
 /** A body end that the client refuses to encode: the body gave a value that does not fit. No value is stored. */
 interface WireFailure {
   readonly ok: false;
+  readonly kind: "NOT_ENCODED";
   readonly message: string;
 }
 
+/** The data of the declared error `code` is over the stored value bound: the body ends `RESULT_TOO_LARGE`. */
+interface ErrorDataTooLarge {
+  readonly ok: false;
+  readonly kind: "DATA_TOO_LARGE";
+  readonly code: string;
+}
+
 function wireFailure(message: string): WireFailure {
-  return { ok: false, message };
+  return { ok: false, kind: "NOT_ENCODED", message };
+}
+
+/** The end of an attempt whose result or error data is over the stored value bound: nothing of it is sent. */
+function resultTooLargeAnswer(message: string): NativeTaskAnswer {
+  return { kind: "DECLARED_ERROR", errorCode: "RESULT_TOO_LARGE", errorMessage: message };
+}
+
+function errorDataTooLarge(code: string): ErrorDataTooLarge {
+  return { ok: false, kind: "DATA_TOO_LARGE", code };
 }
 
 /** The end of an attempt whose stored input does not decode into the input type. No body runs. */
@@ -868,6 +891,21 @@ function returnNotATaskResultAnswer(message: string): NativeTaskAnswer {
   return { kind: "DECLARED_ERROR", errorCode: "RETURN_NOT_A_TASK_RESULT", errorMessage: message };
 }
 
+/** The bytes of error data that has no schema. `JSON.stringify` gives a `RangeError` for a text past the longest string of the
+ * runtime, and for a value that is nested too deep. The walk of a JSON value then tells which of the two it is. */
+function undeclaredErrorData(fields: Record<string, unknown>): SchemaResult<Uint8Array> {
+  try {
+    return { ok: true, value: UTF8_ENCODER.encode(JSON.stringify(fields)) };
+  } catch (error) {
+    if (error instanceof RangeError) {
+      // SAFETY: `encodeInPieces` checks that each part of the fields is a JSON value, and refuses another one.
+      return atOnce(encodeInPieces(h.json(), fields as JsonValue, new WalkWork(STORED_VALUE_MAXIMUM)));
+    }
+
+    throw error;
+  }
+}
+
 /** The JSON kind of a return value, for a failed declared-type check. */
 function returnValueKind(value: unknown): string {
   if (value === null) {
@@ -877,17 +915,25 @@ function returnValueKind(value: unknown): string {
   return Array.isArray(value) ? "array" : typeof value;
 }
 
-function extractDeclaredErrorForWire(
+/** Whether a value did not encode because its text is too long, and not because it does not fit. */
+function isTooLarge(failure: SchemaFailure): boolean {
+  return failure.kind === "VALUE_TOO_LARGE" || failure.kind === "TEXT_ABOVE_LIMIT";
+}
+
+function* declaredErrorInPieces(
   errorValue: unknown,
   declaredErrors: readonly AnyErrorDefinition[],
-):
+  textLimitBytes: number,
+): Pieces<
   | {
       readonly ok: true;
       readonly errorCode: string;
       readonly errorMessage: string | null;
       readonly errorData: Uint8Array | null;
     }
-  | WireFailure {
+  | WireFailure
+  | ErrorDataTooLarge
+> {
   if (errorValue === null || typeof errorValue !== "object") {
     return wireFailure("declared error value must be an object with a string `kind`");
   }
@@ -918,15 +964,25 @@ function extractDeclaredErrorForWire(
   let errorData: Uint8Array | null = null;
 
   if (matched?._dataSchema !== undefined) {
-    const encoded = encodeSchemaBytes(matched._dataSchema, payloadFields);
+    const encoded = yield* encodeInPieces(matched._dataSchema, payloadFields, new WalkWork(textLimitBytes));
 
     if (!encoded.ok) {
-      return wireFailure(`the data of the declared error ${code} does not fit its schema: ${encoded.error.message}`);
+      return isTooLarge(encoded.error)
+        ? errorDataTooLarge(code)
+        : wireFailure(`the data of the declared error ${code} does not fit its schema: ${encoded.error.message}`);
     }
 
     errorData = encoded.value;
   } else if (hasExtraFields) {
-    errorData = UTF8_ENCODER.encode(JSON.stringify(payloadFields));
+    const data = undeclaredErrorData(payloadFields);
+
+    if (!data.ok) {
+      return isTooLarge(data.error)
+        ? errorDataTooLarge(code)
+        : wireFailure(`the data of the error ${code} cannot be encoded: ${data.error.message}`);
+    }
+
+    errorData = data.value;
   }
 
   const msg = typeof record["message"] === "string" ? record["message"] : null;
@@ -934,19 +990,31 @@ function extractDeclaredErrorForWire(
   return { ok: true, errorCode: code, errorMessage: msg, errorData };
 }
 
-/** Encode a `TaskResult` returned by a task body, DB step body, or test stand-in into `NativeTaskAnswer`. */
+/** Encode a `TaskResult` returned by a task body, DB step body, or test stand-in into `NativeTaskAnswer`. `textLimitBytes`: the most
+ * bytes of the JSON text. It is not the limit that the app declares: the limit that the cluster registered judges the value,
+ * and only the core knows it. */
 export function encodeTaskResultToNativeAnswer(
   result: unknown,
   outputSchema: Schema<unknown>,
   declaredErrors: readonly AnyErrorDefinition[],
   ledger: OutcomeLedger,
+  textLimitBytes?: number,
 ): NativeTaskAnswer {
+  return atOnce(taskResultInPieces(result, outputSchema, declaredErrors, ledger, textLimitBytes));
+}
+
+/** `encodeTaskResultToNativeAnswer` in pieces. */
+export function* taskResultInPieces(
+  result: unknown,
+  outputSchema: Schema<unknown>,
+  declaredErrors: readonly AnyErrorDefinition[],
+  ledger: OutcomeLedger,
+  textLimitBytes: number = STORED_VALUE_MAXIMUM,
+): Pieces<NativeTaskAnswer> {
   const verdict = judgeBodyEnd(result, ledger);
 
   if (verdict.kind === "RETURNED_FAILED_OUTCOME") {
-    const errorData = encodeReturnedFailedOutcomeCause(result);
-
-    return { ...bodyOutcomeEndAnswer(verdict), ...(errorData !== null ? { errorData } : {}) };
+    return returnedOutcomeAnswer(result, verdict);
   }
 
   if (verdict.kind !== "CLEAN") {
@@ -961,20 +1029,28 @@ export function encodeTaskResultToNativeAnswer(
   const rec = result as Record<string, unknown>;
 
   if (rec["kind"] === "OK") {
-    const outBytes = encodeSchemaBytes(outputSchema, rec["value"]);
+    const outBytes = yield* encodeInPieces(outputSchema, rec["value"], new WalkWork(textLimitBytes));
+
+    if (!outBytes.ok && outBytes.error.kind === "TEXT_ABOVE_LIMIT") {
+      return { kind: "DECLARED_ERROR", errorCode: "RESULT_TOO_LARGE", errorMessage: outBytes.error.message };
+    }
 
     if (!outBytes.ok) {
-      return returnTypeMismatchAnswer(`the return value does not fit the declared type: ${outBytes.error.message}, got ${returnValueKind(rec["value"])}`);
+      return outBytes.error.kind === "VALUE_TOO_LARGE"
+        ? resultTooLargeAnswer(`the return value is not stored: ${outBytes.error.message}`)
+        : returnTypeMismatchAnswer(`the return value does not fit the declared type: ${outBytes.error.message}, got ${returnValueKind(rec["value"])}`);
     }
 
     return { kind: "OK", output: outBytes.value };
   }
 
   if (rec["kind"] === "ERR" && "error" in rec) {
-    const declared = extractDeclaredErrorForWire(rec["error"], declaredErrors);
+    const declared = yield* declaredErrorInPieces(rec["error"], declaredErrors, textLimitBytes);
 
     if (!declared.ok) {
-      return returnTypeMismatchAnswer(declared.message);
+      return declared.kind === "DATA_TOO_LARGE"
+        ? resultTooLargeAnswer(`the data of the declared error ${declared.code} is above the stored value limit`)
+        : returnTypeMismatchAnswer(declared.message);
     }
 
     const { errorCode, errorMessage, errorData } = declared;
@@ -1015,13 +1091,23 @@ export function encodeDurableResultToNativeAnswer(
   outputSchema: Schema<unknown>,
   declaredErrors: readonly AnyErrorDefinition[],
   ledger: OutcomeLedger,
+  textLimitBytes?: number,
 ): NativeDurableAnswer {
+  return atOnce(durableResultInPieces(result, outputSchema, declaredErrors, ledger, textLimitBytes));
+}
+
+/** `encodeDurableResultToNativeAnswer` in pieces. `textLimitBytes`: as in `encodeTaskResultToNativeAnswer`. */
+export function* durableResultInPieces(
+  result: unknown,
+  outputSchema: Schema<unknown>,
+  declaredErrors: readonly AnyErrorDefinition[],
+  ledger: OutcomeLedger,
+  textLimitBytes: number = STORED_VALUE_MAXIMUM,
+): Pieces<NativeDurableAnswer> {
   const verdict = judgeBodyEnd(result, ledger);
 
   if (verdict.kind === "RETURNED_FAILED_OUTCOME") {
-    const errorData = encodeReturnedFailedOutcomeCause(result);
-
-    return { ...bodyOutcomeEndAnswer(verdict), ...(errorData !== null ? { errorData } : {}) };
+    return returnedOutcomeAnswer(result, verdict);
   }
 
   if (verdict.kind !== "CLEAN") {
@@ -1073,7 +1159,11 @@ export function encodeDurableResultToNativeAnswer(
   }
 
   if (rec["kind"] === "OK") {
-    const output = encodeSchemaBytes(outputSchema, rec["value"]);
+    const output = yield* encodeInPieces(outputSchema, rec["value"], new WalkWork(textLimitBytes));
+
+    if (!output.ok && isTooLarge(output.error)) {
+      return { kind: "OUTPUT_ABOVE_STORED_MAXIMUM" };
+    }
 
     if (!output.ok) {
       throw new HorsiesDefect("durable body", `the return value does not fit the declared type: ${output.error.message}, got ${returnValueKind(rec["value"])}`);
@@ -1083,7 +1173,11 @@ export function encodeDurableResultToNativeAnswer(
   }
 
   if (rec["kind"] === "ERR" && "error" in rec) {
-    const declared = extractDeclaredErrorForWire(rec["error"], declaredErrors);
+    const declared = yield* declaredErrorInPieces(rec["error"], declaredErrors, textLimitBytes);
+
+    if (!declared.ok && declared.kind === "DATA_TOO_LARGE") {
+      return { kind: "ERROR_DATA_ABOVE_STORED_MAXIMUM", errorCode: declared.code };
+    }
 
     if (!declared.ok) {
       throw new HorsiesDefect("durable body", declared.message);
@@ -1233,7 +1327,7 @@ export async function runTaskBodyAttempt(options: {
   const taskRunId = unwrapSync("attemptMetadata", () => nativeAttempt.metadata()).taskRunId;
 
   try {
-    const decodedInput = decodeSchemaBytes(def._signature.input, input);
+    const decodedInput = await inTurns(decodeInPieces(def._signature.input, input));
 
     if (!decodedInput.ok) {
       return storedInputUnreadableAnswer(decodedInput.error);
@@ -1249,12 +1343,12 @@ export async function runTaskBodyAttempt(options: {
       }
     }
 
-    return encodeTaskResultToNativeAnswer(
-      result,
-      def._signature.output,
-      def._signature.errors ?? [],
-      ledger,
-    );
+    const pieces = taskResultInPieces(result, def._signature.output, def._signature.errors ?? [], ledger);
+
+    // The core counts each piece: a run whose body returned must show progress until its end is written.
+    return await inTurns(pieces, () => {
+      unwrapSync("CoreAttempt.endPathStep", () => nativeAttempt.endPathStep());
+    });
   } catch (err) {
     logThrown(`the body of the task ${JSON.stringify(def.name)} (task run ${attempt.run.toText()}, attempt ${attempt.number})`, err);
 
@@ -1369,7 +1463,7 @@ export function createHostCallbacks(
           const ledger = new OutcomeLedger();
 
           try {
-            const decodedInput = decodeSchemaBytes(def._signature.input, inv.input);
+            const decodedInput = await inTurns(decodeInPieces(def._signature.input, inv.input));
 
             if (!decodedInput.ok) {
               return storedInputUnreadableAnswer(decodedInput.error);
@@ -1379,11 +1473,8 @@ export function createHostCallbacks(
             const callBody = bodyCallerAt(inv.place, loopMarks, false);
             const result = await inDatabaseStep(inv.tx, { valueCodec, ledger }, (tx) => callBody(() => bodyOfTask(impl)(tx, decodedInput.value)));
 
-            return encodeTaskResultToNativeAnswer(
-              result,
-              def._signature.output,
-              def._signature.errors ?? [],
-              ledger,
+            return await inTurns(
+              taskResultInPieces(result, def._signature.output, def._signature.errors ?? [], ledger),
             );
           } catch (err) {
             logThrown(`the body of the database step ${JSON.stringify(def.name)} (${runOfOccupant(inv.place.occupant)})`, err);
@@ -1422,7 +1513,7 @@ export function createHostCallbacks(
 
           return durableBodyAnswer(ledger, code, async () => {
             const meta = unwrapSync("CoreDurableContext.metadata", () => inv.context.metadata());
-            const decodedInput = decodeSchemaBytes(def._signature.input, meta.input);
+            const decodedInput = await inTurns(decodeInPieces(def._signature.input, meta.input));
 
             if (!decodedInput.ok) {
               return unreadableRecordAnswer(new UnreadableRecordSignal("RUN_INPUT", schemaTypeText(def._signature.input), decodedInput.error.message));
@@ -1430,12 +1521,7 @@ export function createHostCallbacks(
 
             const result = await callBody(() => body(ctx, decodedInput.value));
 
-            return encodeDurableResultToNativeAnswer(
-              result,
-              def._signature.output,
-              def._signature.errors ?? [],
-              ledger,
-            );
+            return await inTurns(durableResultInPieces(result, def._signature.output, def._signature.errors ?? [], ledger));
           });
         })
       : null;
@@ -1455,7 +1541,7 @@ export function createHostCallbacks(
           const def = impl._definition as GraphDefinitionInternal<unknown, unknown>;
 
           try {
-            const decodedInput = decodeSchemaBytes(def._signature.input, inv.input);
+            const decodedInput = await inTurns(decodeInPieces(def._signature.input, inv.input));
 
             if (!decodedInput.ok) {
               return {
@@ -3369,7 +3455,7 @@ export function createHorsiesApp(
       const encodedInputBytes = encodeSchemaBytes(def._signature.input, input);
 
       if (!encodedInputBytes.ok) {
-        return record(notWritten(spec, "INPUT_REFUSED", "SEND", encodedInputBytes.error.message, "input"));
+        return record(notWritten(spec, encodeRefusalCode(encodedInputBytes.error, "INPUT_REFUSED"), "SEND", encodedInputBytes.error.message, "input"));
       }
 
       inputBytes = encodedInputBytes.value;
@@ -3467,7 +3553,7 @@ export function createHorsiesApp(
       const encodedInputBytes = encodeSchemaBytes(def._signature.input, input);
 
       if (!encodedInputBytes.ok) {
-        return record(notWritten(spec, "INPUT_REFUSED", "START", encodedInputBytes.error.message, "input"));
+        return record(notWritten(spec, encodeRefusalCode(encodedInputBytes.error, "INPUT_REFUSED"), "START", encodedInputBytes.error.message, "input"));
       }
 
       inputBytes = encodedInputBytes.value;
@@ -3573,7 +3659,7 @@ export function createHorsiesApp(
         const encodedInputBytes = encodeSchemaBytes(def._signature.input, item.input);
 
         if (!encodedInputBytes.ok) {
-          return record(itemNotWritten(spec, index, makeInvalidCall("INPUT_REFUSED", "SEND_BATCH", encodedInputBytes.error.message, "input")));
+          return record(itemNotWritten(spec, index, makeInvalidCall(encodeRefusalCode(encodedInputBytes.error, "INPUT_REFUSED"), "SEND_BATCH", encodedInputBytes.error.message, "input")));
         }
 
         const inputBytes = encodedInputBytes.value;
@@ -3657,7 +3743,7 @@ export function createHorsiesApp(
         const encodedInputBytes = encodeSchemaBytes(def._signature.input, item.input);
 
         if (!encodedInputBytes.ok) {
-          return record(itemNotWritten(spec, index, makeInvalidCall("INPUT_REFUSED", "START_BATCH", encodedInputBytes.error.message, "input")));
+          return record(itemNotWritten(spec, index, makeInvalidCall(encodeRefusalCode(encodedInputBytes.error, "INPUT_REFUSED"), "START_BATCH", encodedInputBytes.error.message, "input")));
         }
 
         const inputBytes = encodedInputBytes.value;
@@ -3750,7 +3836,7 @@ export function createHorsiesApp(
       const encodedPayloadBytes = encodeSchemaBytes(sigInternal._payloadSchema, payload);
 
       if (!encodedPayloadBytes.ok) {
-        return notWritten(spec, "PAYLOAD_REFUSED", "SIGNAL", encodedPayloadBytes.error.message, "payload");
+        return notWritten(spec, encodeRefusalCode(encodedPayloadBytes.error, "PAYLOAD_REFUSED"), "SIGNAL", encodedPayloadBytes.error.message, "payload");
       }
 
       payloadBytes = encodedPayloadBytes.value;
@@ -3834,7 +3920,7 @@ export function createHorsiesApp(
       const encodedInputBytes = encodeSchemaBytes(wfDef._signature.input, input);
 
       if (!encodedInputBytes.ok) {
-        return notWritten(spec, "INPUT_REFUSED", "SIGNAL_OR_START", encodedInputBytes.error.message, "input");
+        return notWritten(spec, encodeRefusalCode(encodedInputBytes.error, "INPUT_REFUSED"), "SIGNAL_OR_START", encodedInputBytes.error.message, "input");
       }
 
       inputBytes = encodedInputBytes.value;
@@ -3847,7 +3933,7 @@ export function createHorsiesApp(
       const encodedPayloadBytes = encodeSchemaBytes(sigInternal._payloadSchema, payload);
 
       if (!encodedPayloadBytes.ok) {
-        return notWritten(spec, "PAYLOAD_REFUSED", "SIGNAL_OR_START", encodedPayloadBytes.error.message, "payload");
+        return notWritten(spec, encodeRefusalCode(encodedPayloadBytes.error, "PAYLOAD_REFUSED"), "SIGNAL_OR_START", encodedPayloadBytes.error.message, "payload");
       }
 
       payloadBytes = encodedPayloadBytes.value;
