@@ -600,10 +600,10 @@ before you upgrade a 0.8 deployment.
   body returned before the time limit, the result is kept, also when its
   encode takes longer than the time that was left. Before, a time limit that
   passed before the worker read the result ended the run.
-- **Rust: a stored float reads back as the same float.** Before, the Rust
-  client read some floats as the next float: `4.765420593485791e+108` came
-  back as `4.765420593485792e+108`. The stored text was right, so a value that
-  an older version stored reads back exactly too.
+- **Rust: a stored float reads back as the same float.** 0.8.2 and older
+  versions of the Rust client read some floats as the next float:
+  `4.765420593485791e+108` came back as `4.765420593485792e+108`. The stored
+  text was right; only the read changed it.
 - **Rust: numbers of a `serde_json::Value` under `arbitrary_precision`.** When
   a crate of the build turns on this feature, a float is stored as every
   other float (`1e-05`, not `0.00001`), and an integer of 64 bits as an
