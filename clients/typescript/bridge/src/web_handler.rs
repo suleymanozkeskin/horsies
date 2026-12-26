@@ -56,7 +56,7 @@ impl From<ResponseParts> for NativeWebResponse {
         Self {
             status: parts.status.as_u16(),
             headers,
-            body: Uint8Array::new(parts.body.to_vec()),
+            body: Uint8Array::new(Vec::from(parts.body)),
         }
     }
 }

@@ -1138,11 +1138,12 @@ fn answer_bytes(value: Option<Uint8Array>, subject: &str, member: &str) -> Vec<u
 /// The declared-error data of a task answer as strict JSON text. Malformed bytes are a client defect and are never
 /// dropped.
 fn declared_error_data(bytes: Option<Uint8Array>) -> Option<JsonText> {
-    let text = match String::from_utf8(bytes?.to_vec()) {
+    let raw = bytes?;
+    let text = match std::str::from_utf8(&raw) {
         Ok(text) => text,
         Err(err) => panic!("client defect: the error_data of a task answer is not UTF-8: {err}"),
     };
-    match JsonText::parse(&text) {
+    match JsonText::parse(text) {
         Ok(parsed) => Some(parsed),
         Err(err) => panic!("client defect: the error_data of a task answer is not JSON: {err}"),
     }
