@@ -126,7 +126,7 @@ fn report_of(runs: &SeatRuns<()>, dispatch: u64) -> RunStopReport {
 
 fn returned() -> BodyEnd {
     BodyEnd::Result(ReportedResult::of_envelope_text(
-        r#"{"__h_task_result__":true,"ok":1,"err":null}"#.to_owned(),
+        r#"{"__h_task_result__":true,"ok":1,"err":null}"#,
     ))
 }
 

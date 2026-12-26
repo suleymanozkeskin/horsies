@@ -82,7 +82,7 @@ fn isolated_result(task: u128) -> ChildFrame {
     ChildFrame::Result(ResultFrame {
         task_id: Uuid::from_u128(task),
         end: RunEnd::from(BodyEnd::Result(ReportedResult::of_envelope_text(
-            r#"{"__h_task_result__":true,"ok":1,"err":null}"#.to_owned(),
+            r#"{"__h_task_result__":true,"ok":1,"err":null}"#,
         ))),
         started_at: AttemptStart::Reported {
             started_at: chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,

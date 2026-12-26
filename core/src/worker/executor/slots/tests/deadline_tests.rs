@@ -37,7 +37,7 @@ fn answer_ok(claimed: &ClaimedTask) -> String {
     let result = encode_child_frame(&ChildFrame::Result(ResultFrame {
         task_id: claimed.task_id,
         end: RunEnd::Result(ReportedResult::of_envelope_text(
-            r#"{"__h_task_result__":true,"ok":3,"err":null}"#.to_owned(),
+            r#"{"__h_task_result__":true,"ok":3,"err":null}"#,
         )),
         started_at: crate::events::AttemptStart::Reported {
             started_at: chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
@@ -58,9 +58,7 @@ fn answer_ok(claimed: &ClaimedTask) -> String {
 /// The end of [`answer_ok`]: its result, with the start of its frame.
 fn ok_end() -> AttemptEnd {
     AttemptEnd::Result {
-        result: ReportedResult::of_envelope_text(
-            r#"{"__h_task_result__":true,"ok":3,"err":null}"#.to_owned(),
-        ),
+        result: ReportedResult::of_envelope_text(r#"{"__h_task_result__":true,"ok":3,"err":null}"#),
         start: crate::events::AttemptStart::Reported {
             started_at: chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
         },

@@ -384,7 +384,7 @@ async fn run_one(
 }
 
 fn ok_envelope() -> ReportedResult {
-    ReportedResult::of_envelope_text(r#"{"__h_task_result__":true,"ok":7,"err":null}"#.to_owned())
+    ReportedResult::of_envelope_text(r#"{"__h_task_result__":true,"ok":7,"err":null}"#)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -717,7 +717,7 @@ async fn an_isolated_slot_reports_the_result_of_its_child() {
     let result = encode_child_frame(&ChildFrame::Result(ResultFrame {
         task_id: claimed.task_id,
         end: RunEnd::Result(ReportedResult::of_envelope_text(
-            r#"{"__h_task_result__":true,"ok":3,"err":null}"#.to_owned(),
+            r#"{"__h_task_result__":true,"ok":3,"err":null}"#,
         )),
         started_at: crate::events::AttemptStart::Reported {
             started_at: chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
@@ -737,7 +737,7 @@ async fn an_isolated_slot_reports_the_result_of_its_child() {
         run_through_pool(&after_run, IsolatedDeadline::NoDeadline).await,
         AttemptEnd::Result {
             result: ReportedResult::of_envelope_text(
-                r#"{"__h_task_result__":true,"ok":3,"err":null}"#.to_owned()
+                r#"{"__h_task_result__":true,"ok":3,"err":null}"#
             ),
             start: crate::events::AttemptStart::Reported {
                 started_at: chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
@@ -752,9 +752,8 @@ async fn an_isolated_slot_reports_the_result_of_its_child() {
 fn a_reported_end_keeps_the_start_of_its_frame() {
     let started_at = Utc.with_ymd_and_hms(2026, 11, 16, 9, 30, 1).unwrap();
     let start = crate::events::AttemptStart::Reported { started_at };
-    let envelope = ReportedResult::of_envelope_text(
-        r#"{"__h_task_result__":true,"ok":3,"err":null}"#.to_owned(),
-    );
+    let envelope =
+        ReportedResult::of_envelope_text(r#"{"__h_task_result__":true,"ok":3,"err":null}"#);
     let detail = FailureDetail::cut("the OS refused a seat thread");
     let cases = [
         (
@@ -782,9 +781,8 @@ fn a_reported_end_keeps_the_start_of_its_frame() {
 fn a_returned_body_ends_with_the_start_of_its_frame() {
     let started_at = Utc.with_ymd_and_hms(2026, 11, 16, 9, 30, 1).unwrap();
     let start = crate::events::AttemptStart::Reported { started_at };
-    let envelope = ReportedResult::of_envelope_text(
-        r#"{"__h_task_result__":true,"ok":3,"err":null}"#.to_owned(),
-    );
+    let envelope =
+        ReportedResult::of_envelope_text(r#"{"__h_task_result__":true,"ok":3,"err":null}"#);
     let detail = FailureDetail::cut("the task loop failed");
     let cases = [
         (

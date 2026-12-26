@@ -834,9 +834,8 @@ mod unit_tests {
     #[test]
     fn reads_ok_result_envelope_into_completed_bytes() {
         let task = sample_task();
-        let envelope = ReportedResult::of_envelope_text(
-            r#"{"__h_task_result__":true,"ok":42,"err":null}"#.to_owned(),
-        );
+        let envelope =
+            ReportedResult::of_envelope_text(r#"{"__h_task_result__":true,"ok":42,"err":null}"#);
         let read = read_attempt_end(
             &task,
             AttemptEnd::Result {

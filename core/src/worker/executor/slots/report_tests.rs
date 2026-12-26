@@ -52,7 +52,7 @@ fn read(claimed: &ClaimedTask, end: AttemptEnd) -> ReadEnd {
 
 fn reported_envelope(claimed: &ClaimedTask, text: &str) -> AttemptEnd {
     AttemptEnd::Result {
-        result: ReportedResult::of_envelope_text(text.to_owned()),
+        result: ReportedResult::of_envelope_text(text),
         start: AttemptStart::Reported {
             started_at: claimed.begun_at,
         },

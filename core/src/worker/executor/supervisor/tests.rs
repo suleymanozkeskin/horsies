@@ -1432,7 +1432,7 @@ async fn a_result_frame_wins_over_exit_when_the_reader_is_delayed_past_60_ms() {
         task_id: uuid::Uuid::from_u128(1),
         end: crate::worker::executor::protocol::RunEnd::Result(
             crate::worker::executor::protocol::ReportedResult::of_envelope_text(
-                r#"{"__h_task_result__":true,"ok":1,"err":null}"#.to_owned(),
+                r#"{"__h_task_result__":true,"ok":1,"err":null}"#,
             ),
         ),
         started_at: crate::events::AttemptStart::Reported {

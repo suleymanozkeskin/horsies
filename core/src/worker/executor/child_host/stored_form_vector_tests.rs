@@ -36,7 +36,7 @@ fn the_child_host_writes_each_envelope_text() {
         };
         match result_end("app.tasks.work", body_result) {
             RunEnd::Result(envelope) => {
-                assert_eq!(envelope.to_envelope_text(), vector.text, "{name}")
+                assert_eq!(envelope.to_envelope_text(), vector.text, "{name}");
             }
             other => panic!("{name}: the child host ended with {other:?}"),
         }
@@ -86,7 +86,7 @@ fn the_frame_bytes_from_blocks_equal_the_bytes_from_the_stored_text() {
         let (from_blocks, written_from_blocks) =
             frame_bytes_of(result_end("app.tasks.work", body_result));
         let (from_text, written_from_text) = frame_bytes_of(RunEnd::Result(
-            ReportedResult::of_envelope_text(vector.text.clone()),
+            ReportedResult::of_envelope_text(&vector.text),
         ));
 
         assert_eq!(from_blocks, from_text, "{name}");
@@ -127,7 +127,7 @@ fn the_child_host_writes_python_s_text_for_each_stored_options_refusal() {
         let end = refusal_end(input_text(&vector, "task_name"), &refusal_of(&vector));
         match end {
             RunEnd::Result(envelope) => {
-                assert_eq!(envelope.to_envelope_text(), vector.text, "{name}")
+                assert_eq!(envelope.to_envelope_text(), vector.text, "{name}");
             }
             other => panic!("{name}: the child host ended with {other:?}"),
         }

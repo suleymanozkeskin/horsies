@@ -181,7 +181,7 @@ async fn outcome_writer_settles_completed_retry_isolated_release_and_state5_over
             &t_ok,
             AttemptEnd::Result {
                 result: ReportedResult::of_envelope_text(
-                    r#"{"__h_task_result__":true,"ok":{"n":7},"err":null}"#.to_owned(),
+                    r#"{"__h_task_result__":true,"ok":{"n":7},"err":null}"#,
                 ),
                 start: AttemptStart::Reported {
                     started_at: t_ok.begun_at,
@@ -244,7 +244,7 @@ async fn outcome_writer_settles_completed_retry_isolated_release_and_state5_over
             &t_cancel,
             AttemptEnd::Result {
                 result: ReportedResult::of_envelope_text(
-                    r#"{"__h_task_result__":true,"ok":99,"err":null}"#.to_owned(),
+                    r#"{"__h_task_result__":true,"ok":99,"err":null}"#,
                 ),
                 start: AttemptStart::Reported {
                     started_at: t_cancel.begun_at,
@@ -271,7 +271,7 @@ async fn outcome_writer_settles_completed_retry_isolated_release_and_state5_over
             &t_stale,
             AttemptEnd::Result {
                 result: ReportedResult::of_envelope_text(
-                    r#"{"__h_task_result__":true,"ok":1,"err":null}"#.to_owned(),
+                    r#"{"__h_task_result__":true,"ok":1,"err":null}"#,
                 ),
                 start: AttemptStart::Reported {
                     started_at: t_stale.begun_at,
@@ -438,8 +438,7 @@ async fn an_error_with_no_message_is_stored_with_no_message() {
     let task = make_claimed_task(&fx, 3, 1, None).await;
     let end = AttemptEnd::Result {
         result: ReportedResult::of_envelope_text(
-            r#"{"__h_task_result__":true,"ok":null,"err":{"exception":null,"error_code":"CUSTOM_ERR","data":null,"message":null}}"#
-                .to_owned(),
+            r#"{"__h_task_result__":true,"ok":null,"err":{"exception":null,"error_code":"CUSTOM_ERR","data":null,"message":null}}"#,
         ),
         start: AttemptStart::Reported {
             started_at: task.begun_at,
@@ -690,7 +689,7 @@ async fn the_same_attempt_released_at_two_drains_then_ended_reads_two_releases_t
                 &task,
                 AttemptEnd::Result {
                     result: ReportedResult::of_envelope_text(
-                        r#"{"__h_task_result__":true,"ok":{"n":1},"err":null}"#.to_owned(),
+                        r#"{"__h_task_result__":true,"ok":{"n":1},"err":null}"#,
                     ),
                     start: AttemptStart::Reported {
                         started_at: task.begun_at,
@@ -945,7 +944,7 @@ async fn an_oversized_result_warns_once_and_writes_completed() {
             .settle(
                 task,
                 AttemptEnd::Result {
-                    result: ReportedResult::of_envelope_text(envelope.clone()),
+                    result: ReportedResult::of_envelope_text(&envelope),
                     start: AttemptStart::Reported {
                         started_at: task.begun_at,
                     },
@@ -996,9 +995,7 @@ async fn a_plain_success_settle_stays_within_the_end_batch_round_trip_ceiling() 
         crate::worker::held_ends::test_held_ends(),
     );
     let ok_end = |started_at| AttemptEnd::Result {
-        result: ReportedResult::of_envelope_text(
-            r#"{"__h_task_result__":true,"ok":1,"err":null}"#.to_owned(),
-        ),
+        result: ReportedResult::of_envelope_text(r#"{"__h_task_result__":true,"ok":1,"err":null}"#),
         start: AttemptStart::Reported { started_at },
     };
 
@@ -1094,7 +1091,7 @@ async fn the_end_takes_the_key_from_the_input_read_and_reads_no_task_run() {
         let task = ClaimedTask { key, ..task };
         let end = AttemptEnd::Result {
             result: ReportedResult::of_envelope_text(
-                r#"{"__h_task_result__":true,"ok":1,"err":null}"#.to_owned(),
+                r#"{"__h_task_result__":true,"ok":1,"err":null}"#,
             ),
             start: AttemptStart::Reported {
                 started_at: task.begun_at,
@@ -1295,7 +1292,7 @@ async fn concurrent_flushers_settle_plain_and_step_task_successes_without_deadlo
         set.spawn(async move {
             let end = AttemptEnd::Result {
                 result: ReportedResult::of_envelope_text(
-                    r#"{"__h_task_result__":true,"ok":42,"err":null}"#.to_owned(),
+                    r#"{"__h_task_result__":true,"ok":42,"err":null}"#,
                 ),
                 start: AttemptStart::Reported {
                     started_at: task.begun_at,
