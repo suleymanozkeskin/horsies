@@ -146,6 +146,8 @@ use crate::workflow_engine::quarantine::WakeUpFence;
 #[cfg(test)]
 mod begin_statement_tests;
 #[cfg(test)]
+mod cost_proof_tests;
+#[cfg(test)]
 mod run_lock_tests;
 mod run_stop_end;
 use run_stop_end::end_attempt_stopped_by_its_run_tx;
