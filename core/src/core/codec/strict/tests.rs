@@ -276,6 +276,51 @@ impl Dice {
     }
 }
 
+/// Asserts that two texts of one float have the same form. Their last digit can differ: where a float lies in the middle of
+/// two shortest texts, Rust's formatter takes the upper one, and Python takes the even one
+/// ([`a_float_in_the_middle_of_two_texts_has_the_text_of_python`]).
+#[track_caller]
+fn assert_same_digits(text: &str, of_rust: &str) {
+    if text == of_rust {
+        return;
+    }
+    assert_eq!(text.len(), of_rust.len(), "{text} and {of_rust}");
+    let differing = text
+        .bytes()
+        .zip(of_rust.bytes())
+        .filter(|(ours, theirs)| ours != theirs);
+    assert_eq!(differing.count(), 1, "{text} and {of_rust}");
+}
+
+/// Python's `repr` of floats that lie in the middle of two shortest texts: the text with the even last digit.
+#[test]
+fn a_float_in_the_middle_of_two_texts_has_the_text_of_python() {
+    let table: [(f64, &str); 8] = [
+        (2.0_f64.powi(-25), "2.9802322387695312e-08"),
+        (5.0 * 2.0_f64.powi(-23), "5.960464477539062e-07"),
+        (9.0 * 2.0_f64.powi(-23), "1.0728836059570312e-06"),
+        (2.0_f64.powi(-24), "5.960464477539063e-08"),
+        (3.0 * 2.0_f64.powi(-24), "1.7881393432617188e-07"),
+        (1_281_733_275_774_077.25, "1281733275774077.2"),
+        (2_128_560_656_839_984.25, "2128560656839984.2"),
+        (28_449_252_590_942.6875, "28449252590942.688"),
+    ];
+    for (float, python) in table {
+        assert_eq!(to_json_string(&float).expect("finite"), python);
+        assert_eq!(serde_json::from_str::<f64>(python).expect("reads"), float);
+    }
+}
+
+/// A float that serde_json's fast reader gives back as the next float.
+#[test]
+fn a_float_reads_back_with_every_bit() {
+    let float = 4.765420593485791e+108_f64;
+    let text = JsonText::of(&float, TextRule::Stored).expect("finite");
+    assert_eq!(text.get(), "4.765420593485791e+108");
+    let back: f64 = text.decode().expect("reads");
+    assert_eq!(back.to_bits(), float.to_bits());
+}
+
 /// Enough values that each exponent of an `f64` comes several times. Engine tuning: more values find a rarer fault.
 const RANDOM_FLOATS: usize = 200_000;
 
@@ -309,16 +354,16 @@ fn a_random_float_has_the_text_of_python() {
         .chain(random.take(RANDOM_FLOATS))
         .filter(|float| float.is_finite())
     {
-        assert_eq!(
-            written(&|text| push_float(text, float)),
-            python_float_text(&format!("{float:e}")),
-        );
+        let text = written(&|text| push_float(text, float));
+        assert_same_digits(&text, &python_float_text(&format!("{float:e}")));
+        let back: f64 = serde_json::from_str(&text).expect("the text of a float reads");
+        assert_eq!(back.to_bits(), float.to_bits(), "{text}");
         let narrow = float as f32;
         if narrow.is_finite() {
-            assert_eq!(
-                written(&|text| push_float(text, narrow)),
-                python_float_text(&format!("{narrow:e}")),
-            );
+            let text = written(&|text| push_float(text, narrow));
+            assert_same_digits(&text, &python_float_text(&format!("{narrow:e}")));
+            let back: f32 = serde_json::from_str(&text).expect("the text of a float reads");
+            assert_eq!(back.to_bits(), narrow.to_bits(), "{text}");
         }
     }
 }

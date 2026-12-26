@@ -213,6 +213,16 @@ mod tests {
         );
     }
 
+    /// serde_json's fast reader gives the next float for the first text.
+    #[test]
+    fn a_float_reads_back_with_every_bit() {
+        for float in [4.765420593485791e+108_f64, 0.1, -2.5e-300, f64::MAX, 5e-324] {
+            let bytes = json_bytes_of(&float).expect("writes");
+            let back = value_of_json::<f64>(&bytes).expect("reads");
+            assert_eq!(back.to_bits(), float.to_bits(), "{float}");
+        }
+    }
+
     #[test]
     fn a_value_of_more_levels_than_the_default_limit_of_the_reader_reads_back() {
         let value = nested(200);
