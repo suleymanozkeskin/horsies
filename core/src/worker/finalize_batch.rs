@@ -218,8 +218,10 @@ impl RowFault {
     }
 }
 
-/// The last batch that the database wrote, or held back until its send was
-/// cancelled ([`EndBatchWriteError::send_waited`]): it worked at that time.
+/// The last batch that the database wrote, or whose send failed with an answer
+/// after which the same send can work
+/// ([`EndBatchWriteError::database_answered_and_same_send_can_work`]): the
+/// database worked at that time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LastAnswer {
     /// No batch of this batcher had such an answer yet.
@@ -286,6 +288,27 @@ impl EndBatchWriteError {
             | Self::RowUnstorable { .. }
             | Self::Validation(_)
             | Self::ContractBroken { .. } => false,
+        }
+    }
+
+    /// Whether the database answered and the same send can work: the send
+    /// waited in the server ([`Self::send_waited`]), or PostgreSQL ended its
+    /// transaction to break a deadlock (`40P01`) or for a serialization failure
+    /// (`40001`). No other code of class 40 is in the answer: after `40003` the
+    /// outcome of the send is unknown. Pure.
+    pub fn database_answered_and_same_send_can_work(&self) -> bool {
+        match self {
+            Self::Refused { sqlstate, .. } => {
+                self.send_waited()
+                    || sqlstate.as_deref() == Some(SqlState::T_R_DEADLOCK_DETECTED.code())
+                    || sqlstate.as_deref() == Some(SqlState::T_R_SERIALIZATION_FAILURE.code())
+            }
+            Self::CancelledAtDeadline
+            | Self::NotSent { .. }
+            | Self::OutcomeUnknown { .. }
+            | Self::RowUnstorable { .. }
+            | Self::Validation(_)
+            | Self::ContractBroken { .. } => self.send_waited(),
         }
     }
 
@@ -794,7 +817,7 @@ async fn flush_rows<W: EndBatchWriter>(shared: &Arc<Shared<W>>, rows: Vec<Queued
         Err(error) => {
             let mut guard = lock_state(&shared.state);
             guard.left_flight(sent.len());
-            if error.send_waited() {
+            if error.database_answered_and_same_send_can_work() {
                 guard.last_answer = LastAnswer::At(Instant::now());
             }
             drop(guard);

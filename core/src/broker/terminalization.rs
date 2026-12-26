@@ -1216,7 +1216,7 @@ pub(crate) async fn end_task_run_batch_on(
         }
     }
     let mut tx = connection
-        .begin(IsolationLevel::ReadCommitted, deadline)
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
         .await?;
     match end_prepared_in_tx(&mut tx, log, &prepared, options, deadline).await {
         Ok(outcome) => {
@@ -1238,9 +1238,11 @@ pub(crate) async fn end_task_run_batch_on(
 ///
 /// The caller holds the limit key locks of every item before the call, so no
 /// batch takes a key lock below one of an earlier batch. Several batches
-/// lock every entry before the first one: a batch gives queue permits back
-/// after its entries are locked, so the entry locks of a later batch would
-/// else come after a permit row, against the order of every other writer.
+/// lock every entry before the first one: the entry locks of a later batch
+/// would else come after the key rows and the waiter entries of an earlier
+/// one, against the order of every other writer. The permits of all batches
+/// are owed: the commit command of the transaction returns them
+/// ([`PooledConnection::begin_owing_permit_returns`]).
 ///
 /// Errors: as [`end_task_run_batch_in_tx`]. The writes of the batches before
 /// the failed one are in the transaction, so the caller rolls it back.
@@ -2687,7 +2689,7 @@ mod tests {
             .await
             .expect("checkout");
         let mut recovery_tx = conn
-            .begin(IsolationLevel::ReadCommitted, deadline)
+            .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
             .await
             .expect("begin");
         let recovered = end_task_run_batch_in_tx(
@@ -2842,7 +2844,7 @@ mod tests {
             .await
             .expect("checkout");
         let mut recovery_tx = conn
-            .begin(IsolationLevel::ReadCommitted, deadline)
+            .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
             .await
             .expect("begin");
         let recovered = end_task_run_batch_in_tx(

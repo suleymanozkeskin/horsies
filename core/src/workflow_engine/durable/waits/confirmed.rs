@@ -41,6 +41,7 @@ use crate::workflow_engine::durable::waits::phase1::{first_targets, load_open_wa
 use crate::workflow_engine::durable::waits::{
     OtherRunReads, StoredMember, StoredMembers, StoredWaitKind,
 };
+use crate::workflow_engine::leaf_answer::LeafAnswer;
 
 static READ_CHANGE_ITEMS: TypedStatement = TypedStatement::new(
     "durable_waits_read_change_items",
@@ -171,7 +172,8 @@ impl EarlyLook {
 }
 
 /// Looks at the open wait of `run` for `cause`. It runs in autocommit and
-/// changes no row.
+/// changes no row. [`LeafAnswer::LeafGone`]: the leaf of the steps is gone, so the
+/// run is absent, and nothing more is read.
 ///
 /// Errors: a failed statement, or an open wait whose members do not decode.
 pub(in crate::workflow_engine::durable) async fn look_before_phase1_on(
@@ -181,9 +183,11 @@ pub(in crate::workflow_engine::durable) async fn look_before_phase1_on(
     run: WorkflowRunLocation,
     cause: EarlyLookCause,
     deadline: WorkDeadline,
-) -> Result<EarlyLook, BrokerError> {
-    let Some(open) = load_open_wait_on(conn, log, leaves, run, deadline).await? else {
-        return Ok(EarlyLook::default());
+) -> Result<LeafAnswer<EarlyLook>, BrokerError> {
+    let open = match load_open_wait_on(conn, log, leaves, run, deadline).await? {
+        LeafAnswer::Answered(Some(open)) => open,
+        LeafAnswer::Answered(None) => return Ok(LeafAnswer::Answered(EarlyLook::default())),
+        LeafAnswer::LeafGone => return Ok(LeafAnswer::LeafGone),
     };
     let stored = &open.stored;
     let confirms = match stored.other_run_reads() {
@@ -191,7 +195,7 @@ pub(in crate::workflow_engine::durable) async fn look_before_phase1_on(
         OtherRunReads::ByTheWakeUps => cause.many_changes,
     };
     if !stored.waits_on_other_runs() || !(confirms || cause.time_passed) {
-        return Ok(EarlyLook::default());
+        return Ok(LeafAnswer::Answered(EarlyLook::default()));
     }
     let run_id = run.workflow_run_id;
     let statement = READ_CHANGE_ITEMS.bind().value(&run_id).finish();
@@ -223,10 +227,10 @@ pub(in crate::workflow_engine::durable) async fn look_before_phase1_on(
         true => look_at_its_time(stored, &answered, &unchanged),
         false => LookAtItsTime::NotTaken,
     };
-    Ok(EarlyLook {
+    Ok(LeafAnswer::Answered(EarlyLook {
         confirmed,
         at_its_time,
-    })
+    }))
 }
 
 /// The runs whose reply a member of `stored` waits for. Pure.

@@ -3,7 +3,9 @@
 //! ([`super::enqueue_task`]).
 //!
 //! Each case is sent once on each way, to one database. The rows, the feed events, the
-//! notices owed and the answers are compared without the ids and the instants of the call.
+//! doorbells that a listener hears and the answers are compared without the ids and the
+//! instants of the call. The statement for one item owes no notice in the outbox: its
+//! doorbell rings with the send. Every other form owes what the transaction owes.
 //! A case that the statement must not send writes nothing.
 
 #![deny(
@@ -38,7 +40,10 @@ use crate::core::history::enqueue::{
 use crate::core::task::DeadlineScope;
 use crate::core::SendOnce;
 use crate::db::CorePool;
+use crate::test_support::owed_notices::send_every_owed_notice;
+use crate::test_support::route_doorbells::RouteDoorbells;
 use crate::test_support::task_send_fixture::TaskSendFixture;
+use crate::test_support::ReceivedNotice;
 
 const LOG: StatementLog = StatementLog::Off;
 const DRAIN: NoticeDrain<'static> = NoticeDrain::LeaveInOutbox;
@@ -296,38 +301,114 @@ fn cases(fx: &TaskSendFixture, tag: &str) -> Vec<(&'static str, Vec<TaskSendItem
     ]
 }
 
+/// A listener on the doorbell of every route. The notices that earlier sends owe are sent
+/// first, so it hears only the doorbells of later sends.
+async fn listen_to_the_doorbells(fx: &TaskSendFixture) -> RouteDoorbells {
+    send_every_owed_notice(&fx.pool).await;
+    RouteDoorbells::listen(fx.pool.url()).await
+}
+
+/// The doorbells that rang since the last read, in the order of their commits. The notices
+/// that the sends owe are sent first, so the doorbells of every way of a send are in the
+/// answer.
+async fn rung(fx: &TaskSendFixture, doorbells: &mut RouteDoorbells) -> Vec<ReceivedNotice> {
+    send_every_owed_notice(&fx.pool).await;
+    doorbells.rung().await
+}
+
+/// What one send leaves: the rows of its runs, its answers, the feed groups and events
+/// that it adds, and the doorbells that a listener hears from it.
+type Left = (String, Vec<String>, (i64, i64), Vec<ReceivedNotice>);
+
+/// Sends `items` on `way` and gives what the send leaves, and the notices that its commit
+/// owes in the outbox.
+async fn left_by(
+    fx: &TaskSendFixture,
+    doorbells: &mut RouteDoorbells,
+    way: Way,
+    items: Vec<TaskSendItem>,
+) -> (Left, Vec<ReceivedNotice>) {
+    let batch = prepared(items);
+    let ids: Vec<Uuid> = batch.items.iter().map(|item| item.task_run_id).collect();
+    let (groups, events, owed_before) = events_and_notices(fx).await;
+    let answers = send(fx, way, &batch).await;
+    let (groups_after, events_after, owed_after) = events_and_notices(fx).await;
+    let owed = owed_after[owed_before.len()..].to_vec();
+    let left = (
+        rows_of(fx, &ids).await,
+        answers.iter().map(shape_of).collect::<Vec<String>>(),
+        (groups_after - groups, events_after - events),
+        rung(fx, doorbells).await,
+    );
+    (left, owed)
+}
+
+/// Each way leaves the same rows, answers and feed events, and a listener hears the same
+/// doorbells from each. The form for one item owes no notice: its doorbell rings with the
+/// send. Every other form owes what the transaction owes.
 #[tokio::test]
 async fn each_send_leaves_the_same_rows_on_each_way() {
     let fx = TaskSendFixture::new().await;
     warm(&fx).await;
+    let mut doorbells = listen_to_the_doorbells(&fx).await;
     let mut different = Vec::new();
     let on_other_ways = cases(&fx, "long").into_iter().zip(cases(&fx, "list"));
     for ((name, short), ((_, long), (_, list))) in
         cases(&fx, "short").into_iter().zip(on_other_ways)
     {
-        let mut left = Vec::new();
-        for (way, items) in [
-            (Way::OneStatement, short),
-            (Way::ListForm, list),
-            (Way::Transaction, long),
-        ] {
-            let batch = prepared(items);
-            let ids: Vec<Uuid> = batch.items.iter().map(|item| item.task_run_id).collect();
-            let (groups, events, notices) = events_and_notices(&fx).await;
-            let answers = send(&fx, way, &batch).await;
-            let (groups_after, events_after, notices_after) = events_and_notices(&fx).await;
-            left.push((
-                rows_of(&fx, &ids).await,
-                answers.iter().map(shape_of).collect::<Vec<String>>(),
-                (groups_after - groups, events_after - events),
-                notices_after[notices.len()..].to_vec(),
+        let one_item = short.len() == 1;
+        let (by_statement, owed_by_statement) =
+            left_by(&fx, &mut doorbells, Way::OneStatement, short).await;
+        let (by_list, owed_by_list) = left_by(&fx, &mut doorbells, Way::ListForm, list).await;
+        let (by_transaction, owed_by_transaction) =
+            left_by(&fx, &mut doorbells, Way::Transaction, long).await;
+        let owed_as_expected = match one_item {
+            true => owed_by_statement.is_empty(),
+            false => owed_by_statement == owed_by_transaction,
+        };
+        assert!(
+            !by_transaction.3.is_empty(),
+            "{name}: a send rings a doorbell"
+        );
+        if by_statement != by_transaction
+            || by_list != by_transaction
+            || owed_by_list != owed_by_transaction
+            || !owed_as_expected
+        {
+            different.push(format!(
+                "{name}:\n{by_statement:#?}\n{by_list:#?}\n{by_transaction:#?}\nowed: \
+                 {owed_by_statement:?} / {owed_by_list:?} / {owed_by_transaction:?}"
             ));
-        }
-        if left[0] != left[2] || left[1] != left[2] {
-            different.push(format!("{name}:\n{left:#?}"));
         }
     }
     assert!(different.is_empty(), "{}", different.join("\n"));
+}
+
+/// A send of one item that writes nothing rings no doorbell: its second statement finds no
+/// entry of the run. That holds for the first pair of a connection, which runs in sequence,
+/// and for a later pair, which goes in one round trip. The count of the pool says which of
+/// the two forms ran.
+#[tokio::test]
+async fn a_send_of_one_item_that_writes_nothing_rings_no_doorbell() {
+    let fx = TaskSendFixture::new().await;
+    warm(&fx).await;
+    let mut doorbells = listen_to_the_doorbells(&fx).await;
+    let (_right, changed) = changed_defaults(&fx).await;
+    let made_with = changed.first().expect("a changed fact");
+    let nothing = OneStatementSend::NotWritten(NotWritten::AtTheServer);
+
+    for (form, round_trips) in [("in sequence", 2), ("in one round trip", 1)] {
+        let before = fx.core.statements_sent();
+        let answer = try_statement(&fx, &prepared(vec![plain(&fx)]), Some(made_with), None).await;
+
+        assert_eq!(answer, nothing, "{form}");
+        assert_eq!(fx.core.statements_sent() - before, round_trips, "{form}");
+        assert_eq!(
+            rung(&fx, &mut doorbells).await,
+            Vec::<ReceivedNotice>::new(),
+            "{form}"
+        );
+    }
 }
 
 /// The defaults that the registry has for `plain_task`, with each fact changed once.
@@ -616,4 +697,40 @@ async fn the_form_for_one_item_writes_only_at_read_committed() {
 #[tokio::test]
 async fn the_form_for_a_list_writes_only_at_read_committed() {
     assert_the_form_writes_only_at_read_committed(StatementForm::List, 2).await;
+}
+
+/// On a pool for a transaction pooler a send of one item is one statement that owes the
+/// notice of its route in the outbox. No second statement goes with it: no doorbell rings
+/// before a drain sends the owed notice.
+#[tokio::test]
+async fn a_send_of_one_item_on_a_pool_for_a_transaction_pooler_owes_its_notice() {
+    let fx = TaskSendFixture::new().await;
+    let pool = pool_at_default_level(&fx, "read committed").await;
+    let mut doorbells = listen_to_the_doorbells(&fx).await;
+    let batch = prepared(vec![plain(&fx)]);
+    let request = OneStatementRequest {
+        items: &batch.items,
+        made_with: None,
+        lineage: None,
+        mode: SendMode::Fresh,
+        form: StatementForm::ByCount,
+    };
+    let round_trips_before = pool.statements_sent();
+
+    let answer = send_in_one_statement(&pool, LOG, DRAIN, request)
+        .await
+        .expect("the statement answers");
+
+    assert!(matches!(answer, OneStatementSend::Sent(_)), "{answer:?}");
+    assert_eq!(pool.statements_sent() - round_trips_before, 1);
+    assert_eq!(
+        doorbells.rung().await,
+        Vec::<ReceivedNotice>::new(),
+        "no doorbell rings yet"
+    );
+    let (_groups, _events, owed) = events_and_notices(&fx).await;
+    assert_eq!(owed.len(), 1, "{owed:?}");
+    assert_eq!(owed[0].1, "send");
+    assert_eq!(rung(&fx, &mut doorbells).await, owed);
+    pool.close();
 }

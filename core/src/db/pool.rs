@@ -82,10 +82,11 @@ use super::notice::{ConnectionNotices, NoticeSlot};
 use super::payload::{OversizedEvictions, OversizedPayload, Payload, PayloadFit, PAYLOAD_LIMIT};
 use super::pooling_check::{run_pooling_check, PoolingCheckPassed};
 use super::statement::{
-    execute_count, execute_count_unnamed, query_first_rows_unnamed, query_rows, query_rows_leaf,
-    query_rows_unnamed, run_command, AttemptError, BoundStatement, CountedFirstRows, CountedRows,
-    LargestRow, LeafRun, ParameterBytes, ParameterType, SqlScript, Stage, StatementProtocol,
-    CANCEL_GRACE, CANCEL_REQUEST_BOUND,
+    execute_count, execute_count_unnamed, prepared_form, query_first_rows_unnamed, query_rows,
+    query_rows_leaf, query_rows_unnamed, query_rows_with_follower, run_command, AttemptError,
+    BoundStatement, CountedFirstRows, CountedRows, FirstAnswer, FollowerAttempt, LargestRow,
+    LeafRun, ParameterBytes, ParameterType, SqlScript, Stage, StatementProtocol, CANCEL_GRACE,
+    CANCEL_REQUEST_BOUND,
 };
 use super::transaction::TransactionCommand;
 #[cfg(test)]
@@ -574,6 +575,10 @@ pub(crate) struct CoreConnection {
     /// prepared ([`PooledConnection::query_leaf`]). They end with the
     /// connection.
     leaf_statements: LeafStatements<tokio_postgres::Statement>,
+    /// The followers that this connection holds prepared
+    /// ([`PooledConnection::query_with_follower`]). They end with the
+    /// connection.
+    followers: HeldFollowers,
     idle_bound_at_begin: IdleBoundAtBegin,
 }
 
@@ -662,6 +667,7 @@ impl Manager for CoreManager {
             notices,
             state: ConnectionState::New,
             leaf_statements: LeafStatements::new(LEAF_STATEMENTS_OF_A_CONNECTION),
+            followers: HeldFollowers::default(),
             idle_bound_at_begin,
         })
     }
@@ -1030,6 +1036,12 @@ impl CorePool {
             || self.commit_bell.get().is_some()
     }
 
+    /// How the statements of this pool reach the server: prepared on each
+    /// connection, or unnamed for a transaction pooler.
+    pub(crate) fn protocol(&self) -> StatementProtocol {
+        self.plan.protocol
+    }
+
     /// The registry facts that the sends of this pool remember.
     pub(crate) fn send_defaults(&self) -> &SendDefaultsCache {
         &self.send_defaults
@@ -1170,8 +1182,12 @@ impl CorePool {
         &self.retention_classes
     }
 
-    /// The statements that the connections of this pool sent so far: each
-    /// query, execute, transaction command, script and DDL is one round trip.
+    /// The round trips of the connections of this pool so far: each query,
+    /// execute, transaction command, script and DDL is one. A statement that
+    /// is written together with its follower is one round trip for both
+    /// ([`PooledConnection::query_with_follower`]); a pair in sequence is two.
+    /// A prepare is not counted: the first run of a statement on a connection
+    /// takes one more exchange with the server.
     #[cfg(test)]
     pub(crate) fn statements_sent(&self) -> u64 {
         self.statements_sent
@@ -1586,6 +1602,144 @@ pub struct PooledConnection {
     _permit: GatePermit,
 }
 
+/// The answer of a statement that ran with a follower
+/// ([`PooledConnection::query_with_follower`]).
+#[derive(Debug)]
+pub(crate) struct Followed {
+    /// The rows of the statement.
+    pub(crate) rows: Vec<Row>,
+    /// What became of its follower.
+    pub(crate) follower: FollowerEnd,
+}
+
+/// What became of the follower of a statement that the server ran.
+#[derive(Debug)]
+pub(crate) enum FollowerEnd {
+    /// The server ran it, after the commit of the statement.
+    Ran,
+    /// The server refused it, or its answer was lost. The statement keeps
+    /// its answer.
+    Failed(StatementFailure),
+}
+
+/// The prepared forms of the followers that one connection holds
+/// ([`PooledConnection::query_with_follower`]), by the name of the follower.
+/// A follower is a statement of the program, so the count of the entries is
+/// the count of the pairs in its source: no data adds one.
+#[derive(Default)]
+struct HeldFollowers(Vec<(&'static str, tokio_postgres::Statement)>);
+
+impl HeldFollowers {
+    /// The prepared form of `follower`, when the connection holds it.
+    fn held(&self, follower: &'static str) -> Option<tokio_postgres::Statement> {
+        self.0
+            .iter()
+            .find(|(name, _prepared)| *name == follower)
+            .map(|(_name, prepared)| prepared.clone())
+    }
+
+    /// Holds `prepared` as the form of `follower`, in the place of an earlier
+    /// one.
+    fn hold(&mut self, follower: &'static str, prepared: tokio_postgres::Statement) {
+        self.0.retain(|(name, _prepared)| *name != follower);
+        self.0.push((follower, prepared));
+    }
+}
+
+/// What became of the follower of a pair, beside the outcome of its statement
+/// ([`split_pair`]).
+enum FollowerOutcome {
+    /// The statement has no answer: its prepare failed, or the pair gave no
+    /// answer at all. The pair does not tell what became of its follower.
+    NotTold,
+    /// The follower ended: it ran, or it failed. The cancel context is that
+    /// of the pair.
+    Ended(FollowerAttempt, CancelContext),
+    /// The answer of the statement came, and no answer of the follower within
+    /// the bound of the pair and the cancel grace.
+    NoReply {
+        bound: Duration,
+        cancel: CancelRequestOutcome,
+    },
+}
+
+/// Splits the outcome of a pair ([`query_rows_with_follower`]) into the
+/// outcome of its statement and what became of its follower. `answered` holds
+/// the answer of the statement when it came: its rows or its failure. Pure.
+///
+/// The answer of the statement stands, whatever the follower did after it. A
+/// pair with no answer of its follower within the bound and the grace is a
+/// statement that completed after a cancel: its answer is given, and its
+/// connection runs nothing more.
+///
+/// # Panics
+///
+/// When `outcome` and `answered` disagree: a pair that ended with no answer of
+/// its statement, or a prepare of the statement that failed after its answer
+/// came.
+fn split_pair(
+    outcome: BoundedOutcome<FollowerAttempt>,
+    answered: Option<Result<Vec<Row>, AttemptError>>,
+) -> (BoundedOutcome<Vec<Row>>, FollowerOutcome) {
+    match (outcome, answered) {
+        (BoundedOutcome::Completed(Ok(attempt)), Some(answer)) => (
+            BoundedOutcome::Completed(answer),
+            FollowerOutcome::Ended(attempt, CancelContext::NotCancelled),
+        ),
+        (
+            BoundedOutcome::CompletedAfterCancel {
+                result: Ok(attempt),
+                bound,
+            },
+            Some(answer),
+        ) => (
+            BoundedOutcome::CompletedAfterCancel {
+                result: answer,
+                bound,
+            },
+            FollowerOutcome::Ended(attempt, CancelContext::CancelledAfter(bound)),
+        ),
+        (BoundedOutcome::Abandoned { bound, cancel }, Some(answer)) => (
+            BoundedOutcome::CompletedAfterCancel {
+                result: answer,
+                bound,
+            },
+            FollowerOutcome::NoReply { bound, cancel },
+        ),
+        (BoundedOutcome::Completed(Err(unprepared)), None) => (
+            BoundedOutcome::Completed(Err(unprepared)),
+            FollowerOutcome::NotTold,
+        ),
+        (
+            BoundedOutcome::CompletedAfterCancel {
+                result: Err(unprepared),
+                bound,
+            },
+            None,
+        ) => (
+            BoundedOutcome::CompletedAfterCancel {
+                result: Err(unprepared),
+                bound,
+            },
+            FollowerOutcome::NotTold,
+        ),
+        (BoundedOutcome::Abandoned { bound, cancel }, None) => (
+            BoundedOutcome::Abandoned { bound, cancel },
+            FollowerOutcome::NotTold,
+        ),
+        (
+            BoundedOutcome::Completed(Ok(_))
+            | BoundedOutcome::CompletedAfterCancel { result: Ok(_), .. },
+            None,
+        ) => panic!("a pair ended with no answer of its statement"),
+        (
+            BoundedOutcome::Completed(Err(_))
+            | BoundedOutcome::CompletedAfterCancel { result: Err(_), .. },
+            Some(_),
+        ) => panic!("the prepare of the statement of a pair failed after its answer came"),
+    }
+}
+
 impl PooledConnection {
     /// Runs one statement and reads every row, within `deadline`. The
     /// parameter bytes that it sent and the largest row that it read count
@@ -1624,6 +1778,242 @@ impl PooledConnection {
         #[cfg(test)]
         let answer = self.settle_at_its_site(name, outcome).await;
         answer
+    }
+
+    /// Runs `statement` and then its `follower`, within `deadline`: the server
+    /// runs `follower` in a transaction of its own, after the commit of
+    /// `statement`. Gives the rows of `statement` as [`Self::query`] does, and
+    /// what became of the follower. The payloads of both count toward the
+    /// limit of the connection.
+    ///
+    /// A connection that holds the prepared form of `follower` runs the pair
+    /// in one round trip ([`Self::pair_in_one_round_trip`]). Each other pair
+    /// runs in sequence ([`Self::pair_in_sequence`]): the first pair of a
+    /// connection, each pair of a pool for a transaction pooler, and in tests
+    /// each pair of a task with a step gate or of a database with a watch.
+    ///
+    /// The follower never changes the answer of `statement`: not a follower
+    /// that the server refuses, not one whose answer is lost, not one that
+    /// cannot be prepared, and not one that gives no answer within
+    /// `deadline`. A follower that the server refused leaves the connection
+    /// usable; each other failure of a follower leaves it discarded, so it
+    /// leaves its pool.
+    ///
+    /// What the caller must give: no open transaction on this connection, and
+    /// a follower whose commit waits for no flush and no standby. A follower
+    /// that reads a table sets `synchronous_commit` off for its own
+    /// transaction (`set_config('synchronous_commit', 'off', true)`): a read
+    /// can write WAL, and then a commit with the default setting waits. A
+    /// warning of a cancelled wait of the follower would be read as a warning
+    /// of `statement` ([`super::notice`]).
+    ///
+    /// Errors: as [`Self::query`], for `statement`. The answer does not tell
+    /// what became of the follower then.
+    pub(crate) async fn query_with_follower(
+        &mut self,
+        statement: &BoundStatement<'_>,
+        follower: &BoundStatement<'_>,
+        deadline: WorkDeadline,
+    ) -> Result<Followed, StatementFailure> {
+        match self.held_follower(follower.statement().name()) {
+            Some(prepared) => {
+                let follower = (follower, &prepared);
+                self.pair_in_one_round_trip(statement, follower, deadline)
+                    .await
+            }
+            None => self.pair_in_sequence(statement, follower, deadline).await,
+        }
+    }
+
+    /// The prepared form of `follower` with which its pair goes in one round
+    /// trip, when this connection holds one. It holds none before its first
+    /// pair, and never on a pool for a transaction pooler
+    /// ([`Self::hold_follower`]). In a test whose task has a step gate, or
+    /// whose database has a watch, each statement stops at a site of its own.
+    fn held_follower(&self, follower: &'static str) -> Option<tokio_postgres::Statement> {
+        #[cfg(test)]
+        {
+            if self.runs_each_statement_at_its_site() {
+                return None;
+            }
+        }
+        self.pooled().followers.held(follower)
+    }
+
+    /// The pair of [`Self::query_with_follower`] as one pipeline
+    /// ([`query_rows_with_follower`]): both statements are written before an
+    /// answer of either is read, so the pair costs one round trip.
+    ///
+    /// `deadline` bounds the pair. When it ends after the answer of
+    /// `statement` came, the pool cancels the follower, and the answer of
+    /// `statement` stands: also when the follower gives no answer within the
+    /// cancel grace ([`split_pair`]). The connection is discarded then.
+    ///
+    /// Errors: as [`Self::query`], for `statement`.
+    async fn pair_in_one_round_trip(
+        &mut self,
+        statement: &BoundStatement<'_>,
+        (follower, prepared_follower): (&BoundStatement<'_>, &tokio_postgres::Statement),
+        deadline: WorkDeadline,
+    ) -> Result<Followed, StatementFailure> {
+        let name = statement.statement().name();
+        let follower_name = follower.statement().name();
+        self.ensure_usable(name)?;
+        #[cfg(test)]
+        {
+            sent_statements::record(follower_name);
+            self.sent_by_name.record(follower_name);
+        }
+        let bounding = self.bounding(name, deadline)?;
+        self.start_run();
+        let (sent, read) = (ParameterBytes::default(), LargestRow::default());
+        let (follower_sent, follower_read) = (ParameterBytes::default(), LargestRow::default());
+        let first_answer = FirstAnswer::default();
+        // On the heap: the pair holds the runs of two statements.
+        let pair = Box::pin(query_rows_with_follower(
+            &self.pooled().client,
+            (statement, &sent, &read),
+            (follower, &follower_sent, &follower_read),
+            prepared_follower,
+            &first_answer,
+        ));
+        let outcome = run_bounded(pair, bounding).await;
+        self.carried(name, Payload::SentParameters(sent.encoded()));
+        self.carried(name, Payload::ReadRow(read.bytes()));
+        self.carried(
+            follower_name,
+            Payload::SentParameters(follower_sent.encoded()),
+        );
+        self.carried(follower_name, Payload::ReadRow(follower_read.bytes()));
+        let (of_statement, of_follower) = split_pair(outcome, first_answer.take());
+        let settled = self.settle(name, of_statement);
+        // Before the failure of the statement is given: a follower whose end
+        // leaves the state of the connection unknown discards it.
+        let follower = self.follower_end(follower_name, of_follower);
+        let rows = settled?;
+        match follower {
+            Some(follower) => Ok(Followed { rows, follower }),
+            None => panic!("the pair of `{name}` gave rows and no end of `{follower_name}`"),
+        }
+    }
+
+    /// What became of `follower`, as the caller of the pair reads it; none
+    /// when the pair does not tell ([`FollowerOutcome::NotTold`]). A failure of
+    /// the follower is sorted as the failure of a statement
+    /// ([`Self::classify`]), which discards a connection whose state is not
+    /// known. A follower that gave no reply discards the connection.
+    ///
+    /// A follower that the server refused leaves the connection usable, and
+    /// the connection keeps its prepared form: the next pair goes in one
+    /// round trip again.
+    fn follower_end(
+        &mut self,
+        follower: &'static str,
+        outcome: FollowerOutcome,
+    ) -> Option<FollowerEnd> {
+        match outcome {
+            FollowerOutcome::NotTold => None,
+            FollowerOutcome::Ended(FollowerAttempt::Ran, _cancel) => Some(FollowerEnd::Ran),
+            FollowerOutcome::Ended(FollowerAttempt::Failed(attempt), cancel) => Some(
+                FollowerEnd::Failed(self.classify(follower, attempt, cancel)),
+            ),
+            FollowerOutcome::NoReply { bound, cancel } => {
+                self.discard();
+                Some(FollowerEnd::Failed(StatementFailure::OutcomeUnknown {
+                    statement: follower,
+                    cause: UnknownOutcomeCause::NoReplyWithinBound {
+                        bound,
+                        grace: CANCEL_GRACE,
+                        cancel,
+                    },
+                }))
+            }
+        }
+    }
+
+    /// Tests only: whether each statement of this connection stops at a site
+    /// of its own: its task has a step gate ([`super::step_gate`]), or its
+    /// database has a watch ([`super::statement_sites`]).
+    #[cfg(test)]
+    fn runs_each_statement_at_its_site(&self) -> bool {
+        super::step_gate::has_step_gate()
+            || super::statement_sites::is_watched(self.connect.first_attempt().get_dbname())
+    }
+
+    /// The pair of [`Self::query_with_follower`] in sequence: `statement` as
+    /// [`Self::query`] runs it, and `follower` after its answer, so the server
+    /// runs the follower after that commit. A statement that fails has no
+    /// follower here.
+    ///
+    /// The answer of `statement` is read before the follower is prepared or
+    /// written, so nothing of the follower can delay it. A follower that ran
+    /// leaves its prepared form with the connection, and the next pair goes
+    /// in one round trip ([`Self::hold_follower`]).
+    ///
+    /// In tests, each statement stops at its own site here: the gate of an
+    /// explorer holds each of the two apart, and a watch can act at each: it
+    /// can cut the follower of a statement that committed.
+    ///
+    /// Errors: as [`Self::query`], for `statement`.
+    async fn pair_in_sequence(
+        &mut self,
+        statement: &BoundStatement<'_>,
+        follower: &BoundStatement<'_>,
+        deadline: WorkDeadline,
+    ) -> Result<Followed, StatementFailure> {
+        let rows = self.query(statement, deadline).await?;
+        let follower = match self.query(follower, deadline).await {
+            Ok(_rows) => {
+                self.hold_follower(follower, deadline).await;
+                FollowerEnd::Ran
+            }
+            Err(failure) => FollowerEnd::Failed(failure),
+        };
+        Ok(Followed { rows, follower })
+    }
+
+    /// Holds the prepared form of `follower`, which just ran on this
+    /// connection, so that its next pair goes in one round trip. The run left
+    /// the form in the cache of the connection, so this reads it with no round
+    /// trip.
+    ///
+    /// A pool for a transaction pooler holds nothing: it prepares no
+    /// statement, and it writes one statement in one write. So each of its
+    /// pairs runs in sequence.
+    ///
+    /// A connection that the run of the follower left discarded holds
+    /// nothing and stays discarded: a follower that ran to its end after the
+    /// cancel request at its bound is such a run, and that request can still
+    /// reach the backend.
+    ///
+    /// A form that cannot be read within `deadline` is not held. After the
+    /// deadline nothing is read. A read that fails discards the connection:
+    /// its cache did not hold what its last run prepared. So does a caller
+    /// that drops the read before it ends.
+    async fn hold_follower(&mut self, follower: &BoundStatement<'_>, deadline: WorkDeadline) {
+        let name = follower.statement().name();
+        match self.protocol {
+            StatementProtocol::PreparedPerConnection => {}
+            StatementProtocol::UnnamedOnly => return,
+        }
+        match self.disposition {
+            Disposition::Reusable => {}
+            Disposition::Discard => return,
+        }
+        let Ok(bounding) = self.bounding(name, deadline) else {
+            return;
+        };
+        self.discard();
+        let read = run_bounded(prepared_form(&self.pooled().client, follower), bounding).await;
+        match read {
+            BoundedOutcome::Completed(Ok(prepared)) => {
+                self.disposition = Disposition::Reusable;
+                self.pooled_mut().followers.hold(name, prepared);
+            }
+            BoundedOutcome::Completed(Err(_))
+            | BoundedOutcome::CompletedAfterCancel { .. }
+            | BoundedOutcome::Abandoned { .. } => self.discard(),
+        }
     }
 
     /// Runs one statement and reads the count of affected rows, within
@@ -2715,6 +3105,9 @@ where
 
 #[cfg(test)]
 mod eviction_tests;
+
+#[cfg(test)]
+mod follower_tests;
 
 #[cfg(test)]
 mod idle_transaction_tests;

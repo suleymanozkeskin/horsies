@@ -56,7 +56,10 @@ const BEAT_AND_RECOVERY: IdleLoop = IdleLoop {
         ("commit", 3),
         ("rollback", 4),
         ("change_waiters_take_oldest_notices", 1),
-        ("expiry_lease_expiry_pass", 1),
+        // The expired claims of attempts and of wake-ups: a transaction each. The permits that one
+        // returns are its last locks, so the other cannot run in the same transaction.
+        ("expiry_expire_attempt_claims", 1),
+        ("expiry_expire_wake_up_claims", 1),
         ("expiry_scan_expired_deadlines", 1),
         ("expiry_scan_expired_wake_up_deadlines", 1),
         ("feed_health_read_pending", 1),

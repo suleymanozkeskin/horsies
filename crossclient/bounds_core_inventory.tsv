@@ -173,7 +173,9 @@ core/src/broker/repeat.rs	ENVELOPE_HEADER_LEN	usize	2; // version_u8 + kind_u8	n
 core/src/broker/repeat.rs	FEED_POSITION_PAYLOAD_BYTES	usize	11	no
 core/src/broker/repeat.rs	FEED_POSITION_TAG_END_OF_GROUP	u8	2	no
 core/src/broker/repeat.rs	FEED_POSITION_TAG_EVENT	u8	1	no
-core/src/broker/repeat.rs	OUTCOME_UNKNOWN_FORMAT_VERSION	u8	3	no
+core/src/broker/repeat.rs	FILLED_PRIORITY_BIT	u8	0b01	no
+core/src/broker/repeat.rs	FILLED_RETENTION_BIT	u8	0b10	no
+core/src/broker/repeat.rs	OUTCOME_UNKNOWN_FORMAT_VERSION	u8	4	no
 core/src/broker/repeat.rs	PREFIX_LEN	usize	3	no
 core/src/broker/repeat.rs	TEXT_FORM_FORMAT_VERSION	u8	1	no
 core/src/broker/run_limits.rs	OPEN_ARRIVAL_WAIT	Duration	Duration::from_secs(1)	no
@@ -722,6 +724,9 @@ core/src/test_support/owed_notices.rs	PUMP_IDLE_INTERVAL	Duration	Duration::from
 core/src/test_support/owed_notices.rs	PUMP_IDLE_POLLS	u32	1_000	no
 core/src/test_support/own_process.rs	OWN_PROCESS_TEST_THREADS	&str	"--test-threads=4"	no
 core/src/test_support/queue_plans.rs	WAITING_ENTRIES	i32	5_000	no
+core/src/test_support/reply_relay.rs	FRAME_HEAD	usize	5	no
+core/src/test_support/reply_relay.rs	READ_BYTES	usize	8 * 1024	no
+core/src/test_support/route_doorbells.rs	NOTICE_BOUND	Duration	Duration::from_secs(30)	no
 core/src/test_support/sql.rs	DEFAULT_ACQUIRE_TIMEOUT	Duration	Duration::from_secs(30)	no
 core/src/test_support/sql.rs	DEFAULT_MAX_CONNECTIONS	u32	10	no
 core/src/test_support/sql.rs	LISTENER_QUEUE_CAPACITY	usize	1024	no

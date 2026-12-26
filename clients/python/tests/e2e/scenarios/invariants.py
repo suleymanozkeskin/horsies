@@ -885,6 +885,8 @@ def _attempt_code_for_wake_up(code: horsies.WakeUpEndCode) -> horsies.BuiltInCod
             | horsies.WakeUpEndCode.SEAT_OCCUPANT_LEASE_EXPIRED
             | horsies.WakeUpEndCode.SEAT_DEFECT
             | horsies.WakeUpEndCode.DATABASE_CALL_FAILED
+            | horsies.WakeUpEndCode.DATABASE_STATEMENT_REFUSED
+            | horsies.WakeUpEndCode.RECORD_UNREADABLE
         ):
             return None
 
