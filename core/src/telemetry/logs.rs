@@ -45,7 +45,7 @@ use std::io::Write;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::{DateTime, Datelike, Timelike, Utc};
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
 use tracing::{Event, Level, Metadata, Subscriber};
@@ -449,111 +449,212 @@ impl LogLevel {
     }
 }
 
-fn time_text(at: DateTime<Utc>) -> String {
-    at.to_rfc3339_opts(SecondsFormat::Micros, false)
+fn push_rfc3339_micros(out: &mut String, at: DateTime<Utc>) {
+    let _written = write!(
+        out,
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:06}+00:00",
+        at.year(),
+        at.month(),
+        at.day(),
+        at.hour(),
+        at.minute(),
+        at.second(),
+        at.nanosecond() / 1_000,
+    );
 }
 
-fn json_text(text: &str) -> String {
-    // A `str` always writes as a JSON string.
-    serde_json::Value::String(text.to_owned()).to_string()
-}
-
-/// The JSON value of a correlation field: `null` when absent, the number or
-/// the string when present, the text as a string when unreadable.
-fn json_value<T>(field: &Correlated<T>, present: impl Fn(&T) -> String) -> String {
-    match field {
-        Correlated::Absent => "null".to_owned(),
-        Correlated::Present(value) => present(value),
-        Correlated::Unreadable(text) => json_text(text),
+fn push_json_str(out: &mut String, text: &str) {
+    out.push('"');
+    let bytes = text.as_bytes();
+    let mut start = 0usize;
+    for (idx, &byte) in bytes.iter().enumerate() {
+        let escape = match byte {
+            b'"' => Some("\\\""),
+            b'\\' => Some("\\\\"),
+            0x08 => Some("\\b"),
+            0x0c => Some("\\f"),
+            b'\n' => Some("\\n"),
+            b'\r' => Some("\\r"),
+            b'\t' => Some("\\t"),
+            0x00..=0x1f => None,
+            _ => continue,
+        };
+        out.push_str(&text[start..idx]);
+        match escape {
+            Some(seq) => out.push_str(seq),
+            None => {
+                let _written = write!(out, "\\u{byte:04x}");
+            }
+        }
+        start = idx + 1;
     }
+    out.push_str(&text[start..]);
+    out.push('"');
+}
+
+fn push_json_correlated<T>(
+    out: &mut String,
+    key_prefix: &str,
+    field: &Correlated<T>,
+    write_present: impl FnOnce(&mut String, &T),
+) {
+    out.push_str(key_prefix);
+    match field {
+        Correlated::Absent => out.push_str("null"),
+        Correlated::Present(value) => write_present(out, value),
+        Correlated::Unreadable(text) => push_json_str(out, text),
+    }
+}
+
+fn push_json_id(out: &mut String, id: &impl ApiText) {
+    push_json_str(out, &id.api_text());
+}
+
+fn push_json_i64(out: &mut String, value: &i64) {
+    let _written = write!(out, "{value}");
+}
+
+fn push_json_string(out: &mut String, value: &String) {
+    push_json_str(out, value);
 }
 
 /// The JSON line of `record` written by the process `process`, with no
 /// newline. An id field holds the text form of the API of its id. Pure.
 pub fn render_json(record: &LogRecord, process: u32) -> String {
     let correlation = &record.correlation;
-    fn id_text(id: &impl ApiText) -> String {
-        json_text(&id.api_text())
-    }
-    let number = |value: &i64| value.to_string();
-    let text = |value: &String| json_text(value);
-    let values = [
-        json_text(&time_text(record.at)),
-        json_text(record.level.text()),
-        json_text(&record.logger),
-        json_text(&record.message),
-        process.to_string(),
-        json_value(&correlation.workflow_run_id, id_text),
-        json_value(&correlation.step_seq, number),
-        json_value(&correlation.wake_up_generation, number),
-        json_value(&correlation.task_run_id, id_text),
-        json_value(&correlation.attempt, number),
-        json_value(&correlation.worker_id, id_text),
-        json_value(&correlation.trace_id, text),
-        json_value(&correlation.span_id, text),
-        "null".to_owned(),
-    ];
     let mut line = String::with_capacity(256);
-    line.push('{');
-    for (index, (key, value)) in JSON_KEYS.iter().zip(values).enumerate() {
-        if index > 0 {
-            line.push(',');
-        }
-        line.push_str(&json_text(key));
-        line.push(':');
-        line.push_str(&value);
-    }
-    line.push('}');
+    line.push_str("{\"ts\":\"");
+    push_rfc3339_micros(&mut line, record.at);
+    line.push_str("\",\"level\":\"");
+    line.push_str(record.level.text());
+    line.push_str("\",\"logger\":");
+    push_json_str(&mut line, &record.logger);
+    line.push_str(",\"message\":");
+    push_json_str(&mut line, &record.message);
+    let _written = write!(line, ",\"process\":{process}");
+    push_json_correlated(
+        &mut line,
+        ",\"workflow_run_id\":",
+        &correlation.workflow_run_id,
+        push_json_id,
+    );
+    push_json_correlated(
+        &mut line,
+        ",\"step_seq\":",
+        &correlation.step_seq,
+        push_json_i64,
+    );
+    push_json_correlated(
+        &mut line,
+        ",\"wake_up_generation\":",
+        &correlation.wake_up_generation,
+        push_json_i64,
+    );
+    push_json_correlated(
+        &mut line,
+        ",\"task_run_id\":",
+        &correlation.task_run_id,
+        push_json_id,
+    );
+    push_json_correlated(
+        &mut line,
+        ",\"attempt\":",
+        &correlation.attempt,
+        push_json_i64,
+    );
+    push_json_correlated(
+        &mut line,
+        ",\"worker_id\":",
+        &correlation.worker_id,
+        push_json_id,
+    );
+    push_json_correlated(
+        &mut line,
+        ",\"trace_id\":",
+        &correlation.trace_id,
+        push_json_string,
+    );
+    push_json_correlated(
+        &mut line,
+        ",\"span_id\":",
+        &correlation.span_id,
+        push_json_string,
+    );
+    line.push_str(",\"exc\":null}");
     line
 }
 
-/// The text of a present field in a text line, or `None` when absent. An
-/// unreadable field shows its text.
-fn text_field<T>(
+fn push_text_correlated<T>(
+    out: &mut String,
     name: &str,
     field: &Correlated<T>,
-    present: impl Fn(&T) -> String,
-) -> Option<String> {
+    write_present: impl FnOnce(&mut String, &T),
+) {
     match field {
-        Correlated::Absent => None,
-        Correlated::Present(value) => Some(format!(" {name}={}", present(value))),
-        Correlated::Unreadable(text) => Some(format!(" {name}={text}")),
+        Correlated::Absent => {}
+        Correlated::Present(value) => {
+            out.push(' ');
+            out.push_str(name);
+            out.push('=');
+            write_present(out, value);
+        }
+        Correlated::Unreadable(text) => {
+            out.push(' ');
+            out.push_str(name);
+            out.push('=');
+            out.push_str(text);
+        }
     }
+}
+
+fn push_text_id(out: &mut String, id: &impl ApiText) {
+    out.push_str(&id.api_text());
+}
+
+fn push_text_string(out: &mut String, value: &String) {
+    out.push_str(value);
 }
 
 /// The text line of `record`, with no newline. An id field holds the text
 /// form of the API of its id. Pure.
 pub fn render_text(record: &LogRecord) -> String {
     let correlation = &record.correlation;
-    fn id_text(id: &impl ApiText) -> String {
-        id.api_text()
-    }
-    let number = |value: &i64| value.to_string();
-    let text = |value: &String| value.clone();
-    let mut line = format!(
-        "{} {} {} {}",
-        time_text(record.at),
-        record.level.text(),
-        record.logger,
-        record.message
+    let mut line = String::with_capacity(160);
+    push_rfc3339_micros(&mut line, record.at);
+    line.push(' ');
+    line.push_str(record.level.text());
+    line.push(' ');
+    line.push_str(&record.logger);
+    line.push(' ');
+    line.push_str(&record.message);
+    push_text_correlated(
+        &mut line,
+        "workflow_run_id",
+        &correlation.workflow_run_id,
+        push_text_id,
     );
-    let fields = [
-        text_field("workflow_run_id", &correlation.workflow_run_id, id_text),
-        text_field("step_seq", &correlation.step_seq, number),
-        text_field(
-            "wake_up_generation",
-            &correlation.wake_up_generation,
-            number,
-        ),
-        text_field("task_run_id", &correlation.task_run_id, id_text),
-        text_field("attempt", &correlation.attempt, number),
-        text_field("worker_id", &correlation.worker_id, id_text),
-        text_field("trace_id", &correlation.trace_id, text),
-        text_field("span_id", &correlation.span_id, text),
-    ];
-    for field in fields.into_iter().flatten() {
-        line.push_str(&field);
-    }
+    push_text_correlated(&mut line, "step_seq", &correlation.step_seq, push_json_i64);
+    push_text_correlated(
+        &mut line,
+        "wake_up_generation",
+        &correlation.wake_up_generation,
+        push_json_i64,
+    );
+    push_text_correlated(
+        &mut line,
+        "task_run_id",
+        &correlation.task_run_id,
+        push_text_id,
+    );
+    push_text_correlated(&mut line, "attempt", &correlation.attempt, push_json_i64);
+    push_text_correlated(&mut line, "worker_id", &correlation.worker_id, push_text_id);
+    push_text_correlated(
+        &mut line,
+        "trace_id",
+        &correlation.trace_id,
+        push_text_string,
+    );
+    push_text_correlated(&mut line, "span_id", &correlation.span_id, push_text_string);
     line
 }
 
@@ -566,6 +667,13 @@ pub fn render(format: LogFormat, record: &LogRecord) -> String {
     }
 }
 
+fn known_correlation_field(name: &str) -> Option<&'static str> {
+    CORRELATION_FIELDS
+        .iter()
+        .copied()
+        .find(|known| *known == name)
+}
+
 /// What a field of an event holds, before it is read as a correlation field.
 #[derive(Default)]
 struct EventFields {
@@ -575,38 +683,61 @@ struct EventFields {
 
 impl Visit for EventFields {
     fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
-        let mut text = String::new();
-        // A write to a String never fails.
-        let _written = write!(text, "{value:?}");
-        self.take(field, FieldForm::Text(text));
+        let name = field.name();
+        if name == "message" {
+            self.message.clear();
+            // A write to a String never fails.
+            let _written = write!(self.message, "{value:?}");
+            return;
+        }
+        if let Some(known) = known_correlation_field(name) {
+            let mut text = String::new();
+            let _written = write!(text, "{value:?}");
+            self.correlation_texts.push((known, FieldForm::Text(text)));
+        }
     }
 
     fn record_str(&mut self, field: &Field, value: &str) {
-        self.take(field, FieldForm::Text(value.to_owned()));
+        let name = field.name();
+        if name == "message" {
+            self.message.clear();
+            self.message.push_str(value);
+            return;
+        }
+        if let Some(known) = known_correlation_field(name) {
+            self.correlation_texts
+                .push((known, FieldForm::Text(value.to_owned())));
+        }
     }
 
     fn record_i64(&mut self, field: &Field, value: i64) {
-        self.take(field, FieldForm::Signed(value));
+        let name = field.name();
+        if name == "message" {
+            self.message.clear();
+            let _written = write!(self.message, "{value}");
+            return;
+        }
+        if let Some(known) = known_correlation_field(name) {
+            self.correlation_texts
+                .push((known, FieldForm::Signed(value)));
+        }
     }
 
     fn record_u64(&mut self, field: &Field, value: u64) {
-        self.take(field, FieldForm::Unsigned(value));
+        let name = field.name();
+        if name == "message" {
+            self.message.clear();
+            let _written = write!(self.message, "{value}");
+            return;
+        }
+        if let Some(known) = known_correlation_field(name) {
+            self.correlation_texts
+                .push((known, FieldForm::Unsigned(value)));
+        }
     }
 }
 
 impl EventFields {
-    fn take(&mut self, field: &Field, form: FieldForm) {
-        let name = field.name();
-        match (name, form) {
-            ("message", form) => self.message = form.text(),
-            (_, form) => {
-                if let Some(known) = CORRELATION_FIELDS.iter().find(|known| **known == name) {
-                    self.correlation_texts.push((known, form));
-                }
-            }
-        }
-    }
-
     fn correlation(&self) -> Correlation {
         Correlation::of_fields(
             self.correlation_texts
@@ -621,14 +752,15 @@ pub fn record_of_event(event: &Event<'_>) -> LogRecord {
     let mut fields = EventFields::default();
     event.record(&mut fields);
     let metadata = event.metadata();
+    let correlation = fields.correlation();
     LogRecord {
         at: Utc::now(),
         level: LogLevel::of(metadata.level()),
         logger: logger_name(metadata.target())
             .map(str::to_owned)
             .unwrap_or_else(|| metadata.target().to_owned()),
-        message: fields.message.clone(),
-        correlation: fields.correlation(),
+        message: fields.message,
+        correlation,
     }
 }
 
@@ -713,4 +845,97 @@ impl<W: Write + Send + 'static> Subscriber for LogSubscriber<W> {
     fn enter(&self, _span: &Id) {}
 
     fn exit(&self, _span: &Id) {}
+}
+
+#[cfg(test)]
+mod tl01_tests {
+    use chrono::SecondsFormat;
+    use tracing::subscriber::with_default;
+
+    use super::*;
+
+    #[test]
+    fn tl01_render_json_and_text_allocate_single_buffer() {
+        let at = DateTime::parse_from_rfc3339("2026-11-17T13:59:14.500123+00:00")
+            .expect("valid rfc3339")
+            .with_timezone(&Utc);
+        let mut ts = String::new();
+        push_rfc3339_micros(&mut ts, at);
+        assert_eq!(ts, at.to_rfc3339_opts(SecondsFormat::Micros, false));
+
+        let record = LogRecord {
+            at,
+            level: LogLevel::Info,
+            logger: "horsies.worker".to_owned(),
+            message: "claimed \"batch\"\nline2".to_owned(),
+            correlation: Correlation {
+                attempt: Correlated::Present(2),
+                step_seq: Correlated::Present(7),
+                ..Correlation::none()
+            },
+        };
+
+        let before = crate::test_support::allocator::alloc_count_of_this_thread();
+        let line = render_json(&record, 12345);
+        let after = crate::test_support::allocator::alloc_count_of_this_thread();
+        assert!(
+            after - before <= 2,
+            "TL-01: render_json allocated {} blocks (expected <= 2)",
+            after - before
+        );
+        let parsed: serde_json::Value = serde_json::from_str(&line).expect("valid json");
+        assert_eq!(parsed["ts"], ts);
+        assert_eq!(parsed["message"], "claimed \"batch\"\nline2");
+        assert_eq!(parsed["process"], 12345);
+        assert_eq!(parsed["attempt"], 2);
+        assert_eq!(parsed["step_seq"], 7);
+        assert!(parsed["exc"].is_null());
+
+        let before_txt = crate::test_support::allocator::alloc_count_of_this_thread();
+        let text_line = render_text(&record);
+        let after_txt = crate::test_support::allocator::alloc_count_of_this_thread();
+        assert!(
+            after_txt - before_txt <= 2,
+            "TL-01: render_text allocated {} blocks (expected <= 2)",
+            after_txt - before_txt
+        );
+        assert!(text_line.contains("attempt=2"));
+    }
+
+    struct CountEventFields(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+    impl Subscriber for CountEventFields {
+        fn enabled(&self, _m: &Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _a: &Attributes<'_>) -> Id {
+            Id::from_u64(1)
+        }
+        fn record(&self, _s: &Id, _v: &Record<'_>) {}
+        fn record_follows_from(&self, _s: &Id, _f: &Id) {}
+        fn event(&self, event: &Event<'_>) {
+            let mut fields = EventFields::default();
+            let before = crate::test_support::allocator::alloc_count_of_this_thread();
+            event.record(&mut fields);
+            let after = crate::test_support::allocator::alloc_count_of_this_thread();
+            self.0.store(after - before, Ordering::Relaxed);
+        }
+        fn enter(&self, _s: &Id) {}
+        fn exit(&self, _s: &Id) {}
+    }
+
+    #[test]
+    fn tl01_ignored_event_fields_do_not_format_or_allocate() {
+        let allocs = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(usize::MAX));
+        with_default(CountEventFields(std::sync::Arc::clone(&allocs)), || {
+            tracing::info!(
+                target: "horsies.worker",
+                ignored_a = ?"expensive debug",
+                ignored_b = "not a correlation field",
+                ignored_c = 42_i64,
+                ""
+            );
+        });
+        assert_eq!(allocs.load(Ordering::Relaxed), 0);
+    }
 }
