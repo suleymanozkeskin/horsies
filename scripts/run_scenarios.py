@@ -7,8 +7,8 @@
 
 A scenario waits for most of its time (a lease, a beat, the start of a worker) and has a database of its own, so files can
 run beside each other. The list of files comes from the folder of the scenarios. `--part K/N` takes every N-th file from the
-K-th on, so N parts run each file once. The exit code is 1 when a file failed or passed its time limit, and also when the
-part holds no file.
+K-th on, so N parts run each file once. The exit code is 1 when a file failed, passed its time limit or passed no test, and
+also when the part holds no file.
 
 Needs: HORSIES_TEST_DATABASE_URL; the built client (Python: the installed extension; TypeScript: the addon of
 HORSIES_NATIVE_ADDON_PATH; Rust: this script builds the test programs).
@@ -22,6 +22,7 @@ import dataclasses
 import json
 import os
 import pathlib
+import re
 import signal
 import subprocess
 import sys
@@ -38,6 +39,11 @@ worker processes. With four files at a time six of 362 files missed a time; 16 c
 ends the suite sooner and starves the workers; it changes no rule of a scenario."""
 TIMED_OUT = 124
 """The exit code that the output shows for a file that was stopped, as the program `timeout` gives it."""
+NO_TEST_PASSED = 125
+"""The exit code that the output shows for a file whose program ended well and passed no test: `bun test` and `cargo test`
+end with 0 when a file holds none. No program of a suite ends with this code."""
+PASSED = re.compile(r'^(?:test result: ok\. | |=+ (?:.*, )?)(\d+) pass(?:ed)?\b', re.MULTILINE)
+"""The count of the passed tests: `test result: ok. 3 passed; ...` (Rust), ` 3 pass` (Bun), `=== 3 passed in 2.51s ===` (pytest)."""
 TAIL_LINES = 80
 """The lines of the log of a red file that the output shows; the whole log is in the folder of the logs."""
 TYPESCRIPT_LIVE_ELSEWHERE = frozenset({'pooler_smoke_live', 'spec_programs_live'})
@@ -100,6 +106,11 @@ def rust_files() -> list[ScenarioFile]:
     ]
 
 
+def passed_tests(output: str) -> int:
+    """How many tests the program of a file passed, by its output."""
+    return sum(int(count) for count in PASSED.findall(output))
+
+
 def run_file(file: ScenarioFile, slot: int, prefix: str, logs: pathlib.Path) -> Ended:
     """Run `file`. Its databases have a prefix of their own, so no other file sees or drops them."""
     log = logs / f'{file.name}.log'
@@ -118,6 +129,10 @@ def run_file(file: ScenarioFile, slot: int, prefix: str, logs: pathlib.Path) -> 
             process.wait()
             handle.write(f'\nstopped after {FILE_SECONDS_MOST} s\n')
             exit_code = TIMED_OUT
+    if exit_code == 0 and passed_tests(log.read_text(encoding='utf-8', errors='replace')) == 0:
+        with open(log, 'a', encoding='utf-8') as handle:
+            handle.write('\nthe file passed no test\n')
+        exit_code = NO_TEST_PASSED
     return Ended(file, exit_code, time.monotonic() - began, log)
 
 
