@@ -172,7 +172,6 @@ context_record! {
     pub struct InlineConfigWire {
         retry: RetryWire,
         attempt_timeout: Option<DurationMicros>,
-        stored_value_limit: Count,
     }
 }
 
@@ -198,7 +197,6 @@ impl From<InlineStepCallWire> for InlineStepCall {
             config: InlineStepConfig {
                 retry: call.config.retry.into(),
                 attempt_timeout: call.config.attempt_timeout.map(|timeout| timeout.0),
-                stored_value_limit: call.config.stored_value_limit.0,
                 candidates: candidates_of(call.among),
             },
             end_hooks: hook_specs(call.end_hooks),
@@ -211,7 +209,6 @@ context_record! {
     pub struct DatabaseConfigWire {
         retry: RetryWire,
         step_timeout: Option<DurationMicros>,
-        stored_value_limit: Count,
     }
 }
 
@@ -237,7 +234,6 @@ impl From<DatabaseStepCallWire> for DatabaseStepCall {
             config: DatabaseStepConfig {
                 retry: call.config.retry.into(),
                 step_timeout: call.config.step_timeout.map(|timeout| timeout.0),
-                stored_value_limit: call.config.stored_value_limit.0,
                 candidates: candidates_of(call.among),
             },
             end_hooks: hook_specs(call.end_hooks),

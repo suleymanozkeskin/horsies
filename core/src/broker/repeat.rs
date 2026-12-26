@@ -38,9 +38,10 @@ use crate::broker::workflow_waits::{ChangeToken, ChangeTokenRefused};
 use crate::catalog::InvalidCallCode;
 use crate::core::defaults::{
     BATCH_ITEM_MAXIMUM, LOCK_NS_ROOT_START_ID, MAX_CLIENT_CLOCK_SKEW_SECS,
-    TEXT_FORM_MAX_CHANGE_TOKEN, TEXT_FORM_MAX_DEFERRED_CALL, TEXT_FORM_MAX_FEED_POSITION,
-    TEXT_FORM_MAX_OUTCOME_UNKNOWN, TEXT_FORM_MAX_PAGE_CURSOR, TEXT_FORM_MAX_QUARANTINE_ID,
-    TEXT_FORM_MAX_TASK_RUN_ID, TEXT_FORM_MAX_WORKER_ID, TEXT_FORM_MAX_WORKFLOW_RUN_ID,
+    TEXT_FORM_MAX_CHANGE_TOKEN, TEXT_FORM_MAX_CHILD_PROCESS_INCIDENT_ID,
+    TEXT_FORM_MAX_DEFERRED_CALL, TEXT_FORM_MAX_FEED_POSITION, TEXT_FORM_MAX_OUTCOME_UNKNOWN,
+    TEXT_FORM_MAX_PAGE_CURSOR, TEXT_FORM_MAX_QUARANTINE_ID, TEXT_FORM_MAX_TASK_RUN_ID,
+    TEXT_FORM_MAX_WORKER_ID, TEXT_FORM_MAX_WORKFLOW_RUN_ID,
 };
 use crate::core::history::ddl::classes::class_partition_name;
 use crate::core::history::ddl::runtime_names::period_leaf_name;
@@ -214,11 +215,12 @@ pub enum TextFormKind {
     PageCursor,
     HeldCall,
     OutcomeUnknown,
+    ChildProcessIncidentId,
 }
 
 impl TextFormKind {
     /// Every opaque text form kind in canonical order.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::TaskRunId,
         Self::WorkflowRunId,
         Self::QuarantineId,
@@ -228,6 +230,7 @@ impl TextFormKind {
         Self::PageCursor,
         Self::HeldCall,
         Self::OutcomeUnknown,
+        Self::ChildProcessIncidentId,
     ];
 
     /// Three-byte ASCII prefix identifying this wire kind.
@@ -242,6 +245,7 @@ impl TextFormKind {
             Self::PageCursor => "pc_",
             Self::HeldCall => "dc_",
             Self::OutcomeUnknown => "ou_",
+            Self::ChildProcessIncidentId => "ci_",
         }
     }
 
@@ -257,6 +261,7 @@ impl TextFormKind {
             Self::PageCursor => 7,
             Self::HeldCall => 8,
             Self::OutcomeUnknown => 9,
+            Self::ChildProcessIncidentId => 10,
         }
     }
 
@@ -272,6 +277,7 @@ impl TextFormKind {
             Self::PageCursor => TEXT_FORM_MAX_PAGE_CURSOR,
             Self::HeldCall => TEXT_FORM_MAX_DEFERRED_CALL,
             Self::OutcomeUnknown => TEXT_FORM_MAX_OUTCOME_UNKNOWN,
+            Self::ChildProcessIncidentId => TEXT_FORM_MAX_CHILD_PROCESS_INCIDENT_ID,
         }
     }
 
@@ -288,6 +294,7 @@ impl TextFormKind {
             "pc_" => Some(Self::PageCursor),
             "dc_" => Some(Self::HeldCall),
             "ou_" => Some(Self::OutcomeUnknown),
+            "ci_" => Some(Self::ChildProcessIncidentId),
             _ => None,
         }
     }
@@ -303,7 +310,8 @@ impl TextFormKind {
             | Self::FeedPosition
             | Self::ChangeToken
             | Self::PageCursor
-            | Self::HeldCall => TEXT_FORM_FORMAT_VERSION,
+            | Self::HeldCall
+            | Self::ChildProcessIncidentId => TEXT_FORM_FORMAT_VERSION,
         }
     }
 
@@ -319,12 +327,13 @@ impl TextFormKind {
             7 => Some(Self::PageCursor),
             8 => Some(Self::HeldCall),
             9 => Some(Self::OutcomeUnknown),
+            10 => Some(Self::ChildProcessIncidentId),
             _ => None,
         }
     }
 }
 
-/// Failure encoding or decoding one of the 9 opaque text forms.
+/// Failure encoding or decoding one of the opaque text forms.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum TextFormError {
     #[error(
@@ -630,6 +639,30 @@ impl WorkerIdText {
             reason: "worker_id payload must be 4 bytes",
         })?;
         Ok(Self(i32::from_be_bytes(arr)))
+    }
+}
+
+/// Opaque text form for the id of a child process incident
+/// (`ChildProcessIncidentId`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ChildProcessIncidentIdText(pub i64);
+
+impl ChildProcessIncidentIdText {
+    /// Errors: none for a number, whose text is always below the bound of its
+    /// kind; the type is the one of every text form.
+    pub fn to_text(self) -> Result<String, TextFormError> {
+        encode_text_form(TextFormKind::ChildProcessIncidentId, &self.0.to_be_bytes())
+    }
+
+    /// Errors: a text above the bound, of another kind, of a newer format, or
+    /// whose payload is no number of 8 bytes.
+    pub fn parse(text: &str) -> Result<Self, TextFormError> {
+        let bytes = decode_text_form(TextFormKind::ChildProcessIncidentId, text)?;
+        let number: [u8; 8] = bytes.try_into().map_err(|_| TextFormError::Malformed {
+            expected: TextFormKind::ChildProcessIncidentId,
+            reason: "incident_id payload must be 8 bytes",
+        })?;
+        Ok(Self(i64::from_be_bytes(number)))
     }
 }
 
@@ -4235,8 +4268,8 @@ mod tests {
     }
 
     #[test]
-    fn all_nine_opaque_text_forms_round_trip_and_enforce_pre_decode_caps_and_errors() {
-        assert_eq!(TextFormKind::ALL.len(), 9);
+    fn all_opaque_text_forms_round_trip_and_enforce_pre_decode_caps_and_errors() {
+        assert_eq!(TextFormKind::ALL.len(), 10);
 
         // 1. TaskRunId
         let tr = TaskRunIdText(mint_task_id().unwrap());
@@ -4273,6 +4306,20 @@ mod tests {
         let wk_text = wk.to_text().unwrap();
         assert!(wk_text.starts_with("wk_"));
         assert_eq!(WorkerIdText::parse(&wk_text).unwrap(), wk);
+
+        // The id of a child process incident
+        for number in [1, i64::MAX] {
+            let incident = ChildProcessIncidentIdText(number);
+            let text = incident.to_text().unwrap();
+            assert!(text.starts_with("ci_"));
+            assert_eq!(ChildProcessIncidentIdText::parse(&text).unwrap(), incident);
+        }
+        let short_payload =
+            encode_text_form(TextFormKind::ChildProcessIncidentId, &[0; 4]).unwrap();
+        assert!(matches!(
+            ChildProcessIncidentIdText::parse(&short_payload),
+            Err(TextFormError::Malformed { .. })
+        ));
 
         // 5. FeedPosition
         let fp = FeedPositionText::end_of_group(987_654_321);
@@ -4375,6 +4422,7 @@ mod tests {
             TextFormKind::ChangeToken,
             TextFormKind::PageCursor,
             TextFormKind::HeldCall,
+            TextFormKind::ChildProcessIncidentId,
         ] {
             let oversized = format!("{}{}", kind.prefix(), "A".repeat(kind.max_bytes()));
             assert!(oversized.len() > kind.max_bytes());

@@ -14,7 +14,7 @@ from horsies.core.bridge_dict import BridgeDict
 from horsies.core.wait_member_names import WAIT_MEMBERS_MAXIMUM, WAIT_MEMBERS_MINIMUM, is_wait_member_identifier
 from horsies._class_markers import MatchKeyRule, error_code_of, signal_match_key_rule_of, signal_name_of
 from horsies._catalog import wire_context as wc
-from horsies._catalog.defaults import BATCH_ITEM_MAXIMUM, CLUSTER_STORED_VALUE_LIMIT_BYTES, STORED_VALUE_MAXIMUM
+from horsies._catalog.defaults import BATCH_ITEM_MAXIMUM, STORED_VALUE_MAXIMUM
 from horsies._outcomes import (
     AnyOutcome,
     Applied,
@@ -1481,13 +1481,12 @@ class DurableContextEngine:
     handles every exception, `asyncio.wait`), so the engine keeps the first one: each later call raises it again, and the
     end of the body answers it, whatever the body returned."""
 
-    __slots__ = ('_core', '_wf_name', '_origin', '_root_origin', '_value_codec', '_stored_value_limit', '_unreadable')
+    __slots__ = ('_core', '_wf_name', '_origin', '_root_origin', '_value_codec', '_unreadable')
     _core: _core.CoreDurableContext
     _wf_name: str
     _origin: Origin
     _root_origin: Origin
     _value_codec: ValueCodec | None
-    _stored_value_limit: int
     _unreadable: _UnreadableRecord | None
 
     def __init__(
@@ -1496,16 +1495,12 @@ class DurableContextEngine:
         wf_name: str,
         *,
         value_codec: ValueCodec | None = None,
-        stored_value_limit: int = CLUSTER_STORED_VALUE_LIMIT_BYTES,
     ) -> None:
-        """`stored_value_limit`: the limit that the worker of the body declares; the default is the one of a worker that
-        declares none."""
         self._core = core_ctx
         self._wf_name = wf_name
         self._origin = decode_origin_dict(core_ctx.origin)
         self._root_origin = decode_origin_dict(core_ctx.root_origin)
         self._value_codec = value_codec
-        self._stored_value_limit = stored_value_limit
         self._unreadable = None
 
     @property
@@ -1687,7 +1682,6 @@ class DurableContextEngine:
             config=wc.CtxRunInlineStepReqConfig(
                 retry=_inline_step_retry(task),
                 attempt_timeout=task._timeout,
-                stored_value_limit=self._stored_value_limit,
             ),
             end_hooks=_encode_hooks_for(
                 end_hooks,
@@ -1714,7 +1708,6 @@ class DurableContextEngine:
             config=wc.CtxRunDatabaseStepReqConfig(
                 retry=_database_step_retry(task),
                 step_timeout=task._timeout,
-                stored_value_limit=self._stored_value_limit,
             ),
             end_hooks=_encode_hooks_for(
                 end_hooks,
@@ -2940,13 +2933,13 @@ def _log_raised_body(name: str, core_ctx: _core.CoreDurableContext, error: BaseE
 
 
 def wrap_async_durable_body(
-    wf: DurableFunction[Any, Any, Any], *, stored_value_limit: int, value_codec: ValueCodec | None = None
+    wf: DurableFunction[Any, Any, Any], *, value_codec: ValueCodec | None = None
 ) -> Callable[[_core.CoreDurableContext], Coroutine[None, None, BridgeDict]]:
     """Wrap an `async def` durable function body for `bridge/src/app_code.rs`."""
     from horsies._context import AsyncWorkflowContext
 
     async def _runner(core_ctx: _core.CoreDurableContext) -> BridgeDict:
-        engine = DurableContextEngine(core_ctx, wf.name, value_codec=value_codec, stored_value_limit=stored_value_limit)
+        engine = DurableContextEngine(core_ctx, wf.name, value_codec=value_codec)
         ctx = AsyncWorkflowContext(engine)
         ledger, token = begin_ledger()
         try:
@@ -2970,13 +2963,13 @@ def wrap_async_durable_body(
 
 
 def wrap_blocking_durable_body(
-    wf: DurableFunction[Any, Any, Any], *, stored_value_limit: int, value_codec: ValueCodec | None = None
+    wf: DurableFunction[Any, Any, Any], *, value_codec: ValueCodec | None = None
 ) -> Callable[[_core.CoreDurableContext], BridgeDict]:
     """Wrap a blocking `def` durable function body for `bridge/src/app_code.rs`."""
     from horsies._blocking import WorkflowContext
 
     def _runner(core_ctx: _core.CoreDurableContext) -> BridgeDict:
-        engine = DurableContextEngine(core_ctx, wf.name, value_codec=value_codec, stored_value_limit=stored_value_limit)
+        engine = DurableContextEngine(core_ctx, wf.name, value_codec=value_codec)
         ctx = WorkflowContext(engine)
         ledger, token = begin_ledger()
         try:
