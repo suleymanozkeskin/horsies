@@ -402,7 +402,9 @@ before you upgrade a 0.8 deployment.
   `horsies.spans.worker_ended.read_failures` and `horsies.schema.version` are
   removed. The state labels use the 0.9.0 states (`WAITING` in place of
   `PENDING`). `horsies.task.attempts` and `horsies.task.run.duration` have no
-  queue label. `horsies.result` of a send is `ok`, `KEY_CONFLICT`,
+  queue label. `horsies.end_path.retries` has the label `cause` in place of
+  `stage`: `send_failed`, `queue_full`, or `lock_held` for an end that waits
+  for a lock of another transaction. `horsies.result` of a send is `ok`, `KEY_CONFLICT`,
   `RUN_LIMIT_FULL`, `LOST_REPLY`, `INVALID_CALL`, `DEPLOY_ERROR`,
   `TRANSIENT_ERROR` or `ATTEMPT_LOST_CLAIM`. Migration: take the dashboard
   and the alert rules of this release from `deploy/`.
@@ -436,6 +438,11 @@ before you upgrade a 0.8 deployment.
   writes output chunks of 1 to 65,536 bytes while it runs. `app.published`,
   `app.wait_published` and `app.wait_output` read them. These writes give no
   outcome: a refused write is recorded, and the body goes on.
+  `output_limit` of a task bounds the output that one attempt stores, 1 GiB
+  by default (`OutputLimit.at_most(bytes)` or `OutputLimit.UNLIMITED`). Each
+  chunk counts its bytes and 112 bytes for its row. The chunk that would pass
+  the limit and all later ones of the attempt are not stored; a reader gets
+  `OutputCut` at that place, and the result of the task does not change.
 - **Versions, patches and moves.** Two versions of a workflow run side by
   side, and a run keeps its version. `ctx.patch_applies(patch)` branches
   inside one version; its first answer holds for every later call of the run
