@@ -327,48 +327,67 @@ impl PartialEq for ReportedValue {
 
 impl Eq for ReportedValue {}
 
-/// The error of a task that failed, and the text of the result envelope that
-/// carries it in the body of its frame.
+/// The error of a task that failed, as the text of the result envelope that
+/// carries it in the body of its frame. The child writes that text, and only the
+/// parent reads the error in it.
 #[derive(Debug, Clone)]
-pub struct ReportedError {
-    envelope: String,
-    error: Box<TaskError>,
+pub enum ReportedError {
+    /// Written in a child.
+    Written { envelope: String },
+    /// Read from a frame.
+    Read {
+        envelope: String,
+        error: Box<TaskError>,
+    },
 }
 
 impl ReportedError {
-    /// The error `error`, which the child wrote as `envelope`.
-    pub fn written(error: TaskError, envelope: String) -> Self {
-        Self {
-            envelope,
-            error: Box::new(error),
-        }
+    /// The error that the child wrote as `envelope`.
+    pub fn written(envelope: String) -> Self {
+        Self::Written { envelope }
     }
 
     /// The error in `envelope`, the body of a frame.
     ///
     /// Errors: why `envelope` is not the result envelope of an error. Pure.
     pub fn read(envelope: String) -> Result<Self, String> {
-        let error = match read_task_result_text(&envelope) {
-            Ok(TaskResultText::Err(error)) => error,
-            Ok(TaskResultText::Ok(_)) => return Err("its envelope holds a value".to_owned()),
-            Err(refused) => return Err(refused.to_string()),
-        };
-        Ok(Self::written(error, envelope))
+        match read_task_result_text(&envelope) {
+            Ok(TaskResultText::Err(error)) => {
+                let error = Box::new(error);
+                Ok(Self::Read { envelope, error })
+            }
+            Ok(TaskResultText::Ok(_)) => Err("its envelope holds a value".to_owned()),
+            Err(refused) => Err(refused.to_string()),
+        }
     }
 
     pub fn envelope(&self) -> &str {
-        &self.envelope
+        match self {
+            Self::Written { envelope } | Self::Read { envelope, .. } => envelope,
+        }
     }
 
+    /// The error. One that was read from a frame is not read again.
+    ///
+    /// # Panics
+    ///
+    /// When a child wrote a text that is not the envelope of an error, a defect
+    /// of its writer.
     pub fn into_error(self) -> TaskError {
-        *self.error
+        match self {
+            Self::Read { error, .. } => *error,
+            Self::Written { envelope } => match read_task_result_text(&envelope) {
+                Ok(TaskResultText::Err(error)) => error,
+                other => panic!("the child wrote an error envelope that reads as {other:?}"),
+            },
+        }
     }
 }
 
 /// Two errors are equal when their envelopes are the same text.
 impl PartialEq for ReportedError {
     fn eq(&self, other: &Self) -> bool {
-        self.envelope == other.envelope
+        self.envelope() == other.envelope()
     }
 }
 
@@ -498,9 +517,10 @@ impl ReportedResult {
         let envelope = envelope.as_ref();
         match read_task_result_text(envelope).expect("the result envelope of a test") {
             TaskResultText::Ok(value) => Self::value(value.as_bytes()),
-            TaskResultText::Err(error) => {
-                Self::Error(ReportedError::written(error, envelope.to_owned()))
-            }
+            TaskResultText::Err(error) => Self::Error(ReportedError::Read {
+                envelope: envelope.to_owned(),
+                error: Box::new(error),
+            }),
         }
     }
 
