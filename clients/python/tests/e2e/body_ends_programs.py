@@ -772,6 +772,38 @@ async def durable_body_past_its_time_limit(ctx: horsies.AsyncWorkflowContext, wo
 
 
 @horsies.task(
+    'be_blocks_past_the_time_limit',
+    execution=horsies.Execution.SHARED,
+    timeout=TIMEOUT_OF_THE_LONG_STEP,
+    retention=WEEK,
+)
+def blocks_past_the_time_limit(attempt: horsies.Attempt, number: int) -> horsies.TaskResult[int]:
+    """Returns at its stop request, because nothing can cancel a call in a thread."""
+    until = time.monotonic() + TIMEOUT_OF_THE_LONG_STEP.total_seconds() * 2
+    while time.monotonic() < until and isinstance(attempt.stop_request(), horsies.NoStopRequest):
+        time.sleep(BETWEEN_TWO_LINES)
+    return horsies.Ok(number)
+
+
+@horsies.durable_function(
+    'be_blocking_durable_body_past_its_time_limit',
+    version=1,
+    execution=horsies.Execution.SHARED,
+    deadline=RUN_DEADLINE,
+    retention=WEEK,
+)
+def blocking_durable_body_past_its_time_limit(ctx: horsies.WorkflowContext, work: Work) -> horsies.WorkflowResult[int]:
+    """`durable_body_past_its_time_limit` with a blocking body and a blocking step."""
+    lines = work.first_line_of_the_next_body()
+    with lines.until_the_end():
+        lines.block_for(WORK_BEFORE_THE_LONG_STEP)
+        step = _block_on_after_the_signal(lambda: ctx.run_inline_step(blocks_past_the_time_limit, 1), lines, work)
+        if isinstance(step, horsies.NotCompleted):
+            horsies.ignore(step)
+        return horsies.Ok(lines.number)
+
+
+@horsies.task(
     'be_goes_on_past_the_time_limit',
     execution=horsies.Execution.SHARED,
     timeout=TIMEOUT_OF_THE_LONG_STEP,
@@ -916,6 +948,7 @@ _DURABLE_BODY: Final[dict[tuple[Stop, Does], DurableProgram]] = {
 }
 _BLOCKING_DURABLE_BODY: Final[dict[tuple[Stop, Does], DurableProgram]] = {
     (Stop.SUSPEND, Does.GOES_ON_FOR_A_TIME): blocking_durable_body,
+    (Stop.WAKE_UP_TIME_LIMIT, Does.GOES_ON_FOR_A_TIME): blocking_durable_body_past_its_time_limit,
 }
 
 
@@ -1065,8 +1098,18 @@ def definitions_of(crew: Crew) -> horsies.Definitions:
             )
         case Crew.SHORT_WAKE_UPS:
             return horsies.Definitions(
-                tasks=(sleeps_past_the_time_limit, goes_on_past_the_time_limit, *_ALL_FOLLOWERS),
-                workflows=(durable_body, durable_body_past_its_time_limit, runs_an_inline_step_past_the_time_limit),
+                tasks=(
+                    sleeps_past_the_time_limit,
+                    blocks_past_the_time_limit,
+                    goes_on_past_the_time_limit,
+                    *_ALL_FOLLOWERS,
+                ),
+                workflows=(
+                    durable_body,
+                    durable_body_past_its_time_limit,
+                    blocking_durable_body_past_its_time_limit,
+                    runs_an_inline_step_past_the_time_limit,
+                ),
             )
         case _:
             assert_never(crew)
@@ -1097,7 +1140,7 @@ def children_of(crew: Crew) -> Children:
         case Crew.DRAINS:
             return Children(shared_async=5, shared_thread=2, isolated=1)
         case Crew.SHORT_WAKE_UPS:
-            return Children(shared_async=7, shared_thread=1, isolated=5)
+            return Children(shared_async=7, shared_thread=2, isolated=6)
         case _:
             assert_never(crew)
 

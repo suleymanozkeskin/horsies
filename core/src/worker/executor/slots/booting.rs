@@ -9,7 +9,7 @@ use chrono::Utc;
 use tokio_util::sync::CancellationToken;
 
 use super::board::{DownState, PoolBoard, PoolFailure, ReadyChild, SlotPhase};
-use crate::worker::executor::placement::{place_process, ChildCpus};
+use crate::worker::executor::placement::{place_process, ChildCpus, ProcessPlaced};
 use crate::worker::executor::protocol::{
     ChildFrame, ChildKind, InitFrame, ParentFrame, RssReading,
 };
@@ -485,7 +485,9 @@ async fn place_child(
         ChildCpus::Set(cpus) => cpus,
     };
     let refused = match place_process(spawned.pid, cpus) {
-        Ok(()) => return Ok(spawned),
+        // The write of the init frame finds a child that ended, and the attempt
+        // ends with the failure that it reported or with its own exit.
+        Ok(ProcessPlaced::Placed | ProcessPlaced::Ended) => return Ok(spawned),
         Err(refused) => refused,
     };
     let SpawnedChild {

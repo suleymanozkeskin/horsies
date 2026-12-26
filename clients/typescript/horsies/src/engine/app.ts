@@ -248,7 +248,6 @@ import {
   schemaTypeText,
 } from "./schema.ts";
 import { encodeRefusalCode, h, schemaFailed, schemaOk } from "./schema.ts";
-import type { JsonValue } from "../api/types.ts";
 import type { SchemaFailure, SchemaResult } from "./schema.ts";
 import { serializeDatabaseConfig, serializeDefinitions } from "./serialize.ts";
 import { readSourceFile } from "./source_text.ts";
@@ -313,7 +312,6 @@ import type {
   DatabaseStepTaskDefinition,
   StartBy,
   DeadlineCause,
-  DedupedSignalOrStartOptions,
   Definitions,
   Duration,
   EncodedError,
@@ -340,6 +338,7 @@ import type {
   RunEndKind,
   Scheduler,
   Schema,
+  SignalOrStartOptions,
   SignalAwaitingReply,
   SignalDefinition,
   SignalDelivery,
@@ -906,20 +905,8 @@ function returnNotATaskResultAnswer(message: string): NativeTaskAnswer {
   return { kind: "DECLARED_ERROR", errorCode: "RETURN_NOT_A_TASK_RESULT", errorMessage: message };
 }
 
-/** The bytes of error data that has no schema. `JSON.stringify` gives a `RangeError` for a text past the longest string of the
- * runtime, and for a value that is nested too deep. The walk of a JSON value then tells which of the two it is. */
-function undeclaredErrorData(fields: Record<string, unknown>): SchemaResult<Uint8Array> {
-  try {
-    return { ok: true, value: UTF8_ENCODER.encode(JSON.stringify(fields)) };
-  } catch (error) {
-    if (error instanceof RangeError) {
-      // SAFETY: `encodeInPieces` checks that each part of the fields is a JSON value, and refuses another one.
-      return atOnce(encodeInPieces(h.json(), fields as JsonValue, new WalkWork(STORED_VALUE_MAXIMUM)));
-    }
-
-    throw error;
-  }
-}
+/** Schema for a declared error that has no data schema: refuses any extra member via the same rule as `h.object({})`. */
+const NO_ERROR_DATA_SCHEMA: Schema<Record<string, never>> = h.object({});
 
 /** The JSON kind of a return value, for a failed declared-type check. */
 function returnValueKind(value: unknown): string {
@@ -939,6 +926,7 @@ function* declaredErrorInPieces(
   errorValue: unknown,
   declaredErrors: readonly AnyErrorDefinition[],
   textLimitBytes: number,
+  bodyKind: "task" | "workflow",
 ): Pieces<
   | {
       readonly ok: true;
@@ -966,6 +954,10 @@ function* declaredErrorInPieces(
     | (AnyErrorDefinition & { readonly _dataSchema?: Schema<unknown> | undefined })
     | undefined;
 
+  if (matched === undefined) {
+    return wireFailure(`the ${bodyKind} does not declare the error code ${code}`);
+  }
+
   const payloadFields: Record<string, unknown> = {};
   let hasExtraFields = false;
 
@@ -978,7 +970,7 @@ function* declaredErrorInPieces(
 
   let errorData: Uint8Array | null = null;
 
-  if (matched?._dataSchema !== undefined) {
+  if (matched._dataSchema !== undefined) {
     const encoded = yield* encodeInPieces(matched._dataSchema, payloadFields, new WalkWork(textLimitBytes));
 
     if (!encoded.ok) {
@@ -989,15 +981,16 @@ function* declaredErrorInPieces(
 
     errorData = encoded.value;
   } else if (hasExtraFields) {
-    const data = undeclaredErrorData(payloadFields);
+    const encoded = yield* encodeInPieces(NO_ERROR_DATA_SCHEMA, payloadFields, new WalkWork(textLimitBytes));
 
-    if (!data.ok) {
-      return isTooLarge(data.error)
-        ? errorDataTooLarge(code)
-        : wireFailure(`the data of the error ${code} cannot be encoded: ${data.error.message}`, returnFaultOf(data.error));
+    if (!encoded.ok) {
+      return wireFailure(
+        `the data of the declared error ${code} does not fit its schema: ${encoded.error.message}`,
+        returnFaultOf(encoded.error),
+      );
     }
 
-    errorData = data.value;
+    throw new HorsiesDefect("declaredErrorInPieces", `empty error schema accepted extra fields for ${code}`);
   }
 
   const msg = typeof record["message"] === "string" ? record["message"] : null;
@@ -1060,7 +1053,7 @@ export function* taskResultInPieces(
   }
 
   if (rec["kind"] === "ERR" && "error" in rec) {
-    const declared = yield* declaredErrorInPieces(rec["error"], declaredErrors, textLimitBytes);
+    const declared = yield* declaredErrorInPieces(rec["error"], declaredErrors, textLimitBytes, "task");
 
     if (!declared.ok) {
       return declared.kind === "DATA_TOO_LARGE"
@@ -1069,10 +1062,6 @@ export function* taskResultInPieces(
     }
 
     const { errorCode, errorMessage, errorData } = declared;
-
-    if (!declaredErrors.some((definition) => definition.code === errorCode)) {
-      return refusedReturnAnswer("RETURN_TYPE_MISMATCH", `the task does not declare the error code ${errorCode}`);
-    }
 
     return {
       kind: "DECLARED_ERROR",
@@ -1190,7 +1179,7 @@ export function* durableResultInPieces(
   }
 
   if (rec["kind"] === "ERR" && "error" in rec) {
-    const declared = yield* declaredErrorInPieces(rec["error"], declaredErrors, textLimitBytes);
+    const declared = yield* declaredErrorInPieces(rec["error"], declaredErrors, textLimitBytes, "workflow");
 
     if (!declared.ok && declared.kind === "DATA_TOO_LARGE") {
       return { kind: "ERROR_DATA_ABOVE_STORED_MAXIMUM", errorCode: declared.code };
@@ -1218,10 +1207,23 @@ function unreadableRecordAnswer({ record, declaredType, cause }: UnreadableRecor
   return { kind: "RECORD_UNREADABLE", record, declaredType, cause };
 }
 
+/** The answer of a wake-up that `failure` ended: an unreadable record, or a raise. A raise goes to the log, where `code`
+ * names the body. */
+function answerOfFailure(failure: unknown, code: () => string): NativeDurableAnswer {
+  if (failure instanceof UnreadableRecordSignal) {
+    return unreadableRecordAnswer(failure);
+  }
+
+  logThrown(code(), failure);
+
+  return { kind: "RAISED", ...raisedFacts(failure) };
+}
+
 /**
  * Runs `body`, a durable body with the encode of what it returns, and gives the answer of its wake-up. A record that did not
- * read ends the wake-up, whatever the body did after it: a `catch` of the body takes the signal of the record, and a
- * fallback value would hide it. What the body threw goes to the log, where `code` names the body. It never throws.
+ * read, or a call that was refused before the core got it, ends the wake-up, whatever the body did after it: a `catch` of
+ * the body takes the error, and a fallback value would hide it. What the body threw, and a refusal that it caught, go to
+ * the log, where `code` names the body. It never throws.
  */
 export async function durableBodyAnswer(
   ledger: DurableLedger,
@@ -1231,21 +1233,11 @@ export async function durableBodyAnswer(
   try {
     const answer = await body();
 
-    return ledger.unreadable === undefined ? answer : unreadableRecordAnswer(ledger.unreadable);
+    return ledger.endedBy === undefined ? answer : answerOfFailure(ledger.endedBy, code);
   } catch (err) {
-    const unreadable = err instanceof UnreadableRecordSignal ? err : ledger.unreadable;
+    const failure = ledger.endedBy ?? err;
 
-    if (unreadable !== undefined) {
-      return unreadableRecordAnswer(unreadable);
-    }
-
-    if (err instanceof HorsiesSuspendSignal) {
-      return { kind: "SUSPENDED" };
-    }
-
-    logThrown(code(), err);
-
-    return { kind: "RAISED", ...raisedFacts(err) };
+    return failure instanceof HorsiesSuspendSignal ? { kind: "SUSPENDED" } : answerOfFailure(failure, code);
   }
 }
 
@@ -2472,13 +2464,15 @@ function decodeStepOutcome(
     }
 
     case "signal_consumed": {
-      if (out.payload !== null && out.payload.kind === "erased") {
+      if (out.payload?.kind === "erased") {
         return { erased: true };
       }
 
-      const raw = out.payload !== null && out.payload.kind === "decoded" ? out.payload.value : UTF8_ENCODER.encode("null");
+      if (out.payload === null) {
+        throw new HorsiesDefect("app.step", `core contract broken: step ${stepSeq} consumed a signal with no payload`);
+      }
 
-      return stepCompleted(decodeSchemaBytes(outputSchema, raw));
+      return stepCompleted(decodeSchemaBytes(outputSchema, out.payload.value));
     }
 
     case "system_failure": {
@@ -2612,7 +2606,8 @@ function decodeSignalOrStartAnswerObject<R>(
   readonly started: boolean;
   readonly signal: SignalSent | SignalAwaitingReply<R>;
 } {
-  if (ans.kind === "started_with_signal") {
+  // A run that an earlier copy of the call started is a start of the call.
+  if (ans.kind === "started_with_signal" || ans.kind === "started_by_earlier_copy") {
     const runId = makeWorkflowRunIdFromUuid(ans.run);
     const delivery: SignalDelivery = ans.delivery.kind === "delivered" ? "DELIVERED" : "BUFFERED";
 
@@ -2839,6 +2834,8 @@ function parsedRepeatPlan(maybe: ParsedLostWrite<unknown>, ledger: LedgerSlot): 
       subject,
       ledger,
       maybeFields: (runs) => maybeWrittenRuns(maybeKind, runs, refOf, subject),
+      // Only a signal-or-start has a key among the writes that `app.repeat` takes.
+      ...(maybeKind === "MAYBE_SIGNALED_OR_STARTED" ? { keyConflict: (run) => ({ run: refs.workflow(run) }) } : {}),
     },
     (repaired) => decodeRepairedWrite(repaired, refs),
   );
@@ -3879,6 +3876,7 @@ export function createHorsiesApp(
     const call = encodeSignalWorkflow({
       run: workflowRunIdToUuid(run.id),
       workflow: workflowName,
+      form: run.form,
       signal: {
         name: signalDef.name,
         payload: payloadBytes,
@@ -3898,13 +3896,14 @@ export function createHorsiesApp(
     return makeOutcome("SIGNALED", { sent: decodeSignalAnswerObject(ans, run.id, sigInternal._replySchema) }, undefined, subject);
   };
 
-  /** Signals the run of a key, or starts it with the signal (`signalOrStart`). The call always has a key. */
+  /** Signals the run of a key, or starts it with the signal (`signalOrStart`). `dedupKey` present: the same call again
+   * repairs a lost reply; else `app.repeat` does. */
   const writeSignalOrStart = async <I, O, E, N extends string, P, R>(
     workflow: WorkflowDefinition<I, O, E>,
     input: I,
     signalDef: SignalDefinition<N, P, R>,
     payload: P,
-    sosOptions: DedupedSignalOrStartOptions,
+    sosOptions: SignalOrStartOptions,
   ): Promise<object> => {
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const wfDef = workflow as unknown as DurableFunctionDefinitionInternal<I, O, E> | GraphDefinitionInternal<I, O>;
@@ -3921,7 +3920,7 @@ export function createHorsiesApp(
     const spec = specWithPlan(
       {
         kinds: { not: "NOT_SIGNALED_OR_STARTED", maybe: "MAYBE_SIGNALED_OR_STARTED" },
-        keyed: true,
+        keyed: sosOptions.dedupKey !== undefined,
         subject,
         ledger,
         maybeFields: (runs) => ({ run: refs.workflow(onlyRun(runs, subject)) }),
@@ -3992,7 +3991,7 @@ export function createHorsiesApp(
           name: signalDef.name,
           payload: payloadBytes,
           matchKey: matchKeyOnWire(signalDef, sosOptions.matchKey),
-          dedupKey: sosOptions.dedupKey,
+          dedupKey: sosOptions.dedupKey ?? null,
         },
       }),
     );
@@ -4262,7 +4261,7 @@ export function createHorsiesApp(
       input: unknown,
       signalDef: SignalDefinition<string, unknown, unknown>,
       payload: unknown,
-      sosOptions: DedupedSignalOrStartOptions,
+      sosOptions: SignalOrStartOptions,
     ): Promise<object> => writeSignalOrStart(workflow, input, signalDef, payload, sosOptions)) as unknown as Horsies["signalOrStart"],
 
     async rerun<I, O, E>(

@@ -53,11 +53,6 @@ const MADE_UP_FACT_MODULES: readonly string[] = Object.keys(MADE_UP_FACT_ALLOWED
  */
 const THROW_BOUNDARIES: readonly ThrowBoundary[] = [
   {
-    file: "engine/app.ts",
-    function: "undeclaredErrorData",
-    reason: "throws again what is not the `RangeError` of a text past the longest string or of a value nested too deep.",
-  },
-  {
     file: "engine/json_text.ts",
     function: "scalarTextWithin",
     reason: "throws again what is not the `RangeError` of a text past the longest string of the runtime.",
@@ -280,9 +275,14 @@ const THROW_BOUNDARIES: readonly ThrowBoundary[] = [
   },
   {
     file: "engine/context.ts",
-    function: "#requireReadableRecord",
+    function: "#requireOpenWakeUp",
     reason:
-      "throws the kept `UnreadableRecordSignal` again: a body can catch the first throw, and no later call may reach the core.",
+      "throws the kept `UnreadableRecordSignal` or defect again: a body can catch the first throw, and no later call may reach the core.",
+  },
+  {
+    file: "engine/context.ts",
+    function: "#limitKeyOrEnd",
+    reason: "throws again what the read of the run limit key threw, after it kept a defect as the end of the wake-up",
   },
   {
     file: "engine/context.ts",

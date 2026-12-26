@@ -147,6 +147,14 @@ pub enum PlacementRefused {
     TopologyUnreadable(TopologyUnreadable),
 }
 
+/// What [`place_process`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProcessPlaced {
+    Placed,
+    /// The process ended before the call. Nothing was set.
+    Ended,
+}
+
 /// The OS refused to set the CPUs of a process.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("the CPUs of child {pid} could not be set: {cause}")]
@@ -313,12 +321,18 @@ pub fn plan_own_core() -> Result<OwnCore, PlacementRefused> {
 }
 
 /// Set the CPUs of process `pid`. Threads that it starts later get the
-/// same CPUs.
-pub fn place_process(pid: ProcessId, cpus: &CpuIds) -> Result<(), PlaceRefused> {
-    os::set_cpus(pid.as_pid_t(), cpus).map_err(|cause| PlaceRefused {
-        pid: pid.get(),
-        cause,
-    })
+/// same CPUs. A process that ended is no refusal: its exit has the cause.
+pub fn place_process(pid: ProcessId, cpus: &CpuIds) -> Result<ProcessPlaced, PlaceRefused> {
+    match os::set_cpus(pid.as_pid_t(), cpus) {
+        #[cfg(target_os = "linux")]
+        TargetPlaced::Placed => Ok(ProcessPlaced::Placed),
+        #[cfg(target_os = "linux")]
+        TargetPlaced::Gone => Ok(ProcessPlaced::Ended),
+        TargetPlaced::Refused(cause) => Err(PlaceRefused {
+            pid: pid.get(),
+            cause,
+        }),
+    }
 }
 
 /// Set the CPUs of every thread of `threads`; return how many. A thread
@@ -351,34 +365,34 @@ pub fn place_worker_threads(
             // No thread has an id above the largest pid.
             continue;
         };
-        placed += os::set_thread_cpus(target, cpus)
+        placed += os::set_cpus(target, cpus)
             .placed_threads()
             .map_err(|cause| WorkerNotPlaced::ThreadRefused { thread_id, cause })?;
     }
     Ok(placed)
 }
 
-/// What one placement of a thread did. Only Linux places a thread; another
-/// platform refuses every placement.
-enum ThreadPlaced {
+/// What one placement of a thread or a process did. Only Linux places one;
+/// another platform refuses every placement.
+enum TargetPlaced {
     #[cfg(target_os = "linux")]
     Placed,
-    /// The thread ended before the call.
+    /// The thread or the process ended before the call.
     #[cfg(target_os = "linux")]
     Gone,
     Refused(String),
 }
 
-impl ThreadPlaced {
+impl TargetPlaced {
     /// The threads this placement adds to the count: one for a placed
     /// thread, none for a thread that ended. A refusal returns its cause.
     fn placed_threads(self) -> Result<usize, String> {
         match self {
             #[cfg(target_os = "linux")]
-            ThreadPlaced::Placed => Ok(1),
+            TargetPlaced::Placed => Ok(1),
             #[cfg(target_os = "linux")]
-            ThreadPlaced::Gone => Ok(0),
-            ThreadPlaced::Refused(cause) => Err(cause),
+            TargetPlaced::Gone => Ok(0),
+            TargetPlaced::Refused(cause) => Err(cause),
         }
     }
 }
@@ -392,7 +406,7 @@ pub fn allowed_cpus() -> Result<CpuIds, PlacementRefused> {
 mod os {
     use std::io;
 
-    use super::{CpuIds, PlacementRefused, ThreadPlaced, MAX_CPU_ID};
+    use super::{CpuIds, PlacementRefused, TargetPlaced, MAX_CPU_ID};
 
     const WORD_BITS: u32 = libc::c_ulong::BITS;
 
@@ -426,16 +440,12 @@ mod os {
         }
     }
 
-    pub(super) fn set_cpus(target: libc::pid_t, cpus: &CpuIds) -> Result<(), String> {
-        set(target, cpus).map_err(|error| error.to_string())
-    }
-
-    pub(super) fn set_thread_cpus(target: libc::pid_t, cpus: &CpuIds) -> ThreadPlaced {
+    pub(super) fn set_cpus(target: libc::pid_t, cpus: &CpuIds) -> TargetPlaced {
         match set(target, cpus) {
-            Ok(()) => ThreadPlaced::Placed,
+            Ok(()) => TargetPlaced::Placed,
             Err(error) => match error.raw_os_error() {
-                Some(libc::ESRCH) => ThreadPlaced::Gone,
-                _ => ThreadPlaced::Refused(error.to_string()),
+                Some(libc::ESRCH) => TargetPlaced::Gone,
+                _ => TargetPlaced::Refused(error.to_string()),
             },
         }
     }
@@ -473,16 +483,12 @@ mod os {
 
 #[cfg(not(target_os = "linux"))]
 mod os {
-    use super::{CpuIds, PlacementRefused, ThreadPlaced};
+    use super::{CpuIds, PlacementRefused, TargetPlaced};
 
     const NOT_LINUX: &str = "setting the CPUs of a thread or a process needs Linux";
 
-    pub(super) fn set_cpus(_target: libc::pid_t, _cpus: &CpuIds) -> Result<(), String> {
-        Err(NOT_LINUX.to_owned())
-    }
-
-    pub(super) fn set_thread_cpus(_target: libc::pid_t, _cpus: &CpuIds) -> ThreadPlaced {
-        ThreadPlaced::Refused(NOT_LINUX.to_owned())
+    pub(super) fn set_cpus(_target: libc::pid_t, _cpus: &CpuIds) -> TargetPlaced {
+        TargetPlaced::Refused(NOT_LINUX.to_owned())
     }
 
     pub(super) fn allowed_cpus() -> Result<CpuIds, PlacementRefused> {
@@ -498,6 +504,18 @@ mod tests {
 
     fn cpus(ids: &[u32]) -> CpuIds {
         CpuIds::new(ids.iter().copied().collect()).unwrap()
+    }
+
+    /// A child that ended before its CPUs are set is no refused placement:
+    /// the attempt goes on, and reads the exit of the child.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_process_that_ended_is_not_a_refused_placement() {
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let pid = ProcessId::new(child.id()).unwrap();
+        let _status = child.wait().unwrap();
+        let lowest = cpus(&[allowed_cpus().unwrap().lowest()]);
+        assert_eq!(place_process(pid, &lowest), Ok(ProcessPlaced::Ended));
     }
 
     #[test]

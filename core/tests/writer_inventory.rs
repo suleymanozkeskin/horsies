@@ -22,14 +22,12 @@ use std::str::FromStr;
 
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 
-#[allow(dead_code)]
-#[path = "../src/test_support/database.rs"]
-mod test_database;
+use crate::test_database;
 
 /// Installs the embedded 0.9.0 compact baseline into the test template, in
 /// the schema `horsies`, as the installer does: the schema is the search path
 /// of this test connection while the baseline files run.
-async fn install_template(url: &str) {
+pub(crate) async fn install_template(url: &str) {
     let client = test_database::connect(url).await;
     client
         .batch_execute("CREATE SCHEMA horsies; SET search_path = horsies, pg_temp")

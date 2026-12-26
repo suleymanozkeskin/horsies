@@ -294,16 +294,28 @@ describe("a lost call read back from its text", () => {
     });
   });
 
-  test("a lost signal-or-start is no lost call that a repeat takes", async () => {
+  test("a lost signal-or-start has the name, version and form of its workflow", async () => {
     await withApp("signal_or_start", async (app, rt) => {
       rt.loseReplyUntilGiveUp("SIGNAL_OR_START");
 
-      const lost = await app.signalOrStart(flow, { id: "1" }, nudge, { note: "x" }, { key: Once.forever("lost-parse"), dedupKey: "lost-parse" });
+      const lost = await app.signalOrStart(flow, { id: "1" }, nudge, { note: "x" }, { key: Once.forever("lost-parse") });
 
       assert.equal(lost.kind, "MAYBE_SIGNALED_OR_STARTED");
 
-      // No call reads the text of it, so it has none.
-      assert.equal("toText" in lost, false);
+      if (lost.kind !== "MAYBE_SIGNALED_OR_STARTED") {
+        return;
+      }
+
+      const read = parsed(lost.toText());
+
+      assert.equal(read.kind, "MAYBE_SIGNALED_OR_STARTED");
+
+      if (read.kind !== "MAYBE_SIGNALED_OR_STARTED") {
+        return;
+      }
+
+      assert.equal(read.run.id.toText(), lost.run.id.toText());
+      assert.deepEqual([read.run.workflowName, read.run.workflowVersion, read.run.form], ["lost_parse_flow", 3, "DURABLE_FUNCTION"]);
     });
   });
 

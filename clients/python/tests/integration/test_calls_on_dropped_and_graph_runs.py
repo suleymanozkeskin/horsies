@@ -1,5 +1,5 @@
 """A signal to a run whose record retention dropped, an end request or a version move of a graph run, a read or a wait by
-a ref of the other workflow form, and a rerun by a ref of another definition: each call answers with the reason of its
+a ref of the other workflow form, a signal by such a ref, and a rerun by a ref of another definition: each call answers with the reason of its
 contract, in a caller transaction, in a database step, from the app and from a durable body."""
 
 from __future__ import annotations
@@ -89,11 +89,13 @@ async def _signals_in_step(ctx: horsies.AsyncWorkflowContext, receiver: str) -> 
     'other_runs_asker', version=1, execution=horsies.Execution.SHARED, deadline=DAY, retention=ONE_DAY
 )
 async def _asker(ctx: horsies.AsyncWorkflowContext, run: str) -> horsies.WorkflowResult[list[str]]:
-    """Asks the run of its input to end and to move to version 2, and gives the definition that each answer found."""
+    """Asks the run of its input to end and to move to version 2, signals it, and gives the definition that each answer
+    found."""
     ref = horsies.DurableRunRef.of_id(_run_id(run))
     ended = await ctx.request_end(ref, window=DAY, reason='stop')
     moved = await ctx.move_to_version(ref, version=2, reason='next')
-    return horsies.Ok([_found_by(ended), _found_by(moved)])
+    signaled = await ctx.signal(ref, _Go(tag='other form'))
+    return horsies.Ok([_found_by(ended), _found_by(moved), _found_by_signal(signaled)])
 
 
 DEFINITIONS = horsies.Definitions(
@@ -111,6 +113,16 @@ def _found_by(outcome: horsies.RecordedRequestEndOutcome | horsies.RecordedVersi
     """The definition that a refused command found, or the whole outcome."""
     match outcome:
         case horsies.NotApplied(reason=horsies.RunOfAnotherDefinition(found=found)):
+            return found.name
+        case _:
+            return repr(outcome)
+
+
+# SAFETY: the outcome of a signal: of the app, of a held call or of a durable body. One arm names the only one that holds a definition.
+def _found_by_signal(outcome: object) -> str:
+    """The definition that a refused signal found, or the whole outcome."""
+    match outcome:
+        case horsies.NotSignaled(reason=horsies.RunOfAnotherDefinition(found=found)):
             return found.name
         case _:
             return repr(outcome)
@@ -201,7 +213,7 @@ async def test_an_end_request_and_a_version_move_of_a_graph_run_answer_the_graph
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-async def test_a_durable_body_that_asks_a_graph_run_to_end_or_to_move_gets_the_graph_that_the_run_is_of(
+async def test_a_durable_body_that_asks_a_graph_run_to_end_or_to_move_or_signals_it_gets_the_graph_that_the_run_is_of(
     db_url: str,
 ) -> None:
     async with await _open(db_url) as rt:
@@ -211,7 +223,7 @@ async def test_a_durable_body_that_asks_a_graph_run_to_end_or_to_move_gets_the_g
         await _idle(rt)
         end = await rt.app.wait(asker.run, max_wait=timedelta(seconds=5))
     assert isinstance(end, horsies.Completed), end
-    assert end.value == [GRAPH_NAME, GRAPH_NAME], end
+    assert end.value == [GRAPH_NAME, GRAPH_NAME, GRAPH_NAME], end
 
 
 @dataclass(frozen=True)
@@ -343,6 +355,29 @@ async def test_each_command_by_a_ref_of_the_other_form_answers_the_workflow_of_t
     assert isinstance(paused, horsies.Applied), paused
 
 
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_a_signal_by_a_ref_of_the_other_form_answers_the_workflow_of_the_run_and_sends_nothing(db_url: str) -> None:
+    async with await _open(db_url) as rt:
+        started = await rt.app.start(_receiver, 1)
+        assert isinstance(started, horsies.Started), started
+        await _idle(rt)
+        other_form = horsies.GraphRunRef.of_id(started.run.id)
+        now = await rt.app.signal(other_form, _Go(tag='now'))
+        async with await psycopg.AsyncConnection.connect(db_url) as connection:
+            async with connection.transaction():
+                held = await rt.app.transaction(connection).after_commit.signal(other_form, _Go(tag='held'))
+        assert isinstance(held, horsies.SignalHeld), held
+        await _idle(rt)
+        later = await rt.app.held_answer(held.call)
+        waits = await rt.app.wait(started.run, max_wait=timedelta(0))
+        own_form = await rt.app.signal(horsies.DurableRunRef.of_id(started.run.id), _Go(tag='own'))
+    assert _found_by_signal(now) == RECEIVER_NAME, now
+    assert _found_by_signal(later) == RECEIVER_NAME, later
+    assert isinstance(waits, horsies.StillOpen), waits
+    assert isinstance(own_form, horsies.Signaled), own_form
+
+
 async def _cancelled_runs(rt: horsies.TestRuntime) -> tuple[horsies.TaskRunId, horsies.WorkflowRunId]:
     """A run of `_echo` and a run of `_receiver` that were cancelled, so a rerun takes them."""
     sent = await rt.app.send(_echo, 1)
@@ -398,3 +433,38 @@ async def test_a_rerun_by_a_ref_of_another_definition_answers_the_definition_of_
             assert _source_found(outcome) == found, outcome
     assert isinstance(same_task, horsies.Rerun), same_task
     assert isinstance(same_workflow, horsies.Rerun), same_workflow
+
+
+# From the call to this time are about 240 years: the due time is in the year 2266, and the latest time that every client
+# reads is in 2255.
+_TOO_LATE = timedelta(days=240 * 365)
+_LATE = timedelta(days=200 * 365)
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_a_delay_that_ends_after_the_latest_readable_time_is_refused_and_a_shorter_one_is_taken(db_url: str) -> None:
+    async with await _open(db_url) as rt:
+        sent = await rt.app.send(_echo, 1, delay=_TOO_LATE)
+        batch = await rt.app.send_batch(_echo, [horsies.SendItem(1), horsies.SendItem(2, delay=_TOO_LATE)])
+        started = await rt.app.start(_receiver, 1, delay=_TOO_LATE)
+        late = await rt.app.send(_echo, 1, delay=_LATE)
+        # Each time is readable, and the two lengths together end after the latest readable one.
+        send_start_by = await rt.app.send(_echo, 1, delay=_LATE, start_by=horsies.FirstAttempt(_LATE))
+        start_deadline = await rt.app.start(_receiver, 1, delay=_LATE, deadline=_LATE)
+    for refused, field in (
+        (sent, 'delay'),
+        (batch, 'delay'),
+        (started, 'delay'),
+        (send_start_by, 'start_by'),
+        (start_deadline, 'deadline'),
+    ):
+        assert isinstance(refused, (horsies.NotSent, horsies.NotStarted)), refused
+        reason = refused.reason
+        if isinstance(reason, horsies.BatchItemRefused):
+            assert (refused, reason.item) == (batch, 1), refused
+            reason = reason.cause
+        assert isinstance(reason, horsies.InvalidCall), refused
+        assert reason.code is horsies.InvalidCallCode.DUE_TIME_OVER_MAXIMUM, refused
+        assert field in reason.field, refused
+    assert isinstance(late, horsies.Sent), late
