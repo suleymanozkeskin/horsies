@@ -29,7 +29,6 @@ import horsies
 from horsies import _app_calls
 from tests import environment
 from tests.e2e.history.form import RawRecord, RawValue, is_raw_record
-from tests.e2e.scenarios.conftest import Scenario
 
 PAGE_SIZE: Final = 1_000
 PAGE_BOUND: Final = 100
@@ -501,6 +500,7 @@ def pytest_runtest_call(item: pytest.Item) -> Generator[None, pluggy.Result[None
     with recorder.wrap():
         outcome = yield
     if outcome.excinfo is None:
-        scenario = item.funcargs['scenario']
-        assert isinstance(scenario, Scenario), f'{item.nodeid}: the fixture `scenario` is a {type(scenario).__name__}'
-        _capture(item.nodeid, scenario.url, recorder)
+        # pytest loads the module of the fixture by itself, so its class is not the class that an import gives.
+        url = getattr(item.funcargs['scenario'], 'url', None)
+        assert isinstance(url, str), f'{item.nodeid}: the fixture `scenario` has no text `url`'
+        _capture(item.nodeid, url, recorder)
