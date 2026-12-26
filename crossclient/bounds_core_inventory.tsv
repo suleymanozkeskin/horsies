@@ -237,6 +237,7 @@ core/src/core/codec/strict.rs	PYTHON_FIXED_EXPONENTS	std::ops::RangeInclusive<i3
 core/src/core/codec/strict.rs	STORED_FLOAT_TEXT_MAXIMUM	usize	24	no
 core/src/core/codec/strict.rs	ZEROS	&str	"000000000000000"	no
 core/src/core/codec/strict/oracle.rs	PYTHON_FIXED_EXPONENTS	std::ops::RangeInclusive<i32>	-4..=15	no
+core/src/core/codec/strict_read.rs	INLINE_OBJECT_KEYS	usize	8	no
 core/src/core/codec/strict_read.rs	MAX_INT_DIGITS	usize	4300	yes
 core/src/core/codec/strict_read.rs	MAX_JSON_DEPTH	usize	300	yes
 core/src/core/codec/strict_read.rs	STREAM_READ_BYTES	usize	64 * 1024	no
@@ -447,6 +448,7 @@ core/src/core/defaults.rs	WORKFLOW_TREE_DEPTH_MAXIMUM	u16	32	no
 core/src/core/history/commands.rs	DETACH_STATEMENT_TIMEOUT_MICROS	u64	5_000_000	no
 core/src/core/history/enqueue.rs	MAX_OPTIONS_INTEGER	u64	u64::MAX	no
 core/src/core/history/enqueue.rs	MIN_OPTIONS_INTEGER	i64	i64::MIN	no
+core/src/core/history/enqueue.rs	SEND_OPTIONS_INLINE_BYTES	usize	128	no
 core/src/core/history/errors.rs	HISTORY_LEAF_MISSING_SQLSTATE	&str	"55H01"	no
 core/src/core/history/identity/fingerprint.rs	COMMAND_FINGERPRINT_VERSION	i16	1	no
 core/src/core/history/identity/fingerprint.rs	DOMAIN_SCHEDULE_CODEC_ROOT	&[u8]	b"horsies:0.9:schedule_codec_root"	no
