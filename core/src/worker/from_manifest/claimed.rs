@@ -107,7 +107,6 @@ pub(crate) fn child_run_of_cached(
 
 /// The child run of `attempt`, whose decoded input is `input`, with the
 /// queue names `queues`. The run takes the bytes of the input. Pure.
-#[cfg(test)]
 pub(crate) fn child_run_of(
     attempt: &PreparedBegunAttempt,
     input: Vec<u8>,
@@ -136,7 +135,6 @@ pub(crate) fn claimed_task_of_cached(
 }
 
 /// The claimed task of `attempt`. Pure.
-#[cfg(test)]
 pub(crate) fn claimed_task_of(attempt: &PreparedBegunAttempt, queues: &QueueNames) -> ClaimedTask {
     claimed_task_with_options(attempt, queues, options_of(&attempt.options_encoded))
 }
@@ -233,7 +231,6 @@ pub(super) fn options_of_cached(
 
 /// The stored options of the encoded options text: unreadable when the
 /// bytes are not UTF-8. Pure.
-#[cfg(test)]
 pub(super) fn options_of(encoded: &[u8]) -> StoredOptions {
     read_stored_options_bytes(encoded)
 }

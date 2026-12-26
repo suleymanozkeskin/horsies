@@ -209,8 +209,8 @@ pub(crate) fn read_python_object_members(text: &str) -> Result<PythonObjectRead<
         map
     });
     let mut members = Vec::with_capacity(raw_members.len());
-    for (key_points, start_char, end_char) in raw_members {
-        let key: String = key_points
+    for TopMemberSpan { key, start, end } in raw_members {
+        let key: String = key
             .into_iter()
             .map(|point| {
                 char::from_u32(point)
@@ -218,8 +218,8 @@ pub(crate) fn read_python_object_members(text: &str) -> Result<PythonObjectRead<
             })
             .collect();
         let (start_byte, end_byte) = match &offsets {
-            Some(map) => (map[start_char], map[end_char]),
-            None => (start_char, end_char),
+            Some(map) => (map[start], map[end]),
+            None => (start, end),
         };
         members.push((key, &text[start_byte..end_byte]));
     }
@@ -254,6 +254,13 @@ enum Container {
     Object,
 }
 
+/// One top-level object member captured during the single-pass scan.
+struct TopMemberSpan {
+    key: Vec<u32>,
+    start: usize,
+    end: usize,
+}
+
 struct Scanner<'a> {
     chars: &'a [char],
     lone_surrogate: bool,
@@ -267,13 +274,13 @@ impl Scanner<'_> {
     fn run(
         mut self,
         collect_top_members: bool,
-    ) -> Result<(PythonType, Vec<(Vec<u32>, usize, usize)>), LoadsRefusal> {
+    ) -> Result<(PythonType, Vec<TopMemberSpan>), LoadsRefusal> {
         if self.chars.first() == Some(&'\u{feff}') {
             return Err(self.decode_error(DecodeMessage::UnexpectedBom, 0));
         }
         let mut stack: Vec<Frame> = Vec::new();
         let mut top: Option<PythonType> = None;
-        let mut top_members: Vec<(Vec<u32>, usize, usize)> = Vec::new();
+        let mut top_members: Vec<TopMemberSpan> = Vec::new();
         let mut pending_top: Option<(Vec<u32>, usize)> = None;
         let mut index = self.skip_whitespace(0);
         let mut read = Read::Value;
@@ -285,7 +292,11 @@ impl Scanner<'_> {
                     (index, read) = (next, then);
                     if collect_top_members && stack.len() == 1 && read == Read::AfterValue {
                         if let Some((key, start)) = pending_top.take() {
-                            top_members.push((key, start, index));
+                            top_members.push(TopMemberSpan {
+                                key,
+                                start,
+                                end: index,
+                            });
                         }
                     }
                 }
@@ -303,7 +314,11 @@ impl Scanner<'_> {
                     (index, read) = self.after_value(index, &mut stack)?;
                     if collect_top_members && stack.len() == 1 && read == Read::AfterValue {
                         if let Some((key, start)) = pending_top.take() {
-                            top_members.push((key, start, index));
+                            top_members.push(TopMemberSpan {
+                                key,
+                                start,
+                                end: index,
+                            });
                         }
                     }
                 }
