@@ -25,7 +25,8 @@ use crate::broker::error::BrokerError;
 use crate::broker::task_run_cancel::{CancelTaskRunError, CancelTaskRunOutcome};
 use crate::broker::workflow_reads::WorkflowAbsenceReason;
 use crate::catalog::{
-    DeployCode, EndingTaskPolicy, RunEndKind, TransientCode, WorkflowRunState, WorkflowRunStateCode,
+    DeployCode, EndingTaskPolicy, RetryCondition, RunEndKind, TransientCode, WorkflowRunState,
+    WorkflowRunStateCode,
 };
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::core::history::identity::uuid7::{mint_task_id, mint_workflow_id};
@@ -208,6 +209,78 @@ async fn a_cancel_of_a_running_task_run_with_the_scope_only_if_not_running_is_re
     claim_entry(&fx, run, 3).await;
     let refusal = refusal_of(run_first(&on, cancel_task(run, CancelScope::OnlyIfNotRunning)).await);
     assert_eq!(refusal.kind, RefusalKind::CancelRefusedTaskRunning);
+}
+
+/// Drops the `horsies_task_run_ends` leaf partition of `run` in `class_id`
+/// and returns its relation name.
+async fn drop_task_run_ends_leaf(fx: &TaskSendFixture, run: Uuid, class_id: i16) -> String {
+    let lower_id: Uuid = sql::query_scalar(
+        "SELECT lower_id FROM horsies.horsies_partition_ranges \
+         WHERE retention_class_id = $1 AND lower_id <= $2 AND upper_id > $2",
+    )
+    .bind(class_id)
+    .bind(run)
+    .fetch_one(&fx.pool)
+    .await
+    .expect("the range of the task run exists");
+    let lower_date =
+        crate::core::history::periods::uuid_utc_date(lower_id).expect("the range lower date");
+    let ends_leaf = crate::core::history::ddl::runtime_names::period_leaf_name(
+        "horsies_task_run_ends",
+        class_id,
+        lower_date,
+    )
+    .expect("the end leaf name");
+    sql::raw_sql(&format!("DROP TABLE horsies.{}", ends_leaf.as_str()))
+        .execute(&fx.pool)
+        .await
+        .expect("drop the task run ends leaf");
+    ends_leaf.as_str().to_owned()
+}
+
+/// When a waiting task run belongs to an earlier open window whose
+/// `horsies_task_run_ends` leaf is dropped outside retention, partition
+/// maintenance does not recreate that leaf. Cancelling the run must not
+/// answer `ID_RANGE_NOT_OPEN` (retry `LATER`), because retrying later
+/// cannot succeed on its own.
+#[tokio::test]
+async fn a_cancel_of_a_waiting_task_run_in_an_earlier_window_with_a_lost_end_leaf_does_not_answer_try_later(
+) {
+    let fx = TaskSendFixture::new().await;
+    let on = app_on(fx.pool.url()).await;
+    let run = send_plain(&fx, "earlier-window-lost-leaf").await;
+
+    // Move database time past the run's 1-day window so the window is earlier
+    // than today while its range stays open for the waiting run.
+    let _now = fx.advance_clock(Duration::from_secs(2 * 86_400)).await;
+    let leaf_name = drop_task_run_ends_leaf(&fx, run, fx.period_14d_class).await;
+
+    // A normal maintenance pass covers today and ahead, not the earlier window.
+    fx.ensure_coverage_now().await;
+    let recreated: bool =
+        sql::query_scalar("SELECT to_regclass('horsies.' || $1) IS NOT NULL")
+            .bind(leaf_name.as_str())
+            .fetch_one(&fx.pool)
+            .await
+            .expect("check whether maintenance recreated the earlier leaf");
+    assert!(
+        !recreated,
+        "partition maintenance does not recreate the earlier window leaf {leaf_name}"
+    );
+
+    let refusal = refusal_of(run_first(&on, cancel_task(run, CancelScope::StopIfRunning)).await);
+    assert_ne!(
+        refusal.code(),
+        RefusalCode::IdRangeNotOpen,
+        "an earlier window's lost end leaf is not recreated by maintenance, so cancel must not \
+         answer ID_RANGE_NOT_OPEN; got {refusal:?}"
+    );
+    assert_ne!(
+        refusal.retry(),
+        RetryCondition::Later,
+        "retrying later cannot succeed when maintenance does not recreate {leaf_name}; got \
+         {refusal:?}"
+    );
 }
 
 #[tokio::test]
