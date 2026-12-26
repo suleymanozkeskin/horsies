@@ -751,28 +751,31 @@ async fn the_repeat_of_a_keyed_send_names_the_run_that_has_its_key_or_the_confli
             let parsed_conflict =
                 DoubleTask::parse_lost_keyed_send(&another_input.to_text()).expect("reads back");
             // Inside the 5-minute clock-skew window, a conflicting repeat stays MaybeKeyedSent with KeyConflict.
-            let early = match rt.app().repeat(another_input).await {
+            let early = match rt.app().repeat(another_input.clone()).await {
                 horsies::KeyedSendOutcome::MaybeKeyedSent(maybe) => maybe,
                 other => panic!("early conflict repeat must stay unknown: {other:?}"),
             };
-            assert!(
-                matches!(
-                    early.reason.why(),
-                    horsies::WhyUnknown::RepeatRefusedFirstMayArrive {
-                        refusal: horsies::RepeatRefusalCode::KeyConflict,
-                        ..
-                    }
+            match &early.reason {
+                horsies::MaybeKeyedReason::LostReply(lost_reply) => assert!(
+                    matches!(
+                        lost_reply.why(),
+                        horsies::WhyUnknown::RepeatRefusedFirstMayArrive {
+                            refusal: horsies::RepeatRefusalCode::KeyConflict,
+                            ..
+                        }
+                    ),
+                    "unexpected why: {:?}",
+                    lost_reply.why()
                 ),
-                "unexpected why: {:?}",
-                early.reason.why()
-            );
+                other => panic!("expected LostReply, got {other:?}"),
+            }
 
             // Past the 5-minute clock-skew window, the first copy can no longer arrive: KeyConflict is final.
             rt.clock()
                 .advance(Duration::from_secs(360))
                 .await
                 .expect("advance past clock skew");
-            for maybe in [early, parsed_conflict] {
+            for maybe in [another_input, parsed_conflict] {
                 match rt.app().repeat(maybe).await {
                     horsies::KeyedSendOutcome::KeyConflict(conflict) => {
                         assert_eq!(conflict.run, first);
