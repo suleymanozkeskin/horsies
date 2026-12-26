@@ -42,9 +42,16 @@ def collect_failure_names(tree: ast.Module) -> None:
                     FAILURE_NAMES.add(part.id)
     FAILURE_NAMES.discard('EndRunCancelled')
     FAILURE_NAMES.discard('NewSegment')
-    # `MaybeApplied` is made by a body call (it is not in the return aliases: a body may not return it), and a
-    # forgotten one still ends `UNHANDLED_MAYBE_OUTCOME`.
-    FAILURE_NAMES.add('MaybeApplied')
+    # `MaybeApplied` and the unkeyed `Maybe...` outcomes are made by body calls (they are not in the return aliases: a
+    # body may not return them), and a forgotten one still ends `UNHANDLED_MAYBE_OUTCOME`.
+    FAILURE_NAMES.update((
+        'MaybeApplied',
+        'MaybeSent',
+        'MaybeBatchSent',
+        'MaybeStarted',
+        'MaybeBatchStarted',
+        'MaybeSignaled',
+    ))
 
 
 def quote_docstring(doc: str) -> str:

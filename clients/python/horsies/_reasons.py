@@ -690,7 +690,8 @@ class ReplyLost:
     """The reply of the call, or of its repeat, was lost. Repeat the call now, as `retry` says."""
 
 type RepeatRefusalCode = ReasonCode | TransientCode | DeployCode | InvalidCallCode | Literal['KEY_CONFLICT']
-"""What can refuse a repeat while the first copy can still commit: a reason code, or `'KEY_CONFLICT'`."""
+
+"What can refuse a repeat while the first copy can still commit: a reason code, or `'KEY_CONFLICT'`."
 
 @final
 @dataclass(frozen=True, slots=True)
