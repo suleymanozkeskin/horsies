@@ -188,6 +188,7 @@ CODES_THE_CLIENT_DOES_NOT_LIST: Final[dict[str, str]] = {
     'EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT': PYTHON_CANNOT + 'the Python client supports every execution mode',
     'EXECUTION_MODE_BODY_KIND_MISMATCH': PYTHON_CANNOT + 'the client derives the seat kind from the body form (a `def` body on shared seats is a thread seat), so the execution word and the body cannot disagree',
     'BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND': RUST_ONLY,
+    'CONFIG_KEY_UNKNOWN': 'a code of the TypeScript client only: a Python or Rust configuration refuses an unknown name by the language',
     'PANIC_STRATEGY_IS_ABORT': RUST_ONLY,
     'SCHEDULE_OPTION_NOT_FOR_TARGET': RUST_ONLY,
 }
