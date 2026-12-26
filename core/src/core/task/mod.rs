@@ -35,7 +35,7 @@ pub use info::{
     AttemptStopCause, InvocationKind, ResultSlot, SupersededAttemptFacts, TaskAttemptInfo,
     TaskEndFacts, TaskInfo, TaskRunOrigin,
 };
-pub use lineage::{AttemptLineage, AttemptOrigin, RerunEpoch, RerunEpochOutsideCheck, RootOrigin};
+pub use lineage::{AttemptLineage, AttemptOrigin, RerunEpoch, RerunEpochOutsideCheck};
 pub use options::{
     check_cancel_grace_micros, BackoffStrategy, CancelGraceOutOfRange, RetryPolicy,
     RetryPolicyError, TaskOptions, DEFAULT_CANCEL_GRACE_MICROS, DEFAULT_FIXED_JITTER_PERCENT,

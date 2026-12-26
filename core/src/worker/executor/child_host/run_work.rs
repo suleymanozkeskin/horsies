@@ -3551,7 +3551,7 @@ mod stop_request_tests {
 mod lineage_tests {
     use super::test_run::{with_test_run_scope, TestRunFacts};
     use super::*;
-    use crate::core::task::{AttemptLineage, AttemptOrigin, RerunEpoch, RootOrigin};
+    use crate::core::task::{AttemptLineage, AttemptOrigin, RerunEpoch};
     use crate::events::{AttemptNumber, MaxRetries};
     use crate::refusal::{RunId, TaskRunId};
 
@@ -3570,10 +3570,7 @@ mod lineage_tests {
         let seen =
             with_test_run_scope(facts, async { run_task_attempt().expect("in a run") }).await;
         assert_eq!(seen.origin(), &AttemptOrigin::SentByCaller);
-        assert_eq!(
-            seen.root_origin(),
-            &RootOrigin::Known(AttemptOrigin::SentByCaller)
-        );
+        assert_eq!(seen.root_origin(), &AttemptOrigin::SentByCaller);
         assert_eq!(seen.rerun_epoch(), RerunEpoch::NotARerun);
         assert_eq!(seen.fencing_token().operation_chain_root(), task);
     }
@@ -3589,7 +3586,7 @@ mod lineage_tests {
             AttemptOrigin::RerunOf {
                 source: RunId::Task(TaskRunId::new(second)),
             },
-            RootOrigin::Known(AttemptOrigin::SentByCaller),
+            AttemptOrigin::SentByCaller,
         );
         let facts =
             TestRunFacts::new(third, attempt_number(), no_retries()).in_lineage(first, lineage);
@@ -3601,10 +3598,7 @@ mod lineage_tests {
                 source: RunId::Task(TaskRunId::new(second))
             }
         );
-        assert_eq!(
-            seen.root_origin(),
-            &RootOrigin::Known(AttemptOrigin::SentByCaller)
-        );
+        assert_eq!(seen.root_origin(), &AttemptOrigin::SentByCaller);
         assert_eq!(seen.rerun_epoch(), epoch);
         assert_eq!(seen.fencing_token().operation_chain_root(), first);
         assert_eq!(seen.fencing_token().value(), (2 << 16) | 1);
