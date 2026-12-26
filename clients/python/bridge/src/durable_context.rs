@@ -148,40 +148,43 @@ pub(crate) fn workflow_origin_to_py<'py>(
     let d = PyDict::new(py);
     match origin {
         WorkflowRunOrigin::SentByCaller => {
-            d.set_item("kind", "SENT_BY_CALLER")?;
+            d.set_item(pyo3::intern!(py, "kind"), "SENT_BY_CALLER")?;
         }
         WorkflowRunOrigin::ScheduledFire {
             schedule,
             fire_time,
         } => {
-            d.set_item("kind", "SCHEDULED_FIRE")?;
-            d.set_item("schedule", schedule)?;
-            d.set_item("fire_time_us", fire_time.timestamp_micros())?;
+            d.set_item(pyo3::intern!(py, "kind"), "SCHEDULED_FIRE")?;
+            d.set_item(pyo3::intern!(py, "schedule"), schedule)?;
+            d.set_item(
+                pyo3::intern!(py, "fire_time_us"),
+                fire_time.timestamp_micros(),
+            )?;
         }
         WorkflowRunOrigin::SentByRun { run, step } => {
-            d.set_item("kind", "SENT_BY_RUN")?;
-            d.set_item("run_id", run.uuid().to_string())?;
+            d.set_item(pyo3::intern!(py, "kind"), "SENT_BY_RUN")?;
+            d.set_item(pyo3::intern!(py, "run_id"), run.uuid().to_string())?;
             let run_kind = match run {
                 RunId::Task(_) => "TASK",
                 RunId::Workflow(_) => "WORKFLOW",
             };
-            d.set_item("run_kind", run_kind)?;
-            d.set_item("step", *step)?;
+            d.set_item(pyo3::intern!(py, "run_kind"), run_kind)?;
+            d.set_item(pyo3::intern!(py, "step"), *step)?;
         }
         // The source of a workflow run's rerun (origin 4) is a workflow run:
         // its column is `rerun_of_workflow_run_id`.
         WorkflowRunOrigin::RerunOf { source } => {
-            d.set_item("kind", "RERUN_OF")?;
-            d.set_item("source_id", source.to_string())?;
+            d.set_item(pyo3::intern!(py, "kind"), "RERUN_OF")?;
+            d.set_item(pyo3::intern!(py, "source_id"), source.to_string())?;
             // A workflow run is rerun from a workflow run: the origin of a run of a durable function names no run kind.
-            d.set_item("source_kind", "WORKFLOW")?;
+            d.set_item(pyo3::intern!(py, "source_kind"), "WORKFLOW")?;
         }
         WorkflowRunOrigin::EndHookOf { run, subject } => {
-            d.set_item("kind", "END_HOOK_OF")?;
-            d.set_item("run_id", run.to_string())?;
+            d.set_item(pyo3::intern!(py, "kind"), "END_HOOK_OF")?;
+            d.set_item(pyo3::intern!(py, "run_id"), run.to_string())?;
             match subject {
-                HookSubject::RunEnd => d.set_item("step", py.None())?,
-                HookSubject::StepEnd { step } => d.set_item("step", *step)?,
+                HookSubject::RunEnd => d.set_item(pyo3::intern!(py, "step"), py.None())?,
+                HookSubject::StepEnd { step } => d.set_item(pyo3::intern!(py, "step"), *step)?,
             }
         }
     }
@@ -424,35 +427,35 @@ fn step_outcome_to_py<'py>(
     let d = PyDict::new(py);
     match outcome {
         StepStatementOutcome::Rows { rows, count } => {
-            d.set_item("kind", "ROWS")?;
+            d.set_item(pyo3::intern!(py, "kind"), "ROWS")?;
             let row_count = match count {
                 CommandCount::Rows(rows) => Some(rows),
                 CommandCount::NoCount => None,
             };
-            d.set_item("row_count", row_count)?;
-            d.set_item("rows", step_rows_to_py(py, rows)?)?;
+            d.set_item(pyo3::intern!(py, "row_count"), row_count)?;
+            d.set_item(pyo3::intern!(py, "rows"), step_rows_to_py(py, rows)?)?;
         }
         StepStatementOutcome::Failed(failure) => {
-            d.set_item("kind", "FAILED")?;
+            d.set_item(pyo3::intern!(py, "kind"), "FAILED")?;
             match failure {
                 StepStatementFailure::ServerRefused { sqlstate, message } => {
-                    d.set_item("failure", "SERVER_REFUSED")?;
-                    d.set_item("sqlstate", sqlstate)?;
-                    d.set_item("message", message)?;
+                    d.set_item(pyo3::intern!(py, "failure"), "SERVER_REFUSED")?;
+                    d.set_item(pyo3::intern!(py, "sqlstate"), sqlstate)?;
+                    d.set_item(pyo3::intern!(py, "message"), message)?;
                 }
                 StepStatementFailure::NotSent { message } => {
-                    d.set_item("failure", "NOT_SENT")?;
-                    d.set_item("message", message)?;
+                    d.set_item(pyo3::intern!(py, "failure"), "NOT_SENT")?;
+                    d.set_item(pyo3::intern!(py, "message"), message)?;
                 }
                 StepStatementFailure::OutcomeUnknown { message } => {
-                    d.set_item("failure", "OUTCOME_UNKNOWN")?;
-                    d.set_item("message", message)?;
+                    d.set_item(pyo3::intern!(py, "failure"), "OUTCOME_UNKNOWN")?;
+                    d.set_item(pyo3::intern!(py, "message"), message)?;
                 }
             }
         }
         StepStatementOutcome::Refused(refusal) => {
-            d.set_item("kind", "REFUSED")?;
-            d.set_item("message", refusal.to_string())?;
+            d.set_item(pyo3::intern!(py, "kind"), "REFUSED")?;
+            d.set_item(pyo3::intern!(py, "message"), refusal.to_string())?;
             let code = match refusal {
                 StepStatementRefusal::NoOpenStep => "NO_OPEN_STEP",
                 StepStatementRefusal::TransactionControl { .. } => "TRANSACTION_CONTROL",
@@ -460,7 +463,7 @@ fn step_outcome_to_py<'py>(
                 StepStatementRefusal::AnswerTooLarge { .. } => "ANSWER_TOO_LARGE",
                 StepStatementRefusal::ColumnTypeNotSupported { .. } => "COLUMN_TYPE_NOT_SUPPORTED",
             };
-            d.set_item("refusal", code)?;
+            d.set_item(pyo3::intern!(py, "refusal"), code)?;
         }
     }
     Ok(d)

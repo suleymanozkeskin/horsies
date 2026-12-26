@@ -47,7 +47,7 @@ fn occupant_of_context(py: Python<'_>) -> PyResult<&Bound<'_, PyAny>> {
         .get_or_try_init(py, || -> PyResult<Py<PyAny>> {
             Ok(py
                 .import("contextvars")?
-                .getattr("ContextVar")?
+                .getattr(pyo3::intern!(py, "ContextVar"))?
                 .call1(("horsies_loop_occupant",))?
                 .unbind())
         })?
@@ -60,8 +60,8 @@ pub(crate) fn mark_context(
     context: &Bound<'_, PyAny>,
     occupant: &Bound<'_, LoopOccupant>,
 ) -> PyResult<()> {
-    let setter = occupant_of_context(context.py())?.getattr("set")?;
-    context.call_method1("run", (setter, occupant))?;
+    let setter = occupant_of_context(context.py())?.getattr(pyo3::intern!(context.py(), "set"))?;
+    context.call_method1(pyo3::intern!(context.py(), "run"), (setter, occupant))?;
     Ok(())
 }
 
@@ -76,8 +76,8 @@ pub fn loop_occupant<'py>(
 ) -> PyResult<Option<Bound<'py, LoopOccupant>>> {
     let variable = occupant_of_context(py)?;
     let found = match context {
-        Some(context) => context.call_method1("get", (variable,))?,
-        None => variable.call_method1("get", (py.None(),))?,
+        Some(context) => context.call_method1(pyo3::intern!(py, "get"), (variable,))?,
+        None => variable.call_method1(pyo3::intern!(py, "get"), (py.None(),))?,
     };
     match found.is_none() {
         true => Ok(None),
@@ -267,12 +267,16 @@ impl HeldCoroutine {
 
     #[getter]
     fn __name__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        self.coroutine.bind(py).getattr("__name__")
+        self.coroutine
+            .bind(py)
+            .getattr(pyo3::intern!(py, "__name__"))
     }
 
     #[getter]
     fn __qualname__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        self.coroutine.bind(py).getattr("__qualname__")
+        self.coroutine
+            .bind(py)
+            .getattr(pyo3::intern!(py, "__qualname__"))
     }
 
     /// The other members of the inner coroutine, such as `cr_frame` and

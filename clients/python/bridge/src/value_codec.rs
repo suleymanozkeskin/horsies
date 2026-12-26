@@ -47,7 +47,7 @@ impl ValueCodec for PyValueCodec {
                 let result = self
                     .codec
                     .bind(py)
-                    .call_method1("encode", (bytes_arg, context_dict))?;
+                    .call_method1(pyo3::intern!(py, "encode"), (bytes_arg, context_dict))?;
                 let out = result.cast::<PyBytes>()?;
                 Ok(out.as_bytes().to_vec())
             });
@@ -67,7 +67,7 @@ impl ValueCodec for PyValueCodec {
                 let result = self
                     .codec
                     .bind(py)
-                    .call_method1("decode", (bytes_arg, context_dict))?;
+                    .call_method1(pyo3::intern!(py, "decode"), (bytes_arg, context_dict))?;
                 if let Ok(out) = result.cast::<PyBytes>() {
                     return Ok(Some(out.as_bytes().to_vec()));
                 }
@@ -93,7 +93,10 @@ fn is_value_erased(value: &Bound<'_, PyAny>) -> bool {
     if ty_name.to_string_lossy() != "ValueErased" {
         return false;
     }
-    let Ok(module_attr) = value.get_type().getattr("__module__") else {
+    let Ok(module_attr) = value
+        .get_type()
+        .getattr(pyo3::intern!(value.py(), "__module__"))
+    else {
         return false;
     };
     let Ok(module_str) = module_attr.extract::<String>() else {
@@ -104,15 +107,18 @@ fn is_value_erased(value: &Bound<'_, PyAny>) -> bool {
 
 fn build_context_dict<'py>(py: Python<'py>, ctx: &CodecContext) -> PyResult<Bound<'py, PyDict>> {
     let dict = PyDict::new(py);
-    dict.set_item("role", ctx.role.as_str())?;
+    dict.set_item(pyo3::intern!(py, "role"), ctx.role.as_str())?;
     let root_kind = match ctx.root {
         CodecRoot::TaskRun(_) => "TASK_RUN",
         CodecRoot::WorkflowRun(_) => "WORKFLOW_RUN",
         CodecRoot::Schedule(_) => "SCHEDULE",
         CodecRoot::HeldCall(_) => "HELD_CALL",
     };
-    dict.set_item("root_kind", root_kind)?;
-    dict.set_item("root_bytes", PyBytes::new(py, ctx.root.uuid().as_bytes()))?;
+    dict.set_item(pyo3::intern!(py, "root_kind"), root_kind)?;
+    dict.set_item(
+        pyo3::intern!(py, "root_bytes"),
+        PyBytes::new(py, ctx.root.uuid().as_bytes()),
+    )?;
     Ok(dict)
 }
 

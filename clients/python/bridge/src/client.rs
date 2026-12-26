@@ -37,7 +37,9 @@ use pyo3::types::{PyBytes, PyDict};
 use crate::app_code::{add_py_notice_handler, parse_app_code, EventLoopSlot};
 use crate::attempt::PyWireReply;
 use crate::bridge::blocking::{call_blocking_within, BlockingBound, SIGNAL_CHECK_SLICE};
-use crate::bridge::completion_queue::{call_async, call_service_async};
+use crate::bridge::completion_queue::{
+    call_async, call_async_with_loop, call_service_async_with_loop, running_event_loop,
+};
 use crate::bridge::service_run::{run_blocking, StopSignal};
 use crate::bridge::{guard, guarded_into_result, read_app_call, CallKind};
 use crate::caller_tx::{
@@ -138,16 +140,19 @@ impl<'py> IntoPyObject<'py> for PyServeOutcome {
         let d = PyDict::new(py);
         match self.0 {
             Ok(stopped) => {
-                d.set_item("ok", true)?;
+                d.set_item(pyo3::intern!(py, "ok"), true)?;
                 let cause = match stopped.cause {
                     WorkerStopCause::StopSignal => "STOP_SIGNAL",
                     WorkerStopCause::DrainRequest => "DRAIN_REQUEST",
                 };
-                d.set_item("cause", cause)?;
-                d.set_item("stopped_at_us", stopped.stopped_at.timestamp_micros())?;
+                d.set_item(pyo3::intern!(py, "cause"), cause)?;
+                d.set_item(
+                    pyo3::intern!(py, "stopped_at_us"),
+                    stopped.stopped_at.timestamp_micros(),
+                )?;
             }
             Err(refusal) => {
-                d.set_item("ok", false)?;
+                d.set_item(pyo3::intern!(py, "ok"), false)?;
                 let rec = refusal_record(&refusal, ClientFamily::Python);
                 let bytes = serde_json::to_vec(&rec).map_err(|err| {
                     custom_defect_py_err(
@@ -156,7 +161,7 @@ impl<'py> IntoPyObject<'py> for PyServeOutcome {
                         &format!("the refusal record cannot be serialized: {err}"),
                     )
                 })?;
-                d.set_item("refusal_meta", PyBytes::new(py, &bytes))?;
+                d.set_item(pyo3::intern!(py, "refusal_meta"), PyBytes::new(py, &bytes))?;
             }
         }
         Ok(d)
@@ -234,7 +239,6 @@ impl CoreClient {
         meta: &[u8],
         values: &[u8],
     ) -> PyResult<Bound<'py, PyAny>> {
-        self.loop_slot.capture_running(py);
         let core = core_for_call(py).map_err(refusal_error)?;
         let client = self.client();
         let give_up = self.give_up;
@@ -243,9 +247,14 @@ impl CoreClient {
             values: values.to_vec(),
         };
         let (call, kind) = read_app_call(py, CoreComponent::ClientHandle, call)?;
-        call_async(py, core, "CoreClient.run_wire_async", kind, async move {
-            PyWireReply(Box::pin(client.run_app_call_of(call, CallForm::Async, give_up)).await)
-        })
+        call_async_with_loop(
+            py,
+            core,
+            "CoreClient.run_wire_async",
+            kind,
+            Some(&self.loop_slot),
+            async move { PyWireReply(client.run_app_call_of(call, CallForm::Async, give_up).await) },
+        )
     }
 
     fn run_wire_blocking(
@@ -275,7 +284,8 @@ impl CoreClient {
             BlockingBound::UntilTheOperationEnds,
             async move {
                 PyWireReply(
-                    Box::pin(client.run_app_call_of(call, CallForm::BlockingOnOwnRuntime, give_up))
+                    client
+                        .run_app_call_of(call, CallForm::BlockingOnOwnRuntime, give_up)
                         .await,
                 )
             },
@@ -289,8 +299,8 @@ impl CoreClient {
         values: &[u8],
         driver_runner: &Bound<'py, PyAny>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        self.loop_slot.capture_running(py);
-        let event_loop = py.import("asyncio")?.call_method0("get_running_loop")?;
+        let event_loop = running_event_loop(py)?;
+        self.loop_slot.set(py, &event_loop);
         let core = core_for_call(py).map_err(refusal_error)?;
         let client = self.client();
         let call = WireCall {
@@ -458,16 +468,20 @@ impl CoreClient {
         py: Python<'py>,
         stop_signal: &Bound<'py, CoreStopSignal>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        self.loop_slot.capture_running(py);
         let core = core_for_call(py).map_err(refusal_error)?;
         set_record_output(RecordOutput::of_format(self.client.log_format()));
         let token = stop_signal.get().token.clone();
         let token_for_stop = token.clone();
         let stop = StopSignal::new(move || token_for_stop.cancel());
         let client = self.client();
-        call_service_async(py, core, "CoreClient.serve_async", stop, async move {
-            PyServeOutcome(Box::pin(client.serve(token)).await)
-        })
+        call_service_async_with_loop(
+            py,
+            core,
+            "CoreClient.serve_async",
+            stop,
+            Some(&self.loop_slot),
+            async move { PyServeOutcome(client.serve(token).await) },
+        )
     }
 
     fn serve_blocking(
@@ -487,7 +501,7 @@ impl CoreClient {
         let stop = StopSignal::new(move || token_for_stop.cancel());
         let client = self.client();
         run_blocking(py, core, "CoreClient.serve_blocking", &stop, async move {
-            PyServeOutcome(Box::pin(client.serve(token)).await)
+            PyServeOutcome(client.serve(token).await)
         })
     }
 
@@ -548,9 +562,9 @@ pub fn check_definitions<'py>(
         let d = PyDict::new(py);
         match res {
             Ok(passed) => {
-                d.set_item("ok", true)?;
-                d.set_item("definitions", passed.definitions)?;
-                d.set_item("builders_run", passed.builders_run)?;
+                d.set_item(pyo3::intern!(py, "ok"), true)?;
+                d.set_item(pyo3::intern!(py, "definitions"), passed.definitions)?;
+                d.set_item(pyo3::intern!(py, "builders_run"), passed.builders_run)?;
                 d.set_item(
                     "findings",
                     check_problems_to_py(py, passed.findings.as_slice())?,
@@ -561,7 +575,7 @@ pub fn check_definitions<'py>(
                 )?;
             }
             Err(invalid) => {
-                d.set_item("ok", false)?;
+                d.set_item(pyo3::intern!(py, "ok"), false)?;
                 d.set_item(
                     "problems",
                     check_problems_to_py(py, invalid.problems.problems())?,
@@ -617,8 +631,8 @@ fn check_report_to_py<'py>(py: Python<'py>, report: &CheckReport) -> PyResult<Bo
         lines.append(pair)?;
     }
     let d = PyDict::new(py);
-    d.set_item("lines", lines)?;
-    d.set_item("exit_code", report.exit_code.number())?;
+    d.set_item(pyo3::intern!(py, "lines"), lines)?;
+    d.set_item(pyo3::intern!(py, "exit_code"), report.exit_code.number())?;
     Ok(d)
 }
 

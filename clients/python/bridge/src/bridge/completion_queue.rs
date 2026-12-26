@@ -37,6 +37,7 @@ use horsies_core::refusal::CoreComponent;
 
 use super::service_run::StopSignal;
 use super::{guard, guarded_into_result, CallKind};
+use crate::app_code::EventLoopSlot;
 use crate::defect::catch_defect;
 use crate::errors::TooManyPendingCalls;
 use crate::logging::RecordLevel;
@@ -149,6 +150,7 @@ struct PendingCall {
 struct LoopQueue {
     channel: Arc<WakeChannel>,
     finished: Mutex<Receiver<Finished>>,
+    drain_buf: Mutex<Vec<Finished>>,
     wake_reader: UnixStream,
     pending: Mutex<HashMap<CallId, PendingCall>>,
     next_id: AtomicU64,
@@ -169,6 +171,7 @@ impl LoopQueue {
                 in_flight: AtomicUsize::new(0),
             }),
             finished: Mutex::new(receiver),
+            drain_buf: Mutex::new(Vec::new()),
             wake_reader,
             pending: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
@@ -179,8 +182,10 @@ impl LoopQueue {
                 queue: Arc::clone(&queue),
             },
         )?;
-        let _registered =
-            event_loop.call_method1("add_reader", (queue.wake_reader.as_raw_fd(), wake))?;
+        let _registered = event_loop.call_method1(
+            pyo3::intern!(py, "add_reader"),
+            (queue.wake_reader.as_raw_fd(), wake),
+        )?;
         Ok(queue)
     }
 
@@ -194,26 +199,29 @@ impl LoopQueue {
         pending.remove(&id)
     }
 
-    /// Clear the wake, then take up to [`MAX_DRAIN_BATCH`] outcomes.
-    fn take_finished(&self) -> Vec<Finished> {
-        self.take_finished_with(|| {})
+    fn cancel_call(&self, id: CallId) {
+        match self.take_pending(id) {
+            Some(PendingCall {
+                cancel: CancelRoute::DropOperation(signal),
+                ..
+            }) => {
+                let _operation_already_ended = signal.send(());
+            }
+            Some(PendingCall {
+                cancel: CancelRoute::RequestStop(stop),
+                ..
+            }) => stop.request(),
+            Some(PendingCall {
+                cancel: CancelRoute::Detach,
+                ..
+            })
+            | None => {}
+        }
     }
 
-    /// [`Self::take_finished`], with `between_steps` called after step 1 and
-    /// after step 2, where a push of a core thread can land:
-    ///
-    /// 1. Read the wake bytes.
-    /// 2. Clear the wake flag. The swap acquires, so the outcome of every
-    ///    push that set the flag before the clear is visible to step 3.
-    /// 3. Take the outcomes.
-    ///
-    /// A push between 1 and 2 finds the flag set and writes no byte; step 3
-    /// takes its outcome. A push after 2 finds the flag clear and writes a
-    /// byte that step 1 did not read, so the loop wakes again. With the clear
-    /// before the read, a push between them writes a byte that the read
-    /// takes: the flag stays set with no byte in the socket, no later push
-    /// writes one, and the loop never drains again.
-    fn take_finished_with(&self, mut between_steps: impl FnMut()) -> Vec<Finished> {
+    /// Clear the wake, then take up to [`MAX_DRAIN_BATCH`] outcomes into `batch`,
+    /// reusing its existing heap capacity.
+    fn take_finished_into(&self, batch: &mut Vec<Finished>, mut between_steps: impl FnMut()) {
         let mut bytes = [0_u8; WAKE_READ_BYTES];
         // Nothing to read is not a failure: no wake byte is left.
         let _wake_bytes_cleared = (&self.wake_reader).read(&mut bytes);
@@ -221,13 +229,23 @@ impl LoopQueue {
         let _wake_was_pending = self.channel.wake_pending.swap(false, Ordering::AcqRel);
         between_steps();
         let receiver = self.finished.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut batch = Vec::new();
         while batch.len() < MAX_DRAIN_BATCH {
             match receiver.try_recv() {
                 Ok(finished) => batch.push(finished),
                 Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
             }
         }
+    }
+
+    #[cfg(test)]
+    fn take_finished(&self) -> Vec<Finished> {
+        self.take_finished_with(|| {})
+    }
+
+    #[cfg(test)]
+    fn take_finished_with(&self, between_steps: impl FnMut()) -> Vec<Finished> {
+        let mut batch = Vec::new();
+        self.take_finished_into(&mut batch, between_steps);
         batch
     }
 
@@ -235,12 +253,19 @@ impl LoopQueue {
     /// failure to set one future does not stop the others; the first one is
     /// raised into the loop's exception handler.
     fn drain(&self, py: Python<'_>) -> PyResult<()> {
-        let batch = self.take_finished();
+        let mut batch = std::mem::take(
+            &mut *self
+                .drain_buf
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+        batch.clear();
+        self.take_finished_into(&mut batch, || {});
         if batch.len() == MAX_DRAIN_BATCH {
             self.channel.wake();
         }
         let mut first_failure: Option<PyErr> = None;
-        for finished in batch {
+        for finished in batch.drain(..) {
             self.channel.release();
             let delivered = match self.take_pending(finished.id) {
                 Some(call) => deliver(py, &call.future, finished.completion),
@@ -250,6 +275,13 @@ impl LoopQueue {
                 }
             };
             first_failure = first_failure.or(delivered.err());
+        }
+        let mut guard = self
+            .drain_buf
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if batch.capacity() > guard.capacity() {
+            *guard = batch;
         }
         match first_failure {
             Some(failure) => Err(failure),
@@ -266,13 +298,17 @@ impl LoopQueue {
 /// reader callback, which would leave the awaited future pending forever.
 fn deliver(py: Python<'_>, future: &Py<PyAny>, completion: Completion) -> PyResult<()> {
     let future = future.bind(py);
-    match future.call_method0("done")?.is_truthy()? {
+    match future
+        .call_method0(pyo3::intern!(py, "done"))?
+        .is_truthy()?
+    {
         true => Ok(()),
         false => {
             let converted = catch_defect(py, CoreComponent::Dispatch, || completion(py));
             let _set = match converted {
-                Ok(value) => future.call_method1("set_result", (value,))?,
-                Err(error) => future.call_method1("set_exception", (error.into_value(py),))?,
+                Ok(value) => future.call_method1(pyo3::intern!(py, "set_result"), (value,))?,
+                Err(error) => future
+                    .call_method1(pyo3::intern!(py, "set_exception"), (error.into_value(py),))?,
             };
             Ok(())
         }
@@ -296,6 +332,13 @@ fn log_discarded(subject: &'static str) {
 #[pyclass(module = "horsies._core", name = "_LoopQueue", frozen)]
 struct LoopQueueHandle {
     queue: Arc<LoopQueue>,
+}
+
+#[pymethods]
+impl LoopQueueHandle {
+    fn cancel_call(&self, id: CallId) {
+        self.queue.cancel_call(id);
+    }
 }
 
 /// The reader callback of a loop's wake descriptor.
@@ -322,28 +365,13 @@ struct CallDone {
 #[pymethods]
 impl CallDone {
     fn __call__(&self, future: &Bound<'_, PyAny>) -> PyResult<()> {
-        match future.call_method0("cancelled")?.is_truthy()? {
+        match future
+            .call_method0(pyo3::intern!(future.py(), "cancelled"))?
+            .is_truthy()?
+        {
             false => Ok(()),
             true => {
-                match self.queue.take_pending(self.id) {
-                    Some(PendingCall {
-                        cancel: CancelRoute::DropOperation(signal),
-                        ..
-                    }) => {
-                        let _operation_already_ended = signal.send(());
-                    }
-                    Some(PendingCall {
-                        cancel: CancelRoute::RequestStop(stop),
-                        ..
-                    }) => stop.request(),
-                    // A write runs on; only its future goes. No entry: the
-                    // outcome was already handed over.
-                    Some(PendingCall {
-                        cancel: CancelRoute::Detach,
-                        ..
-                    })
-                    | None => {}
-                }
+                self.queue.cancel_call(self.id);
                 Ok(())
             }
         }
@@ -352,10 +380,47 @@ impl CallDone {
 
 static GET_RUNNING_LOOP: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
 static LOOP_QUEUES: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
+static HORSIES_FUTURE_CLS: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
 
-/// The running loop of this thread and its queue. Raises `RuntimeError`
-/// when no loop runs, as `asyncio.get_running_loop` does.
-fn running_loop_queue(py: Python<'_>) -> PyResult<(Bound<'_, PyAny>, Arc<LoopQueue>)> {
+fn horsies_future_cls<'py>(py: Python<'py>) -> PyResult<&'py Bound<'py, PyAny>> {
+    HORSIES_FUTURE_CLS
+        .get_or_try_init(py, || -> PyResult<Py<PyAny>> {
+            let ns = pyo3::types::PyDict::new(py);
+            py.run(
+                c"import asyncio\n\
+class _HorsiesFuture(asyncio.Future):\n\
+    __slots__ = ('_hq', '_hid')\n\
+    def __init__(self, loop, hq, hid):\n\
+        super().__init__(loop=loop)\n\
+        self._hq = hq\n\
+        self._hid = hid\n\
+    def cancel(self, msg=None):\n\
+        cancelled = super().cancel(msg)\n\
+        if cancelled:\n\
+            self._hq.cancel_call(self._hid)\n\
+        return cancelled\n",
+                None,
+                Some(&ns),
+            )?;
+            let cls = ns
+                .get_item(pyo3::intern!(py, "_HorsiesFuture"))?
+                .ok_or_else(|| {
+                    pyo3::exceptions::PyRuntimeError::new_err("missing _HorsiesFuture")
+                })?;
+            Ok(cls.unbind())
+        })
+        .map(|obj| obj.bind(py))
+}
+
+/// The running loop of this thread, its Python queue handle, and its Rust queue.
+/// Raises `RuntimeError` when no loop runs, as `asyncio.get_running_loop` does.
+fn running_loop_queue<'py>(
+    py: Python<'py>,
+) -> PyResult<(
+    Bound<'py, PyAny>,
+    Bound<'py, LoopQueueHandle>,
+    Arc<LoopQueue>,
+)> {
     let event_loop = GET_RUNNING_LOOP
         .import(py, "asyncio", "get_running_loop")?
         .call0()?;
@@ -363,29 +428,37 @@ fn running_loop_queue(py: Python<'_>) -> PyResult<(Bound<'_, PyAny>, Arc<LoopQue
         .get_or_try_init(py, || -> PyResult<Py<PyAny>> {
             Ok(py
                 .import("weakref")?
-                .getattr("WeakKeyDictionary")?
+                .getattr(pyo3::intern!(py, "WeakKeyDictionary"))?
                 .call0()?
                 .unbind())
         })?
         .bind(py);
-    let found = queues.call_method1("get", (&event_loop,))?;
+    let found = queues.call_method1(pyo3::intern!(py, "get"), (&event_loop,))?;
     match found.is_none() {
         false => {
-            let handle = found.cast::<LoopQueueHandle>()?;
+            let handle = found.cast_into::<LoopQueueHandle>()?;
             let queue = Arc::clone(&handle.get().queue);
-            Ok((event_loop, queue))
+            Ok((event_loop, handle, queue))
         }
         true => {
             let queue = LoopQueue::open(py, &event_loop)?;
-            queues.set_item(
-                &event_loop,
+            let handle = Bound::new(
+                py,
                 LoopQueueHandle {
                     queue: Arc::clone(&queue),
                 },
             )?;
-            Ok((event_loop, queue))
+            queues.set_item(&event_loop, &handle)?;
+            Ok((event_loop, handle, queue))
         }
     }
+}
+
+/// The running `asyncio` event loop of this thread, via the cached `GET_RUNNING_LOOP` lookup.
+pub fn running_event_loop<'py>(py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+    GET_RUNNING_LOOP
+        .import(py, "asyncio", "get_running_loop")?
+        .call0()
 }
 
 /// Start `op` on the core runtime and return an asyncio future of its
@@ -406,11 +479,28 @@ where
     T: for<'a> IntoPyObject<'a> + Send + 'static,
     F: Future<Output = T> + Send + 'static,
 {
+    call_async_with_loop(py, core, subject, kind, None, op)
+}
+
+/// [`call_async`] that also records the running event loop into `loop_slot`
+/// without a second `asyncio.get_running_loop()` lookup.
+pub fn call_async_with_loop<'py, T, F>(
+    py: Python<'py>,
+    core: &'static Core,
+    subject: &'static str,
+    kind: CallKind,
+    loop_slot: Option<&EventLoopSlot>,
+    op: F,
+) -> PyResult<Bound<'py, PyAny>>
+where
+    T: for<'a> IntoPyObject<'a> + Send + 'static,
+    F: Future<Output = T> + Send + 'static,
+{
     let plan = match kind {
         CallKind::Read => CancelPlan::DropOperation,
         CallKind::Write => CancelPlan::Detach,
     };
-    submit(py, core, subject, plan, op)
+    submit(py, core, subject, plan, loop_slot, op)
 }
 
 /// Start the service run `run` on the core runtime and return an asyncio
@@ -430,7 +520,30 @@ where
     T: for<'a> IntoPyObject<'a> + Send + 'static,
     F: Future<Output = T> + Send + 'static,
 {
-    submit(py, core, subject, CancelPlan::RequestStop(stop), run)
+    call_service_async_with_loop(py, core, subject, stop, None, run)
+}
+
+/// [`call_service_async`] that also records the running event loop into `loop_slot`.
+pub fn call_service_async_with_loop<'py, T, F>(
+    py: Python<'py>,
+    core: &'static Core,
+    subject: &'static str,
+    stop: StopSignal,
+    loop_slot: Option<&EventLoopSlot>,
+    run: F,
+) -> PyResult<Bound<'py, PyAny>>
+where
+    T: for<'a> IntoPyObject<'a> + Send + 'static,
+    F: Future<Output = T> + Send + 'static,
+{
+    submit(
+        py,
+        core,
+        subject,
+        CancelPlan::RequestStop(stop),
+        loop_slot,
+        run,
+    )
 }
 
 /// The body of [`call_async`] and [`call_service_async`].
@@ -439,22 +552,40 @@ fn submit<'py, T, F>(
     core: &'static Core,
     subject: &'static str,
     plan: CancelPlan,
+    loop_slot: Option<&EventLoopSlot>,
     op: F,
 ) -> PyResult<Bound<'py, PyAny>>
 where
     T: for<'a> IntoPyObject<'a> + Send + 'static,
     F: Future<Output = T> + Send + 'static,
 {
-    let (event_loop, queue) = running_loop_queue(py)?;
-    let future = event_loop.call_method0("create_future")?;
+    let (event_loop, queue_handle, queue) = running_loop_queue(py)?;
+    if let Some(slot) = loop_slot {
+        slot.set(py, &event_loop);
+    }
     let id = queue.next_id.fetch_add(1, Ordering::Relaxed);
-    let _registered = future.call_method1(
-        "add_done_callback",
-        (CallDone {
-            queue: Arc::clone(&queue),
-            id,
-        },),
-    )?;
+    let is_stdlib_loop = event_loop
+        .get_type()
+        .getattr(pyo3::intern!(py, "__module__"))
+        .ok()
+        .and_then(|m| m.extract::<pyo3::pybacked::PyBackedStr>().ok())
+        .is_some_and(|m| m.starts_with("asyncio"));
+    let future = if is_stdlib_loop {
+        let cls = horsies_future_cls(py)?;
+        cls.call1((&event_loop, &queue_handle, id))?
+    } else {
+        let fut = event_loop.call_method0(pyo3::intern!(py, "create_future"))?;
+        if !matches!(plan, CancelPlan::Detach) {
+            let _registered = fut.call_method1(
+                pyo3::intern!(py, "add_done_callback"),
+                (CallDone {
+                    queue: Arc::clone(&queue),
+                    id,
+                },),
+            )?;
+        }
+        fut
+    };
     if let Err(bound) = queue.channel.reserve() {
         return Err(TooManyPendingCalls::new_err((subject, bound)));
     }
@@ -521,6 +652,7 @@ mod tests {
                 in_flight: AtomicUsize::new(0),
             }),
             finished: Mutex::new(receiver),
+            drain_buf: Mutex::new(Vec::new()),
             wake_reader,
             pending: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
@@ -598,16 +730,21 @@ mod tests {
     #[test]
     fn f_c01_take_finished_with_reuses_vec_capacity() {
         let queue = queue_without_loop();
-        // Warm up once
+        let mut scratch = Vec::new();
+        // Warm up once so scratch buffer holds capacity.
         queue.channel.push(finished(1));
         let _ = loop_is_woken(&queue);
-        let _ = queue.take_finished();
-        // Measure steady-state push + take_finished (excluding the Box::new in `finished()`).
+        queue.take_finished_into(&mut scratch, || {});
+        scratch.clear();
+        // Measure steady-state take_finished_into reusing scratch buffer.
         let item = finished(2);
         queue.channel.push(item);
         let _ = loop_is_woken(&queue);
-        let (batch, stats) = crate::efficiency_counts::measure_allocs(|| queue.take_finished());
-        assert_eq!(batch.len(), 1);
+        let (len, stats) = crate::efficiency_counts::measure_allocs(|| {
+            queue.take_finished_into(&mut scratch, || {});
+            scratch.len()
+        });
+        assert_eq!(len, 1);
         assert_eq!(
             stats.allocs, 0,
             "F-C01: take_finished allocated {} fresh Vec(s) ({} bytes) per drain wake instead of reusing a scratch buffer",

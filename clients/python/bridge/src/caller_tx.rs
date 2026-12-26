@@ -148,7 +148,7 @@ impl CallerStmtStart {
         let task = match self
             .event_loop
             .bind(py)
-            .call_method1("create_task", (coro,))
+            .call_method1(pyo3::intern!(py, "create_task"), (coro,))
         {
             Ok(t) => t,
             Err(err) => {
@@ -162,7 +162,7 @@ impl CallerStmtStart {
             stmt_name: self.statement.name(),
             reply: Arc::clone(&self.reply),
         };
-        if let Err(err) = task.call_method1("add_done_callback", (done_cb,)) {
+        if let Err(err) = task.call_method1(pyo3::intern!(py, "add_done_callback"), (done_cb,)) {
             send_error(&self.reply, format_py_err(py, &err));
         }
         Ok(())
@@ -198,7 +198,7 @@ impl CallerTransaction for AsyncPyCallerTransaction {
             };
             self.event_loop
                 .bind(py)
-                .call_method1("call_soon_threadsafe", (start,))
+                .call_method1(pyo3::intern!(py, "call_soon_threadsafe"), (start,))
                 .map_err(|e| format_py_err(py, &e))?;
             Ok(())
         });
@@ -313,7 +313,7 @@ fn extract_task_outcome(
     shape: RowShape,
 ) -> Result<CallerResult, PyDriverError> {
     if task
-        .call_method0("cancelled")
+        .call_method0(pyo3::intern!(py, "cancelled"))
         .and_then(|v| v.is_truthy())
         .unwrap_or(false)
     {
@@ -321,7 +321,7 @@ fn extract_task_outcome(
             "caller statement asyncio task was cancelled",
         ));
     }
-    match task.call_method0("exception") {
+    match task.call_method0(pyo3::intern!(py, "exception")) {
         Ok(exc) if !exc.is_none() => {
             return Err(PyDriverError {
                 sqlstate: None,
@@ -341,11 +341,13 @@ fn extract_task_outcome(
             });
         }
     }
-    let answer = task.call_method0("result").map_err(|err| PyDriverError {
-        sqlstate: None,
-        lost_connection: false,
-        message: format_py_err(py, &err),
-    })?;
+    let answer = task
+        .call_method0(pyo3::intern!(py, "result"))
+        .map_err(|err| PyDriverError {
+            sqlstate: None,
+            lost_connection: false,
+            message: format_py_err(py, &err),
+        })?;
     decode_driver_answer(py, &answer, stmt_name, columns, shape)
 }
 
@@ -354,26 +356,26 @@ fn statement_to_py_dict<'py>(
     stmt: &CallerStatement,
 ) -> PyResult<Bound<'py, PyDict>> {
     let dict = PyDict::new(py);
-    dict.set_item("name", stmt.name())?;
-    dict.set_item("sql", stmt.sql())?;
-    dict.set_item("named_sql", stmt.named_sql())?;
+    dict.set_item(pyo3::intern!(py, "name"), stmt.name())?;
+    dict.set_item(pyo3::intern!(py, "sql"), stmt.sql())?;
+    dict.set_item(pyo3::intern!(py, "named_sql"), stmt.named_sql())?;
     let params = PyList::empty(py);
     for val in stmt.parameters() {
         params.append(statement_value_to_py(py, val)?)?;
     }
-    dict.set_item("parameters", params)?;
+    dict.set_item(pyo3::intern!(py, "parameters"), params)?;
     let cols = PyList::empty(py);
     for col in stmt.columns() {
         cols.append((col.name, caller_type_name(col.value_type)))?;
     }
-    dict.set_item("columns", cols)?;
+    dict.set_item(pyo3::intern!(py, "columns"), cols)?;
     let (shape_kind, shape_bound) = match stmt.shape() {
         RowShape::NoRows => ("NO_ROWS", None),
         RowShape::One => ("ONE", None),
         RowShape::AtMost(b) => ("AT_MOST", Some(b.get())),
     };
-    dict.set_item("shape", shape_kind)?;
-    dict.set_item("row_bound", shape_bound)?;
+    dict.set_item(pyo3::intern!(py, "shape"), shape_kind)?;
+    dict.set_item(pyo3::intern!(py, "row_bound"), shape_bound)?;
     Ok(dict)
 }
 
@@ -473,7 +475,7 @@ fn decode_driver_error(dict: &Bound<'_, PyDict>) -> PyDriverError {
 }
 
 fn decode_driver_answer(
-    _py: Python<'_>,
+    py: Python<'_>,
     answer: &Bound<'_, PyAny>,
     stmt_name: &'static str,
     columns: &'static [CallerColumn],
@@ -493,7 +495,7 @@ fn decode_driver_answer(
         }
         RowShape::One => {
             let rows_val = dict
-                .get_item("rows")
+                .get_item(pyo3::intern!(py, "rows"))
                 .ok()
                 .flatten()
                 .ok_or_else(|| driver_err("missing 'rows' in driver answer"))?;
@@ -509,7 +511,7 @@ fn decode_driver_answer(
         }
         RowShape::AtMost(bound) => {
             let rows_val = dict
-                .get_item("rows")
+                .get_item(pyo3::intern!(py, "rows"))
                 .ok()
                 .flatten()
                 .ok_or_else(|| driver_err("missing 'rows' in driver answer"))?;
