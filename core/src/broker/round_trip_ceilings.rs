@@ -1,7 +1,9 @@
 //! The signed round trip ceilings of the hot and read paths.
 //!
 //! A round trip is one statement sent to the server and its answer: `BEGIN`,
-//! `COMMIT`, `SAVEPOINT` and `RELEASE` count. At 33 ms per round trip the
+//! `COMMIT`, `SAVEPOINT` and `RELEASE` count. Two statements that go to the
+//! server together, each with its own answer, are one round trip: a send of
+//! one item and the statement that rings its doorbell. At 33 ms per round trip the
 //! count is the latency of a path on a remote database, which a local
 //! benchmark cannot see. Each constant below is the most round trips that one
 //! call of its path may take on a warm pool, with the reason for the number.
@@ -21,44 +23,73 @@ pub(crate) type RoundTrips = u64;
 // change, or a ceiling that moves with an owner-recorded reason.
 
 /// A send on the own pool with no run limit and no key conflict, of 1 or of 1,000
-/// items: one statement in autocommit. 0.8.2 needs 1 for one item too.
+/// items: one statement in autocommit. For one item a second statement goes to the
+/// server in the same round trip ([`SEND_OF_ONE_ITEM_STATEMENTS`]). 0.8.2 needs 1 for
+/// one item too.
 pub(crate) const SEND_ONE_UNKEYED: RoundTrips = 1;
+
+/// The statements of a send of one item on a pool that keeps its sessions, in the order
+/// of the server: the send, and the statement that rings the doorbell of its route after
+/// the commit of the send. Both run in autocommit, so each is a transaction of its own:
+/// the first writes the send, and the second writes nothing. No drain of owed notices
+/// follows. Through a transaction pooler the send is the first statement alone, and it
+/// owes its notice.
+///
+/// The first send of one item on a connection sends the two one after the other: it reads
+/// the answer of the send before it prepares the second statement, so that prepare can
+/// delay no answer. The pool counts two round trips for that send, and the prepare is one
+/// more exchange with the server, as at the first run of every statement on a connection.
+/// The connection then holds the prepared form, and each later send goes in one round
+/// trip.
+pub(crate) const SEND_OF_ONE_ITEM_STATEMENTS: [&str; 2] =
+    ["enqueue_send_one_item", "enqueue_ring_doorbell_of_one_run"];
 
 /// A send of one keyed item whose key is new: the same one statement. 0.8.2 needs 1.
 pub(crate) const SEND_ONE_KEYED: RoundTrips = 1;
 
 /// The statement of a send of one item, by its name.
-pub(crate) const SEND_ONE_ITEM_STATEMENT: &str = "enqueue_send_one_item";
+pub(crate) const SEND_ONE_ITEM_STATEMENT: &str = SEND_OF_ONE_ITEM_STATEMENTS[0];
+
+/// The statement that rings the doorbell of the route of a send of one item, by its name.
+/// On a pool that keeps its sessions it goes to the server with each statement of a send
+/// of one item, also with one that writes nothing.
+pub(crate) const RING_DOORBELL_STATEMENT: &str = SEND_OF_ONE_ITEM_STATEMENTS[1];
 
 /// The read of the defaults of a task from the registry, by the name of its statement.
 pub(crate) const TASK_DEFAULTS_READ: &str = "wire_task_send_defaults";
 
 /// The statements of a send of one item by a client whose pool remembers the options,
-/// each with its count: the one statement, and nothing else.
-pub(crate) const SEND_OF_A_WARM_CLIENT: [(&str, RoundTrips); 1] = [(SEND_ONE_ITEM_STATEMENT, 1)];
+/// each with its count: the two statements of the send ([`SEND_OF_ONE_ITEM_STATEMENTS`]),
+/// and nothing else.
+pub(crate) const SEND_OF_A_WARM_CLIENT: [(&str, RoundTrips); 2] =
+    [(SEND_ONE_ITEM_STATEMENT, 1), (RING_DOORBELL_STATEMENT, 1)];
 
 /// The statements of the first send of a client after a deploy changed an option that
-/// its pool remembers, each with its count. The statement of the send goes twice: the
-/// first one compares the remembered options and writes nothing, and the second one
+/// its pool remembers, each with its count. The two statements of the send go twice: the
+/// first send compares the remembered options and writes nothing, and the second one
 /// writes the send that the call builds again. The read of the defaults goes twice: the
 /// first one shows that the registry gives other options, and the second one is the read
 /// of the new build. No statement of a transaction goes. The sends after it are
 /// [`SEND_OF_A_WARM_CLIENT`] again.
-pub(crate) const SEND_AFTER_A_DEPLOY: [(&str, RoundTrips); 2] =
-    [(SEND_ONE_ITEM_STATEMENT, 2), (TASK_DEFAULTS_READ, 2)];
+pub(crate) const SEND_AFTER_A_DEPLOY: [(&str, RoundTrips); 3] = [
+    (SEND_ONE_ITEM_STATEMENT, 2),
+    (RING_DOORBELL_STATEMENT, 2),
+    (TASK_DEFAULTS_READ, 2),
+];
 
 /// The statements of a send of one item by a client with remembered options, when the
-/// key of the item exists, each with its count; 13 in all.
+/// key of the item exists, each with its count; 14 in all.
 ///
-/// The statement of the send writes nothing for the key. The read of the defaults of the
-/// task shows that the registry still gives the options, so the same send goes on to the
-/// transaction and the call builds no second one: each of these two goes once. The
+/// The two statements of the send go once: the send writes nothing for the key. The read
+/// of the defaults of the task shows that the registry still gives the options, so the
+/// same send goes on to the transaction and the call builds no second one. The
 /// transaction answers with the run of the key: `BEGIN`; the clock and the settings; the
 /// period ranges; their admission; the task registration; the attempt route; the route
 /// priority; the insert of the key, which meets the key that exists; the lock of that
 /// key, which gives its run; the wait for replication; `COMMIT`. It writes no run.
-pub(crate) const SEND_WHOSE_KEY_EXISTS: [(&str, RoundTrips); 13] = [
+pub(crate) const SEND_WHOSE_KEY_EXISTS: [(&str, RoundTrips); 14] = [
     (SEND_ONE_ITEM_STATEMENT, 1),
+    (RING_DOORBELL_STATEMENT, 1),
     (TASK_DEFAULTS_READ, 1),
     ("begin", 1),
     ("enqueue_read_clock_and_settings", 1),
@@ -81,11 +112,12 @@ pub(crate) struct Written {
     pub(crate) index_entries: i64,
 }
 
-/// What one plain send writes, with a route priority that exists already. Each write has a
+/// What one plain send writes, with a route priority that exists already, without its
+/// notice ([`NOTICE_OWED_BY_ONE_SEND`], [`NOTICE_RUNG_WITH_ONE_SEND`]). Each write has a
 /// promise: the run row is the lasting record; the queue entry is found by the claim order
-/// and by its run; the feed event tells the change in commit order; the notice wakes a
-/// worker. A new row or index entry here needs a promise too.
-pub(crate) const ONE_SEND_WRITES: [Written; 5] = [
+/// and by its run; the feed event tells the change in commit order. A new row or index
+/// entry here needs a promise too.
+pub(crate) const ONE_SEND_WRITES: [Written; 4] = [
     Written {
         table: "horsies_task_runs",
         rows: 1,
@@ -102,16 +134,29 @@ pub(crate) const ONE_SEND_WRITES: [Written; 5] = [
         index_entries: 0,
     },
     Written {
-        table: "horsies_notice_outbox",
-        rows: 1,
-        index_entries: 1,
-    },
-    Written {
         table: "horsies_route_priorities",
         rows: 0,
         index_entries: 0,
     },
 ];
+
+/// The notice of a send whose commit owes it: a send by the transaction, a send of a
+/// list, and each send through a transaction pooler. The notice wakes a worker; a drain
+/// sends it after the commit and deletes the row.
+pub(crate) const NOTICE_OWED_BY_ONE_SEND: Written = Written {
+    table: "horsies_notice_outbox",
+    rows: 1,
+    index_entries: 1,
+};
+
+/// The notice of a send of one item by its statement on a pool that keeps its sessions:
+/// no row. The second statement of the send rings the doorbell
+/// ([`SEND_OF_ONE_ITEM_STATEMENTS`]).
+pub(crate) const NOTICE_RUNG_WITH_ONE_SEND: Written = Written {
+    table: "horsies_notice_outbox",
+    rows: 0,
+    index_entries: 0,
+};
 
 /// A send of one unkeyed item by the transaction, which answers every send that the
 /// one statement does not write: `BEGIN`; the clock and the settings; the

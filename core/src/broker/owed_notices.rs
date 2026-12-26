@@ -12,13 +12,17 @@
 //! The pump of a handle ([`NoticePump`]) runs at most one drain run at a
 //! time. A poke starts a run when none runs. A poke during a run makes the
 //! run drain once more after its current drain, so the rows of a write that
-//! committed after that drain read the outbox go out with the next one. The
-//! handle pokes its pump when a write ends
-//! ([`crate::broker::pools::WriteInFlight`]), a worker after each write that
-//! can owe a notice and once in each claim poll interval, and the pump itself
+//! committed after that drain read the outbox go out with the next one. Each
+//! write of the core that can owe a notice pokes the pump of its pools after its
+//! commit, a worker pokes it once in each claim poll interval, and the pump itself
 //! when a watched caller's transaction commits. The close of
 //! a handle lets the run that drains end, and starts no other one, before its pools
 //! close ([`NoticePump::finish_runs`]). When its pump was poked, it drains once more.
+//!
+//! A write that is one statement sent alone can tell its notice itself, with a
+//! `pg_notify` that follows it on the same connection. It owes no row and starts no drain
+//! ([`crate::broker::enqueue_task::NoticeDrain::told_by_the_write`]). When its process dies between
+//! the two, the claim poll of a worker finds the entry.
 //!
 //! The watch of a caller's transaction: a send or rerun in the caller's
 //! transaction owes its notices in that transaction, which the core does not
