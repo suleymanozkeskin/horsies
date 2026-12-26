@@ -279,6 +279,7 @@ check passed: 5 definitions, 0 builders
 [DEFAULT] queue (task quick): default (priority 50)
 [DEFAULT] retry (task quick): none (at most one attempt)
 [DEFAULT] cancel_grace (task quick): 5 s
+[DEFAULT] output_limit (task quick): 1 GiB
 [WORKER] a lost worker is declared dead after 185 s (self_stop_after 120 s + beat_interval 30 s + kill of the children 5 s + liveness_margin 30 s); its running work is recovered within 310 s (+ beat_interval 30 s + kill of the children 5 s + 3 recovery turns of 30 s)
 waiting run, cancel: APPLIED -> CANCELLED TASK_RUN_CANCELLED_BY_OPERATOR
 running run, ONLY_IF_NOT_RUNNING: NOT_APPLIED CANCEL_REFUSED_TASK_RUNNING

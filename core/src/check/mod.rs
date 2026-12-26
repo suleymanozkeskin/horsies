@@ -36,11 +36,11 @@ pub use declared::{
     stored_step_options_text, DeclaredBackoff, DeclaredCancelGrace, DeclaredClusterCap,
     DeclaredClusterSettings, DeclaredCodeSchedule, DeclaredCodeSchedules, DeclaredDefinitions,
     DeclaredErrorCode, DeclaredHookDeadline, DeclaredHookTarget, DeclaredMaxDelayMicros,
-    DeclaredNumber, DeclaredOnStopRequest, DeclaredPlaceReuse, DeclaredPublishedValue,
-    DeclaredQueue, DeclaredQueueCap, DeclaredRetention, DeclaredRetentionClass,
-    DeclaredRunDeadline, DeclaredRunLimit, DeclaredScheduleSet, DeclaredScheduleTarget,
-    DeclaredSign, DeclaredSignal, DeclaredStripes, DeclaredTargetRetention, DeclaredTask,
-    DeclaredTaskPlacement, DeclaredTaskRetry, DeclaredVersionBody, DeclaredWorkflow,
+    DeclaredNumber, DeclaredOnStopRequest, DeclaredOutputLimit, DeclaredPlaceReuse,
+    DeclaredPublishedValue, DeclaredQueue, DeclaredQueueCap, DeclaredRetention,
+    DeclaredRetentionClass, DeclaredRunDeadline, DeclaredRunLimit, DeclaredScheduleSet,
+    DeclaredScheduleTarget, DeclaredSign, DeclaredSignal, DeclaredStripes, DeclaredTargetRetention,
+    DeclaredTask, DeclaredTaskPlacement, DeclaredTaskRetry, DeclaredVersionBody, DeclaredWorkflow,
     DeclaredWorkflowVersion,
 };
 pub use defaults::{

@@ -10282,9 +10282,14 @@ export interface WaitOutputAnsChunks {
   readonly kind: "chunks";
   readonly attempt: number;
   readonly chunks: ReadonlyArray<WaitOutputAnsChunksChunksItem>;
-  readonly endMarker: number | null;
   readonly hasMore: boolean;
   readonly attemptEnded: boolean;
+}
+
+export interface WaitOutputAnsCut {
+  readonly kind: "cut";
+  readonly attempt: number;
+  readonly seq: number;
 }
 
 export interface WaitOutputAnsDoneEndCauseNoCause {
@@ -10450,6 +10455,7 @@ export interface WaitOutputAnsTimedOut {
 
 export type WaitOutputAns =
   | WaitOutputAnsChunks
+  | WaitOutputAnsCut
   | WaitOutputAnsDone
   | WaitOutputAnsTimedOut;
 
@@ -39950,8 +39956,6 @@ function decWaitOutputAnsChunks(raw: WireJson | undefined, dec: WireDecoder): Wa
 
   const rawChunks = obj["chunks"];
   const fChunks = dec.expectArray(rawChunks, "WaitOutputAnsChunks.chunks").map((item0) => decWaitOutputAnsChunksChunksItem(item0, dec));
-  const rawEndMarker = obj["end_marker"];
-  const fEndMarker = rawEndMarker === undefined || rawEndMarker === null ? null : dec.expectInt(rawEndMarker, "WaitOutputAnsChunks.end_marker");
 
   if (!Object.hasOwn(obj, "has_more")) {
     throw new WireDecodeError("missing member WaitOutputAnsChunks.has_more");
@@ -39971,9 +39975,32 @@ function decWaitOutputAnsChunks(raw: WireJson | undefined, dec: WireDecoder): Wa
     kind: "chunks",
     attempt: fAttempt,
     chunks: fChunks,
-    endMarker: fEndMarker,
     hasMore: fHasMore,
     attemptEnded: fAttemptEnded,
+  };
+}
+
+function decWaitOutputAnsCut(raw: WireJson | undefined, dec: WireDecoder): WaitOutputAnsCut {
+  const obj = dec.expectObject(raw, "WaitOutputAnsCut");
+
+  if (!Object.hasOwn(obj, "attempt")) {
+    throw new WireDecodeError("missing member WaitOutputAnsCut.attempt");
+  }
+
+  const rawAttempt = obj["attempt"];
+  const fAttempt = dec.expectInt(rawAttempt, "WaitOutputAnsCut.attempt");
+
+  if (!Object.hasOwn(obj, "seq")) {
+    throw new WireDecodeError("missing member WaitOutputAnsCut.seq");
+  }
+
+  const rawSeq = obj["seq"];
+  const fSeq = dec.expectInt(rawSeq, "WaitOutputAnsCut.seq");
+
+  return {
+    kind: "cut",
+    attempt: fAttempt,
+    seq: fSeq,
   };
 }
 
@@ -40522,6 +40549,8 @@ function decWaitOutputAns(raw: WireJson | undefined, dec: WireDecoder): WaitOutp
   switch (tagVal) {
     case "chunks":
       return decWaitOutputAnsChunks(obj, dec);
+    case "cut":
+      return decWaitOutputAnsCut(obj, dec);
     case "done":
       return decWaitOutputAnsDone(obj, dec);
     case "timed_out":
