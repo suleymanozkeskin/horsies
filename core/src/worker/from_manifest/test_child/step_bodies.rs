@@ -90,7 +90,7 @@ fn lock_step_flow() -> Arc<dyn DurableBody> {
         Box::pin(async move {
             let step = DatabaseStepCall {
                 task_name: LOCK_STEP.to_owned(),
-                plain_input: ctx.facts().input.clone(),
+                plain_input: ctx.facts().input.clone().into(),
                 config: DatabaseStepConfig::default(),
                 end_hooks: Vec::new(),
             };

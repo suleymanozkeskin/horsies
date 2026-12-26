@@ -48,7 +48,7 @@ pub(crate) enum InProcessStep {
 impl InProcessStep {
     /// The call of a step of this form, as the replay compares it with the
     /// journal. Pure.
-    fn replay_op(self, task_name: &str, plain_input: &[u8]) -> DurableReplayOp {
+    pub(super) fn replay_op(self, task_name: &str, plain_input: &[u8]) -> DurableReplayOp {
         let digest_of = |kind| compute_durable_input_digest(kind, task_name, plain_input);
         match self {
             Self::Inline => DurableReplayOp::InlineStep {

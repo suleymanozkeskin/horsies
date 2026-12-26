@@ -34,9 +34,9 @@ use super::semantics_tests::{send_approval, unblock};
 use super::tests::DurableFixture;
 use super::waits::{ReceivedSignal, SignalArrival, WaitFirstAnswer, WaitMember, WaitUntil};
 use super::{
-    DurableBodyError, DurableBodyResult, DurableChildRequest, DurableHandle, DurableSleepRequest,
-    DurableStepKind, DurableStepOutcome, DurableStepState, DurableTaskBatch, DurableTaskBatchItem,
-    DurableTaskRequest, DurableTurnOutcome, InlineStepConfig,
+    CallInput, DurableBodyError, DurableBodyResult, DurableChildRequest, DurableHandle,
+    DurableSleepRequest, DurableStepKind, DurableStepOutcome, DurableStepState, DurableTaskBatch,
+    DurableTaskBatchItem, DurableTaskRequest, DurableTurnOutcome, InlineStepConfig,
 };
 use crate::broker::task_run_cancel::CancelScope;
 use crate::broker::workflow_reads::WorkflowRunLocation;
@@ -93,8 +93,8 @@ async fn start_two(
     input: Vec<u8>,
     deadline: Option<TaskSendDeadline>,
 ) -> String {
-    let item = |plain_input, deadline| DurableTaskBatchItem {
-        plain_input,
+    let item = |plain_input: Vec<u8>, deadline| DurableTaskBatchItem {
+        plain_input: plain_input.into(),
         priority_override: None,
         limit_key_json: None,
         end_hooks: Vec::new(),
@@ -114,7 +114,7 @@ async fn start_a_part_of_too_many(ctx: DurableContextHandle) -> String {
     let batch = DurableTaskBatch {
         task_name: "work.echo".to_owned(),
         items: vec![DurableTaskBatchItem {
-            plain_input: b"1".to_vec(),
+            plain_input: b"1".to_vec().into(),
             priority_override: None,
             limit_key_json: None,
             end_hooks: Vec::new(),
@@ -739,7 +739,7 @@ async fn ends_of_oversized_starts(
     let echo = DurableTaskRequest::new("work.echo", over_the_limit());
     let queued = ctx.start_step(echo).await?;
     let item = DurableTaskBatchItem {
-        plain_input: over_the_limit(),
+        plain_input: over_the_limit().into(),
         priority_override: None,
         limit_key_json: None,
         end_hooks: Vec::new(),
@@ -768,7 +768,7 @@ async fn ends_of_oversized_starts(
     ends.push(inline.await?);
     let in_transaction = DatabaseStepCall {
         task_name: "work.db".to_owned(),
-        plain_input: over_the_limit(),
+        plain_input: over_the_limit().into(),
         config: DatabaseStepConfig::default(),
         end_hooks: Vec::new(),
     };
@@ -916,7 +916,7 @@ impl UnlistedStart {
             }
             Self::List => {
                 let item = DurableTaskBatchItem {
-                    plain_input: over_the_limit(),
+                    plain_input: over_the_limit().into(),
                     priority_override: None,
                     limit_key_json: None,
                     end_hooks: Vec::new(),
@@ -944,7 +944,7 @@ impl UnlistedStart {
             Self::Database => {
                 let step = DatabaseStepCall {
                     task_name: task(),
-                    plain_input: over_the_limit(),
+                    plain_input: over_the_limit().into(),
                     config: DatabaseStepConfig::default(),
                     end_hooks: Vec::new(),
                 };
@@ -984,6 +984,87 @@ async fn an_oversized_input_does_not_hide_a_target_outside_the_definitions() {
         );
         assert!(journal(&fx, run).await.is_empty(), "{start:?} wrote a step");
     }
+}
+
+/// The queued starts and the child start of `ctx`, each with an input above the
+/// stored maximum, and their ends.
+async fn ends_of_starts_above_the_maximum(
+    ctx: &DurableContextHandle,
+) -> Result<Vec<DurableStepOutcome>, DurableBodyError> {
+    let above = || CallInput::AboveStoredMaximum;
+    let queued = ctx
+        .start_step(DurableTaskRequest::new("work.echo", above()))
+        .await?;
+    let item = DurableTaskBatchItem {
+        plain_input: above(),
+        priority_override: None,
+        limit_key_json: None,
+        end_hooks: Vec::new(),
+        deadline: None,
+    };
+    let list = DurableTaskBatch {
+        task_name: "work.echo".to_owned(),
+        items: vec![item],
+        items_after: 0,
+        candidates: crate::workflow_engine::durable::CallCandidates::NotDeclared,
+    };
+    let listed = ctx.start_steps(list).await?;
+    let child = ctx
+        .start_child(DurableChildRequest::new("dur.child", above()))
+        .await?;
+    let mut ends = Vec::new();
+    for handle in [vec![queued], listed, vec![child]].concat() {
+        ends.push(or_pend(ctx.await_step(handle).await).await?);
+    }
+    Ok(ends)
+}
+
+/// A client does not write an input above the stored maximum to its end: it names
+/// the fact only. The step ends as one above the limit does, and the replay finds
+/// the same call.
+#[tokio::test]
+async fn a_start_with_an_input_above_the_stored_maximum_ends_failed_and_the_replay_keeps_that_end()
+{
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+    let ends = Arc::new(Mutex::new(Vec::new()));
+    let body = {
+        let ends = Arc::clone(&ends);
+        move |ctx: DurableContextHandle| -> DurableBodyFuture {
+            let ends = Arc::clone(&ends);
+            Box::pin(async move {
+                let of_this_wake_up = ends_of_starts_above_the_maximum(&ctx).await?;
+                ends.lock().expect("the lock").push(of_this_wake_up);
+                let minute = Duration::from_micros(SLEEP_MICROS.unsigned_abs());
+                or_pend(ctx.sleep(DurableSleepRequest::after(minute)).await).await?;
+                Ok(DurableBodyResult::Completed(b"\"done\"".to_vec()))
+            })
+        }
+    };
+    let _suspended = run_with(&fx, &app(), &body).await;
+    advance_past_the_sleep(&fx).await;
+    let second = run_with(&fx, &app(), &body).await;
+    assert!(
+        matches!(second.outcome, DurableTurnOutcome::Completed { .. }),
+        "{:?} with {}",
+        second.outcome,
+        fx.quarantine_text(run).await
+    );
+    let ends = ends.lock().expect("the lock").clone();
+    assert_eq!(ends.len(), 2, "one entry for each wake-up: {ends:?}");
+    assert_eq!(ends[0], ends[1], "the replay gives the recorded ends");
+    for end in &ends[0] {
+        assert!(
+            matches!(
+                end,
+                DurableStepOutcome::Failed { error_code, error_message: Some(message), .. }
+                    if error_code == BuiltInCode::StepInputRefused.as_str()
+                        && message.contains("the most that one value can have")
+            ),
+            "{end:?}"
+        );
+    }
+    assert_eq!(task_runs_of(&fx, run).await, 0);
 }
 
 /// The number of task runs of the steps of `run`.

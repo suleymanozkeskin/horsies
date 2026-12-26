@@ -33,6 +33,8 @@ mod batch_statement;
 #[cfg(test)]
 mod batch_statement_tests;
 #[cfg(test)]
+mod large_value_tests;
+#[cfg(test)]
 mod step_end_read_tests;
 
 use self::batch_statement::{
@@ -124,14 +126,15 @@ static CALL_END_DIRECT_STEP_TASK_BATCH: TypedStatement = TypedStatement::new(
     ],
 );
 
-/// Locks the entries of ends that need more than one batch, in the ascending
-/// id order in which every writer of several entries locks them.
+/// The stored value limit that the last worker start registered.
 static READ_REGISTERED_LIMIT: TypedStatement = TypedStatement::new(
     "terminalization_read_registered_limit",
     "SELECT stored_value_limit FROM horsies.horsies_cluster_settings LIMIT 1",
     &[],
 );
 
+/// Locks the entries of ends that need more than one batch, in the ascending
+/// id order in which every writer of several entries locks them.
 static LOCK_ENTRIES_OF_SEVERAL_BATCHES: TypedStatement = TypedStatement::new(
     "terminalization_lock_entries_of_several_batches",
     "SELECT task_run_id \

@@ -32,7 +32,7 @@ use crate::host::hosted_steps::{CodeAccess, HostServices, HostedCode};
 use crate::refusal::{BoundedText, CoreComponent, DefectCause, DefectSubject, HorsiesDefect};
 use crate::worker::executor::child_host::WakeUpBodyScope;
 use crate::workflow_engine::durable::{
-    DurableBodyError, DurableBodyResult, DurableContext, DurableSuspendReason,
+    CallInput, DurableBodyError, DurableBodyResult, DurableContext, DurableSuspendReason,
     DurableSuspendSignal, InvalidDurableCall, RecordSlot, WorkflowRunOrigin,
 };
 use crate::workflow_engine::quarantine::detail::DetailText;
@@ -728,7 +728,7 @@ impl DurableContextHandle {
     /// ended the wake-up already.
     pub fn new_segment(
         &self,
-        carry: Vec<u8>,
+        carry: impl Into<CallInput>,
         target_version: Option<i16>,
     ) -> Result<DurableBodyResult, DurableBodyError> {
         let _in_flight = self.begin_call().map_err(CallError::into_body_error)?;
@@ -753,7 +753,7 @@ impl DurableContextHandle {
     pub fn new_segment_of(
         &self,
         target_workflow: &str,
-        carry: Vec<u8>,
+        carry: impl Into<CallInput>,
         target_version: Option<i16>,
     ) -> Result<DurableBodyResult, DurableBodyError> {
         let own = {

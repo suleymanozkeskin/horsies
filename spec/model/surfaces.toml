@@ -86,6 +86,9 @@ python = { plain = "QuarantineId" }
 [surface.worker_id]
 python = { plain = "WorkerId" }
 
+[surface.child_process_incident_id]
+python = { plain = "ChildProcessIncidentId" }
+
 [surface.feed_position]
 python = { plain = "FeedPosition" }
 

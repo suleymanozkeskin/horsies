@@ -15,6 +15,7 @@ import {
   NOT_KNOWN,
   parseLostCall,
   PageCursor,
+  ChildProcessIncidentId,
   QuarantineId,
   Queue,
   Retention,
@@ -29,7 +30,7 @@ import {
 } from "../../horsies/src/index.ts";
 import { waitBoundMicros } from "../../horsies/src/engine/units.ts";
 import { getAddon, unwrapSync } from "../../horsies/src/engine/bridge.ts";
-import { makeEncodedValue } from "../../horsies/src/engine/ids.ts";
+import { makeChildProcessIncidentId, makeEncodedValue } from "../../horsies/src/engine/ids.ts";
 import { decodeEncodedValue } from "../../horsies/src/engine/schema.ts";
 import {
   durationFromMicros,
@@ -477,6 +478,31 @@ describe("opaque text IDs, parsers, and refs via native bridge", () => {
   });
 
   // A text above the bound of its kind is no text that horsies ever wrote. The core has a code of its own for it, which no
+  it("round-trips ChildProcessIncidentId over the whole range of the number, and rejects malformed or wrong-kind text", () => {
+    for (const incident of [1n, 9_223_372_036_854_775_807n]) {
+      const text = makeChildProcessIncidentId(incident).toText();
+
+      assert.ok(text.startsWith("ci_"));
+
+      const parsed = ChildProcessIncidentId.parse(text);
+
+      assert.equal(parsed.kind, "OK");
+      assert.equal(parsed.value.toText(), text);
+    }
+
+    assert.notEqual(makeChildProcessIncidentId(9_007_199_254_740_993n).toText(), makeChildProcessIncidentId(9_007_199_254_740_992n).toText());
+
+    const malformed = ChildProcessIncidentId.parse("ci_!!!");
+
+    assert.equal(malformed.kind, "ERR");
+    assert.equal(malformed.error.code, "TEXT_FORM_MALFORMED");
+
+    const wrongKind = ChildProcessIncidentId.parse(formattedTaskRunId);
+
+    assert.equal(wrongKind.kind, "ERR");
+    assert.equal(wrongKind.error.code, "TEXT_OF_ANOTHER_KIND");
+  });
+
   // parse declares: the parse answers that the text is malformed, with the size and the bound.
   const BODY = "A".repeat(5_000);
   const CALL_BODY = "A".repeat(32_768);
@@ -490,6 +516,7 @@ describe("opaque text IDs, parsers, and refs via native bridge", () => {
     ["WorkflowRunId", WorkflowRunId.parse(`wr_${BODY}`), 5_003, 128],
     ["QuarantineId", QuarantineId.parse(`qr_${BODY}`), 5_003, 128],
     ["WorkerId", WorkerId.parse(`wk_${BODY}`), 5_003, 64],
+    ["ChildProcessIncidentId", ChildProcessIncidentId.parse(`ci_${BODY}`), 5_003, 64],
     ["FeedPosition", FeedPosition.parse(`fp_${BODY}`), 5_003, 64],
     ["ChangeToken", ChangeToken.parse(`ct_${BODY}`), 5_003, 256],
     ["PageCursor", PageCursor.parse(`pc_${BODY}`), 5_003, 1_024],

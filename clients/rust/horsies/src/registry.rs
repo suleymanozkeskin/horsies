@@ -515,28 +515,6 @@ pub(crate) enum StoredValueLimit {
     JudgedByTheCheck,
 }
 
-impl StoredValueLimit {
-    /// The limit that a body passes to the core on a run. A body runs only after the check accepted the limit and
-    /// never on a check input, so another limit here is a defect of this client.
-    pub(crate) fn of_a_run(self) -> usize {
-        match self {
-            StoredValueLimit::Bytes(bytes) => bytes,
-            StoredValueLimit::AboveUsize { declared_bytes } => crate::link::defect(
-                "stored value limit".to_owned(),
-                format!(
-                    "a body runs with the stored value limit {declared_bytes}, which the check refuses (it does not \
-                     fit usize)"
-                ),
-            ),
-            StoredValueLimit::JudgedByTheCheck => crate::link::defect(
-                "stored value limit".to_owned(),
-                "a body runs with the specs of a graph builder that runs on a check input"
-                    .to_owned(),
-            ),
-        }
-    }
-}
-
 /// Lightweight, body-free lookup table for building task sends, workflow starts, and graph nodes.
 #[derive(Debug, Clone)]
 pub struct CallSpecs {

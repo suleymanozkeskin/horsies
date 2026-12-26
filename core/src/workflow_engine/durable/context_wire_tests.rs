@@ -254,7 +254,7 @@ fn start_echo_call() -> WireCall {
     bytes.call(&json!({
         "call": "start_step",
         "task_name": ECHO_TASK,
-        "plain_input": input,
+        "plain_input": {"kind": "json", "value": input},
         "end_hooks": [],
     }))
 }
@@ -437,7 +437,7 @@ fn reply_kinds_body(kinds: Arc<ReplyKinds>) -> impl DurableBody {
                 let mut bytes = CallBytes::new();
                 let input = bytes.slot(b"1");
                 bytes.call(&json!({
-                    "call": "run_step", "task_name": ECHO_TASK, "plain_input": input,
+                    "call": "run_step", "task_name": ECHO_TASK, "plain_input": {"kind": "json", "value": input},
                     "end_hooks": [],
                 }))
             };
@@ -645,7 +645,7 @@ fn calls_with_a_refused_value() -> Vec<(WireCall, &'static str, InvalidCallCode)
     let mut long_name = CallBytes::new();
     let input = long_name.slot(b"1");
     let run_step = long_name.call(&json!({
-        "call": "run_step", "task_name": "t".repeat(256), "plain_input": input,
+        "call": "run_step", "task_name": "t".repeat(256), "plain_input": {"kind": "json", "value": input},
         "end_hooks": [],
     }));
     vec![
@@ -834,8 +834,8 @@ fn run_database_step_call() -> WireCall {
     bytes.call(&json!({
         "call": "run_database_step",
         "task_name": DATABASE_TASK,
-        "plain_input": input,
-        "config": {"retry": {"kind": "no_retry"}, "step_timeout": null, "stored_value_limit": 8_388_608},
+        "plain_input": {"kind": "json", "value": input},
+        "config": {"retry": {"kind": "no_retry"}, "step_timeout": null},
         "end_hooks": [],
     }))
 }
@@ -1013,7 +1013,7 @@ async fn the_synchronous_reads_answer_on_the_wire_and_a_new_segment_ends_the_wak
                 let mut bytes = CallBytes::new();
                 let carry = bytes.slot(b"{\"n\":2}");
                 let reply = ctx.new_segment_wire(&bytes.call(&json!({
-                    "carry": carry,
+                    "carry": {"kind": "json", "value": carry},
                     "target_workflow": "dur.parent",
                     "target_version": null,
                 })));
@@ -1059,7 +1059,7 @@ async fn a_new_segment_that_names_another_workflow_quarantines_the_run() {
                 let mut bytes = CallBytes::new();
                 let carry = bytes.slot(b"{\"n\":2}");
                 let reply = ctx.new_segment_wire(&bytes.call(&json!({
-                    "carry": carry,
+                    "carry": {"kind": "json", "value": carry},
                     "target_workflow": "dur.child",
                     "target_version": null,
                 })));

@@ -143,10 +143,19 @@ pub enum SegmentRefusal {
         stored_bytes: usize,
         limit_bytes: usize,
     },
+    /// The client did not write the input to its end
+    /// ([`CallInput::AboveStoredMaximum`]).
+    ///
+    /// [`CallInput::AboveStoredMaximum`]: super::CallInput::AboveStoredMaximum
+    InputAboveStoredMaximum,
 }
 
+/// The payload of [`SegmentRefusal::InputAboveStoredMaximum`].
+const SEGMENT_INPUT_ABOVE_STORED_MAXIMUM: &str = "above_stored_maximum";
+
 /// The plain payload of a recorded refusal of `new_segment`: the number of
-/// open steps, or the two sizes with a slash between them.
+/// open steps, the two sizes with a slash between them, or
+/// [`SEGMENT_INPUT_ABOVE_STORED_MAXIMUM`].
 pub fn encode_segment_refusal(refusal: SegmentRefusal) -> Vec<u8> {
     match refusal {
         SegmentRefusal::OpenSteps { open_steps } => open_steps.to_string(),
@@ -154,6 +163,7 @@ pub fn encode_segment_refusal(refusal: SegmentRefusal) -> Vec<u8> {
             stored_bytes,
             limit_bytes,
         } => format!("{stored_bytes}/{limit_bytes}"),
+        SegmentRefusal::InputAboveStoredMaximum => SEGMENT_INPUT_ABOVE_STORED_MAXIMUM.to_owned(),
     }
     .into_bytes()
 }
@@ -161,6 +171,9 @@ pub fn encode_segment_refusal(refusal: SegmentRefusal) -> Vec<u8> {
 /// Decodes the payload of [`encode_segment_refusal`]; `None` for other bytes.
 pub fn decode_segment_refusal(plain_bytes: &[u8]) -> Option<SegmentRefusal> {
     let text = std::str::from_utf8(plain_bytes).ok()?;
+    if text == SEGMENT_INPUT_ABOVE_STORED_MAXIMUM {
+        return Some(SegmentRefusal::InputAboveStoredMaximum);
+    }
     match text.split_once('/') {
         Some((stored, limit)) => Some(SegmentRefusal::InputTooLarge {
             stored_bytes: stored.parse().ok()?,

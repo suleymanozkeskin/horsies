@@ -29,6 +29,7 @@ pub const TARGET: Target = Target {
         b"pc_",
         b"dc_",
         b"ou_",
+        b"ci_",
         b"A",
         b"AA",
         b"AAA",

@@ -44,6 +44,7 @@ _KINDS: Final[tuple[tuple[str, _Parse, str, int, int], ...]] = (
     ('WorkflowRunId', horsies.WorkflowRunId.parse, 'wr_', 5_000, 128),
     ('QuarantineId', horsies.QuarantineId.parse, 'qr_', 5_000, 128),
     ('WorkerId', horsies.WorkerId.parse, 'wk_', 5_000, 64),
+    ('ChildProcessIncidentId', horsies.ChildProcessIncidentId.parse, 'ci_', 5_000, 64),
     ('FeedPosition', horsies.FeedPosition.parse, 'fp_', 5_000, 64),
     ('ChangeToken', horsies.ChangeToken.parse, 'ct_', 5_000, 256),
     ('PageCursor', horsies.PageCursor.parse, 'pc_', 5_000, 1_024),

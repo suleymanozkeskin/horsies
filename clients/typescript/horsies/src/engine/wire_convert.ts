@@ -32,6 +32,7 @@ import {
   makeQuarantineIdFromParts,
   makeTaskRunIdFromUuid,
   makeTaskRunIdFromWire,
+  makeChildProcessIncidentId,
   makeWorkerId,
   makeWorkflowRunIdFromUuid,
   makeWorkflowRunIdFromWire,
@@ -813,7 +814,7 @@ export function convertFeedEventNotice(notice: FeedEventNotice): FeedEvent {
 
       return {
         kind: "CHILD_PROCESS_INCIDENT_EVENT",
-        incidentId: Number(notice.incidentId),
+        incidentId: makeChildProcessIncidentId(notice.incidentId),
         worker: makeWorkerId(notice.workerId),
         execution: notice.executionMode,
         exitKind: notice.exitKind,

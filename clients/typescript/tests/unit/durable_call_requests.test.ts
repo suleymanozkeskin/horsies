@@ -8,9 +8,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
 import { ChangeOf } from "../../horsies/src/engine/context.ts";
-import { STORED_VALUE_MAXIMUM } from "../../horsies/src/_catalog/defaults.ts";
 import {
-  defineDatabaseStepTask,
   defineDurableFunction,
   definePublishedValue,
   defineSignal,
@@ -109,23 +107,6 @@ describe("the place of a run that a ref of its definition names", () => {
 });
 
 const INVALID_DATE = new Date(Number.NaN);
-
-const databaseStep = defineDatabaseStepTask({ name: "other_database_step", input: h.none(), output: h.none(), timeout: Duration.seconds(5) });
-
-describe("the value limit of a step that runs in the wake-up", () => {
-  for (const [name, call] of [
-    ["runInlineStep", (ctx: WorkflowContext) => ctx.runInlineStep(task, null)],
-    ["runDatabaseStep", (ctx: WorkflowContext) => ctx.runDatabaseStep(databaseStep, null)],
-  ] as const) {
-    test(`${name} names the largest value of the storage, so the limit that the cluster registered holds`, async () => {
-      const { config } = await lastCallOf(call);
-      // SAFETY: the call of such a step has a `config` object with its value limit.
-      const { stored_value_limit: limit } = config as { readonly stored_value_limit: number };
-
-      assert.equal(limit, STORED_VALUE_MAXIMUM);
-    });
-  }
-});
 
 const BULK = Queue("bulk", { priority: 90 });
 

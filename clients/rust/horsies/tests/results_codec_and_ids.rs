@@ -7,10 +7,10 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use horsies::{
-    AnyHeldCall, Attempt, AttemptStop, CallName, ChangeToken, CodecContext, CodecFailure, Config,
-    Database, Decoded, Definitions, Execution, FeedPosition, HorsiesError, InvalidCall, NoError,
-    PageCursor, ParseInvalid, ParseLostInvalid, QuarantineId, Queue, ReasonCode, Retention, Retry,
-    Task, TaskRunId, TaskSpec, ValueCodec, WorkerId, WorkflowRunId,
+    AnyHeldCall, Attempt, AttemptStop, CallName, ChangeToken, ChildProcessIncidentId, CodecContext,
+    CodecFailure, Config, Database, Decoded, Definitions, Execution, FeedPosition, HorsiesError,
+    InvalidCall, NoError, PageCursor, ParseInvalid, ParseLostInvalid, QuarantineId, Queue,
+    ReasonCode, Retention, Retry, Task, TaskRunId, TaskSpec, ValueCodec, WorkerId, WorkflowRunId,
 };
 use horsies_core::text_forms::TextFormKind;
 use serde::{Deserialize, Serialize};
@@ -131,11 +131,15 @@ fn names_the_size(detail: &str, kind: TextFormKind, size: usize) {
 #[test]
 fn an_id_text_above_the_bound_of_its_kind_is_refused_as_malformed_with_its_size() {
     type RefusalOf = fn(&str) -> InvalidCall<ParseInvalid>;
-    let ids: [(TextFormKind, RefusalOf); 7] = [
+    let ids: [(TextFormKind, RefusalOf); 8] = [
         (TextFormKind::TaskRunId, refusal_of_id::<TaskRunId>),
         (TextFormKind::WorkflowRunId, refusal_of_id::<WorkflowRunId>),
         (TextFormKind::QuarantineId, refusal_of_id::<QuarantineId>),
         (TextFormKind::WorkerId, refusal_of_id::<WorkerId>),
+        (
+            TextFormKind::ChildProcessIncidentId,
+            refusal_of_id::<ChildProcessIncidentId>,
+        ),
         (TextFormKind::FeedPosition, refusal_of_id::<FeedPosition>),
         (TextFormKind::ChangeToken, refusal_of_id::<ChangeToken>),
         (TextFormKind::PageCursor, refusal_of_id::<PageCursor>),

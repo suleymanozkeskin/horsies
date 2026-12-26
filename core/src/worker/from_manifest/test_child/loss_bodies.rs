@@ -274,7 +274,7 @@ fn inline_stuck_once_flow() -> Arc<dyn DurableBody> {
         Box::pin(async move {
             let call = InlineStepCall {
                 task_name: STUCK_ONCE_TASK.to_owned(),
-                plain_input: ctx.facts().input.clone(),
+                plain_input: ctx.facts().input.clone().into(),
                 config: InlineStepConfig {
                     retry: StepRetry::from_stored_options(RETRIES_A_LOSS_AT_THE_SHUTDOWN),
                     ..InlineStepConfig::default()

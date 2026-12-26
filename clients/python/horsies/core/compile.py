@@ -882,7 +882,6 @@ def compile_app_code(
     value_types: list[BridgeDict] = []
     # SAFETY: a value is the declared output type of a task (any typing form); it goes unchanged to `_make_value_checker`, which builds the decoder of that type.
     task_outcome_types: dict[str, object] = {}
-    stored_value_limit = definitions._cluster._stored_value_limit_bytes
 
     for t in definitions._tasks:
         if isinstance(t, Task):
@@ -929,7 +928,7 @@ def compile_app_code(
                     'workflow_name': wf.name,
                     'version': wf.version,
                     'is_blocking': not df_impl._is_async,
-                    'body': wrap_body(df_impl, stored_value_limit=stored_value_limit, value_codec=value_codec),
+                    'body': wrap_body(df_impl, value_codec=value_codec),
                 }
             )
             scan, _scan_problems = scan_durable_body(df_impl)

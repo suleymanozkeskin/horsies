@@ -42,6 +42,7 @@ use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::{QuarantineReason, SeatEndCode, WorkflowEventKind};
+use crate::core::defaults::STORED_VALUE_MAXIMUM;
 use crate::core::defaults::{
     DEFAULT_MAX_STEPS_PER_SEGMENT, LOCK_NS_WORKFLOW_RUN, MAX_STEPS_PER_SEGMENT_MAXIMUM,
 };
@@ -108,6 +109,12 @@ pub enum NewSegmentError {
         stored_bytes: usize,
         limit_bytes: usize,
     },
+    /// The JSON text of the carried value is above the most that one value can have.
+    #[error(
+        "the new_segment input is above {maximum} bytes, the most that one value can have",
+        maximum = STORED_VALUE_MAXIMUM
+    )]
+    CarryValueAboveStoredMaximum,
     /// Value codec failed to frame carried state.
     #[error("new_segment carry value codec error: {0}")]
     Codec(#[from] ValueCodecError),

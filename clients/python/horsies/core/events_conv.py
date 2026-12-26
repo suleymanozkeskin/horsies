@@ -73,6 +73,7 @@ from horsies._runs import (
     VersionMovedEvent,
     VersionMoveRefusedEvent,
     WakeUpEndedEvent,
+    ChildProcessIncidentId,
     WorkerId,
     WorkflowFailureCause,
     WorkflowRunEndedEvent,
@@ -217,7 +218,7 @@ def _convert_feed_event(notice: ev.FeedEventNotice) -> FeedEvent:
                     assert_never(notice.suspects)
             exit_val = notice.exit_value.value if isinstance(notice.exit_value, ev.OptionalCountPresent) else None
             return ChildProcessIncidentEvent(
-                incident_id=notice.incident_id,
+                incident_id=ChildProcessIncidentId._from_int(notice.incident_id),
                 worker=WorkerId._from_int(notice.worker_id),
                 execution=ExecutionKind(notice.execution_mode),
                 exit_kind=notice.exit_kind,

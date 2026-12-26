@@ -5,6 +5,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
+import { STORED_VALUE_MAXIMUM } from "../../horsies/src/_catalog/defaults.ts";
 import { createWorkflowContext, decodeStepOutcome, DurableLedger } from "../../horsies/src/engine/context.ts";
 import type { WorkflowContextWithLedger } from "../../horsies/src/engine/context.ts";
 import { defineDurableFunction, defineError, defineTask, EndRequest, Once, Queue } from "../../horsies/src/engine/definitions.ts";
@@ -306,6 +307,65 @@ describe("waitFirst answers name their member", () => {
   });
 });
 
+describe("the request of an input above the largest stored value", () => {
+  // Many references to one text; the quotes and the commas of its JSON put it above the maximum.
+  const mebibyteText = "x".repeat(1024 * 1024);
+  const tooLarge = Array.from({ length: STORED_VALUE_MAXIMUM / mebibyteText.length }, () => mebibyteText);
+
+  const takesTexts = defineTask({
+    name: "takes_texts",
+    input: h.array(h.string()),
+    output: h.int(),
+    execution: "SHARED_ASYNC",
+    timeout: Duration.seconds(5),
+    queue: QUEUE,
+  });
+
+  const continues = defineDurableFunction({
+    name: "checkout",
+    version: 2,
+    input: h.array(h.string()),
+    output: h.string(),
+    execution: "SHARED_ASYNC",
+    deadline: Duration.minutes(10),
+  });
+
+  /** The member `name` of the request in `meta`, and how many bytes of values go with it. */
+  const requestOf = (meta: Uint8Array, values: Uint8Array, name: string): readonly [unknown, number] => {
+    // SAFETY: the metadata of a request is a JSON object that the generated encoder wrote.
+    const request = JSON.parse(new TextDecoder().decode(meta)) as Fields;
+
+    return [request[name], values.length];
+  };
+
+  it("names the size only, for a step and for a new segment", async () => {
+    const requests: (readonly [Uint8Array, Uint8Array])[] = [];
+
+    const refuse = (meta: Uint8Array, values: Uint8Array): never => {
+      requests.push([meta, values]);
+      throw new Error("the fake core stops here");
+    };
+
+    // SAFETY: the fake core context implements the members that the context reads.
+    const fakeCore = {
+      metadata: () => ({ kind: "value", value: { input: new Uint8Array(), originJson: ORIGIN_JSON, rootOriginJson: ORIGIN_JSON } }),
+      dispatchWire: refuse,
+      newSegment: refuse,
+    } as never;
+
+    const ctx = createWorkflowContext(fakeCore, { workflowName: "checkout" });
+
+    await assert.rejects(async () => ctx.runStep(takesTexts, tooLarge));
+    assert.throws(() => ctx.newSegment(continues, tooLarge));
+
+    const [step, segment] = requests;
+
+    assert.ok(step !== undefined && segment !== undefined);
+    assert.deepEqual(requestOf(...step, "plain_input"), [{ kind: "above_stored_maximum" }, 0]);
+    assert.deepEqual(requestOf(...segment, "carry"), [{ kind: "above_stored_maximum" }, 0]);
+  });
+});
+
 describe("newSegment", () => {
   it("naming another workflow is a defect before any call to the core", () => {
     const ctx = contextAnswering();
@@ -314,7 +374,7 @@ describe("newSegment", () => {
   });
 
   it("gives Ok with the NewSegment value, and Err with NEW_SEGMENT_WITH_OPEN_STEPS while steps are open", () => {
-    const okCtx = contextAnswering({ answer: { kind: "yield" } });
+    const okCtx = contextAnswering({ answer: { kind: "new_segment", carry: { offset: 0, length: 0 }, target_version: null } });
     const segment = okCtx.newSegment(nextVersion, { orderId: "o-1" });
 
     assert.equal(segment.kind, "OK");

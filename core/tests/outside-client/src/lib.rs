@@ -223,7 +223,7 @@ fn db_send_flow() -> Arc<dyn DurableBody> {
             let outcome = ctx
                 .run_database_step(DatabaseStepCall {
                     task_name: DB_SEND_STEP.to_owned(),
-                    plain_input: input,
+                    plain_input: input.into(),
                     config: DatabaseStepConfig::default(),
                     end_hooks: Vec::new(),
                 })

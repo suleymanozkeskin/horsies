@@ -14,7 +14,7 @@ from horsies.core.bridge_dict import BridgeDict
 from horsies.core.wait_member_names import WAIT_MEMBERS_MAXIMUM, WAIT_MEMBERS_MINIMUM, is_wait_member_identifier
 from horsies._class_markers import MatchKeyRule, error_code_of, signal_match_key_rule_of, signal_name_of
 from horsies._catalog import wire_context as wc
-from horsies._catalog.defaults import BATCH_ITEM_MAXIMUM, CLUSTER_STORED_VALUE_LIMIT_BYTES, STORED_VALUE_MAXIMUM
+from horsies._catalog.defaults import BATCH_ITEM_MAXIMUM, STORED_VALUE_MAXIMUM
 from horsies._outcomes import (
     AnyOutcome,
     Applied,
@@ -280,6 +280,19 @@ def encoded_or_defect(value: object, subject: str, what: str, *, declared: objec
     return encoded.value
 
 
+# SAFETY: `value` and `declared` as in `encoded_or_defect`.
+def encoded_step_input(value: object, subject: str, what: str, *, declared: object) -> wc.CtxRunStepReqPlainInput:
+    """The input of a step or a child as its request carries it. For a value whose JSON is above the largest stored value the
+    request says only that, and the core ends the step as `STEP_INPUT_REFUSED`. Every other value that does not encode is a
+    defect, raised before anything is written."""
+    encoded = encode_as_declared(value, declared)
+    if isinstance(encoded, Ok):
+        return wc.CtxRunStepReqPlainInputJson(value=encoded.value)
+    if isinstance(encoded.error, AboveStoredMaximum):
+        return wc.CtxRunStepReqPlainInputAboveStoredMaximum()
+    raise HorsiesDefect(subject, f'{what} cannot be encoded: {encoded.error.message}')
+
+
 class _UnreadableRecord(BaseException):
     """A recorded value that does not decode into its declared type. The wake-up ends as
     `RECORD_UNREADABLE` with the record, the declared type and the decode cause."""
@@ -449,11 +462,15 @@ def _handle_unanswered(
                     match ref:
                         case wc.CtxUnansweredReplyFailedErrorNewSegmentRefusalNewSegmentWithOpenSteps(open_steps=steps) if allow_new_segment_refusal:
                             return NewSegmentWithOpenSteps(open_steps=steps, subject=_subject(call), detail=detail)
-                        case wc.CtxUnansweredReplyFailedErrorNewSegmentRefusalCarryValueTooLarge() if allow_new_segment_refusal:
+                        case (
+                            wc.CtxUnansweredReplyFailedErrorNewSegmentRefusalCarryValueTooLarge()
+                            | wc.CtxUnansweredReplyFailedErrorNewSegmentRefusalCarryValueAboveStoredMaximum()
+                        ) if allow_new_segment_refusal:
                             return _make_invalid(call, InvalidCallCode.VALUE_TOO_LARGE.value, 'input', detail)
                         case (
                             wc.CtxUnansweredReplyFailedErrorNewSegmentRefusalNewSegmentWithOpenSteps()
                             | wc.CtxUnansweredReplyFailedErrorNewSegmentRefusalCarryValueTooLarge()
+                            | wc.CtxUnansweredReplyFailedErrorNewSegmentRefusalCarryValueAboveStoredMaximum()
                             | wc.CtxUnansweredReplyFailedErrorNewSegmentRefusalCodec()
                             | wc.CtxUnansweredReplyFailedErrorNewSegmentRefusalBroker()
                         ):
@@ -1481,13 +1498,12 @@ class DurableContextEngine:
     handles every exception, `asyncio.wait`), so the engine keeps the first one: each later call raises it again, and the
     end of the body answers it, whatever the body returned."""
 
-    __slots__ = ('_core', '_wf_name', '_origin', '_root_origin', '_value_codec', '_stored_value_limit', '_unreadable')
+    __slots__ = ('_core', '_wf_name', '_origin', '_root_origin', '_value_codec', '_unreadable')
     _core: _core.CoreDurableContext
     _wf_name: str
     _origin: Origin
     _root_origin: Origin
     _value_codec: ValueCodec | None
-    _stored_value_limit: int
     _unreadable: _UnreadableRecord | None
 
     def __init__(
@@ -1496,16 +1512,12 @@ class DurableContextEngine:
         wf_name: str,
         *,
         value_codec: ValueCodec | None = None,
-        stored_value_limit: int = CLUSTER_STORED_VALUE_LIMIT_BYTES,
     ) -> None:
-        """`stored_value_limit`: the limit that the worker of the body declares; the default is the one of a worker that
-        declares none."""
         self._core = core_ctx
         self._wf_name = wf_name
         self._origin = decode_origin_dict(core_ctx.origin)
         self._root_origin = decode_origin_dict(core_ctx.root_origin)
         self._value_codec = value_codec
-        self._stored_value_limit = stored_value_limit
         self._unreadable = None
 
     @property
@@ -1591,7 +1603,7 @@ class DurableContextEngine:
     ) -> tuple[bytes, bytes]:
         req = wc.CtxRunStepReq(
             task_name=task.name,
-            plain_input=encoded_or_defect(input_val, 'ctx.run_step', 'the step input', declared=task._input_type),
+            plain_input=encoded_step_input(input_val, 'ctx.run_step', 'the step input', declared=task._input_type),
             queue_override=None,
             priority_override=priority,
             limit_key=_step_limit_key(task._run_limit, input_val, 'ctx.run_step'),
@@ -1619,7 +1631,7 @@ class DurableContextEngine:
     ) -> tuple[bytes, bytes]:
         req = wc.CtxStartStepReq(
             task_name=task.name,
-            plain_input=encoded_or_defect(input_val, 'ctx.start_step', 'the step input', declared=task._input_type),
+            plain_input=encoded_step_input(input_val, 'ctx.start_step', 'the step input', declared=task._input_type),
             queue_override=None,
             priority_override=priority,
             limit_key=_step_limit_key(task._run_limit, input_val, 'ctx.start_step'),
@@ -1644,9 +1656,7 @@ class DurableContextEngine:
         (empty, or too long) goes to it as it is."""
         encoded = [
             wc.CtxStartStepsReqItemsItem(
-                plain_input=encoded_or_defect(
-                    item._input, 'ctx.start_steps', f'the input of item {index}', declared=task._input_type
-                ),
+                plain_input=encoded_step_input(item._input, 'ctx.start_steps', f'the input of item {index}', declared=task._input_type),
                 priority_override=item._priority,
                 limit_key=_step_limit_key(task._run_limit, item._input, f'ctx.start_steps, item {index}'),
                 end_hooks=_encode_hooks_for(
@@ -1683,11 +1693,10 @@ class DurableContextEngine:
     ) -> tuple[bytes, bytes]:
         req = wc.CtxRunInlineStepReq(
             task_name=task.name,
-            plain_input=encoded_or_defect(input_val, 'ctx.run_inline_step', 'the step input', declared=task._input_type),
+            plain_input=encoded_step_input(input_val, 'ctx.run_inline_step', 'the step input', declared=task._input_type),
             config=wc.CtxRunInlineStepReqConfig(
                 retry=_inline_step_retry(task),
                 attempt_timeout=task._timeout,
-                stored_value_limit=self._stored_value_limit,
             ),
             end_hooks=_encode_hooks_for(
                 end_hooks,
@@ -1710,11 +1719,10 @@ class DurableContextEngine:
     ) -> tuple[bytes, bytes]:
         req = wc.CtxRunDatabaseStepReq(
             task_name=task.name,
-            plain_input=encoded_or_defect(input_val, 'ctx.run_database_step', 'the step input', declared=task._input_type),
+            plain_input=encoded_step_input(input_val, 'ctx.run_database_step', 'the step input', declared=task._input_type),
             config=wc.CtxRunDatabaseStepReqConfig(
                 retry=_database_step_retry(task),
                 step_timeout=task._timeout,
-                stored_value_limit=self._stored_value_limit,
             ),
             end_hooks=_encode_hooks_for(
                 end_hooks,
@@ -1745,7 +1753,7 @@ class DurableContextEngine:
         req = wc.CtxRunChildReq(
             workflow_name=workflow.name,
             version=workflow.version,
-            plain_input=encoded_or_defect(input_val, 'ctx.run_child', 'the step input', declared=workflow._input_type),
+            plain_input=encoded_step_input(input_val, 'ctx.run_child', 'the step input', declared=workflow._input_type),
             priority_override=priority,
             when_parent_ends='CANCEL',
             limit_key=_step_limit_key(workflow._run_limit, input_val, 'ctx.run_child'),
@@ -1780,7 +1788,7 @@ class DurableContextEngine:
         req = wc.CtxStartChildReq(
             workflow_name=workflow.name,
             version=workflow.version,
-            plain_input=encoded_or_defect(input_val, 'ctx.start_child', 'the step input', declared=workflow._input_type),
+            plain_input=encoded_step_input(input_val, 'ctx.start_child', 'the step input', declared=workflow._input_type),
             priority_override=priority,
             when_parent_ends=when_parent_ends.value,
             limit_key=_step_limit_key(workflow._run_limit, input_val, 'ctx.start_child'),
@@ -2583,23 +2591,28 @@ class DurableContextEngine:
                 | wc.CtxNewSegmentAnsYield()
                 | wc.CtxNewSegmentAnsCancelledByEndRequest()
             ):
-                # The core answers this call with a new segment only.
-                return Ok(NewSegment(_carry=carry, _target_version=workflow.version))
+                raise HorsiesDefect('ctx.new_segment', f'the core answered with {type(ans).__name__}, which the call does not take')
             case _:
                 assert_never(ans)
 
 
 # SAFETY: `value` is the input that the caller gives to its next segment, and `declared` is a type expression; the codec checks both.
-def _carried_input(value: object, declared: object) -> bytes:
-    """The bytes of the input of the next segment. A run that an end hook started carries the input of the hook on as it was
-    stored. An input that does not fit `declared` is a defect."""
+def _carried_input(value: object, declared: object) -> wc.CtxNewSegmentReqCarry:
+    """The input of the next segment as its request carries it. A run that an end hook started carries the input of the hook on
+    as it was stored. For a value whose JSON is above the largest stored value the request says only that, and the core refuses
+    the call as `VALUE_TOO_LARGE`. Every other input that does not fit `declared` is a defect."""
     stored = stored_text_of_hook_input(value)
     if stored is None:
-        return encoded_or_defect(value, 'ctx.new_segment', 'the carried input', declared=declared)
+        encoded = encode_as_declared(value, declared)
+        if isinstance(encoded, Ok):
+            return wc.CtxNewSegmentReqCarryJson(value=encoded.value)
+        if isinstance(encoded.error, AboveStoredMaximum):
+            return wc.CtxNewSegmentReqCarryAboveStoredMaximum()
+        raise HorsiesDefect('ctx.new_segment', f'the carried input cannot be encoded: {encoded.error.message}')
     read = decode_bytes(stored, declared)
     if isinstance(read, Err):
         raise HorsiesDefect('ctx.new_segment', f'the carried input does not fit the input type: {read.error.message}')
-    return stored
+    return wc.CtxNewSegmentReqCarryJson(value=stored)
 
 
 class _SentReceiverMeta(Protocol):
@@ -2940,13 +2953,13 @@ def _log_raised_body(name: str, core_ctx: _core.CoreDurableContext, error: BaseE
 
 
 def wrap_async_durable_body(
-    wf: DurableFunction[Any, Any, Any], *, stored_value_limit: int, value_codec: ValueCodec | None = None
+    wf: DurableFunction[Any, Any, Any], *, value_codec: ValueCodec | None = None
 ) -> Callable[[_core.CoreDurableContext], Coroutine[None, None, BridgeDict]]:
     """Wrap an `async def` durable function body for `bridge/src/app_code.rs`."""
     from horsies._context import AsyncWorkflowContext
 
     async def _runner(core_ctx: _core.CoreDurableContext) -> BridgeDict:
-        engine = DurableContextEngine(core_ctx, wf.name, value_codec=value_codec, stored_value_limit=stored_value_limit)
+        engine = DurableContextEngine(core_ctx, wf.name, value_codec=value_codec)
         ctx = AsyncWorkflowContext(engine)
         ledger, token = begin_ledger()
         try:
@@ -2970,13 +2983,13 @@ def wrap_async_durable_body(
 
 
 def wrap_blocking_durable_body(
-    wf: DurableFunction[Any, Any, Any], *, stored_value_limit: int, value_codec: ValueCodec | None = None
+    wf: DurableFunction[Any, Any, Any], *, value_codec: ValueCodec | None = None
 ) -> Callable[[_core.CoreDurableContext], BridgeDict]:
     """Wrap a blocking `def` durable function body for `bridge/src/app_code.rs`."""
     from horsies._blocking import WorkflowContext
 
     def _runner(core_ctx: _core.CoreDurableContext) -> BridgeDict:
-        engine = DurableContextEngine(core_ctx, wf.name, value_codec=value_codec, stored_value_limit=stored_value_limit)
+        engine = DurableContextEngine(core_ctx, wf.name, value_codec=value_codec)
         ctx = WorkflowContext(engine)
         ledger, token = begin_ledger()
         try:

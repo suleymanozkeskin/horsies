@@ -1139,8 +1139,6 @@ DECLARE
     v_del_lookup_keys boolean[];
     v_del_final_err_ids integer[];
     v_del_final_err_msgs text[];
-    v_del_final_results bytea[];
-    v_del_final_err_datas bytea[];
 
     v_del_count integer := 0;
     v_has_permits boolean := false;
@@ -1638,6 +1636,9 @@ BEGIN
     -- Single set-based CTE: fenced DELETE from horsies_attempt_queue, INSERT into
     -- horsies_task_run_superseded_attempts + packed feed group (kind 3), and INSERT into
     -- horsies_task_run_ends + packed feed group (kind 2).
+    -- No step carries the result or the error data of an item: a step that keeps its rows would write each large value
+    -- once more. `ord` is the place of the item in the parameters, and a value is read from there where it is stored.
+    -- Each insert reads it above the sort of its rows: a sort keeps every column that is read below it.
     WITH inp AS (
         SELECT
             u.ord::integer AS ord,
@@ -1653,8 +1654,6 @@ BEGIN
             CASE WHEN p_exit_values IS NOT NULL THEN p_exit_values[u.ord] END AS exit_value,
             v_error_code_ids[u.ord] AS error_code_id,
             CASE WHEN p_error_messages IS NOT NULL THEN p_error_messages[u.ord] END AS error_message,
-            CASE WHEN p_results IS NOT NULL THEN p_results[u.ord] END AS result,
-            CASE WHEN p_error_datas IS NOT NULL THEN p_error_datas[u.ord] END AS error_data,
             coalesce(CASE WHEN p_retries IS NOT NULL THEN p_retries[u.ord] END, false) AS do_retry,
             CASE
                 WHEN p_retry_delay_us IS NOT NULL AND p_retry_delay_us[u.ord] IS NOT NULL
@@ -1747,8 +1746,6 @@ BEGIN
             inp.exit_value AS item_exit_value,
             inp.error_code_id AS item_error_code_id,
             inp.error_message AS item_error_message,
-            inp.result AS item_result,
-            inp.error_data AS item_error_data,
             inp.do_retry AS item_do_retry,
             inp.retry_delay AS item_retry_delay,
             inp.retry_route_id AS item_retry_route_id,
@@ -1796,8 +1793,6 @@ BEGIN
                 ELSE d.item_error_code_id
             END AS final_error_code_id,
             d.item_error_message AS req_error_message,
-            d.item_result AS req_result,
-            d.item_error_data AS req_error_data,
             d.item_retry_delay AS retry_delay,
             coalesce(d.item_retry_route_id, d.route_id) AS next_route_id,
             coalesce(d.item_next_suspect_count, d.suspect_count) AS next_suspect_count,
@@ -1857,8 +1852,6 @@ BEGIN
             inp.error_code_id AS req_error_code_id,
             CASE WHEN inp.outcome = 1 THEN NULL ELSE inp.error_code_id END AS final_error_code_id,
             inp.error_message AS req_error_message,
-            inp.result AS req_result,
-            inp.error_data AS req_error_data,
             inp.retry_delay,
             NULL::integer AS next_route_id,
             0::smallint AS next_suspect_count,
@@ -1905,10 +1898,8 @@ BEGIN
             c.req_ended_by,
             c.retention_class_id,
             c.req_error_message,
-            c.req_error_data
-        FROM classified c
-        WHERE c.will_retry
-        ORDER BY c.task_run_id
+            p_error_datas[c.ord]
+        FROM (SELECT * FROM classified WHERE will_retry ORDER BY task_run_id) c
         RETURNING task_run_id, attempt, ended_how, ended_by, ended_at, error_code_id
     ),
     sup_feed AS (
@@ -1962,11 +1953,9 @@ BEGIN
             c.retention_class_id,
             c.origin,
             CASE WHEN c.state = 5 OR c.origin = 4 THEN NULL ELSE c.req_error_message END,
-            CASE WHEN c.state = 5 OR c.origin = 4 THEN NULL ELSE c.req_result END,
-            CASE WHEN c.state = 5 OR c.origin = 4 THEN NULL ELSE c.req_error_data END
-        FROM classified c
-        WHERE NOT c.will_retry
-        ORDER BY c.task_run_id
+            CASE WHEN c.state = 5 OR c.origin = 4 THEN NULL ELSE p_results[c.ord] END,
+            CASE WHEN c.state = 5 OR c.origin = 4 THEN NULL ELSE p_error_datas[c.ord] END
+        FROM (SELECT * FROM classified WHERE NOT will_retry ORDER BY task_run_id) c
     ),
     -- The events come from the rows that `ended` inserts. A join of the two parts would compare every end with every
     -- item.
@@ -2025,8 +2014,6 @@ BEGIN
         array_agg(c.lookup_key_digest ORDER BY c.task_run_id),
         array_agg(c.final_error_code_id ORDER BY c.task_run_id),
         array_agg(CASE WHEN c.state = 5 THEN NULL ELSE c.req_error_message END ORDER BY c.task_run_id),
-        array_agg(CASE WHEN c.state = 5 THEN NULL ELSE c.req_result END ORDER BY c.task_run_id),
-        array_agg(CASE WHEN c.state = 5 THEN NULL ELSE c.req_error_data END ORDER BY c.task_run_id),
         coalesce(bool_or(c.queue_stripe IS NOT NULL OR c.cluster_stripe IS NOT NULL), false),
         coalesce(bool_or(c.will_retry AND NOT c.is_direct), false),
         coalesce(bool_or(NOT c.will_retry AND NOT c.is_direct AND c.run_limit_id IS NOT NULL), false),
@@ -2071,8 +2058,6 @@ BEGIN
         v_del_lookup_keys,
         v_del_final_err_ids,
         v_del_final_err_msgs,
-        v_del_final_results,
-        v_del_final_err_datas,
         v_has_permits,
         v_has_retries,
         v_has_limits,
@@ -2200,7 +2185,7 @@ BEGIN
                     IF v_del_outcomes[v_i] = 1 THEN
                         v_step_outcome_kind := 1::smallint;
                         v_step_err_id := NULL;
-                        v_envelope := coalesce(v_del_final_results[v_i], '\x006e756c6c'::bytea);
+                        v_envelope := coalesce(p_results[v_del_ords[v_i]], '\x006e756c6c'::bytea);
                     ELSE
                         v_step_outcome_kind := 2::smallint;
                         v_step_err_id := v_del_final_err_ids[v_i];
@@ -2222,10 +2207,10 @@ BEGIN
                                    ELSE '\x00'::bytea
                                END
                             || CASE
-                                   WHEN v_del_final_err_datas[v_i] IS NOT NULL THEN
+                                   WHEN p_error_datas[v_del_ords[v_i]] IS NOT NULL THEN
                                        '\x01'::bytea
-                                       || int4send(octet_length(v_del_final_err_datas[v_i]))
-                                       || v_del_final_err_datas[v_i]
+                                       || int4send(octet_length(p_error_datas[v_del_ords[v_i]]))
+                                       || p_error_datas[v_del_ords[v_i]]
                                    ELSE '\x00'::bytea
                                END;
                     END IF;

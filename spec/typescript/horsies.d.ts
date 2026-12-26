@@ -525,6 +525,9 @@ export interface QuarantineId extends TextId<"QuarantineId"> {}
 export declare const QuarantineId: TextIdParser<QuarantineId>;
 export interface WorkerId extends TextId<"WorkerId"> {}
 export declare const WorkerId: TextIdParser<WorkerId>;
+/** The id of one incident of a shared child process that died without a known culprit. */
+export interface ChildProcessIncidentId extends TextId<"ChildProcessIncidentId"> {}
+export declare const ChildProcessIncidentId: TextIdParser<ChildProcessIncidentId>;
 /** The attempt ran on the test runtime: no worker process claimed it, so it has no `WorkerId`. */
 export interface RanOnTestRuntime {
   readonly kind: "RAN_ON_TEST_RUNTIME";
@@ -2020,7 +2023,7 @@ export interface DroppedByRetention {
  * lists that code. `suspects` is `DroppedByRetention` after the incident record window. */
 export interface ChildProcessIncidentEvent {
   readonly kind: "CHILD_PROCESS_INCIDENT_EVENT";
-  readonly incidentId: number;
+  readonly incidentId: ChildProcessIncidentId;
   readonly worker: WorkerId;
   readonly execution: ExecutionKind;
   readonly exitKind: ChildProcessExitKind;

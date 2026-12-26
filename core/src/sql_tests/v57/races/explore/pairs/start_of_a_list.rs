@@ -106,7 +106,7 @@ async fn turn(
 
 fn item_of(key: &str) -> DurableTaskBatchItem {
     DurableTaskBatchItem {
-        plain_input: b"1".to_vec(),
+        plain_input: b"1".to_vec().into(),
         priority_override: None,
         limit_key_json: Some(canonical_key_text(key.as_bytes()).expect("a key text")),
         end_hooks: Vec::new(),

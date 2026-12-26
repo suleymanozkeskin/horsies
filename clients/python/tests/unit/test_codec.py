@@ -37,6 +37,7 @@ from horsies import (
     NodeOutcome,
     NodeSkipped,
     Ok,
+    ChildProcessIncidentId,
     QuarantineId,
     RunEndHookInput,
     Signal,
@@ -272,6 +273,7 @@ _SAMPLE_WKID = WorkerId(12)
         pytest.param(_SAMPLE_TID, TaskRunId, id='task_run_id'),
         pytest.param(_SAMPLE_WID, WorkflowRunId, id='workflow_run_id'),
         pytest.param(_SAMPLE_QID, QuarantineId, id='quarantine_id'),
+        pytest.param(ChildProcessIncidentId(7), ChildProcessIncidentId, id='child_process_incident_id'),
         pytest.param(_SAMPLE_WKID, WorkerId, id='worker_id'),
     ],
 )
@@ -507,6 +509,7 @@ def test_codec_encode_accepts_the_core_maximum_of_levels_and_refuses_one_more_in
         pytest.param(_enc('wr_invalid'), WorkflowRunId, id='invalid_workflow_run_id'),
         pytest.param(_enc('qr_invalid'), QuarantineId, id='invalid_quarantine_id'),
         pytest.param(_enc('wk_invalid'), WorkerId, id='invalid_worker_id'),
+        pytest.param(_enc('ci_invalid'), ChildProcessIncidentId, id='invalid_child_process_incident_id'),
     ],
 )
 # SAFETY: the parameter list holds target types of every kind that the codec must refuse

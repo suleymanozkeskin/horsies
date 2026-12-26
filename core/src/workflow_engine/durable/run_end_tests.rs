@@ -748,7 +748,7 @@ async fn a_queued_step_at_a_full_refuse_limit_fails_run_limit_full_and_replays_i
 fn hooked_items(count: usize) -> Vec<DurableTaskBatchItem> {
     (1..=count)
         .map(|number| DurableTaskBatchItem {
-            plain_input: number.to_string().into_bytes(),
+            plain_input: number.to_string().into_bytes().into(),
             priority_override: None,
             limit_key_json: None,
             end_hooks: vec![HookTargetSpec::Task {

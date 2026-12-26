@@ -175,7 +175,7 @@ def test_the_durable_runner_reports_a_forgotten_maybe_as_the_bridge_kind() -> No
     workflow = SimpleNamespace(name='w', _body=body, _input_type=type(None), _ok_type=type(None))
     core_context = SimpleNamespace(origin={'kind': 'SENT_BY_CALLER'}, root_origin={'kind': 'SENT_BY_CALLER'}, input_bytes=b'null')
     # SAFETY: the namespace has the four members that `wrap_async_durable_body` reads: `name`, `_body`, `_input_type` and `_ok_type`
-    runner = wrap_async_durable_body(cast('Any', workflow), stored_value_limit=1024)
+    runner = wrap_async_durable_body(cast('Any', workflow))
     # SAFETY: the namespace has the three members that the runner reads from a core context: the origins and the input bytes
     end = asyncio.run(runner(cast('Any', core_context)))
     assert end == {'kind': 'UNHANDLED_MAYBE_OUTCOME', 'call': 'SEND', 'outcome': 'MaybeSent'}

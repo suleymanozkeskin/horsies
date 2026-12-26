@@ -57,7 +57,7 @@ pub struct DurableTaskBatch {
 /// that can differ between the steps of one task.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DurableTaskBatchItem {
-    pub plain_input: Vec<u8>,
+    pub plain_input: CallInput,
     pub priority_override: Option<i16>,
     pub limit_key_json: Option<CanonicalKeyText>,
     pub end_hooks: Vec<HookTargetSpec>,
@@ -137,13 +137,16 @@ impl DurableContext {
             let input_digest = compute_durable_input_digest(
                 DurableStepKind::QueuedTask,
                 &task_name,
-                &item.plain_input,
+                item.plain_input.replay_bytes(),
             );
             let op = DurableReplayOp::TaskStep {
                 task_name: task_name.clone(),
                 input_digest,
             };
-            match self.advance_start(&op, &item.plain_input).await? {
+            match self
+                .advance_start(&op, item.plain_input.replay_bytes())
+                .await?
+            {
                 ReplayDecision::Replayed(row) => step_seqs.push(row.step_seq),
                 ReplayDecision::NewStep { step_seq } => {
                     step_seqs.push(step_seq);
@@ -198,19 +201,9 @@ impl DurableContext {
                 return Err(self.with_its_suspend_armed(refused));
             }
         }
-        let root = CodecRoot::workflow_run(self.root_workflow_run_id);
         let mut steps = Vec::with_capacity(items.len());
         for (step_seq, input_digest, item) in items {
-            let encoded = encode_stored_bytes(
-                Some(self.codec.as_ref()),
-                &item.plain_input,
-                &CodecContext {
-                    root,
-                    role: CodecRole::Input,
-                },
-                Some(self.stored_value_limit),
-            );
-            let input = match encoded {
+            let input = match self.stored_call_input(&item.plain_input) {
                 Ok(encoded) => Ok(encoded),
                 Err(err) => match step_input_not_encoded(step_seq, &err) {
                     StepInputNotStored::TooLarge(too_large) => Err(too_large),
@@ -573,7 +566,7 @@ mod tests {
             task_name: "t".to_owned(),
             items: vec![
                 DurableTaskBatchItem {
-                    plain_input: Vec::new(),
+                    plain_input: Vec::new().into(),
                     priority_override: None,
                     limit_key_json: None,
                     end_hooks: Vec::new(),

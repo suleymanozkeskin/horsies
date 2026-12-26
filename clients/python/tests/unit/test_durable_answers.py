@@ -3,10 +3,7 @@ its own row again, and the refusals of a signal that comes with a start."""
 
 from __future__ import annotations
 
-import asyncio
-import json
 import uuid
-from collections.abc import Callable, Coroutine
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -17,8 +14,6 @@ import pytest
 import horsies
 import horsies._core as _core
 from horsies._catalog import wire_context as wc
-from horsies.core.bridge_dict import BridgeDict
-from horsies.core.compile import compile_app_code
 from horsies.core.durable import DurableContextEngine, checked_named_members
 
 ENDS_AT = datetime(2026, 12, 15, 12, 0, 0, 1, tzinfo=timezone.utc)
@@ -178,68 +173,10 @@ def test_a_stored_value_that_no_codec_reads_ends_the_wake_up_as_an_unreadable_re
     assert not isinstance(unreadable.value, Exception), 'a handler of the body must not catch it'
 
 
-# --- the stored value limit of a step that runs inside the wake-up
-
-DECLARED_LIMIT = 32 * 1024 * 1024
-
-
 @horsies.task('answers_step', execution=horsies.Execution.SHARED, timeout=timedelta(seconds=10))
 async def step(attempt: horsies.AsyncAttempt, value: int) -> horsies.TaskResult[int]:
     _ = attempt
     return horsies.Ok(value)
-
-
-@horsies.database_step_task('answers_database_step', timeout=timedelta(seconds=10))
-async def database_step(tx: horsies.AsyncCallerTransaction, value: int) -> horsies.DatabaseStepResult[int]:
-    _ = tx
-    return horsies.Ok(value)
-
-
-@horsies.durable_function(
-    'answers_stepper',
-    version=1,
-    execution=horsies.Execution.SHARED,
-    deadline=timedelta(minutes=5),
-    other_targets=(step, database_step),
-)
-async def stepper(ctx: horsies.AsyncWorkflowContext, how: str) -> horsies.WorkflowResult[int]:
-    if how == 'inline':
-        horsies.ignore(await ctx.run_inline_step(step, 1))
-    else:
-        horsies.ignore(await ctx.run_database_step(database_step, 1))
-    return horsies.Ok(1)
-
-
-@pytest.mark.parametrize('how', ['inline', 'database'])
-def test_a_step_that_runs_inside_the_wake_up_names_the_stored_value_limit_that_the_definitions_declare(how: str) -> None:
-    calls: list[bytes] = []
-
-    async def no_core(meta: bytes, values: bytes) -> tuple[bool, bytes, bytes]:
-        _ = values
-        calls.append(meta)
-        raise ConnectionError('this context has no core')
-
-    code = compile_app_code(
-        horsies.Definitions(
-            tasks=(step, database_step),
-            workflows=(stepper,),
-            cluster=horsies.Cluster(stored_value_limit_bytes=DECLARED_LIMIT),
-        ),
-    )
-    # SAFETY: the compiled code names each durable function with its runner, and the definitions above hold one.
-    durable = cast('dict[str, list[dict[str, Callable[..., Coroutine[None, None, BridgeDict]]]]]', code['workflows'])['durable']
-    by_caller = {'kind': 'SENT_BY_CALLER'}
-    context = SimpleNamespace(
-        workflow_run_id=str(RUN),
-        origin=by_caller,
-        root_origin=by_caller,
-        input_bytes=json.dumps(how).encode(),
-        dispatch_wire_async=no_core,
-        is_replay_test=False,
-    )
-    end = asyncio.run(durable[0]['body'](context))
-    assert end['error_type'] == 'ConnectionError', end
-    assert [json.loads(meta)['config']['stored_value_limit'] for meta in calls] == [DECLARED_LIMIT]
 
 
 # --- the change tokens

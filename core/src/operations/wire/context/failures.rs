@@ -209,6 +209,7 @@ context_union! {
             stored_bytes: Count,
             limit_bytes: Count,
         },
+        CarryValueAboveStoredMaximum = "carry_value_above_stored_maximum" {},
         Codec = "codec" { detail: HostText },
         Broker = "broker" { detail: HostText },
     }
@@ -229,6 +230,7 @@ impl From<NewSegmentError> for NewSegmentRefusalWire {
                 stored_bytes: Count(stored_bytes),
                 limit_bytes: Count(limit_bytes),
             },
+            NewSegmentError::CarryValueAboveStoredMaximum => Self::CarryValueAboveStoredMaximum {},
             NewSegmentError::Codec(error) => Self::Codec {
                 detail: HostText::of(&error.to_string()),
             },

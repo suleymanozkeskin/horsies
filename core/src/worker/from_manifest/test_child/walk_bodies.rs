@@ -141,14 +141,14 @@ async fn recorded_values(ctx: &DurableContextHandle) -> Result<(), DurableBodyEr
 async fn steps_in_the_wake_up(ctx: &DurableContextHandle) -> Result<(), DurableBodyError> {
     let inline = InlineStepCall {
         task_name: ECHO_TASK.to_owned(),
-        plain_input: STEP_INPUT.to_vec(),
+        plain_input: STEP_INPUT.to_vec().into(),
         config: InlineStepConfig::default(),
         end_hooks: Vec::new(),
     };
     succeeded_or_refused("the inline step", ctx.run_inline_step(inline).await?)?;
     let in_database = DatabaseStepCall {
         task_name: LOCK_STEP.to_owned(),
-        plain_input: br#"{"lock":1}"#.to_vec(),
+        plain_input: br#"{"lock":1}"#.to_vec().into(),
         config: DatabaseStepConfig::default(),
         end_hooks: Vec::new(),
     };

@@ -23,6 +23,9 @@ export type QuarantineId = T.QuarantineId;
 
 export type WorkerId = T.WorkerId;
 
+/** The id of one incident of a shared child process that died without a known culprit. */
+export type ChildProcessIncidentId = T.ChildProcessIncidentId;
+
 export type RanOnTestRuntime = T.RanOnTestRuntime;
 
 /** The position of one event in the event feed. Save it and pass it back; never build it. */
@@ -160,6 +163,7 @@ import { TIMEOUT_CODES as engine_TIMEOUT_CODES } from "../engine/results.ts";
 import { TaskRunId as engine_TaskRunId } from "../engine/ids.ts";
 import { WorkflowRunId as engine_WorkflowRunId } from "../engine/ids.ts";
 import { QuarantineId as engine_QuarantineId } from "../engine/ids.ts";
+import { ChildProcessIncidentId as engine_ChildProcessIncidentId } from "../engine/ids.ts";
 import { WorkerId as engine_WorkerId } from "../engine/ids.ts";
 import { FeedPosition as engine_FeedPosition } from "../engine/ids.ts";
 import { ChangeToken as engine_ChangeToken } from "../engine/ids.ts";
@@ -226,6 +230,7 @@ export const TaskRunId: T.TaskRunIdApi = engine_TaskRunId;
 export const WorkflowRunId: T.WorkflowRunIdApi = engine_WorkflowRunId;
 export const QuarantineId: T.QuarantineIdApi = engine_QuarantineId;
 export const WorkerId: T.WorkerIdApi = engine_WorkerId;
+export const ChildProcessIncidentId: T.ChildProcessIncidentIdApi = engine_ChildProcessIncidentId;
 export const FeedPosition: T.FeedPositionApi = engine_FeedPosition;
 export const ChangeToken: T.ChangeTokenApi = engine_ChangeToken;
 export const PageCursor: T.PageCursorApi = engine_PageCursor;
