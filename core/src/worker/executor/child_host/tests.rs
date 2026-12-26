@@ -151,7 +151,7 @@ fn a_value_that_is_not_json_is_refused_by_storage() {
     let parsed: TaskResult<serde_json::Value> = serde_json::from_str(&envelope).unwrap();
     match parsed {
         TaskResult::Err(error) => {
-            assert_eq!(error.error_code.to_string(), "RESULT_REFUSED_BY_STORAGE");
+            assert_eq!(error.error_code.to_string(), "RETURN_TEXT_NOT_JSON");
         }
         TaskResult::Ok(_) => panic!("expected an error envelope"),
     }

@@ -53,13 +53,13 @@ done
 part "the texts of the Python client" python3 clients/python/tools/doc_texts.py --write
 
 # The core gives the catalogs and its recorded answers.
-part "(build)" "${CORE_TESTS[@]}" --lib --test public_surface --no-run
+part "(build)" "${CORE_TESTS[@]}" --lib --test core_integration --no-run
 part "the catalogs of the Python client" cargo run --locked -p horsies-codegen -- write clients/python/horsies
 part "the catalogs of the TypeScript client" cargo run --locked -p horsies-typescript-codegen -- write clients/typescript/horsies
 part "the wire answers and the refusals" "${CORE_TESTS[@]}" --lib -- --ignored write_the_fixtures_of_the_wire_answers
 part "the event fixtures" "${CORE_TESTS[@]}" --lib -- --ignored write_the_event_fixtures_of_the_contract_version
 part "the contract of the web pages" env HORSIES_UPDATE_PAGE_CONTRACT=1 "${CORE_TESTS[@]}" --lib -- web::page_contract_tests::the_page_holds
-part "the public surface of the core" env HORSIES_UPDATE_PUBLIC_SURFACE=1 "${CORE_TESTS[@]}" --test public_surface
+part "the public surface of the core" env HORSIES_UPDATE_PUBLIC_SURFACE=1 "${CORE_TESTS[@]}" --test core_integration -- public_surface::
 part "the snapshot of the metric catalog" env HORSIES_UPDATE_METRIC_CATALOG=1 "${CORE_TESTS[@]}" --lib -- telemetry::catalog::tests::the_catalog_is_its_snapshot
 part "the inventory of the numeric constants" into_file crossclient/bounds_core_inventory.tsv python3 -I crossclient/list_rust_constants.py
 

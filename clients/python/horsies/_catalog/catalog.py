@@ -574,6 +574,9 @@ class RefusalCode(Enum):
     DATABASE_AUTHENTICATION_FAILED_IN_CLIENT = 'DATABASE_AUTHENTICATION_FAILED_IN_CLIENT'
     """The client could not complete the login exchange the server asked for. `detail` names what to check."""
 
+    DATABASE_PARTITION_MISSING = 'DATABASE_PARTITION_MISSING'
+    """A required partition of a live run's window is missing and partition maintenance does not cover that window."""
+
     INPUT_REFUSED = 'INPUT_REFUSED'
     """Two workflow declarations have the same name. A workflow is declared once.
     The code of an `InvalidCall` refusal: a call argument failed its boundary check.
@@ -1587,6 +1590,8 @@ class BuiltInCode(Enum):
 
     RETURN_VALUE_NOT_STORABLE = 'RETURN_VALUE_NOT_STORABLE'
 
+    RETURN_TEXT_NOT_JSON = 'RETURN_TEXT_NOT_JSON'
+
     STORED_INPUT_UNREADABLE = 'STORED_INPUT_UNREADABLE'
 
     TASK_RUN_RECORD_UNREADABLE = 'TASK_RUN_RECORD_UNREADABLE'
@@ -1639,7 +1644,9 @@ class BuiltInCode(Enum):
 
     WORKER_RESOLUTION_ERROR = 'WORKER_RESOLUTION_ERROR'
 
-    RESULT_REFUSED_BY_STORAGE = 'RESULT_REFUSED_BY_STORAGE'
+    RESULT_REFUSED_BY_VALUE_CODEC = 'RESULT_REFUSED_BY_VALUE_CODEC'
+
+    RESULT_REFUSED_BY_DATABASE = 'RESULT_REFUSED_BY_DATABASE'
 
     TASK_CANCELLED = 'TASK_CANCELLED'
 
@@ -1859,6 +1866,8 @@ class DeployCode(Enum):
 
     DATABASE_AUTHENTICATION_FAILED_IN_CLIENT = 'DATABASE_AUTHENTICATION_FAILED_IN_CLIENT'
 
+    DATABASE_PARTITION_MISSING = 'DATABASE_PARTITION_MISSING'
+
 
 class InvalidCallCode(Enum):
     """Why a call is not valid."""
@@ -2013,7 +2022,7 @@ class QuarantineReason(Enum):
 
     RETURN_VALUE_NOT_STORABLE = 'RETURN_VALUE_NOT_STORABLE'
 
-    RESULT_REFUSED_BY_STORAGE = 'RESULT_REFUSED_BY_STORAGE'
+    RETURN_TEXT_NOT_JSON = 'RETURN_TEXT_NOT_JSON'
 
 
 class RetryCondition(Enum):

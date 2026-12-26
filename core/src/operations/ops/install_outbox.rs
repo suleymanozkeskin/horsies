@@ -211,6 +211,7 @@ const REFUSALS: &[RefusalCode] = &[
     RefusalCode::DatabaseColumnMissing,
     RefusalCode::DatabaseFunctionMissing,
     RefusalCode::DatabaseSchemaMissing,
+    RefusalCode::DatabasePartitionMissing,
     RefusalCode::DatabaseInstallationNotRecorded,
     RefusalCode::DatabaseInstallationTableMissing,
     RefusalCode::SessionUrlKeepsNoSessionState,

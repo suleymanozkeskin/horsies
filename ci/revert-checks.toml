@@ -652,8 +652,14 @@ timeout_minutes = 45
 [[check]]
 id = "a-leaf-statement-of-a-missing-relation-leaves-the-held-ones"
 file = "core/src/db/pool.rs"
-find = "            let _gone = self.pooled_mut().leaf_statements.forget(sql);"
-replace = "            let _kept = sql;"
+find = '''        if answer.as_ref().is_err_and(names_a_missing_relation) {
+            // The statement that leaves is closed on the server when this
+            // handle of it drops.
+            let _gone = self.pooled_mut().leaf_statements.forget(sql);
+        }'''
+replace = '''        if answer.as_ref().is_err_and(names_a_missing_relation) {
+            let _kept = sql;
+        }'''
 command = 'cargo test -p horsies-core --lib -- db::pool::leaf_statement_tests::a_statement_of_a_relation_that_is_gone_is_refused_and_leaves_the_held_ones --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -723,8 +729,16 @@ timeout_minutes = 45
 [[check]]
 id = "a-repeated-inline-end-with-a-retry-waits-for-the-next-attempt"
 file = "core/src/workflow_engine/durable/inline_step.rs"
-find = "            next_attempt: None,"
-replace = "            next_attempt: _,"
+find = '''        if let EndTaskRunItemOutcome::AlreadyApplied {
+            ended_at,
+            next_attempt: None,
+            ..
+        } = end_res'''
+replace = '''        if let EndTaskRunItemOutcome::AlreadyApplied {
+            ended_at,
+            next_attempt: _,
+            ..
+        } = end_res'''
 command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::step_attempt_tests::an_inline_end_with_a_retry_that_lost_its_connection_is_written_again_and_leaves_one_retry --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -752,9 +766,9 @@ timeout_minutes = 45
 [[check]]
 id = "an-inline-begin-asks-no-function-for-the-wake-up-span"
 file = "core/src/workflow_engine/durable/inline_step.rs"
-find = '''                 $14, $6, $15, horsies.horsies_step_span_id($1, $6), \
+find = '''                 CASE WHEN look.raw_span_id = 0 THEN 1::bigint ELSE look.raw_span_id END, \
                  $18, \'''
-replace = '''                 $14, $6, $15, horsies.horsies_step_span_id($1, $6), \
+replace = '''                 CASE WHEN look.raw_span_id = 0 THEN 1::bigint ELSE look.raw_span_id END, \
                  horsies.horsies_active_wake_up_span_id($1, $2), \'''
 command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::inline_step::begin_statement_tests::the_begin_statement_asks_no_function_for_the_wake_up_span --exact'
 expect = "fail"
@@ -2939,6 +2953,57 @@ find = '''
     "durable_record_read_clock_and_stop",
 '''
 replace = ''
-command = 'cargo test -p horsies-core --test held_leaf_statements -- each_held_leaf_statement_has_its_entries_in_the_list_of_the_bound --exact'
+command = 'cargo test -p horsies-core --test core_integration -- held_leaf_statements::each_held_leaf_statement_has_its_entries_in_the_list_of_the_bound --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "an-app-checks-its-session-url-when-it-connects"
+file = "core/src/broker/connect.rs"
+find = "            Err(SessionCheckFailure::from(refused))"
+replace = '''            note_unchecked_session(config, &refused);
+            Ok(())'''
+command = 'cargo test -p horsies-core --lib -- broker::session_url_tests::an_app_with_a_session_url_on_another_database_is_refused_as_a_worker_is --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-result-that-the-storage-refuses-is-retried-by-its-policy"
+file = "core/src/worker/end_write_span.rs"
+find = "            Self::ByPolicyOf(task) => retry_after_refused_result(task, code),"
+replace = "            Self::ByPolicyOf(_task) => { let _ = code; None }"
+command = 'cargo test -p horsies-core --lib -- worker::executor::slots::outcome_tests::a_result_that_the_codec_refuses_is_retried_when_the_policy_names_its_code --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-refused-inline-output-is-retried-by-its-policy"
+file = "core/src/workflow_engine/durable/inline_step.rs"
+find = "            let after = req.config.retry.after_failure(attempt, code.as_str());"
+replace = "            let after = AfterFailure::EndStep;"
+command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::inline_end_rules_tests::an_inline_output_that_the_codec_refuses_fails_its_step --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-stored-policy-retries-no-code-that-no-policy-can-name"
+file = "core/src/worker/retry.rs"
+find = '''            && BuiltInCode::from_str_code(error_code)
+                .is_none_or(BuiltInCode::is_retryable_by_policy)
+'''
+replace = ""
+command = 'cargo test -p horsies-core --lib -- worker::retry::tests::a_stored_policy_retries_no_built_in_code_that_no_policy_can_name --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "an-app-goes-on-when-its-session-url-cannot-be-checked"
+file = "core/src/broker/connect.rs"
+find = '''            note_unchecked_session(config, &unproven);
+            Ok(())
+'''
+replace = '''            Err(SessionCheckFailure::from(unproven))
+'''
+command = 'cargo test -p horsies-core --lib -- broker::session_url_tests::an_app_connects_when_its_session_url_cannot_be_checked --exact'
 expect = "fail"
 timeout_minutes = 45

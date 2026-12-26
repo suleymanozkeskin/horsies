@@ -33,10 +33,7 @@ use std::str::FromStr;
 
 use proc_macro2::{Delimiter, Ident, Literal, TokenStream, TokenTree};
 
-#[path = "common/production_sources.rs"]
-mod production_sources;
-
-use production_sources::{production_sources, without_test_items, ProductionSource};
+use crate::production_sources::{production_sources, without_test_items, ProductionSource};
 
 /// The file of the list, below `src/`.
 const LIST_FILE: &str = "db/leaf_statements.rs";
@@ -57,6 +54,13 @@ const NAME_IS_THE_THIRD_ARGUMENT: [&str; 3] = ["execute_leaf_in", "query_leaf_in
 
 /// The method that holds a statement.
 const METHOD: &str = "query_leaf";
+
+/// The pipelined begin-and-leaf method on [`PooledConnection`]. Its second
+/// argument is the statement name.
+const PIPELINE_METHOD: &str = "begin_and_query_leaf";
+
+/// The arguments of [`PIPELINE_METHOD`]: isolation, name, query tuple, deadline.
+const ARGUMENTS_OF_PIPELINE_METHOD: usize = 4;
 
 /// The arguments of [`METHOD`] of a connection and of a transaction. The first one is the
 /// name.
@@ -113,11 +117,12 @@ const NAME_FIELDS: [NameField; 2] = [
 ];
 
 /// The functions that take the name from their caller, as `<file>::<function>`.
-const PASSES_A_NAME_ON: [&str; 6] = [
+const PASSES_A_NAME_ON: [&str; 7] = [
     "broker/core_rows.rs::execute_leaf_in",
     "broker/core_rows.rs::query_leaf_in",
     "broker/core_rows.rs::query_leaf_on",
     "broker/terminalization.rs::end_direct_step_task_with_writes_in_tx",
+    "db/transaction.rs::begin_and_query_leaf",
     "db/transaction.rs::query_leaf",
     "workflow_engine/durable/context_database.rs::query_leaf",
 ];
@@ -253,6 +258,13 @@ fn call_place<'a>(
         return match arguments.len() {
             ARGUMENTS_WITH_THE_NAME_FIRST => NamePlace::Gives(arguments[0]),
             ARGUMENTS_WITH_A_LEAF_READ => NamePlace::NoPlace,
+            _ => NamePlace::NoName,
+        };
+    }
+    if callee == PIPELINE_METHOD && before_callee.is_some_and(|token| is_punct(token, '.')) {
+        let arguments = parts_of(inner);
+        return match arguments.len() {
+            ARGUMENTS_OF_PIPELINE_METHOD => NamePlace::Gives(arguments[1]),
             _ => NamePlace::NoName,
         };
     }

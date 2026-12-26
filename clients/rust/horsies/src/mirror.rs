@@ -412,6 +412,9 @@ pub(crate) fn deploy_code_to_core(value: DeployCode) -> horsies_core::catalog::D
         DeployCode::DatabaseAuthenticationFailedInClient => {
             horsies_core::catalog::DeployCode::DatabaseAuthenticationFailedInClient
         }
+        DeployCode::DatabasePartitionMissing => {
+            horsies_core::catalog::DeployCode::DatabasePartitionMissing
+        }
     }
 }
 
@@ -620,6 +623,9 @@ pub(crate) fn deploy_code_of_core(value: horsies_core::catalog::DeployCode) -> D
         }
         horsies_core::catalog::DeployCode::DatabaseAuthenticationFailedInClient => {
             DeployCode::DatabaseAuthenticationFailedInClient
+        }
+        horsies_core::catalog::DeployCode::DatabasePartitionMissing => {
+            DeployCode::DatabasePartitionMissing
         }
     }
 }
@@ -920,6 +926,7 @@ pub(crate) fn built_in_code_to_core(value: BuiltInCode) -> horsies_core::catalog
         BuiltInCode::ReturnValueNotStorable => {
             horsies_core::catalog::BuiltInCode::ReturnValueNotStorable
         }
+        BuiltInCode::ReturnTextNotJson => horsies_core::catalog::BuiltInCode::ReturnTextNotJson,
         BuiltInCode::StoredInputUnreadable => {
             horsies_core::catalog::BuiltInCode::StoredInputUnreadable
         }
@@ -984,8 +991,11 @@ pub(crate) fn built_in_code_to_core(value: BuiltInCode) -> horsies_core::catalog
         BuiltInCode::WorkerResolutionError => {
             horsies_core::catalog::BuiltInCode::WorkerResolutionError
         }
-        BuiltInCode::ResultRefusedByStorage => {
-            horsies_core::catalog::BuiltInCode::ResultRefusedByStorage
+        BuiltInCode::ResultRefusedByValueCodec => {
+            horsies_core::catalog::BuiltInCode::ResultRefusedByValueCodec
+        }
+        BuiltInCode::ResultRefusedByDatabase => {
+            horsies_core::catalog::BuiltInCode::ResultRefusedByDatabase
         }
         BuiltInCode::TaskCancelled => horsies_core::catalog::BuiltInCode::TaskCancelled,
         BuiltInCode::ValueTooLargeToRecord => {
@@ -1007,6 +1017,7 @@ pub(crate) fn built_in_code_of_core(value: horsies_core::catalog::BuiltInCode) -
         horsies_core::catalog::BuiltInCode::ReturnValueNotStorable => {
             BuiltInCode::ReturnValueNotStorable
         }
+        horsies_core::catalog::BuiltInCode::ReturnTextNotJson => BuiltInCode::ReturnTextNotJson,
         horsies_core::catalog::BuiltInCode::StoredInputUnreadable => {
             BuiltInCode::StoredInputUnreadable
         }
@@ -1071,8 +1082,11 @@ pub(crate) fn built_in_code_of_core(value: horsies_core::catalog::BuiltInCode) -
         horsies_core::catalog::BuiltInCode::WorkerResolutionError => {
             BuiltInCode::WorkerResolutionError
         }
-        horsies_core::catalog::BuiltInCode::ResultRefusedByStorage => {
-            BuiltInCode::ResultRefusedByStorage
+        horsies_core::catalog::BuiltInCode::ResultRefusedByValueCodec => {
+            BuiltInCode::ResultRefusedByValueCodec
+        }
+        horsies_core::catalog::BuiltInCode::ResultRefusedByDatabase => {
+            BuiltInCode::ResultRefusedByDatabase
         }
         horsies_core::catalog::BuiltInCode::TaskCancelled => BuiltInCode::TaskCancelled,
         horsies_core::catalog::BuiltInCode::ValueTooLargeToRecord => {
@@ -1283,8 +1297,8 @@ pub(crate) fn quarantine_reason_to_core(
         QuarantineReason::ReturnValueNotStorable => {
             horsies_core::catalog::QuarantineReason::ReturnValueNotStorable
         }
-        QuarantineReason::ResultRefusedByStorage => {
-            horsies_core::catalog::QuarantineReason::ResultRefusedByStorage
+        QuarantineReason::ReturnTextNotJson => {
+            horsies_core::catalog::QuarantineReason::ReturnTextNotJson
         }
     }
 }
@@ -1354,8 +1368,8 @@ pub(crate) fn quarantine_reason_of_core(
         horsies_core::catalog::QuarantineReason::ReturnValueNotStorable => {
             QuarantineReason::ReturnValueNotStorable
         }
-        horsies_core::catalog::QuarantineReason::ResultRefusedByStorage => {
-            QuarantineReason::ResultRefusedByStorage
+        horsies_core::catalog::QuarantineReason::ReturnTextNotJson => {
+            QuarantineReason::ReturnTextNotJson
         }
     }
 }
@@ -3067,6 +3081,9 @@ pub(crate) fn reason_code_to_core(value: ReasonCode) -> Option<horsies_core::ref
         ReasonCode::DatabaseAuthenticationFailedInClient => {
             Some(horsies_core::refusal::RefusalCode::DatabaseAuthenticationFailedInClient)
         }
+        ReasonCode::DatabasePartitionMissing => {
+            Some(horsies_core::refusal::RefusalCode::DatabasePartitionMissing)
+        }
         ReasonCode::InputRefused => Some(horsies_core::refusal::RefusalCode::InputRefused),
         ReasonCode::PayloadRefused => Some(horsies_core::refusal::RefusalCode::PayloadRefused),
         ReasonCode::ValueTooLarge => Some(horsies_core::refusal::RefusalCode::ValueTooLarge),
@@ -3203,6 +3220,7 @@ pub(crate) fn reason_code_to_core(value: ReasonCode) -> Option<horsies_core::ref
         ReasonCode::ReturnTypeMismatch => None,
         ReasonCode::ReturnNotATaskResult => None,
         ReasonCode::ReturnValueNotStorable => None,
+        ReasonCode::ReturnTextNotJson => None,
         ReasonCode::StoredInputUnreadable => None,
         ReasonCode::TaskRunRecordUnreadable => None,
         ReasonCode::ResultTooLarge => None,
@@ -3228,7 +3246,8 @@ pub(crate) fn reason_code_to_core(value: ReasonCode) -> Option<horsies_core::ref
         ReasonCode::FailedOutcomeReturned => None,
         ReasonCode::UnhandledMaybeOutcome => None,
         ReasonCode::WorkerResolutionError => None,
-        ReasonCode::ResultRefusedByStorage => None,
+        ReasonCode::ResultRefusedByValueCodec => None,
+        ReasonCode::ResultRefusedByDatabase => None,
         ReasonCode::TaskCancelled => None,
         ReasonCode::ValueTooLargeToRecord => None,
         ReasonCode::ValueTooLargeToPublish => None,
@@ -3574,6 +3593,9 @@ pub(crate) fn reason_code_of_core(value: horsies_core::refusal::RefusalCode) -> 
         }
         horsies_core::refusal::RefusalCode::DatabaseAuthenticationFailedInClient => {
             Some(ReasonCode::DatabaseAuthenticationFailedInClient)
+        }
+        horsies_core::refusal::RefusalCode::DatabasePartitionMissing => {
+            Some(ReasonCode::DatabasePartitionMissing)
         }
         horsies_core::refusal::RefusalCode::InputRefused => Some(ReasonCode::InputRefused),
         horsies_core::refusal::RefusalCode::PayloadRefused => Some(ReasonCode::PayloadRefused),

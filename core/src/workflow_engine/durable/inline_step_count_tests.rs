@@ -50,9 +50,20 @@ const OWN_PROCESS: OwnProcess =
 /// registers it.
 const DECLARED: &str = "APP_DECLARED_ERR";
 
-/// The transactions of one call: the begin of the attempt and its end. Each sends one
-/// `BEGIN` and one `COMMIT`, which the statement log does not name.
-const TRANSACTIONS_OF_A_CALL: u64 = 2;
+/// The transactions of a call whose end stays in a transaction (a failure, or an
+/// open-step retry). On a warm direct connection, begin pipelines `BEGIN` with
+/// `durable_inline_lock_run`, leaving 3 unlogged transaction brackets (`COMMIT` of
+/// begin, `BEGIN` and `COMMIT` of end).
+const WARM_TX_END_BRACKETS: u64 = 3;
+
+/// The unlogged transaction brackets of a cold new-step succeeding call (its begin
+/// transaction sends `BEGIN` and `COMMIT` sequentially; its end runs in autocommit).
+const COLD_AUTOCOMMIT_END_BRACKETS: u64 = 2;
+
+/// The unlogged transaction brackets of a warm direct new-step succeeding call
+/// (`BEGIN` pipelines with `durable_inline_lock_run`, leaving only begin's `COMMIT`;
+/// its end runs in autocommit).
+const WARM_DIRECT_AUTOCOMMIT_END_BRACKETS: u64 = 1;
 
 /// The reads of the registry facts of the task: its options, and whether the
 /// definitions of the version list it. A wake-up reads them once for a task name, at
@@ -293,15 +304,16 @@ fn names_of(parts: &[&[&'static str]]) -> Vec<&'static str> {
 }
 
 /// Checks that `call` sent the statements `names` in this order, and no statement more
-/// than them and the `BEGIN` and `COMMIT` of its two transactions.
-fn assert_call(case: &str, call: &CallStatements, names: &[&'static str]) {
+/// than them plus `unlogged_brackets` (`BEGIN` / `COMMIT` round trips not named in the
+/// statement log).
+fn assert_call(case: &str, call: &CallStatements, names: &[&'static str], unlogged_brackets: u64) {
     eprintln!(
         "STATEMENTS {case} = {}, {} prepared, {:?}",
         call.sent, call.prepared, call.names
     );
     assert_eq!(call.names, names, "{case}");
     let logged = u64::try_from(names.len()).expect("the names of a call fit u64");
-    assert_eq!(call.sent, logged + 2 * TRANSACTIONS_OF_A_CALL, "{case}");
+    assert_eq!(call.sent, logged + unlogged_brackets, "{case}");
 }
 
 #[test]
@@ -348,16 +360,15 @@ async fn a_first_attempt_that_succeeds_sends_its_exact_statements() {
         &names_of(&[
             &TASK_FACTS,
             &[LOCK_OF_THE_RUN, BEGIN_OF_A_NEW_STEP],
-            &[LOCK_OF_THE_RUN, END_OF_A_SUCCESS],
+            &[END_OF_A_SUCCESS],
         ]),
+        COLD_AUTOCOMMIT_END_BRACKETS,
     );
     assert_call(
         "a first attempt that succeeds",
         &calls[1],
-        &names_of(&[
-            &[LOCK_OF_THE_RUN, BEGIN_OF_A_NEW_STEP],
-            &[LOCK_OF_THE_RUN, END_OF_A_SUCCESS],
-        ]),
+        &names_of(&[&[LOCK_OF_THE_RUN, BEGIN_OF_A_NEW_STEP], &[END_OF_A_SUCCESS]]),
+        WARM_DIRECT_AUTOCOMMIT_END_BRACKETS,
     );
 }
 
@@ -399,10 +410,8 @@ async fn a_first_attempt_through_a_transaction_pooler_sends_the_same_statements(
     assert_call(
         "a first attempt that succeeds, through a transaction pooler",
         &calls[1],
-        &names_of(&[
-            &[LOCK_OF_THE_RUN, BEGIN_OF_A_NEW_STEP],
-            &[LOCK_OF_THE_RUN, END_OF_A_SUCCESS],
-        ]),
+        &names_of(&[&[LOCK_OF_THE_RUN, BEGIN_OF_A_NEW_STEP], &[END_OF_A_SUCCESS]]),
+        COLD_AUTOCOMMIT_END_BRACKETS,
     );
     pooled.close();
 }
@@ -450,6 +459,7 @@ async fn a_first_attempt_that_fails_for_good_sends_its_exact_statements() {
             &[LOCK_OF_THE_RUN],
             &END_OF_A_FAILURE,
         ]),
+        WARM_TX_END_BRACKETS,
     );
 }
 
@@ -464,6 +474,19 @@ async fn step_then_retried_step(
     let _first = counted_step(ctx, record, config, BodyEnd::Succeeds).await?;
     let _retried = counted_step(ctx, record, with_one_retry(), end).await?;
     Ok(DurableBodyResult::Completed(b"\"ok\"".to_vec()))
+}
+
+async fn run_retried_turn(
+    fx: &DurableFixture,
+    record: &CallRecord,
+    end: BodyEnd,
+) -> DurableTurnOutcome {
+    let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let in_body = record.clone();
+    logged_turn(fx, &begun, move |ctx| {
+        Box::pin(async move { step_then_retried_step(ctx, &in_body, end).await })
+    })
+    .await
 }
 
 /// The first wake-up runs a step that succeeds, then the first attempt of a step, which
@@ -481,12 +504,7 @@ async fn a_failure_with_a_retry_and_the_next_attempt_send_their_exact_statements
     let _installed = capture.set_default();
     let record = CallRecord::of(&fx.pool, &capture);
 
-    let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
-    let in_body = record.clone();
-    let first = logged_turn(&fx, &begun, move |ctx| {
-        Box::pin(async move { step_then_retried_step(ctx, &in_body, BodyEnd::Fails).await })
-    })
-    .await;
+    let first = run_retried_turn(&fx, &record, BodyEnd::Fails).await;
     assert!(
         matches!(first, DurableTurnOutcome::Suspend { .. }),
         "{first:?}"
@@ -500,12 +518,7 @@ async fn a_failure_with_a_retry_and_the_next_attempt_send_their_exact_statements
         )
         .await
         .expect("the retry is due");
-    let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
-    let in_body = record.clone();
-    let second = logged_turn(&fx, &begun, move |ctx| {
-        Box::pin(async move { step_then_retried_step(ctx, &in_body, BodyEnd::Succeeds).await })
-    })
-    .await;
+    let second = run_retried_turn(&fx, &record, BodyEnd::Succeeds).await;
     assert!(
         matches!(second, DurableTurnOutcome::Completed { .. }),
         "{second:?}"
@@ -521,6 +534,7 @@ async fn a_failure_with_a_retry_and_the_next_attempt_send_their_exact_statements
             &[LOCK_OF_THE_RUN],
             &END_OF_A_FAILURE,
         ]),
+        WARM_TX_END_BRACKETS,
     );
     assert_eq!(
         calls[2],
@@ -538,6 +552,7 @@ async fn a_failure_with_a_retry_and_the_next_attempt_send_their_exact_statements
             &HOOK_READS_OF_AN_OPEN_STEP,
             &[END_OF_A_SUCCESS],
         ]),
+        WARM_TX_END_BRACKETS,
     );
 }
 

@@ -466,8 +466,10 @@ before you upgrade a 0.8 deployment.
 - **Signals.** `app.signal` sends a typed payload to an open workflow run,
   with a buffer, a dedup key and an optional reply. A signal declares whether
   its sends and waits give a match key (`MatchKey.REQUIRED`).
-  `app.signal_or_start` signals the open run of a key or starts it, and needs
-  a dedup key. A signal to an ended run is refused with `RUN_ALREADY_ENDED`.
+  `app.signal_or_start` signals the open run of a key or starts it. Its dedup
+  key is optional: with one, the same call again repairs a lost reply, and
+  without one `app.repeat` does. A signal to an ended run is refused with
+  `RUN_ALREADY_ENDED`.
 - **Published values and live output.** A body publishes named values and
   writes output chunks of 1 to 65,536 bytes while it runs. `app.published`,
   `app.wait_published` and `app.wait_output` read them. These writes give no
@@ -539,6 +541,11 @@ before you upgrade a 0.8 deployment.
 - **`value_codec`.** A `ValueCodec` with `encode` and `decode` encrypts or
   compresses stored values. A value whose key was destroyed reads as
   `ValueErased`.
+- **lz4 for long stored values.** PostgreSQL compresses them with lz4 in place
+  of its default, pglz, when the server is built with lz4. `horsies check
+  --live` gives the advice `VALUE_COMPRESSION_WITHOUT_LZ4` when it is not, or
+  when a column lacks the setting, for example after a restore from another
+  server. The advice does not make the check fail.
 - **`give_up_after`.** Every call repeats a lost or failed database call, with
   the same run id, for 5 s by default. It replaces
   `resend_on_transient_error`. `app.with_give_up_after(bound)` (TypeScript

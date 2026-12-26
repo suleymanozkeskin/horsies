@@ -108,6 +108,7 @@ DeployCode = [
   { add = "DATABASE_PASSWORD_MISSING", source = "the server asks for a password and the connection has none (the URL, PGPASSWORD and ~/.pgpass give none): the driver stops with no SQLSTATE, and a retry meets the same configuration" },
   { add = "DATABASE_AUTHENTICATION_FAILED_IN_CLIENT", source = "the client could not complete the login exchange the server asked for (a login method that the driver does not have, a required channel binding that the server does not use, a wrong SCRAM proof of the server): no SQLSTATE, and a retry meets the same exchange" },
   { add = "APP_PRELOAD_REFUSED", source = "Worker(child_preload=ChildPreload.APP), Python only: the preload process did not load the app that the children would share (its import failed, or it left a thread or a socket behind); in every other mode, and in the other clients, no worker gives it" },
+  { add = "DATABASE_PARTITION_MISSING", source = "a required partition leaf of a live run's window is missing and partition maintenance does not cover that window (earlier period window or closed-purged, detaching or dropped range); operator repair recreates and attaches the partition" },
 ]
 InvalidCallCode = [
   { add = "TEXT_NOT_UTF8", source = "a key or a name text that UTF-8 cannot encode (a lone surrogate) is its own cause, and has its own code, apart from TEXT_SIZE_OUT_OF_RANGE; clients = python, typescript (a Rust String cannot hold such a text)" },
@@ -187,6 +188,7 @@ members = [
   "DATABASE_SERVER_VERSION_UNSUPPORTED", "WAKE_UP_ROUTE_NOT_REGISTERED", "TASK_NOT_QUEUED",
   "DATABASE_CONNECTION_VARIABLE_REFUSED",
   "DATABASE_PASSWORD_MISSING", "DATABASE_AUTHENTICATION_FAILED_IN_CLIENT",
+  "DATABASE_PARTITION_MISSING",
 ]
 
 [catalog.CallerTransactionCode]
@@ -220,6 +222,7 @@ members = [
   "RETURN_TYPE_MISMATCH",
   "RETURN_NOT_A_TASK_RESULT",
   "RETURN_VALUE_NOT_STORABLE",
+  "RETURN_TEXT_NOT_JSON",
   "STORED_INPUT_UNREADABLE",
   "TASK_RUN_RECORD_UNREADABLE",
   "RESULT_TOO_LARGE",
@@ -246,7 +249,8 @@ members = [
   "FAILED_OUTCOME_RETURNED",
   "UNHANDLED_MAYBE_OUTCOME",
   "WORKER_RESOLUTION_ERROR",
-  "RESULT_REFUSED_BY_STORAGE",
+  "RESULT_REFUSED_BY_VALUE_CODEC",
+  "RESULT_REFUSED_BY_DATABASE",
   "TASK_CANCELLED",
   "VALUE_TOO_LARGE_TO_RECORD",
   "VALUE_TOO_LARGE_TO_PUBLISH",
@@ -279,7 +283,7 @@ members = [
   "GRAPH_BUILD_REFUSED", "WAKE_UP_END_NOT_RECORDED",
   "END_HOOK_TARGET_NOT_IN_DEFINITIONS", "NEW_SEGMENT_VERSION_NOT_REGISTERED", "DURABLE_SUSPEND_SWALLOWED",
   "STEP_START_DEPLOYMENT_PROBLEM", "DATABASE_STATEMENT_REFUSED", "NEW_SEGMENT_DROPS_BUFFERED_SIGNAL", "NEW_SEGMENT_CHANGES_RUN_LIMIT",
-  "RETURN_TYPE_MISMATCH", "RETURN_NOT_A_TASK_RESULT", "RETURN_VALUE_NOT_STORABLE", "RESULT_REFUSED_BY_STORAGE",
+  "RETURN_TYPE_MISMATCH", "RETURN_NOT_A_TASK_RESULT", "RETURN_VALUE_NOT_STORABLE", "RETURN_TEXT_NOT_JSON",
 ]
 
 [catalog.CheckProblemCode]
@@ -482,7 +486,7 @@ codes = [
   "DATABASE_SERVER_DISK_FULL", "DATABASE_PERMISSION_DENIED", "DATABASE_SCHEMA_OBJECT_MISSING",
   "DATABASE_CONFIGURATION_LIMIT_REACHED", "DATABASE_DROPPED", "DATABASE_DATA_CORRUPTED",
   "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID", "DATABASE_TABLE_MISSING", "DATABASE_COLUMN_MISSING",
-  "DATABASE_FUNCTION_MISSING", "DATABASE_SCHEMA_MISSING",
+  "DATABASE_FUNCTION_MISSING", "DATABASE_SCHEMA_MISSING", "DATABASE_PARTITION_MISSING",
 ]
 
 [family.d_database_write]
@@ -855,7 +859,7 @@ catalog = "BuiltInCode"
 source = "core/src/catalog/closed_codes.rs: the codes that end a task run (a passed deadline ends a run as DeadlinePassed with a DeadlineCause, not here); FAILED_OUTCOME_RETURNED is the separate reason FailedOutcomeReturned"
 codes = [
   "UNHANDLED_EXCEPTION", "UNHANDLED_FAILED_OUTCOME", "UNHANDLED_MAYBE_OUTCOME", "RETURN_TYPE_MISMATCH",
-  "RETURN_NOT_A_TASK_RESULT", "RETURN_VALUE_NOT_STORABLE", "STORED_INPUT_UNREADABLE", "TASK_RUN_RECORD_UNREADABLE",
+  "RETURN_NOT_A_TASK_RESULT", "RETURN_VALUE_NOT_STORABLE", "RETURN_TEXT_NOT_JSON", "STORED_INPUT_UNREADABLE", "TASK_RUN_RECORD_UNREADABLE",
   "RESULT_TOO_LARGE",
   "TASK_TIMEOUT", "TASK_STUCK",
   "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT", "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE",
@@ -894,12 +898,12 @@ codes = ["FAILED_OUTCOME_RETURNED"]
 [family.b_task_family_operational]
 catalog = "BuiltInCode"
 source = "core/src/core/task/error.rs OperationalCode: a task end carries any code of this family"
-codes = ["UNHANDLED_EXCEPTION", "WORKER_RESOLUTION_ERROR", "RESULT_REFUSED_BY_STORAGE", "NEIGHBOUR_BLOCKED_LOOP"]
+codes = ["UNHANDLED_EXCEPTION", "WORKER_RESOLUTION_ERROR", "RESULT_REFUSED_BY_VALUE_CODEC", "RESULT_REFUSED_BY_DATABASE", "NEIGHBOUR_BLOCKED_LOOP"]
 
 [family.b_task_family_contract]
 catalog = "BuiltInCode"
 source = "core/src/core/task/error.rs ContractCode: a task end carries any code of this family"
-codes = ["RETURN_TYPE_MISMATCH", "RETURN_VALUE_NOT_STORABLE"]
+codes = ["RETURN_TYPE_MISMATCH", "RETURN_VALUE_NOT_STORABLE", "RETURN_TEXT_NOT_JSON"]
 
 [family.b_task_family_outcome]
 catalog = "BuiltInCode"
