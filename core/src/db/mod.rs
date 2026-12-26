@@ -110,7 +110,7 @@ pub(crate) use payload::OversizedEvictions;
 pub(crate) use pool::sent_statements;
 pub(crate) use pool::SCHEMA_CHANGE_STATEMENT_TIMEOUT_SQL;
 pub(crate) use pool::{core_statement_settings, runs_at_read_committed, server_statement_settings};
-pub(crate) use pool::{CancelTarget, LateCancel, LoopWork, PoolDeadlines};
+pub(crate) use pool::{CancelTarget, LateCancel, LoopWork, PoolDeadlines, SessionSetup};
 pub use pool::{
     CheckoutClass, ConnectionAge, CorePool, IdlePing, KeptOpen, PoolPlan, PoolRole, PoolSizing,
     PoolSizingError, PoolStatus, PooledConnection, Reserve, TapFeedOutcome,
@@ -135,14 +135,14 @@ pub use tls::{
     TlsPolicyError, TlsSettings, DEFAULT_CLIENT_CERTIFICATE_FILE, DEFAULT_CLIENT_KEY_FILE,
     DEFAULT_ROOT_CERTIFICATE_FILE, DEFAULT_ROOT_CRL_FILE,
 };
-pub(crate) use transaction::owe_permit_returns;
+pub(crate) use transaction::{owe_permit_returns, reset_all_but_owed_returns};
 pub use transaction::{
     DiscardReason, FailedTransactionOutcome, IsolationLevel, RollbackOutcome, Transaction,
     COMMIT_STATEMENT_NAME,
 };
 #[cfg(test)]
 pub(crate) use transaction::{
-    PermitReturns, TransactionCommand, BEGIN_STATEMENT_NAME, ROLLBACK_STATEMENT_NAME,
+    PermitReturns, SessionLocks, TransactionCommand, BEGIN_STATEMENT_NAME, ROLLBACK_STATEMENT_NAME,
 };
 pub use url::{
     parse_connection_url, ChannelBindingPolicy, ConnectionSettings, DatabaseName, DatabasePassword,

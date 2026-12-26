@@ -1,5 +1,5 @@
-// Health: the checks of the health read as tiles, the failing ones first, and
-// the feed that the page follows.
+// Health: the checks of the health read as tiles, the failing ones first, the
+// held calls that were refused, and the feed that the page follows.
 
 import type { ReactNode } from 'react';
 
@@ -9,6 +9,7 @@ import { CircleCheck, CircleX } from 'lucide-react';
 import { Hint } from '@/components/ui/hint';
 import { FeedPanel } from '@/components/views/feed-panel';
 import { ReadPart } from '@/components/views/read-states';
+import { RefusedHeldCallsTile } from '@/components/views/refused-held-calls';
 import { SNAPSHOT_REFRESH_MS } from '@/lib/refresh-timers';
 import { cn } from '@/lib/utils';
 import { getHealth } from '@/services/api';
@@ -87,12 +88,15 @@ export function HealthView(): ReactNode {
           {failing > 0 && <span className="text-sm text-error">{failing} failing</span>}
         </h1>
         <ReadPart query={query}>
-          {() => (
-            <ul className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,15rem),1fr))] gap-3" aria-label="Health checks">
-              {checks.map(check => (
-                <Tile key={check.name} check={check} />
-              ))}
-            </ul>
+          {health => (
+            <>
+              <ul className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,15rem),1fr))] gap-3" aria-label="Health checks">
+                {checks.map(check => (
+                  <Tile key={check.name} check={check} />
+                ))}
+              </ul>
+              <RefusedHeldCallsTile refused={health.refused_held_calls} />
+            </>
           )}
         </ReadPart>
       </div>

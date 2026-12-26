@@ -141,7 +141,7 @@ impl From<stored::TelemetryState> for TelemetryState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct ChildFacts {
     pub pid: i32,
-    pub mode: ExecutionMode,
+    pub execution: ExecutionMode,
     pub state: ChildState,
     pub occupants: i16,
     pub stuck: i16,
@@ -239,7 +239,7 @@ fn snapshot_view(snapshot: &ops::SnapshotFacts) -> SnapshotFacts {
             .iter()
             .map(|child| ChildFacts {
                 pid: child.pid,
-                mode: child.mode,
+                execution: child.mode,
                 state: child.state.into(),
                 occupants: child.occupants,
                 stuck: child.stuck_occupants,
@@ -511,7 +511,7 @@ mod tests {
         assert_eq!(
             snapshot["children"],
             serde_json::json!([{
-                "pid": 77, "mode": "SHARED_ASYNC", "state": "DRAINING",
+                "pid": 77, "execution": "SHARED_ASYNC", "state": "DRAINING",
                 "occupants": 2, "stuck": 1,
                 "drain": {
                     "kind": "running",
