@@ -18,6 +18,7 @@
 //! A field whose name the record already uses gets [`TAKEN_NAME_PREFIX`]
 //! (see [`set_field_attributes`]).
 
+use std::borrow::Cow;
 use std::io::Write;
 use std::panic::AssertUnwindSafe;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
@@ -155,8 +156,7 @@ fn receive(records: &Receiver<CoreLogRecord>, wait: Duration) -> Received {
         Err(RecvTimeoutError::Timeout) => return Received::RefreshDue,
         Err(RecvTimeoutError::Disconnected) => return Received::Closed,
     };
-    let mut batch = Vec::with_capacity(FORWARD_BATCH);
-    batch.push(first);
+    let mut batch = vec![first];
     while batch.len() < FORWARD_BATCH {
         match records.try_recv() {
             Ok(record) => batch.push(record),
@@ -350,7 +350,7 @@ fn set_field_attributes<'py>(
             Ok(reserved || attributes.contains(name)?)
         };
         if let Some(name) = attribute_name(field.name, is_taken)? {
-            attributes.set_item(name, field_object(py, &field.value)?)?;
+            attributes.set_item(name.as_ref(), field_object(py, &field.value)?)?;
         }
     }
     Ok(())
@@ -359,17 +359,17 @@ fn set_field_attributes<'py>(
 /// The attribute name of the field `name`: `name` itself, or
 /// [`TAKEN_NAME_PREFIX`] and `name` when `is_taken` says `name` is taken.
 /// `None` when both are taken. Asks `is_taken` at most twice.
-fn attribute_name<E>(
-    name: &str,
+fn attribute_name<'a, E>(
+    name: &'a str,
     mut is_taken: impl FnMut(&str) -> Result<bool, E>,
-) -> Result<Option<String>, E> {
+) -> Result<Option<Cow<'a, str>>, E> {
     if !is_taken(name)? {
-        return Ok(Some(name.to_owned()));
+        return Ok(Some(Cow::Borrowed(name)));
     }
     let prefixed = format!("{TAKEN_NAME_PREFIX}{name}");
     match is_taken(&prefixed)? {
         true => Ok(None),
-        false => Ok(Some(prefixed)),
+        false => Ok(Some(Cow::Owned(prefixed))),
     }
 }
 
@@ -457,7 +457,7 @@ mod tests {
     fn a_free_name_is_the_attribute_name() {
         assert_eq!(
             attribute_name("read", taken_among(&["name"])),
-            Ok(Some("read".to_owned()))
+            Ok(Some(Cow::Borrowed("read")))
         );
     }
 
@@ -465,7 +465,7 @@ mod tests {
     fn a_taken_name_gets_the_prefix() {
         assert_eq!(
             attribute_name("name", taken_among(&["name"])),
-            Ok(Some("field_name".to_owned()))
+            Ok(Some(Cow::Owned("field_name".to_owned())))
         );
     }
 

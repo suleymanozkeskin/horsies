@@ -119,7 +119,7 @@ where
                 let defect = panic_to_defect(payload, CoreComponent::Dispatch);
                 core.log().push_bridge_record(
                     RecordLevel::Error,
-                    format!("defect in core operation {subject}: {defect}"),
+                    format_args!("defect in core operation {subject}: {defect}"),
                 );
                 Guarded::Panicked { defect }
             }

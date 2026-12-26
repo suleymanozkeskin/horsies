@@ -284,7 +284,7 @@ fn log_discarded(subject: &'static str) {
     if let Some(core) = running_core() {
         core.log().push_bridge_record(
             RecordLevel::Debug,
-            format!(
+            format_args!(
                 "{subject} ended after its awaiting future was cancelled; \
                  the outcome was discarded"
             ),

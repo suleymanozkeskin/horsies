@@ -13,13 +13,14 @@
 //!   filters do not apply to them. The effective level of each `horsies.*`
 //!   logger still decides which records are written.
 
+use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use chrono::{DateTime, Utc};
 use horsies_core::client::LogFormat;
-use horsies_core::telemetry::logs::{render_json, Correlation, FieldForm, LogRecord};
+use horsies_core::telemetry::logs::{Correlated, Correlation, FieldForm};
 
-use super::{CoreLogRecord, RecordLevel};
+use super::{CoreLogRecord, RecordLevel, MAX_RECORD_FIELDS};
 
 /// Where the forwarder hands the core records of this process.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,24 +67,130 @@ pub fn record_output() -> RecordOutput {
     }
 }
 
+fn is_correlation_field(name: &str) -> bool {
+    matches!(
+        name,
+        "workflow_run_id"
+            | "step_seq"
+            | "wake_up_generation"
+            | "task_run_id"
+            | "attempt"
+            | "worker_id"
+            | "trace_id"
+            | "span_id"
+    )
+}
+
+fn push_json_string(out: &mut String, text: &str) {
+    out.push('"');
+    for ch in text.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\x08' => out.push_str("\\b"),
+            '\x0c' => out.push_str("\\f"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+fn push_correlated_i64(out: &mut String, field: &Correlated<i64>) {
+    match field {
+        Correlated::Absent => out.push_str("null"),
+        Correlated::Present(value) => {
+            let _ = write!(out, "{value}");
+        }
+        Correlated::Unreadable(text) => push_json_string(out, text),
+    }
+}
+
+fn push_correlated_str(out: &mut String, field: &Correlated<String>) {
+    match field {
+        Correlated::Absent => out.push_str("null"),
+        Correlated::Present(value) => push_json_string(out, value),
+        Correlated::Unreadable(text) => push_json_string(out, text),
+    }
+}
+
 /// The JSON line of `record`, written by the process `process`, with no
 /// newline: the line of the core ([`render_json`]), with the name of the
 /// Python logger of the record as `logger`. An id field holds the text form
 /// of the API of its id. Pure.
 pub fn json_line(record: &CoreLogRecord, process: u32) -> String {
-    let forms: Vec<(&'static str, FieldForm)> = record
-        .fields
-        .iter()
-        .map(|field| (field.name, field.value.form()))
-        .collect();
-    let line = LogRecord {
-        at: DateTime::<Utc>::from(record.created),
-        level: record.level.line_level(),
-        logger: record.logger.python_name().to_owned(),
-        message: record.message.clone(),
-        correlation: Correlation::of_fields(forms.iter().map(|(name, form)| (*name, form))),
-    };
-    render_json(&line, process)
+    let mut forms: [Option<(&'static str, FieldForm)>; MAX_RECORD_FIELDS] =
+        [const { None }; MAX_RECORD_FIELDS];
+    let mut form_count = 0usize;
+    for field in &record.fields {
+        if is_correlation_field(field.name) && form_count < MAX_RECORD_FIELDS {
+            forms[form_count] = Some((field.name, field.value.form()));
+            form_count += 1;
+        }
+    }
+    let correlation = Correlation::of_fields(
+        forms[..form_count]
+            .iter()
+            .filter_map(|slot| slot.as_ref().map(|(name, form)| (*name, form))),
+    );
+    let mut line = String::with_capacity(256);
+    line.push_str("{\"ts\":\"");
+    let at = DateTime::<Utc>::from(record.created);
+    let _ = write!(line, "{}", at.format("%Y-%m-%dT%H:%M:%S%.6f+00:00"));
+    line.push_str("\",\"level\":");
+    push_json_string(&mut line, record.level.line_level().text());
+    line.push_str(",\"logger\":");
+    push_json_string(&mut line, record.logger.python_name());
+    line.push_str(",\"message\":");
+    push_json_string(&mut line, &record.message);
+    line.push_str(",\"process\":");
+    let _ = write!(line, "{process}");
+    line.push_str(",\"workflow_run_id\":");
+    match &correlation.workflow_run_id {
+        Correlated::Absent => line.push_str("null"),
+        Correlated::Present(id) => match id.to_text() {
+            Ok(text) => push_json_string(&mut line, &text),
+            Err(_) => push_json_string(&mut line, &id.0.to_string()),
+        },
+        Correlated::Unreadable(text) => push_json_string(&mut line, text),
+    }
+    line.push_str(",\"step_seq\":");
+    push_correlated_i64(&mut line, &correlation.step_seq);
+    line.push_str(",\"wake_up_generation\":");
+    push_correlated_i64(&mut line, &correlation.wake_up_generation);
+    line.push_str(",\"task_run_id\":");
+    match &correlation.task_run_id {
+        Correlated::Absent => line.push_str("null"),
+        Correlated::Present(id) => match id.to_text() {
+            Ok(text) => push_json_string(&mut line, &text),
+            Err(_) => push_json_string(&mut line, &id.0.to_string()),
+        },
+        Correlated::Unreadable(text) => push_json_string(&mut line, text),
+    }
+    line.push_str(",\"attempt\":");
+    push_correlated_i64(&mut line, &correlation.attempt);
+    line.push_str(",\"worker_id\":");
+    match &correlation.worker_id {
+        Correlated::Absent => line.push_str("null"),
+        Correlated::Present(id) => match id.to_text() {
+            Ok(text) => push_json_string(&mut line, &text),
+            Err(_) => {
+                let _ = write!(line, "\"{}\"", id.0);
+            }
+        },
+        Correlated::Unreadable(text) => push_json_string(&mut line, text),
+    }
+    line.push_str(",\"trace_id\":");
+    push_correlated_str(&mut line, &correlation.trace_id);
+    line.push_str(",\"span_id\":");
+    push_correlated_str(&mut line, &correlation.span_id);
+    line.push_str(",\"exc\":null}");
+    line
 }
 
 /// The stderr line of a record that does not reach its output in the
