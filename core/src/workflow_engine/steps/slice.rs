@@ -85,6 +85,7 @@ use crate::workflow_engine::graph_runtime::{
 use crate::workflow_engine::hooks::model::HookOwnerRun;
 use crate::workflow_engine::hooks::steps::{EndedSteps, StepHookPlan};
 use crate::workflow_engine::join_tree::JoinEval;
+use crate::workflow_engine::leaf_answer::LeafAnswer;
 use crate::workflow_engine::quarantine::{
     quarantine_run_in, QuarantineDetail, QuarantineRequest, QuarantineWrite, WakeUpFence,
 };
@@ -188,6 +189,14 @@ enum LockedRun {
     Held(Box<WorkflowRunLeafRow>),
     /// The wake-up has nothing to do for the run.
     NotHeld(PostSliceAction),
+    /// The leaf of the run is gone, and the transaction is aborted.
+    LeafGone,
+}
+
+/// The answer of a slice that wrote nothing in the steps of the run: its wake-up
+/// does `action`. Pure.
+fn only_the_action(action: PostSliceAction) -> LeafAnswer<SliceAnswer> {
+    LeafAnswer::Answered((action, ChildCascades::default(), false))
 }
 
 /// Locks the row of the run and takes lock X of the run, and checks that the
@@ -210,8 +219,11 @@ async fn lock_run_of_wake_up_in(
     ))
     .await?;
     let run = match read {
-        RunRowProbe::Found(run) => run,
-        RunRowProbe::Absent => return Ok(LockedRun::NotHeld(PostSliceAction::RunAbsent)),
+        LeafAnswer::Answered(RunRowProbe::Found(run)) => run,
+        LeafAnswer::Answered(RunRowProbe::Absent) => {
+            return Ok(LockedRun::NotHeld(PostSliceAction::RunAbsent))
+        }
+        LeafAnswer::LeafGone => return Ok(LockedRun::LeafGone),
     };
     let lock = LOCK_WORKFLOW_RUN_EXCL
         .bind()
@@ -298,15 +310,19 @@ impl SliceFacts {
 
 /// Runs one slice of a built graph run in `tx`. It does not commit.
 ///
+/// [`LeafAnswer::LeafGone`]: the leaf of the run or of its signals is gone, so the run
+/// is absent. `tx` can hold writes then, so the caller rolls it back.
+///
 /// Errors: a statement failed, or a stored fact of the run broke its contract.
 /// The caller rolls back.
 pub(super) async fn execute_slice_in(
     tx: &mut Transaction<'_>,
     input: &SliceInput<'_>,
-) -> Result<SliceAnswer, BrokerError> {
+) -> Result<LeafAnswer<SliceAnswer>, BrokerError> {
     let run = match Box::pin(lock_run_of_wake_up_in(tx, input)).await? {
         LockedRun::Held(run) => run,
-        LockedRun::NotHeld(action) => return Ok((action, ChildCascades::default(), false)),
+        LockedRun::NotHeld(action) => return Ok(only_the_action(action)),
+        LockedRun::LeafGone => return Ok(LeafAnswer::LeafGone),
     };
     let Some(shape_id) = run.shape_id else {
         let built = format!("the built graph run {}", run.id);
@@ -327,22 +343,30 @@ pub(super) async fn execute_slice_in(
     let read_hooks = read_step_hooks_in(tx, &ctx, input.version, &steps, &not_ended);
     let hooks = Box::pin(read_hooks).await?;
     let mut state = SliceState::new(steps, open_waits, hooks);
-    Box::pin(lock_limit_keys_in(tx, &ctx, &mut state, &inbox)).await?;
+    let lock = Box::pin(lock_limit_keys_in(tx, &ctx, &mut state, &inbox));
+    let LeafAnswer::Answered(()) = lock.await? else {
+        return Ok(LeafAnswer::LeafGone);
+    };
 
-    let decision = match Box::pin(take_inbox_in(tx, &ctx, &mut state, &inbox)).await? {
-        InboxRest::Items => {
+    let decided = match Box::pin(take_inbox_in(tx, &ctx, &mut state, &inbox)).await? {
+        LeafAnswer::Answered(InboxRest::Items) => {
             state.steps.propagate(ctx.start.shape, ctx.start.db_now);
-            SliceDecision::GoOn
+            LeafAnswer::Answered(SliceDecision::GoOn)
         }
-        InboxRest::Nothing => {
+        LeafAnswer::Answered(InboxRest::Nothing) => {
             Box::pin(end_due_waits_in(tx, &ctx, &mut state)).await?;
             Box::pin(advance_in(tx, &ctx, &mut state)).await?
         }
+        LeafAnswer::LeafGone => LeafAnswer::LeafGone,
+    };
+    let LeafAnswer::Answered(decision) = decided else {
+        return Ok(LeafAnswer::LeafGone);
     };
     let every_step = StepRowsInLeaf::EveryStep;
     let write = write_slice_in(tx, &ctx, &mut state, every_step, &not_ended, decision);
     let action = Box::pin(write).await?;
-    Ok((action, state.cascades, state.emitted_notices))
+    let answer = (action, state.cascades, state.emitted_notices);
+    Ok(LeafAnswer::Answered(answer))
 }
 
 /// The end hooks of the steps `not_ended`, which the slice may end: a step can start
@@ -377,6 +401,27 @@ pub(super) struct BuiltGraph<'a> {
     pub(super) signal_items: &'a [i64],
 }
 
+/// Deletes the inbox items `signal_items` of the signals that came before the build;
+/// sends nothing when there is none.
+///
+/// Errors: the statement failed.
+async fn delete_signal_items_in(
+    tx: &mut Transaction<'_>,
+    input: &SliceInput<'_>,
+    signal_items: &[i64],
+) -> Result<(), BrokerError> {
+    if signal_items.is_empty() {
+        return Ok(());
+    }
+    let delete = DELETE_INBOX_ITEMS
+        .bind()
+        .value(&input.begun.workflow_run_id)
+        .value(&signal_items)
+        .finish();
+    let _deleted: u64 = execute_in(tx, input.log, &delete, input.deadline).await?;
+    Ok(())
+}
+
 /// Builds the graph of a run in `tx` and runs its first slice: the shape, a step
 /// row for each node, and the start of the root nodes. The build is one unit, so
 /// a run is built once. It does not commit.
@@ -385,17 +430,21 @@ pub(super) struct BuiltGraph<'a> {
 /// since the caller read it, is not built: the wake-up yields, and the next one
 /// goes on with the state of the run.
 ///
+/// [`LeafAnswer::LeafGone`]: the leaf of the run or of its signals is gone, so the run
+/// is absent. `tx` can hold writes then, so the caller rolls it back.
+///
 /// Errors: a statement failed, or a stored fact of the run broke its contract.
 /// The caller rolls back.
 pub(super) async fn build_in(
     tx: &mut Transaction<'_>,
     input: &SliceInput<'_>,
     graph: BuiltGraph<'_>,
-) -> Result<SliceAnswer, BrokerError> {
-    let not_built = |action: PostSliceAction| Ok((action, ChildCascades::default(), false));
+) -> Result<LeafAnswer<SliceAnswer>, BrokerError> {
+    let not_built = |action: PostSliceAction| Ok(only_the_action(action));
     let mut run = match Box::pin(lock_run_of_wake_up_in(tx, input)).await? {
         LockedRun::Held(run) => run,
         LockedRun::NotHeld(action) => return not_built(action),
+        LockedRun::LeafGone => return Ok(LeafAnswer::LeafGone),
     };
     if run.build_stage != Some(2) || run.state != RUN_ACTIVE {
         return not_built(PostSliceAction::Yield { steps_recorded: 0 });
@@ -428,20 +477,20 @@ pub(super) async fn build_in(
     let read_hooks = read_step_hooks_in(tx, &ctx, input.version, &steps, &not_ended);
     let hooks = Box::pin(read_hooks).await?;
     let mut state = SliceState::new(steps, BTreeMap::new(), hooks);
-    Box::pin(lock_limit_keys_in(tx, &ctx, &mut state, &[])).await?;
-    if !graph.signal_items.is_empty() {
-        let delete = DELETE_INBOX_ITEMS
-            .bind()
-            .value(&input.begun.workflow_run_id)
-            .value(&graph.signal_items)
-            .finish();
-        let _deleted: u64 = execute_in(tx, input.log, &delete, input.deadline).await?;
-    }
-    let decision = Box::pin(advance_in(tx, &ctx, &mut state)).await?;
+    let lock = Box::pin(lock_limit_keys_in(tx, &ctx, &mut state, &[]));
+    let LeafAnswer::Answered(()) = lock.await? else {
+        return Ok(LeafAnswer::LeafGone);
+    };
+    delete_signal_items_in(tx, input, graph.signal_items).await?;
+    let advance = Box::pin(advance_in(tx, &ctx, &mut state));
+    let LeafAnswer::Answered(decision) = advance.await? else {
+        return Ok(LeafAnswer::LeafGone);
+    };
     let none_yet = StepRowsInLeaf::NoneYet { shape_id };
     let write = write_slice_in(tx, &ctx, &mut state, none_yet, &not_ended, decision);
     let action = Box::pin(write).await?;
-    Ok((action, state.cascades, state.emitted_notices))
+    let answer = (action, state.cascades, state.emitted_notices);
+    Ok(LeafAnswer::Answered(answer))
 }
 
 /// The steps that a build writes, from the graph and the registry, or the
@@ -479,13 +528,15 @@ fn built_step_rows(
 /// Counts the ends of the slice in the nodes after them, starts the nodes that
 /// are ready, and decides what comes next. Each turn of the loop after the first
 /// one follows the end of at least one step, and a step ends once.
+/// [`LeafAnswer::LeafGone`]: a start or the output of the run needs the leaf of the
+/// signals, which is gone. `state` is used no more then.
 ///
 /// Errors: a statement failed, or a stored fact of the run broke its contract.
 async fn advance_in(
     tx: &mut Transaction<'_>,
     ctx: &SliceContext<'_>,
     state: &mut SliceState,
-) -> Result<SliceDecision, BrokerError> {
+) -> Result<LeafAnswer<SliceDecision>, BrokerError> {
     let mut starts = StartPhase::of(ctx.start.deadline);
     loop {
         state.steps.propagate(ctx.start.shape, ctx.start.db_now);
@@ -493,20 +544,26 @@ async fn advance_in(
             && evaluate_end_join(ctx.start.shape, &state.steps.rows) == JoinEval::Impossible;
         if end_rule_fails {
             match Box::pin(fail_by_end_rule_in(tx, ctx, state)).await? {
-                UnmetEndRule::EndsNow(end) => return Ok(SliceDecision::End(end)),
+                UnmetEndRule::EndsNow(end) => {
+                    return Ok(LeafAnswer::Answered(SliceDecision::End(end)))
+                }
                 UnmetEndRule::EndsAfterItsOpenSteps => {}
             }
         }
-        Box::pin(start_ready_nodes_in(tx, ctx, state, &mut starts)).await?;
+        let start = Box::pin(start_ready_nodes_in(tx, ctx, state, &mut starts));
+        let LeafAnswer::Answered(()) = start.await? else {
+            return Ok(LeafAnswer::LeafGone);
+        };
         if state.steps.every_end_is_propagated() {
             break;
         }
     }
     if state.steps.run.state == RUN_ENDING {
-        return Box::pin(drain_in(tx, ctx, state)).await;
+        let drained = Box::pin(drain_in(tx, ctx, state)).await?;
+        return Ok(LeafAnswer::Answered(drained));
     }
     match starts.into_refusal() {
-        Some(refusal) => Ok(SliceDecision::of_refusal(refusal)),
+        Some(refusal) => Ok(LeafAnswer::Answered(SliceDecision::of_refusal(refusal))),
         None => Box::pin(decide_open_run_in(tx, ctx, state)).await,
     }
 }

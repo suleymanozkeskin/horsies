@@ -38,6 +38,7 @@ use crate::core::defaults::FRONTIER_TARGETS_MAXIMUM;
 use crate::db::Transaction;
 use crate::workflow_engine::graph_runtime::{GraphNodeKind, ShapeNodeMeta};
 use crate::workflow_engine::hooks::steps::lock_limit_key_pairs_in;
+use crate::workflow_engine::leaf_answer::LeafAnswer;
 use crate::workflow_engine::limit_keying::TargetRunLimit;
 
 /// The most limit keys that a slice locks for its nodes and its task runs: the target
@@ -68,7 +69,8 @@ impl LockedLimitKeys {
 /// A whole-value node gets its key from the value of its source. The slice reads that
 /// value for the nodes that it can start soonest, at most
 /// [`LIMIT_KEYS_OF_STEPS_MAXIMUM`] of them, and keeps the key in the step row in
-/// memory. A later node costs no read.
+/// memory. A later node costs no read. [`LeafAnswer::LeafGone`]: such a value is in
+/// the leaf of the signals, which is gone.
 ///
 /// Errors: the registry contract errors of a target's limit; a statement failed.
 pub(super) async fn lock_limit_keys_in(
@@ -76,7 +78,7 @@ pub(super) async fn lock_limit_keys_in(
     ctx: &SliceContext<'_>,
     state: &mut SliceState,
     inbox: &[InboxRow],
-) -> Result<(), BrokerError> {
+) -> Result<LeafAnswer<()>, BrokerError> {
     let mut keys: BTreeSet<LimitKey> = BTreeSet::new();
     if state.steps.run.state != RUN_ENDING {
         let nodes = limited_nodes_nearest_first(ctx, state, inbox)?;
@@ -89,7 +91,9 @@ pub(super) async fn lock_limit_keys_in(
         let (rows, outcomes) = (&mut state.steps.rows, &mut state.outcomes);
         let derive =
             derive_whole_value_limit_keys_in(tx, &ctx.start, &soonest, rows, outcomes, inbox);
-        Box::pin(derive).await?;
+        let LeafAnswer::Answered(()) = Box::pin(derive).await? else {
+            return Ok(LeafAnswer::LeafGone);
+        };
         for (_, node) in nodes {
             if keys.len() >= LIMIT_KEYS_OF_STEPS_MAXIMUM {
                 break;
@@ -110,7 +114,7 @@ pub(super) async fn lock_limit_keys_in(
     let pairs: Vec<LimitKey> = keys.iter().copied().collect();
     lock_limit_key_pairs_in(tx, ctx.start.log, &pairs, ctx.start.deadline).await?;
     state.locked_keys = LockedLimitKeys { keys };
-    Ok(())
+    Ok(LeafAnswer::Answered(()))
 }
 
 /// The limit key under which the run of `node` takes a place. `None` for a node whose
