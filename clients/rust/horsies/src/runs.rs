@@ -1440,7 +1440,7 @@ pub enum QuarantineReason {
     ReturnValueNotStorable,
     /// The text of the returned value is no JSON, so no row can hold it. The detail names the fault of the text. A corrected
     /// build and `unblock` complete the run.
-    ResultRefusedByStorage,
+    ReturnTextNotJson,
 }
 
 /// The current quarantine of a run.

@@ -294,6 +294,8 @@ class BuiltInCode(StrEnum):
     RETURN_NOT_A_TASK_RESULT = 'RETURN_NOT_A_TASK_RESULT'
     RETURN_VALUE_NOT_STORABLE = 'RETURN_VALUE_NOT_STORABLE'
     'The body returned a value, or the data of a declared error, of the declared type that has no stored form: it breaks a rule of a stored value, such as a float that is not finite.'
+    RETURN_TEXT_NOT_JSON = 'RETURN_TEXT_NOT_JSON'
+    'The body ran, but the text that the client writer gave for the returned value is not valid JSON. A retry policy can name it.'
     STORED_INPUT_UNREADABLE = 'STORED_INPUT_UNREADABLE'
     TASK_RUN_RECORD_UNREADABLE = 'TASK_RUN_RECORD_UNREADABLE'
     RESULT_TOO_LARGE = 'RESULT_TOO_LARGE'
@@ -325,8 +327,10 @@ class BuiltInCode(StrEnum):
     UNHANDLED_MAYBE_OUTCOME = 'UNHANDLED_MAYBE_OUTCOME'
     'The body returned while a Maybe outcome of one of its calls was never looked at (the write may have happened). No retry takes it, and `create` refuses a `Retry.on` that names it (`RETRY_ON_UNHANDLED_MAYBE_OUTCOME`).'
     WORKER_RESOLUTION_ERROR = 'WORKER_RESOLUTION_ERROR'
-    RESULT_REFUSED_BY_STORAGE = 'RESULT_REFUSED_BY_STORAGE'
-    'The body ran, but its result cannot be stored: it is not valid JSON, the value codec refused it, or the database refused it. The message names who refused it. A retry policy can name it.'
+    RESULT_REFUSED_BY_VALUE_CODEC = 'RESULT_REFUSED_BY_VALUE_CODEC'
+    "The body ran, but the app's value codec refused, raised, or panicked on its result. A retry policy can name it."
+    RESULT_REFUSED_BY_DATABASE = 'RESULT_REFUSED_BY_DATABASE'
+    'The body ran, but PostgreSQL refused a field of the attempt end (SQLSTATE class 22 or 23). A retry policy can name it.'
     TASK_CANCELLED = 'TASK_CANCELLED'
     VALUE_TOO_LARGE_TO_RECORD = 'VALUE_TOO_LARGE_TO_RECORD'
     VALUE_TOO_LARGE_TO_PUBLISH = 'VALUE_TOO_LARGE_TO_PUBLISH'
@@ -389,7 +393,7 @@ class QuarantineReason(StrEnum):
     'The function returned something that is no result of a workflow.'
     RETURN_VALUE_NOT_STORABLE = 'RETURN_VALUE_NOT_STORABLE'
     'The function returned a value, or the data of a declared error, of the declared type that has no stored form.'
-    RESULT_REFUSED_BY_STORAGE = 'RESULT_REFUSED_BY_STORAGE'
+    RETURN_TEXT_NOT_JSON = 'RETURN_TEXT_NOT_JSON'
     'The text of the returned value is no JSON, so no row can hold it: the writer of the text has a fault. A corrected build and `unblock` complete the run.'
 
 class CallName(Enum):

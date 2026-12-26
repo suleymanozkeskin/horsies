@@ -379,7 +379,7 @@ fn quarantine_defect(call: CallName, detail: &QuarantineDetail) -> BodyCallActio
         | QuarantineDetail::ReturnTypeMismatch { .. }
         | QuarantineDetail::ReturnNotATaskResult { .. }
         | QuarantineDetail::ReturnValueNotStorable { .. }
-        | QuarantineDetail::ResultRefusedByStorage { .. } => BodyCallAction::Defect {
+        | QuarantineDetail::ReturnTextNotJson { .. } => BodyCallAction::Defect {
             subject: format!("ctx.{}", call.wire_text()),
             cause: format!(
                 "the run is quarantined ({}): {}",

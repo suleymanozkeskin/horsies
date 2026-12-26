@@ -40,7 +40,7 @@ A claimed run whose body has not begun can go back:
 A worker reads the stored record of a claimed run before its attempt begins: the row of the run, its options, its input, and the rows of its earlier attempts. When a part of the record is broken, for example after damage to the database, no attempt can begin.
 
 - The run goes back to `WAITING` for 5 seconds, and horsies counts the failed begin. A release for another cause does not count.
-- When the count reaches the maximum of attempts of the run, the run ends `FAILED` with `TASK_RUN_RECORD_UNREADABLE`. The message names the broken part. The end names no attempt.
+- When the count reaches the maximum of attempts of the run, the run ends `FAILED` with `TASK_RUN_RECORD_UNREADABLE`. The message names the broken part. The end names no attempt when the record fails at claim or begin; if the child process finds stored options unusable after an attempt begins, that attempt fails with `TASK_RUN_RECORD_UNREADABLE` before task code runs.
 - A step of a workflow run ends the same way, and its workflow run goes on by its own rules.
 - A value codec that fails is another case, because its key service can come back. The run goes back to `WAITING` with no count, until the codec works or the deadline passes.
 - A database of a newer schema version is another case too, because a newer build can write a form that this worker does not know. The run goes back to `WAITING` with no count, for a worker of the newer build.
