@@ -11106,7 +11106,7 @@ reason_set!(FeedUnregisterReason {
     TransientError
 });
 
-/// The reasons of `feed.read:NotRead`.
+/// The reasons of `feed.acknowledge_and_read:NotRead`.
 #[derive(Debug, Clone)]
 pub enum FeedReadReason {
     FeedGap(FeedGap),

@@ -1,7 +1,8 @@
-//! Live PostgreSQL (`TestRuntime`) test for item 97: a durable body signals
-//! an id-only ref (`DurableRunRef::of_id`, sending `not_known` retention) to a
-//! run whose retention class (`days(30)`) differs from the 14-day default, and
-//! waits for its reply through the same `not_known` location.
+//! A ref that holds only the id of a run (`DurableRunRef::of_id`) names no
+//! retention, and each call still finds the run in its retention class
+//! (`days(30)`, not the default of 14 days): a durable body signals the run and
+//! waits for its reply, and a rerun finds it inside and outside a transaction of
+//! the caller. The tests run on PostgreSQL with the `TestRuntime`.
 
 use std::time::Duration;
 

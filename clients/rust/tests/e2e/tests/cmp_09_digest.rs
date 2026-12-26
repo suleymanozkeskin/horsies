@@ -477,6 +477,19 @@ async fn sent_run_untouched(mode: Mode) {
         BTreeSet::from([format!("{HELD_EMAIL_DAY}|none")]),
         "sent run of the returned sender"
     );
+    // The gate held the other emails of the day too: they end on their own.
+    for number in 1..EMAILS {
+        let sent = task_run_refs(&app, &root, &[number], program::send_email_ref).await;
+        let emailed = wait_for_task_end(&app, &sent[0], STEP_BOUND).await;
+        let expected = Emailed {
+            day: HELD_EMAIL_DAY.to_owned(),
+            number,
+        };
+        assert!(
+            matches!(&emailed, Ok(actual) if *actual == expected),
+            "email {number} of the returned sender: {emailed:?}"
+        );
+    }
     // The digest did not wait for its rollup, and the rollup starts a clean-up that nobody waits for: both end alone.
     wait_until(
         async || {

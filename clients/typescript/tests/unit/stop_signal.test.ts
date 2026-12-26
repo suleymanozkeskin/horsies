@@ -43,6 +43,7 @@ function playedAttempt(isStopped: boolean): PlayedAttempt {
       return { kind: "value", value: undefined };
     },
     enterEndPath: () => ({ kind: "value", value: "ENTERED" }),
+    endPathStep: () => ({ kind: "value", value: undefined }),
     runWire: () => Promise.reject(new Error("no call of this test reaches the core")),
   };
 

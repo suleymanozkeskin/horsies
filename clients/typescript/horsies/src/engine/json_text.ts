@@ -12,6 +12,8 @@
 // use no recursion, so a deep text cannot overflow the stack.
 
 import { HorsiesDefect } from "../defect.ts";
+import { WalkWork, atOnce } from "./pieces.ts";
+import type { Pieces } from "./pieces.ts";
 
 /** The most levels of a stored JSON text: `STORED_JSON_NESTING_MAXIMUM`, the core `MAX_JSON_DEPTH`
  * (core/src/core/codec/strict_read.rs). */
@@ -381,7 +383,7 @@ function closesAtOnce(reader: Reader, frame: ReadFrame): boolean {
   return false;
 }
 
-function readDocument(text: string): unknown {
+function* readDocument(text: string, work: WalkWork): Pieces<unknown> {
   if (text.length === 0) {
     throw new JsonRefused("the text is empty");
   }
@@ -391,6 +393,11 @@ function readDocument(text: string): unknown {
   let value: unknown;
 
   for (;;) {
+    if (work.pausesAfterPart()) {
+      yield;
+      work.goesOn();
+    }
+
     const top = stack.at(-1);
 
     if (top?.kind === "OBJECT") {
@@ -437,8 +444,13 @@ function readDocument(text: string): unknown {
 
 /** Reads JSON text with the strict rule of the core. Pure. */
 export function parseJsonText(text: string): JsonParse {
+  return atOnce(parseJsonTextInPieces(text, new WalkWork(undefined)));
+}
+
+/** `parseJsonText` in pieces. */
+export function* parseJsonTextInPieces(text: string, work: WalkWork): Pieces<JsonParse> {
   try {
-    return { ok: true, value: readDocument(text) };
+    return { ok: true, value: yield* readDocument(text, work) };
   } catch (error) {
     if (error instanceof JsonRefused) {
       return { ok: false, message: error.message };
@@ -475,16 +487,78 @@ function frameOf(value: readonly WireValue[] | { readonly [key: string]: WireVal
 /** Writes a JSON value as compact text. A `bigint` is written with its digits; an object is written in the order of
  * `keysInTextOrder`. The value must be acyclic. Pure. */
 export function writeJsonText(value: WireValue): string {
+  const text = atOnce(writeJsonTextInPieces(value, Number.MAX_SAFE_INTEGER, new WalkWork(undefined)));
+
+  if (text === undefined) {
+    throw new HorsiesDefect("writeJsonText", "the text of the value is past the longest string of the runtime");
+  }
+
+  return text;
+}
+
+/** The UTF-8 length of `text`, a part of a JSON text: it has no lone surrogate, as a stored value has none. Pure. */
+function utf8Length(text: string): number {
+  let length = text.length;
+
+  for (let at = 0; at < text.length; at += 1) {
+    const unit = text.charCodeAt(at);
+
+    // One byte up to 0x7F, two up to 0x7FF, then three; a surrogate pair is two units and four bytes.
+    if (unit > 0x7f) {
+      length += unit > 0x7ff && (unit < 0xd800 || unit > 0xdfff) ? 2 : 1;
+    }
+  }
+
+  return length;
+}
+
+/** The text of `scalar`, or `undefined` when it is longer than `maximum` units. A text whose escaped form is past the longest
+ * string of the runtime makes `JSON.stringify` throw a `RangeError`: it is longer than every bound of a stored value. */
+function scalarTextWithin(scalar: null | boolean | number | bigint | string, maximum: number): string | undefined {
+  if (typeof scalar === "string" && scalar.length > maximum) {
+    return undefined;
+  }
+
+  try {
+    return scalarText(scalar);
+  } catch (error) {
+    if (error instanceof RangeError) {
+      return undefined;
+    }
+
+    throw error;
+  }
+}
+
+/** `writeJsonText` in pieces, but `undefined` as soon as the text is longer than `maximum` UTF-8 bytes, before its parts are
+ * joined. The join of the parts is one piece. */
+export function* writeJsonTextInPieces(value: WireValue, maximum: number, work: WalkWork): Pieces<string | undefined> {
   if (value === null || typeof value !== "object") {
-    return scalarText(value);
+    const text = scalarTextWithin(value, maximum);
+
+    return text === undefined || utf8Length(text) > maximum ? undefined : text;
   }
 
   const parts: string[] = [];
   const stack: WriteFrame[] = [frameOf(value)];
 
   parts.push(Array.isArray(value) ? "[" : "{");
+  let length = 1;
+
+  /** Adds `part`; `false` when the text is then longer than `maximum`. */
+  const add = (part: string): boolean => {
+    parts.push(part);
+    length += utf8Length(part);
+
+    return length <= maximum;
+  };
 
   while (stack.length > 0) {
+    if (work.pausesAfterPart()) {
+      yield;
+      work.goesOn();
+    }
+
     const frame = stack[stack.length - 1];
 
     if (frame === undefined) {
@@ -494,13 +568,16 @@ export function writeJsonText(value: WireValue): string {
     const count = frame.kind === "ARRAY" ? frame.items.length : frame.keys.length;
 
     if (frame.index >= count) {
-      parts.push(frame.kind === "ARRAY" ? "]" : "}");
+      if (!add(frame.kind === "ARRAY" ? "]" : "}")) {
+        return undefined;
+      }
+
       stack.pop();
       continue;
     }
 
-    if (frame.index > 0) {
-      parts.push(",");
+    if (frame.index > 0 && !add(",")) {
+      return undefined;
     }
 
     let member: WireValue;
@@ -512,7 +589,12 @@ export function writeJsonText(value: WireValue): string {
       // SAFETY: `frame.index` is below the number of keys, and each key names a member of `frame.members`.
       const key = frame.keys[frame.index] as string;
 
-      parts.push(JSON.stringify(key), ":");
+      const keyText = scalarTextWithin(key, maximum);
+
+      if (keyText === undefined || !add(keyText) || !add(":")) {
+        return undefined;
+      }
+
       // SAFETY: the key names a member of `frame.members`.
       member = frame.members[key] as WireValue;
     }
@@ -520,11 +602,19 @@ export function writeJsonText(value: WireValue): string {
     frame.index += 1;
 
     if (member === null || typeof member !== "object") {
-      parts.push(scalarText(member));
+      const text = scalarTextWithin(member, maximum);
+
+      if (text === undefined || !add(text)) {
+        return undefined;
+      }
+
       continue;
     }
 
-    parts.push(Array.isArray(member) ? "[" : "{");
+    if (!add(Array.isArray(member) ? "[" : "{")) {
+      return undefined;
+    }
+
     stack.push(frameOf(member));
   }
 

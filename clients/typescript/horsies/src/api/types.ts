@@ -816,13 +816,13 @@ export interface StepNotInGraph extends FlatReason<"STEP_NOT_IN_GRAPH", "NEVER">
 export interface StepNotRecordedYet extends FlatReason<"STEP_NOT_RECORDED_YET", "AFTER_TARGET_STATE_CHANGE"> {}
 /** The graph waits for its first wake-up to build its nodes. */
 export interface GraphNotBuiltYet extends FlatReason<"GRAPH_NOT_BUILT_YET", "AFTER_TARGET_STATE_CHANGE"> {}
-/** (`feed.read`) Retention dropped unread events; resume from `lowestPosition`. */
+/** (`feed.acknowledgeAndRead`) Retention dropped unread events; resume from `lowestPosition`. */
 export interface FeedGap extends FlatReason<"FEED_GAP", "NEVER"> {
   readonly lowestPosition: FeedPosition;
 }
 /** No feed reader has this name. */
 export interface FeedReaderNotRegistered extends FlatReason<"FEED_READER_NOT_REGISTERED", "AFTER_TARGET_STATE_CHANGE"> {}
-/** (`feed.read`) `after` is ahead of every position that the reader was given. */
+/** (`feed.acknowledgeAndRead`) `acknowledgeTo` is ahead of every position that the reader was given. */
 export interface FeedPositionAheadOfReader extends FlatReason<"FEED_POSITION_AHEAD_OF_READER", "AFTER_CALL_CHANGE"> {}
 /** No worker has this id. */
 export interface WorkerNotFound extends FlatReason<"WORKER_NOT_FOUND", "NEVER"> {}
@@ -2078,7 +2078,7 @@ export type FeedEvent =
   | ChildProcessIncidentEvent
   | ScheduleFireRefusedEvent
   | HeldCallRefusedEvent;
-/** An event with its own `position`: pass it as `after` to resume at the next event. */
+/** An event with its own `position`: pass it as `acknowledgeTo` to resume at the next event. */
 export interface EventAtPosition<E> {
   readonly event: E;
   readonly position: FeedPosition;
@@ -2530,7 +2530,7 @@ export interface ReaderNotRemoved<Why extends Reason = FeedUnregisterReason> ext
 export interface MaybeReaderRemoved extends Outcome<"MAYBE_READER_REMOVED"> {
   readonly reason: LostReply<"SAME_CALL_AGAIN">;
 }
-/** An event with its own `position`: pass it as `after` to resume at the next event. */
+/** An event with its own `position`: pass it as `acknowledgeTo` to resume at the next event. */
 export interface EventAtPosition<E> {
   readonly event: E;
   readonly position: FeedPosition;
@@ -2546,7 +2546,7 @@ export interface FeedWindow extends Outcome<"FEED_WINDOW"> {
 export interface FeedEmpty extends Outcome<"FEED_EMPTY"> {
   readonly position: FeedPosition;
 }
-/** `feed.read` acknowledges `after`; its reply was lost, so the acknowledgment may have happened and no events came
+/** `feed.acknowledgeAndRead` acknowledges `acknowledgeTo`; its reply was lost, so the acknowledgment may have happened and no events came
  * back. The same call again is safe. */
 export interface MaybeAcknowledged extends Outcome<"MAYBE_ACKNOWLEDGED"> {
   readonly reason: LostReply<"SAME_CALL_AGAIN">;
@@ -5858,16 +5858,20 @@ export interface Limits {
 
 /** The event feed: every event in transaction order. A registered reader keeps its unread events for up to `maxLag`. */
 export interface Feed {
-  /** Registers a durable reader at `start` (exclusive, as `read`'s `after`). `maxLag` (>= 1 minute): retention keeps
-   * unread events that long, then `read` can answer `FEED_GAP`. */
+  /** Registers a durable reader at `start` (exclusive). `maxLag` (>= 1 minute): retention keeps
+   * unread events that long, then `acknowledgeAndRead` can answer `FEED_GAP`. */
   register(
     name: string,
     options: { readonly start: FeedStart | FeedPosition; readonly maxLag: Duration },
   ): Promise<FeedRegisterOutcome>;
   unregister(name: string): Promise<FeedUnregisterOutcome>;
-  /** Reads at most 1,000 events after `after`, waiting up to `maxWait` (> 0). `after` acknowledges the events up to it,
-   * so a reader that saves the position of an event and crashes resumes at the next event, none lost or repeated. */
-  read(name: string, options: { readonly after: FeedPosition; readonly maxWait: Duration }): Promise<FeedReadOutcome>;
+  /** Acknowledges the events up to `acknowledgeTo`, then reads at most 1,000 events after it, waiting up to `maxWait`
+   * (> 0). Retention may drop every event up to `acknowledgeTo`: pass only the position of the last event that you
+   * processed. A reader that saves the position of an event and crashes resumes at the next event, none lost or repeated. */
+  acknowledgeAndRead(
+    name: string,
+    options: { readonly acknowledgeTo: FeedPosition; readonly maxWait: Duration },
+  ): Promise<FeedReadOutcome>;
   /** Every fact below this position is final. */
   currentPosition(): Promise<Found<FeedPosition> | NotRead<OpsReadFaults>>;
 }

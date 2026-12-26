@@ -1407,7 +1407,7 @@ type FeedEvent = (
 
 @final
 class EventAtPosition[E]:
-    """An event with its own `position`: pass it as `after` to resume at the next event."""
+    """An event with its own `position`: pass it as `acknowledge_to` to resume at the next event."""
     @property
     def event(self) -> E: ...
     @property
