@@ -285,6 +285,7 @@ def test_fire_refusal_code_has_the_codes_of_the_list_of_the_fires_and_of_the_fee
     assert codes == set(get_args(cat_events.FireRefusalNotice.__value__))
 
 
+# SAFETY: a type hint has no type of its own; `get_origin` and `get_args` read any hint, and a hint with no `Literal` gives no text.
 def _texts_of(hint: object) -> set[str]:
     """The texts of each `Literal` in the type `hint`, also inside a union or a sequence."""
     if get_origin(hint) is Literal:
