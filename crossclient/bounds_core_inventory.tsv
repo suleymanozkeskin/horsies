@@ -234,7 +234,7 @@ core/src/core/codec/strict.rs	PYTHON_FIXED_EXPONENTS	std::ops::RangeInclusive<i3
 core/src/core/codec/strict.rs	STORED_FLOAT_TEXT_MAXIMUM	usize	24	no
 core/src/core/codec/strict.rs	ZEROS	&str	"000000000000000"	no
 core/src/core/codec/strict/oracle.rs	PYTHON_FIXED_EXPONENTS	std::ops::RangeInclusive<i32>	-4..=15	no
-core/src/core/codec/strict_read.rs	MAX_INT_DIGITS	usize	4300	no
+core/src/core/codec/strict_read.rs	MAX_INT_DIGITS	usize	4300	yes
 core/src/core/codec/strict_read.rs	MAX_JSON_DEPTH	usize	300	yes
 core/src/core/codec/strict_read.rs	STREAM_READ_BYTES	usize	64 * 1024	no
 core/src/core/codec/user_value.rs	MAX_ENGINE_LEVELS	usize	16	no

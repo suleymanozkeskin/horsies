@@ -6,8 +6,10 @@ import { NODE_CHILD_KEYS, NODE_SIGNAL_KEYS, NODE_SLEEP_KEYS, NODE_TASK_KEYS, req
 import { GRAPH_BLUEPRINT_DATA_VERSION } from "../_catalog/defaults.ts";
 import { writeJsonText } from "./json_text.ts";
 import type { WireValue } from "./json_text.ts";
-import { asSchemaInternal, memberOf, toWireJsonValue } from "./schema.ts";
+import { WalkWork, atOnce } from "./pieces.ts";
+import { asSchemaInternal, memberOf, wireInPieces } from "./schema.ts";
 import type { SchemaInternal } from "./schema.ts";
+import { isOptionalSchema } from "./schema_nodes.ts";
 import { callerSite, type SourceSite } from "./caller_site.ts";
 import { durationToMicros } from "./units.ts";
 import type { RunLimitInternal } from "./definitions.ts";
@@ -372,6 +374,8 @@ function objectFieldsOf(schema: SchemaInternal<unknown>): Readonly<Record<string
       return kind.fields;
     case "optional":
       return objectFieldsOf(kind.inner);
+    case "recursive":
+      return objectFieldsOf(kind.recursion.body);
     case "array":
     case "bool":
     case "bytes":
@@ -399,16 +403,16 @@ function objectFieldsOf(schema: SchemaInternal<unknown>): Readonly<Record<string
 }
 
 /** The wire value of `value` under `schema`. A value that does not fit is a defect of the graph code: the types allow no
- * such value. */
-function staticWire(schema: SchemaInternal<unknown>, value: unknown, path: string): WireValue {
+ * such value. `depth`: the objects that the stored input puts around the value. */
+function staticWire(schema: SchemaInternal<unknown>, value: unknown, path: string, depth: number): WireValue {
   rejectNestedBindings(value);
-  const wire = toWireJsonValue(schema, value, path);
+  const wire = atOnce(wireInPieces(schema, value, new WalkWork(undefined), path, depth));
 
   if (!wire.ok) {
     throw new HorsiesDefect("GraphBuilder", `a node input does not fit its schema: ${wire.error.message}`);
   }
 
-  // SAFETY: `toWireJsonValue` gives a value that `writeJsonText` takes.
+  // SAFETY: `wireInPieces` gives a value that `writeJsonText` takes.
   return wire.value as WireValue;
 }
 
@@ -456,8 +460,9 @@ function splitInputAndBindings(schema: SchemaInternal<unknown>, input: unknown, 
       if (placeholder !== null) {
         requireBindingBuilder(placeholder, builder);
         bindings.push(toBindingJson(key, placeholder));
-      } else if (val !== undefined) {
-        staticObj[key] = staticWire(fieldSchema, val, `$.${key}`);
+      } else if (val !== undefined || isOptionalSchema(fieldSchema)) {
+        // The input object is one level around each member. An absent optional member is written `null`, as a send writes it.
+        staticObj[key] = staticWire(fieldSchema, val, `$.${key}`, 1);
       }
     }
 
@@ -470,7 +475,7 @@ function splitInputAndBindings(schema: SchemaInternal<unknown>, input: unknown, 
   }
 
   return {
-    staticInputJson: writeJsonText(staticWire(schema, input, "$")),
+    staticInputJson: writeJsonText(staticWire(schema, input, "$", 0)),
     bindings: [],
   };
 }
@@ -478,9 +483,19 @@ function splitInputAndBindings(schema: SchemaInternal<unknown>, input: unknown, 
 /** A node value or outcome is a stand-in for a whole member of an input: refuse one inside a nested value. */
 function rejectNestedBindings(val: unknown): void {
   const pending: unknown[] = [val];
+  // A value with a cycle is walked one time; its schema refuses it when it is written.
+  const walked = new Set<object>();
 
   while (pending.length > 0) {
     const item = pending.pop();
+
+    if (typeof item === "object" && item !== null) {
+      if (walked.has(item)) {
+        continue;
+      }
+
+      walked.add(item);
+    }
 
     if (extractBinding(item) !== null) {
       throw new GraphBuildMistake(
