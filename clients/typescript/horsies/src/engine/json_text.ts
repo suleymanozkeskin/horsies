@@ -64,20 +64,54 @@ export function keysInTextOrder(object: object): readonly string[] {
   return [...carried.filter((key) => inObject.has(key)), ...present.filter((key) => !inText.has(key))];
 }
 
-/** Whether `Object.keys` lists this key before the keys that are no array index. */
+/** Whether `Object.keys` lists this key before the keys that are no array index (`0..4294967294`). */
 function movesInObjectKeys(key: string): boolean {
-  return /^(?:0|[1-9]\d{0,9})$/u.test(key) && Number(key) < 4_294_967_295;
+  const len = key.length;
+
+  if (len === 0 || len > 10) {
+    return false;
+  }
+
+  const first = key.charCodeAt(0);
+
+  if (len === 1) {
+    return first >= 0x30 && first <= 0x39;
+  }
+
+  if (first < 0x31 || first > 0x39) {
+    return false;
+  }
+
+  for (let i = 1; i < len; i += 1) {
+    const c = key.charCodeAt(i);
+
+    if (c < 0x30 || c > 0x39) {
+      return false;
+    }
+  }
+
+  return len < 10 || Number(key) < 4_294_967_295;
 }
 
 /** Sets `key` as an own member (a key `__proto__` is a member, never the prototype). */
-export function defineMember(target: object, key: string, value: unknown): void {
-  Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true });
+export function defineMember(target: Record<string, unknown>, key: string, value: unknown): void {
+  if (key === "__proto__") {
+    Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true });
+  } else {
+    target[key] = value;
+  }
 }
 
 /** Records the key order of `object` beside its members, when `Object.keys` would list the keys in another order. */
 export function defineKeyOrder(object: object, keys: readonly string[]): void {
-  if (keys.some(movesInObjectKeys)) {
-    Object.defineProperty(object, KEY_ORDER, { value: Object.freeze([...keys]), enumerable: false });
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i];
+
+    if (key !== undefined && movesInObjectKeys(key)) {
+      Object.defineProperty(object, KEY_ORDER, { value: Object.freeze([...keys]), enumerable: false });
+
+      return;
+    }
   }
 }
 
@@ -100,13 +134,11 @@ type ReadFrame =
   | { readonly kind: "OBJECT"; readonly members: Record<string, unknown>; readonly keys: string[]; key: string | null };
 
 const NUMBER_TEXT = /-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/uy;
-const SPACE = new Set([" ", "\t", "\n", "\r"]);
-
-/** The letters that a one-letter escape names (`\n`, `\"`). */
-const SIMPLE_ESCAPES = new Set(['"', "\\", "/", "b", "f", "n", "r", "t"]);
 
 const QUOTE = 0x22;
 const BACKSLASH = 0x5c;
+const MIN_SAFE_BIGINT = BigInt(Number.MIN_SAFE_INTEGER);
+const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
 
 /** The first character code that is no control character. */
 const FIRST_PRINTABLE = 0x20;
@@ -122,12 +154,25 @@ function isLowSurrogate(unit: number): boolean {
 /** The number of a number literal: an integer as `number` (or `bigint` above the safe range), a float as `number` (or
  * an `IntegralFloat` for a whole value). */
 function numberOfLiteral(literal: string): unknown {
-  if (!/[.eE]/u.test(literal)) {
+  let isFloat = false;
+
+  for (let i = 0; i < literal.length; i += 1) {
+    const c = literal.charCodeAt(i);
+
+    if (c === 0x2e || c === 0x65 || c === 0x45) {
+      isFloat = true;
+      break;
+    }
+  }
+
+  if (!isFloat) {
+    if (literal.length <= 15) {
+      return Number(literal) + 0;
+    }
+
     const integer = BigInt(literal);
 
-    return integer >= BigInt(Number.MIN_SAFE_INTEGER) && integer <= BigInt(Number.MAX_SAFE_INTEGER)
-      ? Number(integer)
-      : integer;
+    return integer >= MIN_SAFE_BIGINT && integer <= MAX_SAFE_BIGINT ? Number(integer) : integer;
   }
 
   const float = Number(literal);
@@ -148,9 +193,21 @@ class Reader {
   }
 
   skipSpace(): void {
-    while (this.position < this.text.length && SPACE.has(this.text.charAt(this.position))) {
-      this.position += 1;
+    const text = this.text;
+    const len = text.length;
+    let pos = this.position;
+
+    while (pos < len) {
+      const c = text.charCodeAt(pos);
+
+      if (c !== 0x20 && c !== 0x09 && c !== 0x0a && c !== 0x0d) {
+        break;
+      }
+
+      pos += 1;
     }
+
+    this.position = pos;
   }
 
   peek(): string {
@@ -179,86 +236,148 @@ class Reader {
   }
 
   hex4(): number {
-    const digits = this.text.slice(this.position, this.position + 4);
+    const pos = this.position;
 
-    if (!/^[0-9a-fA-F]{4}$/u.test(digits)) {
-      throw new JsonRefused(`a bad \\u escape at character ${this.position}`);
+    if (pos + 4 > this.text.length) {
+      throw new JsonRefused(`a bad \\u escape at character ${pos}`);
     }
 
-    this.position += 4;
+    let value = 0;
 
-    return Number.parseInt(digits, 16);
-  }
+    for (let i = 0; i < 4; i += 1) {
+      const c = this.text.charCodeAt(pos + i);
+      let digit: number;
 
-  /** Moves past the escape after a backslash. A bad escape and a lone surrogate are refused. */
-  skipEscape(): void {
-    const letter = this.peek();
-
-    this.position += 1;
-
-    if (letter !== "u") {
-      if (!SIMPLE_ESCAPES.has(letter)) {
-        throw new JsonRefused(`a bad escape at character ${this.position - 1}`);
+      if (c >= 0x30 && c <= 0x39) {
+        digit = c - 0x30;
+      } else if (c >= 0x41 && c <= 0x46) {
+        digit = c - 0x41 + 10;
+      } else if (c >= 0x61 && c <= 0x66) {
+        digit = c - 0x61 + 10;
+      } else {
+        throw new JsonRefused(`a bad \\u escape at character ${pos}`);
       }
 
-      return;
+      value = (value << 4) | digit;
     }
 
-    const unit = this.hex4();
+    this.position = pos + 4;
 
-    if (isLowSurrogate(unit)) {
-      throw new JsonRefused("JSON string holds a lone surrogate");
+    return value;
+  }
+
+  /** Reads and validates the escape after a backslash. A bad escape and a lone surrogate are refused. */
+  readEscape(): string {
+    if (this.position >= this.text.length) {
+      throw new JsonRefused(`a bad escape at character ${this.position}`);
     }
 
-    if (!isHighSurrogate(unit)) {
-      return;
-    }
+    const code = this.text.charCodeAt(this.position);
 
-    if (!this.text.startsWith("\\u", this.position)) {
-      throw new JsonRefused("JSON string holds a lone surrogate");
-    }
+    this.position += 1;
 
-    this.position += 2;
+    switch (code) {
+      case 0x22:
+        return '"';
+      case 0x5c:
+        return "\\";
+      case 0x2f:
+        return "/";
+      case 0x62:
+        return "\b";
+      case 0x66:
+        return "\f";
+      case 0x6e:
+        return "\n";
+      case 0x72:
+        return "\r";
+      case 0x74:
+        return "\t";
+      case 0x75: {
+        const unit = this.hex4();
 
-    if (!isLowSurrogate(this.hex4())) {
-      throw new JsonRefused("JSON string holds a lone surrogate");
+        if (isLowSurrogate(unit)) {
+          throw new JsonRefused("JSON string holds a lone surrogate");
+        }
+
+        if (!isHighSurrogate(unit)) {
+          return String.fromCharCode(unit);
+        }
+
+        if (!this.text.startsWith("\\u", this.position)) {
+          throw new JsonRefused("JSON string holds a lone surrogate");
+        }
+
+        this.position += 2;
+
+        const low = this.hex4();
+
+        if (!isLowSurrogate(low)) {
+          throw new JsonRefused("JSON string holds a lone surrogate");
+        }
+
+        return String.fromCharCode(unit, low);
+      }
+
+      default:
+        throw new JsonRefused(`a bad escape at character ${this.position - 1}`);
     }
   }
 
-  /** Moves past a string, from its first quote past its last one, and refuses what strict JSON does not take. */
-  skipString(): void {
+  /** Reads a strict JSON string directly without per-string `JSON.parse` calls. */
+  string(): string {
+    const text = this.text;
+    const len = text.length;
+
     this.position += 1;
 
-    while (this.position < this.text.length) {
-      const code = this.text.charCodeAt(this.position);
+    let segStart = this.position;
+    let parts: string[] | undefined;
+
+    while (this.position < len) {
+      const code = text.charCodeAt(this.position);
 
       if (code < FIRST_PRINTABLE) {
         throw new JsonRefused(`a control character in a string at character ${this.position}`);
       }
 
-      this.position += 1;
-
       if (code === QUOTE) {
-        return;
+        const end = this.position;
+
+        this.position = end + 1;
+
+        if (parts === undefined) {
+          return text.slice(segStart, end);
+        }
+
+        if (end > segStart) {
+          parts.push(text.slice(segStart, end));
+        }
+
+        return parts.join("");
       }
 
       if (code === BACKSLASH) {
-        this.skipEscape();
+        const bsPos = this.position;
+
+        if (parts === undefined) {
+          parts = [];
+        }
+
+        if (bsPos > segStart) {
+          parts.push(text.slice(segStart, bsPos));
+        }
+
+        this.position = bsPos + 1;
+        parts.push(this.readEscape());
+        segStart = this.position;
+        continue;
       }
+
+      this.position += 1;
     }
 
     throw new JsonRefused("a string with no end");
-  }
-
-  /** The string at the position. `JSON.parse` gives its characters in one step: a text of some megabytes that is put
-   * together from single characters takes many times its size, and a slice keeps the whole document in memory. */
-  string(): string {
-    const start = this.position;
-
-    this.skipString();
-
-    // SAFETY: the characters from `start` are one string that `skipString` found strict, so they parse as a string.
-    return JSON.parse(this.text.slice(start, this.position)) as string;
   }
 }
 
