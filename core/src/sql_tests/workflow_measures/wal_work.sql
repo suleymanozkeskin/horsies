@@ -7,7 +7,22 @@
 -- (checkpoints, running transactions) and records of the system catalogs
 -- (relfilenode below 16384: an autovacuum ANALYZE of a new database's
 -- catalogs) are left out.
+--
+-- A window runs from one position to a later one, and the server must have
+-- flushed its end: pg_walinspect fails for a window with no record. So a
+-- caller takes each position in two statements, on a connection in autocommit:
+-- SELECT bench_wal_mark(), whose commit writes a record and flushes the WAL up
+-- to it, then SELECT pg_current_wal_flush_lsn(). The mark writes no block, so
+-- the counts leave it out.
 CREATE EXTENSION IF NOT EXISTS pg_walinspect;
+
+CREATE FUNCTION bench_wal_mark()
+RETURNS void
+LANGUAGE sql VOLATILE AS $f$
+-- For the whole transaction: its commit must wait for the flush.
+SELECT set_config('synchronous_commit', 'on', true);
+SELECT pg_logical_emit_message(true, 'bench_wal_mark', '');
+$f$;
 
 CREATE FUNCTION bench_wal_work(p_from pg_lsn, p_to pg_lsn)
 RETURNS TABLE (records bigint, bytes_no_fpi bigint, fpi_bytes bigint, commits bigint, btree_entries bigint)
