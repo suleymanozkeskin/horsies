@@ -21,7 +21,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
-use proc_macro2::{Delimiter, TokenStream, TokenTree};
+use proc_macro2::{TokenStream, TokenTree};
+
+#[path = "common/production_sources.rs"]
+mod production_sources;
+
+use production_sources::{attribute_at, item_end, production_sources, ProductionSource};
 
 /// The source file of the one writer that composes its statement from parts.
 const COMPOSED_WRITER_FILE: &str = "workflow_engine/lifecycle/transitions.rs";
@@ -99,169 +104,52 @@ fn sql_functions(sql: &str) -> Vec<(String, String)> {
     found
 }
 
-fn is_cfg_test(attribute: &str) -> bool {
-    let compact: String = attribute.chars().filter(|ch| !ch.is_whitespace()).collect();
-    compact == "cfg(test)" || compact.starts_with("cfg(all(test,")
-}
-
-fn path_attribute(attribute: &str) -> Option<String> {
-    let value = attribute
-        .trim()
-        .strip_prefix("path")?
-        .trim()
-        .strip_prefix('=')?
-        .trim();
-    Some(value.strip_prefix('"')?.strip_suffix('"')?.to_owned())
-}
-
-fn module_file(declaring: &Path, name: &str, path: Option<&str>) -> PathBuf {
-    let parent = declaring.parent().expect("a source file has a directory");
-    if let Some(relative) = path {
-        return parent.join(relative);
-    }
-    let directory = match declaring.file_name().and_then(|n| n.to_str()) {
-        Some("lib.rs" | "mod.rs" | "main.rs") => parent.to_path_buf(),
-        _ => parent.join(declaring.file_stem().expect("a source file has a stem")),
-    };
-    let flat = directory.join(format!("{name}.rs"));
-    if flat.is_file() {
-        flat
-    } else {
-        directory.join(name).join("mod.rs")
-    }
-}
-
-/// The index after the item that starts at `start` (up to its `;` or its braces).
-fn item_end(tokens: &[TokenTree], start: usize) -> usize {
-    let mut at = start;
-    while at < tokens.len() {
-        match &tokens[at] {
-            TokenTree::Group(group) if group.delimiter() == Delimiter::Brace => return at + 1,
-            TokenTree::Punct(punct) if punct.as_char() == ';' => return at + 1,
-            _ => at += 1,
-        }
-    }
-    tokens.len()
-}
-
-/// Adds the literals and names of `stream` to `unit`, opens one unit for each `fn`,
-/// and collects the out-of-line modules. Skips every item gated by `#[cfg(test)]`.
-fn collect(
-    stream: TokenStream,
-    file: &Path,
-    unit: &mut Unit,
-    units: &mut Vec<Unit>,
-    children: &mut Vec<PathBuf>,
-) {
+/// Adds the literals and names of `stream` to `unit`, and opens one unit for each `fn`.
+fn collect(stream: TokenStream, file: &str, unit: &mut Unit, units: &mut Vec<Unit>) {
     let tokens: Vec<TokenTree> = stream.into_iter().collect();
     let mut at = 0;
-    let mut gated = false;
-    let mut path: Option<String> = None;
     while at < tokens.len() {
-        if let (TokenTree::Punct(hash), Some(TokenTree::Group(group))) =
-            (&tokens[at], tokens.get(at + 1))
-        {
-            if hash.as_char() == '#' && group.delimiter() == Delimiter::Bracket {
-                let text = group.stream().to_string();
-                gated |= is_cfg_test(&text);
-                path = path_attribute(&text).or(path);
-                at += 2;
-                continue;
-            }
-        }
-        if gated {
-            at = item_end(&tokens, at);
-            gated = false;
-            path = None;
+        if attribute_at(&tokens, at).is_some() {
+            at += 2;
             continue;
         }
-        match &tokens[at] {
-            TokenTree::Ident(word) if word == "mod" => {
-                if let (Some(TokenTree::Ident(name)), Some(after)) =
-                    (tokens.get(at + 1), tokens.get(at + 2))
-                {
-                    match after {
-                        TokenTree::Punct(semi) if semi.as_char() == ';' => {
-                            children.push(module_file(file, &name.to_string(), path.as_deref()));
-                            path = None;
-                            at += 3;
-                            continue;
-                        }
-                        TokenTree::Group(body) if body.delimiter() == Delimiter::Brace => {
-                            collect(body.stream(), file, unit, units, children);
-                            path = None;
-                            at += 3;
-                            continue;
-                        }
-                        _ => {}
-                    }
-                }
-                at += 1;
-            }
-            TokenTree::Ident(word) if word == "fn" => {
-                let Some(TokenTree::Ident(name)) = tokens.get(at + 1) else {
-                    at += 1;
-                    continue;
-                };
+        match (&tokens[at], tokens.get(at + 1)) {
+            (TokenTree::Ident(word), Some(TokenTree::Ident(name))) if word == "fn" => {
                 let end = item_end(&tokens, at);
-                let mut own = Unit::new(format!("{}::{}", file.display(), name));
+                let mut own = Unit::new(format!("{file}::{name}"));
                 for token in &tokens[at..end] {
                     if let TokenTree::Group(group) = token {
-                        collect(group.stream(), file, &mut own, units, children);
+                        collect(group.stream(), file, &mut own, units);
                     }
                 }
                 units.push(own);
-                path = None;
                 at = end;
+                continue;
             }
-            TokenTree::Ident(word) => {
+            (TokenTree::Ident(word), _) => {
                 unit.names.insert(word.to_string());
-                at += 1;
             }
-            TokenTree::Literal(literal) => {
+            (TokenTree::Literal(literal), _) => {
                 let raw = literal.to_string();
                 if raw.starts_with('"') || raw.starts_with('r') {
                     unit.literals.push(raw);
                 }
-                at += 1;
             }
-            TokenTree::Group(group) => {
-                collect(group.stream(), file, unit, units, children);
-                at += 1;
-            }
-            TokenTree::Punct(_) => at += 1,
+            (TokenTree::Group(group), _) => collect(group.stream(), file, unit, units),
+            (TokenTree::Punct(_), _) => {}
         }
+        at += 1;
     }
 }
 
-/// The production units of every file of the module tree under `src_dir`
-/// (test support and the SQL test directory excluded), one extra unit per
-/// file for what lies outside any function.
+/// The production units of every file of the module tree under `src_dir`, one extra unit
+/// per file for what lies outside any function.
 fn production_units(src_dir: &Path) -> Vec<(String, Unit)> {
-    let mut queue = vec![src_dir.join("lib.rs")];
-    let mut visited = BTreeSet::new();
     let mut all = Vec::new();
-    while let Some(file) = queue.pop() {
-        if !visited.insert(file.clone()) {
-            continue;
-        }
-        let relative = file
-            .strip_prefix(src_dir)
-            .expect("a module file is under src/")
-            .to_string_lossy()
-            .replace('\\', "/");
-        if relative.starts_with("sql_tests/") || relative.starts_with("test_support/") {
-            continue;
-        }
-        let source = fs::read_to_string(&file)
-            .unwrap_or_else(|err| panic!("read module {}: {err}", file.display()));
-        let stream = TokenStream::from_str(&source)
-            .unwrap_or_else(|err| panic!("lex module {}: {err}", file.display()));
+    for ProductionSource { relative, tokens } in production_sources(src_dir) {
         let mut outside = Unit::new(format!("{relative}::(outside functions)"));
         let mut units = Vec::new();
-        let mut children = Vec::new();
-        collect(stream, &file, &mut outside, &mut units, &mut children);
-        queue.extend(children);
+        collect(tokens, &relative, &mut outside, &mut units);
         for unit in units.into_iter().chain([outside]) {
             all.push((relative.clone(), unit));
         }
@@ -448,13 +336,11 @@ fn a_rust_writer_with_no_raise_or_no_notice_is_found() {
     "#;
     let mut outside = Unit::new("demo::(outside functions)".to_owned());
     let mut units = Vec::new();
-    let mut children = Vec::new();
     collect(
         TokenStream::from_str(source).expect("lex"),
-        Path::new("demo.rs"),
+        "demo.rs",
         &mut outside,
         &mut units,
-        &mut children,
     );
     let named: Vec<(String, Unit)> = units
         .into_iter()
