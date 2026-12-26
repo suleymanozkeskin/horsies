@@ -59,8 +59,9 @@
 //!
 //! The bound of the closed-label series is the sum, over the counters, of
 //! the product of the sizes of their label sets (`catalog_snapshot.txt`):
-//! 595 series of 26 worker counters, at most 399 for one counter
-//! (`horsies.held_calls.refused`: 7 calls × 57 codes),
+//! 196 series of 25 worker counters, the series of
+//! `horsies.held_calls.refused` (7 calls × each code that an apply can store
+//! and `(unlisted)`), which is the largest counter,
 //! and 8 series of the fleet collector counter. A test holds these numbers,
 //! and that each product is under [`MAX_SERIES_PER_METRIC`], so a zero
 //! series never takes the place of a sampled series.
