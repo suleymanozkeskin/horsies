@@ -145,16 +145,31 @@ A connection that keeps its session holds the statements of the hot paths prepar
 
 When a connection holds 224 leaf statements and needs one more, it closes the one that it used longest ago. A statement that is not held is prepared again at its next use: one more round trip and one more plan. No answer changes.
 
-Memory of one prepared statement in its server process, measured with PostgreSQL 18.2:
+Memory of one prepared statement in its server process, measured with PostgreSQL 18:
 
 | Statement | Memory |
 |-----------|--------|
 | A read by a whole primary key | 20 kB |
-| An update of a workflow run row | 38 kB |
-| The linger read of a wake-up | 173 kB |
-| The look for an accepted stop of a run | 41 kB |
+| An update of a workflow run row | 36 kB |
+| The look for an accepted stop of a run | 40 kB |
+| The linger read of a wake-up | 163 kB |
+| The end of a failed inline step attempt | 167 kB |
+| The input read of a plain task | 195 kB |
+| The begin of a new inline step | 263 kB |
+| The input read of a step attempt | 323 kB |
+| The end of a successful inline step attempt | 327 kB |
 
-The 28 texts of one leaf take about 1 MB. A connection that works for two retention classes holds about 4 MB, and a connection at the bound holds about 8 MB. This memory is private to the server process of the connection: it is not part of `shared_buffers`.
+The 28 texts of one leaf take 2.6 MB together. A connection holds only the statements that it ran:
+
+| A worker connection that ran every statement | Memory |
+|-----------|--------|
+| For one leaf of a retention class of plain tasks: 1 text | 0.2 MB |
+| For one leaf of a retention class of workflows: 26 texts | 2.3 MB |
+| At the bound | 21 MB |
+
+After a change of the period, a connection holds the statements of the new leaf beside those of the old one. The pool replaces a connection after `recycle_after` (30 minutes with no setting), and the new connection holds none.
+
+This memory is private to the server process of the connection: it is not part of `shared_buffers`. The plans of the statements inside the PL/pgSQL functions of horsies come on top: 5.8 MB for a connection that ran inline steps, measured in a new database.
 
 A connection through PgBouncer in transaction mode prepares none of these statements.
 
