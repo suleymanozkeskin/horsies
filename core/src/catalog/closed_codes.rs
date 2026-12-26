@@ -1021,10 +1021,11 @@ pub enum DeployCode {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 }
 
 impl DeployCode {
-    pub const ALL: [Self; 78] = [
+    pub const ALL: [Self; 79] = [
         Self::DatabaseServerDiskFull,
         Self::DatabaseAuthenticationRefused,
         Self::DatabasePermissionDenied,
@@ -1103,6 +1104,7 @@ impl DeployCode {
         Self::DatabaseConnectionVariableRefused,
         Self::DatabasePasswordMissing,
         Self::DatabaseAuthenticationFailedInClient,
+        Self::DatabasePartitionMissing,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -1195,6 +1197,7 @@ impl DeployCode {
             Self::DatabaseAuthenticationFailedInClient => {
                 "DATABASE_AUTHENTICATION_FAILED_IN_CLIENT"
             }
+            Self::DatabasePartitionMissing => "DATABASE_PARTITION_MISSING",
         }
     }
 
@@ -1294,6 +1297,7 @@ impl DeployCode {
             "DATABASE_AUTHENTICATION_FAILED_IN_CLIENT" => {
                 Some(Self::DatabaseAuthenticationFailedInClient)
             }
+            "DATABASE_PARTITION_MISSING" => Some(Self::DatabasePartitionMissing),
             _ => None,
         }
     }
@@ -3652,7 +3656,7 @@ mod tests {
         assert_eq!(CancelCause::ALL.len(), 11);
         assert_eq!(DeadlineCause::ALL.len(), 6);
         assert_eq!(TransientCode::ALL.len(), 30);
-        assert_eq!(DeployCode::ALL.len(), 78);
+        assert_eq!(DeployCode::ALL.len(), 79);
         assert_eq!(InvalidCallCode::ALL.len(), 52);
         assert_eq!(RetryCondition::ALL.len(), 10);
         assert_eq!(RunEndKind::ALL.len(), 4);

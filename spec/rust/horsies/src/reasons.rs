@@ -226,6 +226,8 @@ pub enum DeployCode {
     DatabasePasswordMissing,
     /// The client could not complete the login exchange the server asked for. The detail names what to check.
     DatabaseAuthenticationFailedInClient,
+    /// A required partition of a live run's window is missing and partition maintenance does not cover that window.
+    DatabasePartitionMissing,
 }
 
 /// The causes of an [`InvalidCall`]: a value refused at the boundary. Nothing was written.
