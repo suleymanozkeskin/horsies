@@ -29,7 +29,7 @@ use horsies_core::events::{encode_event, AnyEvent, FeedNotice};
 use horsies_core::host::step_statements::run_step_statement;
 use horsies_core::host::HostLoop;
 use horsies_core::host::{
-    current_attempt, current_run, returned_step_output, returned_workflow_output,
+    current_attempt, current_run, refused_return, returned_step_output, returned_workflow_output,
     run_cancel_signal, run_task_attempt, with_host_callback_mark, AppCodeParts, AppCodec,
     AsyncTaskFn, BlockingTaskFn, ChildHookFailure, ChildStartFacts, ChildStartFuture,
     ChildStartHook, CustomCode, DatabaseStepBody, DatabaseStepBodyError, DatabaseStepFuture,
@@ -41,7 +41,7 @@ use horsies_core::host::{
     ReturnedFailedOutcome, RunHandleRefused, StoredValueOwner, StoredValueTypeCheck, TaskError,
     TaskErrorCode, TaskErrorKind, TaskMetadata, TaskRegistrationRefused, TaskRegistry,
     TextGraphBuilder, TypeMismatch, UnhandledFailedOutcome, UnhandledMaybeOutcome,
-    UnreadableRecord, WorkflowCode, WorkflowCodeKey, WorkflowVersionNumber, MAX_RESULT_VALUE_BYTES,
+    UnreadableRecord, WorkflowCode, WorkflowCodeKey, WorkflowVersionNumber,
 };
 use horsies_core::operations::CallOrigin;
 use horsies_core::refusal::{BoundedText, RegisteredName, RegisteredNameRefused};
@@ -1575,13 +1575,6 @@ fn decode_raw_task_result(py: Python<'_>, obj: &Py<PyAny>) -> RawTaskResult {
             },
             None => task_unhandled("task runner OK missing 'output'"),
         },
-        "OVER_BOUND" => {
-            if let Err(over) = ResultBlocks::with_bound(0).append(b"x") {
-                RawTaskResult::OverBound(over)
-            } else {
-                unreachable!("zero-bound ResultBlocks always rejects a non-empty append")
-            }
-        }
         "DECLARED_ERROR" => {
             let subject = "task runner result DECLARED_ERROR";
             let code = required_text(d, "error_code", subject);
@@ -1636,13 +1629,6 @@ fn decode_stand_in_result(py: Python<'_>, obj: &Py<PyAny>) -> StandInResult {
             },
             None => stand_in_unhandled("stand-in OK missing 'output'"),
         },
-        "OVER_BOUND" => StandInResult::Failed(StandInFailure {
-            error_code: OperationalCode::WorkerSerializationError.to_string(),
-            error_message: Some(format!(
-                "the result is above the {MAX_RESULT_VALUE_BYTES} byte bound"
-            )),
-            error_data: None,
-        }),
         "DECLARED_ERROR" => StandInResult::Failed(StandInFailure {
             error_code: required_text(d, "error_code", "stand-in result DECLARED_ERROR"),
             error_message: optional_text(d, "error_message", "stand-in result DECLARED_ERROR"),
@@ -1696,13 +1682,6 @@ fn decode_db_step_result(
                 "database step OK missing 'output'".to_owned(),
             )),
         },
-        "OVER_BOUND" => Err(DatabaseStepBodyError::Declared {
-            error_code: OperationalCode::WorkerSerializationError.to_string(),
-            error_message: Some(format!(
-                "the result is above the {MAX_RESULT_VALUE_BYTES} byte bound"
-            )),
-            error_data: None,
-        }),
         "DECLARED_ERROR" => Err(DatabaseStepBodyError::Declared {
             error_code: required_text(d, "error_code", "database step result DECLARED_ERROR"),
             error_message: optional_text(d, "error_message", "database step result DECLARED_ERROR"),
@@ -1829,6 +1808,13 @@ fn decode_durable_body_end(py: Python<'_>, obj: &Py<PyAny>) -> HostBodyEnd {
             )),
             message: BoundedText::new(&required_text(d, "message", "durable body result RAISED")),
         },
+        "RETURN_REFUSED" => {
+            let subject = "durable body result RETURN_REFUSED";
+            refused_return(
+                &required_text(d, "error_code", subject),
+                &required_text(d, "message", subject),
+            )
+        }
         "RECORD_UNREADABLE" => {
             let record_text = required_text(d, "record", "durable body result RECORD_UNREADABLE");
             let Some(record) = UnreadableRecord::from_name(&record_text) else {

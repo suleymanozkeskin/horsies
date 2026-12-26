@@ -8,12 +8,13 @@
 use std::io::{self, Read};
 use std::ops::Range;
 
+use crate::catalog::BuiltInCode;
 use crate::core::codec::{
     check_json_bytes_with, check_json_reader_with, check_user_value_text,
     task_result_to_json_string, JsonText, ReaderCheckError, StrictJsonError, TextRule,
     UserValueRefused, MAX_VALUE_JSON_DEPTH,
 };
-use crate::core::task::error::{OperationalCode, TaskError};
+use crate::core::task::error::TaskError;
 use crate::core::task::result::TaskResult;
 use crate::worker::executor::protocol::MAX_BODY_BYTES;
 
@@ -102,16 +103,14 @@ pub fn result_over_bound_message() -> String {
 }
 
 /// The task error of a result above [`MAX_RESULT_VALUE_BYTES`]:
-/// `WORKER_SERIALIZATION_ERROR` with [`result_over_bound_message`], and `data`
+/// `RESULT_TOO_LARGE` with [`result_over_bound_message`], and `data`
 /// with the `task_name`, `result_bytes_above` ([`MAX_RESULT_VALUE_BYTES`], a
 /// lower bound of the size of the result, not its size), `refused_outcome`,
 /// and `refused_error_code` for a refused error only. The one writer of its
 /// message and data. Pure.
 pub(crate) fn result_over_bound_error(task_name: &str, refused: &RefusedOutcome) -> TaskError {
-    let mut error = TaskError::built_in(
-        OperationalCode::WorkerSerializationError,
-        result_over_bound_message(),
-    );
+    let mut error =
+        TaskError::from_built_in_code(BuiltInCode::ResultTooLarge, result_over_bound_message());
     let mut data = serde_json::Map::new();
     let _no_earlier_name = data.insert(
         RESULT_OVER_BOUND_TASK_NAME_KEY.to_owned(),
@@ -158,7 +157,7 @@ pub fn result_over_bound_envelope_text(task_name: &str, refused: &RefusedOutcome
 }
 
 /// The output would pass the bound of its blocks. It carries no number: the
-/// child host writes the run's `WORKER_SERIALIZATION_ERROR` with its own
+/// child host writes the run's `RESULT_TOO_LARGE` with its own
 /// bound, [`MAX_RESULT_VALUE_BYTES`], so the bound of a client's blocks
 /// cannot change what is stored. Only an append of [`ResultBlocks`] makes
 /// one; a client passes it on.
@@ -193,6 +192,44 @@ pub enum OutputRefused {
     /// The checked text breaks a rule of a user value.
     #[error(transparent)]
     Value(UserValueRefused),
+}
+
+impl OutputRefused {
+    /// Where the fault of the output is. Pure.
+    pub(crate) const fn fault(&self) -> OutputFault {
+        match self {
+            Self::Text(refused) => OutputFault::of_text(refused),
+            Self::Value(_) => OutputFault::BreaksAValueRule,
+        }
+    }
+}
+
+/// Where the fault of a refused output is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OutputFault {
+    /// The text is no JSON. Its writer has the fault, and the value of the body
+    /// can be good.
+    NotJson,
+    /// The text is JSON, and its value breaks a rule of a stored value.
+    BreaksAValueRule,
+}
+
+impl OutputFault {
+    /// The fault of a text that the rule of a user value refused. Pure.
+    pub(crate) const fn of_text(refused: &StrictJsonError) -> Self {
+        match refused {
+            StrictJsonError::Empty
+            | StrictJsonError::NotUtf8 { .. }
+            | StrictJsonError::Syntax { .. } => Self::NotJson,
+            StrictJsonError::NonStandardConstant { .. }
+            | StrictJsonError::IntegerTooLong { .. }
+            | StrictJsonError::NonFiniteFloat { .. }
+            | StrictJsonError::LoneSurrogate { .. }
+            | StrictJsonError::TooDeep { .. }
+            | StrictJsonError::EngineKey { .. }
+            | StrictJsonError::DuplicateKey { .. } => Self::BreaksAValueRule,
+        }
+    }
 }
 
 /// The bytes of one JSON value, in blocks. Appended to, never changed.

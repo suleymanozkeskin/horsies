@@ -167,7 +167,7 @@ fn each_returned_output_is_judged_the_same_for_every_kind_of_body() {
         );
         let workflow = match returned_workflow_output(bytes()) {
             HostBodyEnd::Returned(_) => Judged::Stored,
-            HostBodyEnd::Raised { .. } => Judged::Refused,
+            HostBodyEnd::ReturnRefused { .. } => Judged::Refused,
             other => panic!("{name}: {other:?}"),
         };
         assert_eq!(workflow, output.judged, "{name}");

@@ -11,7 +11,7 @@
 //! - RFC 4648 standard base64 encode/decode matching Python
 //!   `base64.b64encode` / `base64.b64decode(..., validate=True)`.
 
-use horsies_core::values::{format_stored_float, STORED_FLOAT_TEXT_MAXIMUM};
+use horsies_core::values::{format_stored_float, FloatNotFinite, STORED_FLOAT_TEXT_MAXIMUM};
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 
@@ -118,14 +118,10 @@ pub(super) fn push_u64(out: &mut OutputBlocks, value: u64) -> Result<(), OverBou
     out.push(buf.format(value).as_bytes())
 }
 
-/// A float that JSON cannot write.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct NotFinite;
-
 /// What stopped a float write.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum FloatStop {
-    NotFinite(NotFinite),
+    NotFinite(FloatNotFinite),
     OverBound(OverBound),
 }
 
@@ -133,9 +129,8 @@ pub(super) enum FloatStop {
 /// allocations via the shared core writer (`horsies_core::values::format_stored_float`).
 #[inline]
 pub(super) fn push_float(out: &mut OutputBlocks, value: f64) -> Result<(), FloatStop> {
-    let mut stack = [0u8; STORED_FLOAT_TEXT_MAXIMUM];
-    let text =
-        format_stored_float(value, &mut stack).map_err(|_| FloatStop::NotFinite(NotFinite))?;
+    let mut buffer = [0u8; STORED_FLOAT_TEXT_MAXIMUM];
+    let text = format_stored_float(value, &mut buffer).map_err(FloatStop::NotFinite)?;
     out.push(text.as_bytes()).map_err(FloatStop::OverBound)
 }
 
@@ -463,6 +458,10 @@ mod tests {
             (9_999_999_999_999_998.0, "9999999999999998.0"),
             (1.23e100, "1.23e+100"),
             (1.23e-100, "1.23e-100"),
+            (-2.225_073_858_507_201_4e-308, "-2.2250738585072014e-308"),
+            // In the middle of two shortest texts: Python takes the even digit.
+            (2.0_f64.powi(-25), "2.9802322387695312e-08"),
+            (2.0_f64.powi(-24), "5.960464477539063e-08"),
         ] {
             let mut out = OutputBlocks::new(usize::MAX);
             push_float(&mut out, value).expect("finite and under the bound");
@@ -480,7 +479,7 @@ mod tests {
             let mut out = OutputBlocks::new(usize::MAX);
             assert_eq!(
                 push_float(&mut out, value),
-                Err(FloatStop::NotFinite(NotFinite))
+                Err(FloatStop::NotFinite(FloatNotFinite))
             );
             assert!(out.into_bytes().is_empty());
         }

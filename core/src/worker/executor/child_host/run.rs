@@ -20,29 +20,30 @@ use super::end_path::BlockingLatch;
 use super::host::ChildHostFacts;
 use super::link::FrameWriter;
 use super::panic::{catch_body_panic, panic_error, CatchPanic};
-use super::result_blocks::OkEnvelopeBlocks;
+use super::result_blocks::StoredValueBlocks;
 use super::role::as_blocking_body;
 use super::run_lease::HeldRuns;
 use super::run_work::{in_blocking_run, RunCancelSignal, SignalState};
 use crate::catalog::BuiltInCode;
 use crate::client::AttemptHandle;
-use crate::core::codec::user_value::{check_input_text, MAX_STORED_INPUT_VALUE_DEPTH};
-use crate::core::codec::{check_json_text, JsonText};
+use crate::core::codec::user_value::{
+    check_input_text, every_value_fits, MAX_STORED_INPUT_VALUE_DEPTH,
+};
+use crate::core::codec::{text_shape, JsonText};
 use crate::core::task::error::{OperationalCode, TaskError};
 use crate::core::task::execution::{MAX_CANCEL_GRACE_MICROS, MIN_CANCEL_GRACE_MICROS};
 use crate::core::task::fencing::{AttemptPlace, ClaimedPlace, TaskAttempt, TestRunPlace};
 use crate::core::task::fn_trait::{RawTaskResult, RegisteredTask, TaskModule};
 use crate::core::task::result::TaskResult;
-use crate::core::task::result_blocks::{
-    result_over_bound_envelope_text, RefusedOutcome, ResultBlocks,
-};
+use crate::core::task::result_blocks::{result_over_bound_error, RefusedOutcome, ResultBlocks};
 use crate::core::task::AttemptLineage;
 use crate::events::{AttemptNumber, MaxRetries, QueueName};
-use crate::host::returned_output::output_refused_message;
+use crate::host::returned_output::{code_of_fault, output_refused_message};
 use crate::host::{with_async_attempt, with_blocking_attempt, AppCode};
 use crate::telemetry::logged_step::LoggedStep;
 use crate::worker::executor::protocol::{
-    ResultEnvelopeText, RunEnd, RunWorkflow, StoredOptionsRefusal, TaskInputText, MAX_BODY_BYTES,
+    ReportedError, ReportedResult, ReportedValue, RunEnd, RunWorkflow, StoredOptionsRefusal,
+    TaskInputText, MAX_BODY_BYTES,
 };
 use crate::worker::retry::{MAX_TASK_TIMEOUT_MICROS, MIN_TASK_TIMEOUT_MICROS};
 
@@ -160,19 +161,21 @@ impl RunFacts {
 }
 
 /// The text of the envelope of a task error.
-fn error_envelope_text(error: TaskError) -> String {
-    crate::core::codec::task_result_to_json_string(&TaskResult::<serde_json::Value>::Err(error))
+fn error_envelope_text(failed: &TaskResult<serde_json::Value>) -> String {
+    crate::core::codec::task_result_to_json_string(failed)
         .expect("a task error holds only JSON values, so its envelope encodes")
 }
 
 /// The envelope of a task error.
 fn error_envelope(error: TaskError) -> RunEnd {
-    RunEnd::Result(ResultEnvelopeText::new(error_envelope_text(error)))
+    let failed = TaskResult::Err(error);
+    let envelope = error_envelope_text(&failed);
+    RunEnd::Result(ReportedResult::Error(ReportedError::written(envelope)))
 }
 
 /// The end of a run of task `task_name` whose stored options the worker
 /// cannot use: no task code runs, and the task fails with
-/// `WORKER_SERIALIZATION_ERROR`.
+/// `TASK_RUN_RECORD_UNREADABLE`.
 pub(super) fn refusal_end(task_name: &str, refusal: &StoredOptionsRefusal) -> RunEnd {
     let (reason, data) = match refusal {
         StoredOptionsRefusal::OptionsUnreadable(reason) => (
@@ -198,7 +201,8 @@ pub(super) fn refusal_end(task_name: &str, refusal: &StoredOptionsRefusal) -> Ru
             }),
         ),
     };
-    let mut error = TaskError::built_in(OperationalCode::WorkerSerializationError, reason.as_str());
+    let mut error =
+        TaskError::from_built_in_code(BuiltInCode::TaskRunRecordUnreadable, reason.as_str());
     error.data = Some(JsonText::of_engine_value(&data));
     error_envelope(error)
 }
@@ -220,12 +224,17 @@ pub(super) enum Prepared {
 ///
 /// Errors: `STORED_INPUT_UNREADABLE` for a text that one of the rules refuses. A
 /// later attempt reads the same text, so no retry policy names the code.
-pub(super) fn build_task_input(input: &str) -> Result<Vec<u8>, TaskError> {
-    check_json_text(input).map_err(|error| unreadable_input(&error))?;
-    let no_engine_members = HashSet::new();
-    check_input_text(input, MAX_STORED_INPUT_VALUE_DEPTH, &no_engine_members)
-        .map_err(|refusal| unreadable_input(&refusal))?;
-    Ok(input.as_bytes().to_vec())
+///
+/// The bytes of `input` go on: no copy. A text whose values all fit the rules is
+/// read once.
+pub(super) fn build_task_input(input: String) -> Result<Vec<u8>, TaskError> {
+    let shape = text_shape(&input).map_err(|error| unreadable_input(&error))?;
+    if !every_value_fits(&shape, MAX_STORED_INPUT_VALUE_DEPTH) {
+        let no_engine_members = HashSet::new();
+        check_input_text(&input, MAX_STORED_INPUT_VALUE_DEPTH, &no_engine_members)
+            .map_err(|refusal| unreadable_input(&refusal))?;
+    }
+    Ok(input.into_bytes())
 }
 
 /// The error of a stored input that a rule refuses with `cause`. Pure.
@@ -239,7 +248,7 @@ fn unreadable_input(cause: &dyn std::fmt::Display) -> TaskError {
 /// Resolve the task and validate its input. An unknown task is
 /// `WORKER_RESOLUTION_ERROR`; an input the core's read rule refuses is
 /// `STORED_INPUT_UNREADABLE`.
-pub(super) fn prepare(app: &AppCode, task_name: &str, input: &TaskInputText) -> Prepared {
+pub(super) fn prepare(app: &AppCode, task_name: &str, input: TaskInputText) -> Prepared {
     let task = match app.tasks().get(task_name) {
         Some(task) => task.clone(),
         None => {
@@ -249,7 +258,7 @@ pub(super) fn prepare(app: &AppCode, task_name: &str, input: &TaskInputText) -> 
             )))
         }
     };
-    match build_task_input(input.as_str()) {
+    match build_task_input(input.into_string()) {
         Ok(input) => Prepared::Body {
             task: Box::new(task),
             input,
@@ -264,27 +273,25 @@ fn exceeds_bound(bytes: usize, bound_bytes: u64) -> bool {
 }
 
 /// The end of a run whose result is above the bound of a result:
-/// `WORKER_SERIALIZATION_ERROR`.
+/// `RESULT_TOO_LARGE`.
 fn result_over_bound_end(task_name: &str, refused: &RefusedOutcome) -> RunEnd {
-    RunEnd::Result(ResultEnvelopeText::new(result_over_bound_envelope_text(
-        task_name, refused,
-    )))
+    error_envelope(result_over_bound_error(task_name, refused))
 }
 
-/// The end of a body's ok value: the envelope in blocks.
+/// The end of a body's ok value: its stored form in blocks.
 fn ok_value_end(task_name: &str, output: ResultBlocks) -> RunEnd {
     if output.is_above_the_result_bound() {
         return result_over_bound_end(task_name, &RefusedOutcome::Value);
     }
     match output.check_output() {
-        Ok(()) => RunEnd::Result(ResultEnvelopeText::held(Arc::new(OkEnvelopeBlocks::of(
-            output,
+        Ok(()) => RunEnd::Result(ReportedResult::Value(ReportedValue::Held(Arc::new(
+            StoredValueBlocks::of(output),
         )))),
         Err(error) => error_end(
             task_name,
-            TaskError::built_in(
-                OperationalCode::WorkerSerializationError,
-                output_refused_message(&error),
+            TaskError::from_built_in_code(
+                code_of_fault(error.fault()),
+                output_refused_message(error.fault(), &error),
             ),
         ),
     }
@@ -303,7 +310,7 @@ pub(super) fn error_end_under(task_name: &str, error: TaskError, bound_bytes: u6
     let code = error.error_code.to_string();
     let end = error_envelope(error);
     match &end {
-        RunEnd::Result(envelope) if exceeds_bound(envelope.byte_len(), bound_bytes) => {
+        RunEnd::Result(result) if exceeds_bound(result.byte_len(), bound_bytes) => {
             result_over_bound_end(task_name, &RefusedOutcome::Error { code })
         }
         RunEnd::Result(_) | RunEnd::WorkerFailure(_) | RunEnd::StoppedAtDrain => end,

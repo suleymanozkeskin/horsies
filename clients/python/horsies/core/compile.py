@@ -35,7 +35,7 @@ from horsies.core.client_checks import HOST_FINDING_CODES, ClientCheckFindings, 
 from horsies.core.client_checks.bounds import MetricsEndpointWire, config_bound_problems, definition_bounds
 from horsies.core.client_checks.durable_scan import DurableBodyScan
 from horsies.core.client_checks.graph_check import first_misfit_of_a_node_input
-from horsies.core.codec_failures import DecodeFailure, TextAboveLimit
+from horsies.core.codec_failures import DecodeFailure, EncodeFailure, TextAboveLimit, has_no_stored_form
 from horsies.core.codec_plan import decode_plan_bytes_in_pieces, encode_plan_output_in_pieces, plan_of
 from horsies.core.events_conv import decode_origin_dict
 from horsies.core.body_log import AppCode, log_raised, task_body
@@ -745,6 +745,11 @@ def _built_in_failure_end(code: BuiltInCode, message: str) -> BridgeDict:
     return {'kind': 'DECLARED_ERROR', 'error_code': code.value, 'error_message': message, 'error_data': None}
 
 
+def _code_of_encode_failure(failure: EncodeFailure | DecodeFailure) -> BuiltInCode:
+    """The code of a body whose returned value, or the data of whose declared error, does not encode."""
+    return BuiltInCode.RETURN_VALUE_NOT_STORABLE if has_no_stored_form(failure) else BuiltInCode.RETURN_TYPE_MISMATCH
+
+
 def _stored_input_unreadable_end(failure: DecodeFailure) -> BridgeDict:
     """The end of an attempt whose stored input does not decode into the input type. No body runs."""
     return _built_in_failure_end(
@@ -797,8 +802,8 @@ def _task_result_in_pieces(
     """The end of a body that returned `res`.
 
     `Ok(value)`: the value must encode and fit the declared type in one native pass, or the end is
-    `RETURN_TYPE_MISMATCH` and nothing is stored. A value whose text passes the limit of `work` is not encoded to its end: the
-    end is `RESULT_TOO_LARGE`. `Err(error)`: a declared error whose data must encode. Anything
+    `RETURN_VALUE_NOT_STORABLE` or `RETURN_TYPE_MISMATCH` and nothing is stored. A value whose text passes the limit of `work`
+    is not encoded to its end: the end is `RESULT_TOO_LARGE`. `Err(error)`: a declared error whose data must encode. Anything
     else is `RETURN_NOT_A_TASK_RESULT`.
     """
     if isinstance(res, Ok):
@@ -815,7 +820,7 @@ def _task_result_in_pieces(
                 return _result_too_large('the return value', failure)
         if phase == 'encode':
             return _built_in_failure_end(
-                BuiltInCode.RETURN_TYPE_MISMATCH, f'the return value cannot be encoded: {failure.message}'
+                _code_of_encode_failure(failure), f'the return value cannot be encoded: {failure.message}'
             )
         return _built_in_failure_end(
             BuiltInCode.RETURN_TYPE_MISMATCH,
@@ -828,7 +833,7 @@ def _task_result_in_pieces(
             if isinstance(payload.error, (AboveStoredMaximum, TextAboveLimit)):
                 return _result_too_large('the data of the declared error', payload.error)
             return _built_in_failure_end(
-                BuiltInCode.RETURN_TYPE_MISMATCH,
+                _code_of_encode_failure(payload.error),
                 f'the data of the declared error cannot be encoded: {payload.error.message}',
             )
         code, msg, data_bytes = payload.value

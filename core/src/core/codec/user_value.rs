@@ -142,6 +142,14 @@ pub(crate) fn check_checked_text(text: &str, depth_limit: usize) -> Result<(), U
     check_shape(&shape, depth_limit)
 }
 
+/// Whether each value inside a text of the shape `shape` fits the rules of a user
+/// value with `depth_limit` levels, whatever the text is: no key of it is one
+/// that only the engine writes, and the whole text has no more levels. `false`
+/// says nothing about a single value. Pure.
+pub(crate) fn every_value_fits(shape: &TextShape, depth_limit: usize) -> bool {
+    shape.engine_key.is_none() && shape.deepest <= depth_limit
+}
+
 /// The rules of a user value for a text of the shape `shape`. Pure.
 fn check_shape(shape: &TextShape, depth_limit: usize) -> Result<(), UserValueRefused> {
     match &shape.engine_key {
@@ -538,6 +546,41 @@ mod tests {
         let engine: std::collections::HashSet<String> = ["dep".to_owned()].into_iter().collect();
         assert_eq!(check_input_text(dep, MAX_VALUE_JSON_DEPTH, &engine), Ok(()));
         assert!(check_input_text(dep, MAX_VALUE_JSON_DEPTH, &no_engine).is_err());
+    }
+
+    /// The look at the whole text clears no input that the check of each value
+    /// refuses: over nested arrays and objects at and around the depth bound,
+    /// in each kind of input, with and without a reserved key at each depth.
+    #[test]
+    fn a_text_whose_values_all_fit_passes_the_check_of_each_value() {
+        let no_engine = std::collections::HashSet::new();
+        let limit = 6;
+        let mut texts = vec!["null".to_owned(), "1".to_owned(), "\"__h_x\"".to_owned()];
+        for depth in 0..=limit + 2 {
+            for core in ["1", r#"{"__h_x":1}"#, r#"{"plain":1}"#] {
+                let arrays = format!("{}{core}{}", "[".repeat(depth), "]".repeat(depth));
+                let objects = format!("{}{core}{}", r#"{"k":"#.repeat(depth), "}".repeat(depth));
+                texts.push(format!(r#"{{"a":1,"b":{arrays}}}"#));
+                texts.push(format!(r#"{{"a":{objects},"b":{arrays}}}"#));
+                texts.push(format!(r#"{{"__h_x":{arrays}}}"#));
+                texts.push(arrays);
+                texts.push(objects);
+            }
+        }
+        let mut cleared = 0;
+        let mut left_to_the_check = 0;
+        for text in &texts {
+            let shape = text_shape(text).expect("a strict JSON text");
+            let checked = check_input_text(text, limit, &no_engine);
+            match every_value_fits(&shape, limit) {
+                true => {
+                    assert_eq!(checked, Ok(()), "{text}");
+                    cleared += 1;
+                }
+                false => left_to_the_check += 1,
+            }
+        }
+        assert!(cleared > 0 && left_to_the_check > 0, "both ways are taken");
     }
 
     #[test]

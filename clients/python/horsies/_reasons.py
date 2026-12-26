@@ -165,6 +165,8 @@ class DeployCode(StrEnum):
     WAKE_UP_ROUTE_NOT_REGISTERED = 'WAKE_UP_ROUTE_NOT_REGISTERED'
     TASK_NOT_QUEUED = 'TASK_NOT_QUEUED'
     DATABASE_CONNECTION_VARIABLE_REFUSED = 'DATABASE_CONNECTION_VARIABLE_REFUSED'
+    DATABASE_PASSWORD_MISSING = 'DATABASE_PASSWORD_MISSING'
+    DATABASE_AUTHENTICATION_FAILED_IN_CLIENT = 'DATABASE_AUTHENTICATION_FAILED_IN_CLIENT'
 
 class CallerTransactionCode(StrEnum):
     """The causes of `CallerTransactionFailed` that are neither a transient nor a deployment code."""
@@ -290,6 +292,8 @@ class BuiltInCode(StrEnum):
     UNHANDLED_EXCEPTION = 'UNHANDLED_EXCEPTION'
     RETURN_TYPE_MISMATCH = 'RETURN_TYPE_MISMATCH'
     RETURN_NOT_A_TASK_RESULT = 'RETURN_NOT_A_TASK_RESULT'
+    RETURN_VALUE_NOT_STORABLE = 'RETURN_VALUE_NOT_STORABLE'
+    'The body returned a value, or the data of a declared error, of the declared type that has no stored form: it breaks a rule of a stored value, such as a float that is not finite.'
     STORED_INPUT_UNREADABLE = 'STORED_INPUT_UNREADABLE'
     TASK_RUN_RECORD_UNREADABLE = 'TASK_RUN_RECORD_UNREADABLE'
     RESULT_TOO_LARGE = 'RESULT_TOO_LARGE'
@@ -321,7 +325,8 @@ class BuiltInCode(StrEnum):
     UNHANDLED_MAYBE_OUTCOME = 'UNHANDLED_MAYBE_OUTCOME'
     'The body returned while a Maybe outcome of one of its calls was never looked at (the write may have happened). No retry takes it, and `create` refuses a `Retry.on` that names it (`RETRY_ON_UNHANDLED_MAYBE_OUTCOME`).'
     WORKER_RESOLUTION_ERROR = 'WORKER_RESOLUTION_ERROR'
-    WORKER_SERIALIZATION_ERROR = 'WORKER_SERIALIZATION_ERROR'
+    RESULT_REFUSED_BY_STORAGE = 'RESULT_REFUSED_BY_STORAGE'
+    'The body ran, but its result cannot be stored: it is not valid JSON, the value codec refused it, or the database refused it. The message names who refused it. A retry policy can name it.'
     TASK_CANCELLED = 'TASK_CANCELLED'
     VALUE_TOO_LARGE_TO_RECORD = 'VALUE_TOO_LARGE_TO_RECORD'
     VALUE_TOO_LARGE_TO_PUBLISH = 'VALUE_TOO_LARGE_TO_PUBLISH'
@@ -378,6 +383,14 @@ class QuarantineReason(StrEnum):
     'The database refused a statement of horsies for this run, for a cause that stays, in the wake-up that reached `wake_up_crash_limit`. The detail names the statement, the SQLSTATE and the text of the server.'
     NEW_SEGMENT_DROPS_BUFFERED_SIGNAL = 'NEW_SEGMENT_DROPS_BUFFERED_SIGNAL'
     NEW_SEGMENT_CHANGES_RUN_LIMIT = 'NEW_SEGMENT_CHANGES_RUN_LIMIT'
+    RETURN_TYPE_MISMATCH = 'RETURN_TYPE_MISMATCH'
+    'The function returned a value that is not of its declared type. A corrected build and `unblock` complete the run.'
+    RETURN_NOT_A_TASK_RESULT = 'RETURN_NOT_A_TASK_RESULT'
+    'The function returned something that is no result of a workflow.'
+    RETURN_VALUE_NOT_STORABLE = 'RETURN_VALUE_NOT_STORABLE'
+    'The function returned a value, or the data of a declared error, of the declared type that has no stored form.'
+    RESULT_REFUSED_BY_STORAGE = 'RESULT_REFUSED_BY_STORAGE'
+    'The text of the returned value is no JSON, so no row can hold it: the writer of the text has a fault. A corrected build and `unblock` complete the run.'
 
 class CallName(Enum):
     """The call named by a reason subject, or targeted by `TestRuntime.lose_next_reply`. A refusal of `create` or
