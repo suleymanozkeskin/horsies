@@ -894,8 +894,9 @@ async fn seed_registries(
                  wake_up_queue_id, wake_up_priority, version, execution_mode, run_deadline_kind, \
                  registered_at, retention_class_id) \
                  VALUES (9021, 9001, {queue}, 50, 3, 1, 2, horsies.horsies_now(), {wf_class}); \
-             INSERT INTO horsies.horsies_signal_names (signal_name_id, workflow_id, buffer_limit, name) \
-                 VALUES (9051, 9001, 8, 'approval'); \
+             INSERT INTO horsies.horsies_signal_names \
+                 (signal_name_id, workflow_id, buffer_limit, match_key_rule, name) \
+                 VALUES (9051, 9001, 8, 1, 'approval'); \
              INSERT INTO horsies.horsies_schedule_names (schedule_name_id, name) VALUES (9031, 'nightly'); \
              INSERT INTO horsies.horsies_error_codes (error_code_id, code) VALUES (9042, 'OVER_QUOTA'); \
              INSERT INTO horsies.horsies_child_process_incidents \

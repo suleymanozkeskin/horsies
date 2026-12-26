@@ -504,7 +504,8 @@ family = "work_or_fail"
 targets = ["durable"]
 blocking = true
 inputs = [{ name = "workflow", type = "DurableFunction of the same name" }, { name = "input", type = "In" }]
-outcomes = ["Ok", { name = "Err", reasons = ["NewSegmentWithOpenSteps"] }]
+outcomes = ["Ok", { name = "Err", reasons = ["NewSegmentWithOpenSteps", "InvalidCall"] }]
+codes = ["recorded_value"]
 
 [[call]]
 id = "workflow_context.origin"

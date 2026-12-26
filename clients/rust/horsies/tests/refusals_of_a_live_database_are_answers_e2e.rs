@@ -49,15 +49,9 @@ impl Task for Echo {
 
 const PER_TENANT: RunLimit = RunLimit::new("live_per_tenant", 10, WhenFull::Refuse);
 
-/// An input whose JSON has no member `tenant` when it is `None`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct ForTenant {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    tenant: Option<String>,
-}
-
-fn tenant_of(input: &ForTenant) -> String {
-    input.tenant.clone().unwrap_or_else(|| "none".to_owned())
+    tenant: String,
 }
 
 /// A task whose run limit is keyed by the member `tenant` of its input.
@@ -77,7 +71,7 @@ impl Task for PerTenant {
             .run_limit(PER_TENANT.per_key("tenant"))
     }
     async fn run(_attempt: Attempt, input: ForTenant) -> Result<String, AttemptStop<NoError>> {
-        Ok(tenant_of(&input))
+        Ok(input.tenant)
     }
 }
 
@@ -700,7 +694,7 @@ async fn an_outbox_install_before_the_first_worker_installed_the_schema_is_refus
 async fn a_fire_whose_stored_input_has_no_limit_key_is_refused() {
     with_runtime(
         definitions(),
-        async |rt: &TestRuntime, _database: &TestDatabase| {
+        async |rt: &TestRuntime, database: &TestDatabase| {
             let pattern = SchedulePattern::hourly(0, 0);
             let created = rt
                 .app()
@@ -708,7 +702,9 @@ async fn a_fire_whose_stored_input_has_no_limit_key_is_refused() {
                 .create(
                     Schedule::new(
                         "keyed",
-                        PerTenant::call(ForTenant { tenant: None }),
+                        PerTenant::call(ForTenant {
+                            tenant: "acme".to_owned(),
+                        }),
                         pattern.clone(),
                         Tz::UTC,
                         1,
@@ -723,6 +719,18 @@ async fn a_fire_whose_stored_input_has_no_limit_key_is_refused() {
                 ),
                 "{created:?}"
             );
+            // The input as an older definition of the task stored it: with no member `tenant`.
+            let stored = caller_connection(database.url())
+                .await
+                .execute(
+                    "UPDATE horsies.horsies_schedule_definitions d SET input = '\\x007b7d'::bytea
+                     FROM horsies.horsies_schedule_names n
+                     WHERE n.schedule_name_id = d.schedule_name_id AND n.name = 'keyed'",
+                    &[],
+                )
+                .await
+                .expect("the older input is stored");
+            assert_eq!(stored, 1, "the schedule has one definition");
             let now = rt.clock().now().await.expect("the time");
             let fire_time = pattern
                 .fire_times(Tz::UTC, now - chrono::Duration::hours(1), now, 1)

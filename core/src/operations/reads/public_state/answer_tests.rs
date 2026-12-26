@@ -224,7 +224,8 @@ fn the_waits_of_a_task_run_read_back_as_written_for_each_answer() {
     round_trip(&OutputWaitAnswer::TimedOut {
         last_state: any::<TaskRunStateCode>(2),
     });
-    for end_marker in [None, Some(3)] {
+    round_trip(&OutputWaitAnswer::Cut { attempt: 2, seq: 3 });
+    for has_more in [true, false] {
         round_trip(&OutputWaitAnswer::Chunks {
             attempt: 2,
             chunks: vec![
@@ -234,10 +235,8 @@ fn the_waits_of_a_task_run_read_back_as_written_for_each_answer() {
                     OutputChunkKind::Chunk,
                 ),
                 output_row(2, OutputChunkData::Erased(erased()), OutputChunkKind::Chunk),
-                output_row(3, OutputChunkData::EndMarker, OutputChunkKind::EndMarker),
             ],
-            end_marker,
-            has_more: end_marker.is_none(),
+            has_more,
             attempt_ended: true,
         });
     }

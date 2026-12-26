@@ -8,9 +8,9 @@ use std::pin::Pin;
 
 use crate::broker::error::BrokerError;
 use crate::db::{
-    BoundStatement, CheckoutClass, CorePool, DiscardReason, FromSql, NotSentCause, ParameterType,
-    PartitionDdl, PooledConnection, RollbackOutcome, Row, SqlScript, StatementFailure, ToSql,
-    Transaction, TypedStatement, WorkDeadline,
+    BoundStatement, CheckoutClass, CorePool, DiscardReason, Followed, FromSql, NotSentCause,
+    ParameterType, PartitionDdl, PooledConnection, RollbackOutcome, Row, SqlScript,
+    StatementFailure, ToSql, Transaction, TypedStatement, WorkDeadline,
 };
 
 /// Whether the broker logs each core statement it runs
@@ -163,6 +163,28 @@ pub(crate) fn query_on<'a>(
     Box::pin(async move {
         log.log(statement.statement());
         connection.query(statement, deadline).await
+    })
+}
+
+/// Runs `statement` and then its `follower` on a checked-out connection,
+/// within `deadline` ([`PooledConnection::query_with_follower`]): the server
+/// runs `follower` in a transaction of its own, after the commit of
+/// `statement`. The pair costs one round trip on a connection that holds the
+/// prepared form of the follower. On its first pair the two go one after the
+/// other, with the prepare of the follower between them. Both are logged.
+pub(crate) fn query_with_follower_on<'a>(
+    connection: &'a mut PooledConnection,
+    log: StatementLog,
+    statement: &'a BoundStatement<'_>,
+    follower: &'a BoundStatement<'_>,
+    deadline: WorkDeadline,
+) -> DatabaseCall<'a, Result<Followed, StatementFailure>> {
+    Box::pin(async move {
+        log.log(statement.statement());
+        log.log(follower.statement());
+        connection
+            .query_with_follower(statement, follower, deadline)
+            .await
     })
 }
 

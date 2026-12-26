@@ -37,6 +37,7 @@ pub use crate::core::task::options::{
     retries_of_attempts, RETRY_POLICY_ATTEMPTS_MAXIMUM, RETRY_POLICY_ATTEMPTS_MINIMUM,
 };
 pub use crate::core::task::{GraceUse, OnStopRequest, RetryPolicyError, TimeoutUse};
+pub use crate::core::task::{OutputLimit, TaskOutputLimit};
 // The pattern of a schedule.
 pub use crate::core::config::schedule::{
     CronEnumTerm, CronNumericTerm, CronSchedule, DailySchedule, DaySelector, HourlySchedule,

@@ -114,7 +114,7 @@ async def _run_step_with_unlisted_hook(
 
 async def _new_unlisted_segment(
     ctx_like: horsies.AsyncWorkflowContext, workflow: horsies.DurableFunction[Label, Done, Never], value: Label
-) -> horsies.Ok[horsies.NewSegment] | horsies.Err[horsies.NewSegmentWithOpenSteps]:
+) -> horsies.Ok[horsies.NewSegment] | horsies.Err[horsies.NewSegmentWithOpenSteps] | horsies.Err[horsies.InvalidCall[horsies.RecordedValueInvalid]]:
     return ctx_like.new_segment(workflow, value)
 
 

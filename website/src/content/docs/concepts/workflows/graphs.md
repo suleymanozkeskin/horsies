@@ -345,30 +345,37 @@ check passed: 9 definitions, 3 builders
 [DEFAULT] retry (task measure): none (at most one attempt)
 [DEFAULT] retention (task measure): 7 days
 [DEFAULT] cancel_grace (task measure): 5 s
+[DEFAULT] output_limit (task measure): 1 GiB
 [DEFAULT] queue (task summarize): default (priority 50)
 [DEFAULT] retry (task summarize): none (at most one attempt)
 [DEFAULT] retention (task summarize): 7 days
 [DEFAULT] cancel_grace (task summarize): 5 s
+[DEFAULT] output_limit (task summarize): 1 GiB
 [DEFAULT] queue (task archive): default (priority 50)
 [DEFAULT] retry (task archive): none (at most one attempt)
 [DEFAULT] retention (task archive): 7 days
 [DEFAULT] cancel_grace (task archive): 5 s
+[DEFAULT] output_limit (task archive): 1 GiB
 [DEFAULT] queue (task strict_total): default (priority 50)
 [DEFAULT] retry (task strict_total): none (at most one attempt)
 [DEFAULT] retention (task strict_total): 7 days
 [DEFAULT] cancel_grace (task strict_total): 5 s
+[DEFAULT] output_limit (task strict_total): 1 GiB
 [DEFAULT] queue (task check): default (priority 50)
 [DEFAULT] retry (task check): none (at most one attempt)
 [DEFAULT] retention (task check): 7 days
 [DEFAULT] cancel_grace (task check): 5 s
+[DEFAULT] output_limit (task check): 1 GiB
 [DEFAULT] queue (task release): default (priority 50)
 [DEFAULT] retry (task release): none (at most one attempt)
 [DEFAULT] retention (task release): 7 days
 [DEFAULT] cancel_grace (task release): 5 s
+[DEFAULT] output_limit (task release): 1 GiB
 [DEFAULT] queue (task announce): default (priority 50)
 [DEFAULT] retry (task announce): none (at most one attempt)
 [DEFAULT] retention (task announce): 7 days
 [DEFAULT] cancel_grace (task announce): 5 s
+[DEFAULT] output_limit (task announce): 1 GiB
 [DEFAULT] queue (workflow batch_report version 1): default (priority 50)
 [DEFAULT] retention (workflow batch_report version 1): 7 days
 [DEFAULT] queue (workflow release_gate version 1): default (priority 50)

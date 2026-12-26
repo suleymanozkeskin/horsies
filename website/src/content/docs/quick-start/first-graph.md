@@ -125,7 +125,7 @@ def build_app() -> AsyncHorsies:
 app = build_app()
 ```
 
-`WorkflowPolicy(wake_up_crash_limit=3)` sets the number of consecutive wake-up crashes that horsies attributes to one run (1 to 1,000). A run that reaches the limit is quarantined with the cause `WAKE_UP_CRASH_LIMIT_REACHED`. A worker that serves workflows sets a `WorkflowPolicy`.
+`WorkflowPolicy(wake_up_crash_limit=3)` sets the count of failed wake-ups that quarantines one run (1 to 1,000). See [What Counts Toward the Crash Limit](/horsies/workers/worker-architecture/#what-counts-toward-the-crash-limit). A worker that serves workflows sets a `WorkflowPolicy`.
 
 Check the graph, then run the worker:
 
@@ -140,10 +140,12 @@ check passed: 3 definitions, 1 builders
 [DEFAULT] retry (task double): none (at most one attempt)
 [DEFAULT] retention (task double): 7 days
 [DEFAULT] cancel_grace (task double): 5 s
+[DEFAULT] output_limit (task double): 1 GiB
 [DEFAULT] queue (task add): default (priority 50)
 [DEFAULT] retry (task add): none (at most one attempt)
 [DEFAULT] retention (task add): 7 days
 [DEFAULT] cancel_grace (task add): 5 s
+[DEFAULT] output_limit (task add): 1 GiB
 [DEFAULT] queue (workflow sum_of_doubles version 1): default (priority 50)
 [DEFAULT] retention (workflow sum_of_doubles version 1): 7 days
 ```

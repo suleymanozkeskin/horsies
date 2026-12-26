@@ -78,7 +78,8 @@ pub struct RecoveryConfig {
     #[serde(default = "default_shutdown_wait_limit_micros")]
     pub shutdown_wait_limit_micros: u64,
 
-    /// Consecutive blamed wake-up crashes before a workflow run is quarantined (1–1,000).
+    /// The crash count at which a workflow run is quarantined (1–1,000): blamed wake-ups,
+    /// refused statements and unreadable records since the last wake-up that ran well.
     /// `None` on raw config defaults; required when workflows are declared.
     #[serde(default)]
     pub wake_up_crash_limit: Option<u32>,

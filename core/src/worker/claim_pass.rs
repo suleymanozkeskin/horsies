@@ -94,7 +94,13 @@ use crate::workflow_engine::wake_up::{
 #[cfg(test)]
 mod broken_row_tests;
 #[cfg(test)]
+mod kept_claim_tests;
+#[cfg(test)]
 mod locked_run_tests;
+#[cfg(test)]
+mod owed_permit_tests;
+#[cfg(test)]
+mod permit_return_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

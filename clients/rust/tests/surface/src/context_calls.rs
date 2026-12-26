@@ -385,13 +385,13 @@ pub async fn recorded_values(
     Ok(format!("{seven} {now} {id} {applies} {origins:?} {left}"))
 }
 
-/// A new segment of the durable function, or the count of the steps that are open.
+/// A new segment of the durable function, or the stop of the body with the reason why there is none.
 pub fn roll_over(ctx: &WorkflowContext, order: Order) -> RunStop<OrderError> {
     match ctx.new_segment::<Fulfill>(order) {
         Ok(segment) => segment.into(),
-        Err(refused) => {
-            read(refused.open_steps);
-            RunStop::from(refused)
+        Err(reason) => {
+            reasons!(reason.clone(), NewSegmentReason::{NewSegmentWithOpenSteps, InvalidCall});
+            RunStop::from(reason)
         }
     }
 }

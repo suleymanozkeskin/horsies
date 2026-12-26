@@ -989,13 +989,16 @@ fn engine_fails(run: OpenRun) -> Row {
     }
 }
 
-/// The run cannot go on, whatever its state: the crash limit stops it.
+/// The run cannot go on, and the crash limit stops it. A wake-up that began before the
+/// ending of its run does not count, so the ending wins: the run is due again.
 fn engine_stops_at_the_limit(run: OpenRun) -> Row {
-    let next = match run.entry {
-        Entry::Absent | Entry::Due | Entry::Later | Entry::Claimed => run,
-        Entry::Begun | Entry::BegunBeforeTheEnding => stopped_by_the_crash_limit(run),
-    };
-    gives(RunAnswer::EngineSettled, next)
+    match run.entry {
+        Entry::Absent | Entry::Due | Entry::Later | Entry::Claimed => {
+            gives(RunAnswer::EngineSettled, run)
+        }
+        Entry::Begun => gives(RunAnswer::EngineSettled, stopped_by_the_crash_limit(run)),
+        Entry::BegunBeforeTheEnding => gives(RunAnswer::Released, run.with_entry(Entry::Due)),
+    }
 }
 
 /// The run whose last wake-up crashed. A cancel of its parent that waited for that

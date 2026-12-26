@@ -620,11 +620,17 @@ const ATTEMPT_FIELDS: [&str; 3] = ["attempt", "workflow_run_id", "step_seq"];
 /// The events that name a task run and not its attempt or not its step: the
 /// process has no claim row and no run frame of it. Each entry is a file
 /// under `src/` and the start of the message.
-const NAMES_ITS_TASK_RUN_ALONE: [(&str, &str); 5] = [
+const NAMES_ITS_TASK_RUN_ALONE: [(&str, &str); 6] = [
     // The read of the task run is not done: its attempt and its step are not known.
     (
         "broker/history_reads.rs",
         "the parts of a task run do not fit",
+    ),
+    // The send wrote the task run in this call: no attempt of it began, and the item of
+    // a send names no step.
+    (
+        "broker/send_in_one_statement/one_item.rs",
+        "the statement that rings the doorbell of a send failed",
     ),
     // The claim row holds the attempt and no step position.
     (

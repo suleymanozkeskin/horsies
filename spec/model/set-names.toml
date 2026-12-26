@@ -68,7 +68,7 @@ names = [
   "HealthOutcome", "FeedPositionOutcome", "DedupSignalOutcome", "NoWaitDedupSignalOutcome",
   "RegisteredWorkflowOutcome", "RegisteredWorkflowReason", "ScheduleCreateOutcome", "ScheduleCreateReason",
   "ScheduleChangeOutcome", "ScheduleChangeReason", "ScheduleRemoveOutcome", "ScheduleRemoveReason",
-  "AttemptPublishedReadOutcome", "AttemptReadReason",
+  "AttemptPublishedReadOutcome", "AttemptReadReason", "NewSegmentReason",
 ]
 code_sets = [
   "RunForKey", "ListRuns", "OutboxInstall", "ReplayTest", "OpsRegisteredWorkflow", "ScheduleCreate", "ScheduleChange",

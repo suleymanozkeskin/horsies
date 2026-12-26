@@ -259,7 +259,7 @@ Rules of a durable function:
 | `ctx.stop_steps((p1, ..)).await`, `stop_steps_list(vec)` | Ask open steps and children to stop. |
 | `ctx.now().await`, `ctx.new_id().await`, `ctx.record(closure).await` | Recorded time, UUID and value. The closure does no I/O and calls no horsies. |
 | `ctx.patch_applies(PATCH).await` | True in a run that first asks for the patch on a build that has it. False in a run whose record already goes past that first call. Each later call gives the same answer, until a new segment. |
-| `ctx.new_segment::<D>(input)` | Continue in a fresh record with the same run id (long-lived loops). It gives `Result<NewSegment, NewSegmentWithOpenSteps>`: on `Ok(segment)` return `Err(segment.into())`. With open steps it gives `Err(NewSegmentWithOpenSteps)`: wait for or stop them first. `ctx.segment_steps_left()` gives the steps left in the segment. |
+| `ctx.new_segment::<D>(input)` | Continue in a fresh record with the same run id (long-lived loops). It gives `Result<NewSegment, NewSegmentReason>`: on `Ok(segment)` return `Err(segment.into())`. With open steps it gives `NewSegmentReason::NewSegmentWithOpenSteps`: wait for or stop them first. An input over the size limit of a stored value gives `VALUE_TOO_LARGE`: the size is known when the body has returned, so horsies records the refusal and runs the body again at once. Return the segment right after the call: a body that makes another `ctx` call between the two is held (`WORKFLOW_CODE_RAISED`) when the input is over the limit. `ctx.segment_steps_left()` gives the steps left in the segment. |
 
 Rules of `wait_first!`:
 

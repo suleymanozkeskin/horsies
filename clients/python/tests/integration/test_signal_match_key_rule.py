@@ -224,6 +224,8 @@ def _graph_that_waits(name: str, signal: type[Plain | Keyed], match_key: str | N
     [
         (Keyed, None, horsies.CheckProblemCode.SIGNAL_MATCH_KEY_MISSING),
         (Plain, 'o-1', horsies.CheckProblemCode.SIGNAL_MATCH_KEY_NOT_TAKEN),
+        (Keyed, '', horsies.CheckProblemCode.SIGNAL_MATCH_KEY_SIZE_OUT_OF_RANGE),
+        (Keyed, 'k' * 256, horsies.CheckProblemCode.SIGNAL_MATCH_KEY_SIZE_OUT_OF_RANGE),
     ],
 )
 async def test_the_check_refuses_a_graph_wait_of_the_wrong_form(
@@ -235,7 +237,7 @@ async def test_the_check_refuses_a_graph_wait_of_the_wrong_form(
     assert [problem.code for problem in answer.error.problems] == [code]
 
 
-@pytest.mark.parametrize(('signal', 'match_key'), [(Keyed, 'o-1'), (Plain, None)])
+@pytest.mark.parametrize(('signal', 'match_key'), [(Keyed, 'o-1'), (Keyed, 'k' * 255), (Plain, None)])
 async def test_the_check_passes_a_graph_wait_of_the_declared_form(signal: type[Plain | Keyed], match_key: str | None) -> None:
     graph = _graph_that_waits('rule_graph', signal, match_key)
     answer = horsies.check(horsies.Definitions(tasks=(ok_task,), workflows=(graph,)))

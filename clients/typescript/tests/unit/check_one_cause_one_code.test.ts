@@ -247,6 +247,16 @@ describe("each distinct queue, run limit and signal declaration is listed once",
     );
   });
 
+  it("a signal with two match key rules on two versions is SIGNAL_MATCH_KEY_RULE_CONFLICT", () => {
+    const plain = defineSignal({ name: "go", payload: h.int(), bufferLimit: 2 });
+    const keyed = defineSignal({ name: "go", payload: h.int(), bufferLimit: 2, matchKey: "REQUIRED" });
+
+    assertBoth(
+      durables(durableNamed("occ_rules", { signals: [plain] }), durableNamed("occ_rules", { version: 2, signals: [keyed] })),
+      [["SIGNAL_MATCH_KEY_RULE_CONFLICT", "workflow occ_rules"]],
+    );
+  });
+
   it("a published value on two versions is one name; a version that lists it twice is PUBLISHED_VALUE_NAME_REPEATED", () => {
     const progress = definePublishedValue({ name: "progress", value: h.int() });
 

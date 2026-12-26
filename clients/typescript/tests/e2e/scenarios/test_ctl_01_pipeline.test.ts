@@ -333,6 +333,17 @@ async function letFinishFailRun(app: H.Horsies, prog: Program, url: string, labe
     causesWhileEnding.includes("ENDING_BY_OPERATOR_FAIL"),
     `${label}: ${JSON.stringify(causesWhileEnding)}`,
   );
+
+  // The end reaches each child after the root: a child whose gate opens before that completes.
+  for (const child of [tree.transform, tree.normalize, tree.load]) {
+    await waitState(
+      app,
+      child,
+      (state) => state.kind === "OPEN" && state.code === "ENDING",
+      `${label}: ENDING by parent before its gate opens`,
+    );
+  }
+
   await openStageGates(url, label);
   await helpers.waitForEnd(app, tree.root, { bound: harness.STEP_BOUND });
 

@@ -523,7 +523,7 @@ async fn relay_next_held_command(
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_reserved(pool, &LOCK_NEXT_QUEUED_CALLER_COMMAND, deadline).await?;
     let mut tx = conn
-        .begin(IsolationLevel::ReadCommitted, deadline)
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
         .await
         .map_err(BrokerError::from)?;
     let locked = match lock_next_held_command(&mut tx, inputs.log, position, deadline).await {
@@ -1319,7 +1319,7 @@ async fn try_outbox_row(
     let deadline = horsies_pool.worker_parent_work_deadline();
     let mut conn = checkout_batch(horsies_pool, &CLAIM_OUTBOX_COMMAND_SLOT, deadline).await?;
     let mut tx = conn
-        .begin(IsolationLevel::ReadCommitted, deadline)
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
         .await
         .map_err(BrokerError::from)?;
     // The tried relay lock, then the command row: the first locks of the

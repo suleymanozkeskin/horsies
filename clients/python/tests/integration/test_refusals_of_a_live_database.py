@@ -10,7 +10,7 @@ import hashlib
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Never, cast
+from typing import Never
 from zoneinfo import ZoneInfo
 
 import psycopg
@@ -415,14 +415,19 @@ async def test_a_send_to_a_queue_name_above_its_bound_names_the_unregistered_que
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_a_fire_whose_stored_input_has_no_key_of_the_run_limit_is_refused_for_the_input(db_url: str) -> None:
-    # SAFETY: the type refuses this value; a caller without a type checker writes it, and the stored input has no key then.
-    no_tenant = _ForTenant(tenant=cast('str', None))
     async with await _open(db_url) as rt:
         created = await rt.app.schedules.create(
-            'tenants', _per_tenant, no_tenant, pattern=horsies.SchedulePattern.hourly(minute=0),
+            'tenants', _per_tenant, _ForTenant(tenant='acme'), pattern=horsies.SchedulePattern.hourly(minute=0),
             timezone=UTC_ZONE, catch_up=1, reason='one run for each tenant',
         )
         assert isinstance(created, horsies.ScheduleCreated), created
+        # The input as an older definition of the task stored it: with no member `tenant`.
+        await _execute(
+            db_url,
+            "UPDATE horsies.horsies_schedule_definitions d SET input = '\\x007b7d'::bytea "
+            'FROM horsies.horsies_schedule_names n '
+            "WHERE n.schedule_name_id = d.schedule_name_id AND n.name = 'tenants'",
+        )
         fire_time = (await _now(rt)).replace(minute=0, second=0, microsecond=0)
         fired = await rt.app.schedules.fire('tenants', fire_time=fire_time, reason='by hand')
     match fired:

@@ -6,8 +6,8 @@
 //!   [`NewSegmentError::NewSegmentWithOpenSteps`] if ANY step, child, or open
 //!   wait in the current segment is still open (`open_steps > 0` or any row in
 //!   `horsies_workflow_run_open_waits`).
-//! - Carried state is validated against `stored_value_limit` and framed through
-//!   [`ValueCodec`] (`CodecRole::Input`) before updating `horsies_workflow_runs.input`.
+//! - The end of the body encodes the carried state and checks it against the stored
+//!   value limit; the commit takes the stored form for `horsies_workflow_runs.input`.
 //! - Atomically increments `segment = segment + 1`, sets
 //!   `segment_first_seq = last_step_seq`, updates `input` (and
 //!   `workflow_version_id` when the call names another version), and closes
@@ -45,9 +45,7 @@ use crate::catalog::{QuarantineReason, SeatEndCode, WorkflowEventKind};
 use crate::core::defaults::{
     DEFAULT_MAX_STEPS_PER_SEGMENT, LOCK_NS_WORKFLOW_RUN, MAX_STEPS_PER_SEGMENT_MAXIMUM,
 };
-use crate::core::value_codec::{
-    encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
-};
+use crate::core::value_codec::ValueCodecError;
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, StatementFailure, TypedStatement, WorkDeadline,
 };
@@ -134,7 +132,6 @@ impl From<RowDecodeError> for NewSegmentError {
 #[derive(Debug, Clone)]
 pub struct NewSegmentRequest {
     pub workflow_run_id: Uuid,
-    pub root_workflow_run_id: Uuid,
     pub workflow_id: i32,
     pub current_workflow_version_id: i32,
     pub retention_class_id: i16,
@@ -143,9 +140,9 @@ pub struct NewSegmentRequest {
     pub current_segment: i32,
     pub last_step_seq: i32,
     pub steps_recorded: i32,
-    pub carry_bytes: Vec<u8>,
+    /// The input of the next segment in its stored form.
+    pub stored_input: Vec<u8>,
     pub target_version: Option<i16>,
-    pub stored_value_limit: usize,
 }
 
 /// Outcome of [`commit_new_segment`].
@@ -210,33 +207,9 @@ pub fn check_segment_capacity(
 pub(crate) async fn commit_new_segment(
     pool: &CorePool,
     log: StatementLog,
-    codec: &dyn ValueCodec,
     req: &NewSegmentRequest,
     notice_pump: Option<&Arc<OpenPools>>,
 ) -> Result<SegmentTransitionOutcome, NewSegmentError> {
-    let encoded_carry = match encode_stored_bytes(
-        Some(codec),
-        &req.carry_bytes,
-        &CodecContext {
-            root: CodecRoot::workflow_run(req.root_workflow_run_id),
-            role: CodecRole::Input,
-        },
-        Some(req.stored_value_limit),
-    ) {
-        Ok(bytes) => bytes,
-        Err(ValueCodecError::StoredSizeExceeded {
-            actual: stored_bytes,
-            limit: limit_bytes,
-            ..
-        }) => {
-            return Err(NewSegmentError::CarryValueTooLarge {
-                stored_bytes,
-                limit_bytes,
-            });
-        }
-        Err(err) => return Err(NewSegmentError::Codec(err)),
-    };
-
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_batch(pool, &LOCK_WORKFLOW_RUN_EXCL, deadline).await?;
     let classes =
@@ -265,7 +238,7 @@ pub(crate) async fn commit_new_segment(
     )?;
 
     let mut tx = conn
-        .begin(IsolationLevel::ReadCommitted, deadline)
+        .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
         .await
         .map_err(BrokerError::from)?;
 
@@ -278,7 +251,7 @@ pub(crate) async fn commit_new_segment(
             signals: &signals_leaf,
         },
         req,
-        &encoded_carry,
+        &req.stored_input,
         deadline,
     )
     .await;
@@ -360,7 +333,7 @@ async fn commit_new_segment_in_tx(
     log: StatementLog,
     leaves: &SegmentLeaves<'_>,
     req: &NewSegmentRequest,
-    encoded_carry: &[u8],
+    stored_input: &[u8],
     deadline: WorkDeadline,
 ) -> Result<SegmentTransitionOutcome, NewSegmentError> {
     let run_leaf = leaves.run;
@@ -522,7 +495,7 @@ async fn commit_new_segment_in_tx(
             &req.retention_class_id,
             &new_segment,
             &new_segment_first_seq,
-            &encoded_carry,
+            &stored_input,
             &target_version_id,
         ],
         deadline,

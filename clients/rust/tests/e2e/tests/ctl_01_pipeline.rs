@@ -329,6 +329,21 @@ async fn stopped_run(
     tree
 }
 
+/// Waits until each child of `tree` reads ENDING. The end reaches a child after the
+/// root: a child whose gate opens before that completes.
+async fn wait_children_ending(app: &Client, tree: &Tree) {
+    let ending = |state: &WorkflowRunState| {
+        matches!(
+            state,
+            WorkflowRunState::Open(open) if open.code == WorkflowRunOpenCode::Ending
+        )
+    };
+    let what = format!("{}: ENDING by parent before its gate opens", tree.label);
+    wait_state(app, &tree.transform, ending, &what).await;
+    wait_state(app, &tree.normalize, ending, &what).await;
+    wait_state(app, &tree.load, ending, &what).await;
+}
+
 async fn let_finish_run(app: &Client, mode: Mode, url: &str, label: &'static str) -> Tree {
     let tree = start_pipeline(app, mode, url, label, None).await;
     match app
@@ -391,6 +406,7 @@ async fn let_finish_run(app: &Client, mode: Mode, url: &str, label: &'static str
         }
         other => panic!("{label}: fail ending {other:?}"),
     }
+    wait_children_ending(app, &tree).await;
     open_stage_gates(url, label).await;
     let _ = wait_for_end(app, &tree.root, STEP_BOUND).await;
     tree
@@ -429,6 +445,7 @@ async fn let_finish_fail_run(app: &Client, mode: Mode, url: &str, label: &'stati
         causes.contains(&StateChangeCause::EndingByOperatorFail),
         "{label}: {causes:?}"
     );
+    wait_children_ending(app, &tree).await;
     open_stage_gates(url, label).await;
     let _ = wait_for_end(app, &tree.root, STEP_BOUND).await;
     tree

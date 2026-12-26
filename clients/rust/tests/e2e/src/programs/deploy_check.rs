@@ -40,6 +40,9 @@ pub const SHARED_SEATS: u32 = 6;
 pub const VERDICT: Signal<Verdict, Infallible, MatchKeyRequired> =
     Signal::new(VERDICT_SIGNAL, 2).match_key_required();
 
+/// The signal as another service declares it: the same name, and no match key.
+const VERDICT_WITH_NO_KEY: Signal<Verdict, Infallible> = Signal::new(VERDICT_SIGNAL, 2);
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Verdict {
     pub officer: String,
@@ -178,6 +181,39 @@ impl DurableFunction for PermitReview {
             .await?;
         Ok(filed)
     }
+}
+
+/// Version 2 of the permit workflow, as another service declares it.
+struct PermitReviewOfOtherService;
+
+#[horsies::workflow]
+impl DurableFunction for PermitReviewOfOtherService {
+    const NAME: &'static str = PERMIT_WORKFLOW;
+    const VERSION: u16 = 2;
+    type Input = Permit;
+    type Output = String;
+    type Error = NoError;
+
+    fn spec() -> DurableFunctionSpec<Self> {
+        DurableFunctionSpec::new(Execution::Shared, WORKFLOW_DEADLINE).signal(VERDICT_WITH_NO_KEY)
+    }
+
+    async fn run(ctx: WorkflowContext, value: Permit) -> Result<String, RunStop<NoError>> {
+        match ctx
+            .wait(VERDICT_WITH_NO_KEY.arrival(), VERDICT_WINDOW)
+            .await
+        {
+            BoundedWaitAnswer::Member(received) => Ok(received.payload.officer),
+            BoundedWaitAnswer::TimeReached(_) => {
+                panic!("permit {}: no verdict within the window", value.permit_id)
+            }
+        }
+    }
+}
+
+/// The definitions of a service that declares the verdict signal with another match key rule.
+pub fn other_service_definitions() -> Definitions {
+    Definitions::new().durable_function::<PermitReviewOfOtherService>()
 }
 
 pub fn definitions_for_build(build: Build) -> Definitions {

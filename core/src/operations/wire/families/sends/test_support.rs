@@ -67,6 +67,7 @@ fn outbox_workflow() -> (
         signals: vec![SignalDeclaration {
             name: "go".to_owned(),
             buffer_limit: 8,
+            match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
         }],
         published_value_names: Vec::new(),
     };

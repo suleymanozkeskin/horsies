@@ -195,7 +195,7 @@ async def _run_step_with_hooks_through_alias(
 
 def _new_segment_through_alias(
     ctx_like: horsies.AsyncWorkflowContext, workflow: horsies.DurableFunction[Label, Done, Never], value: Label
-) -> horsies.Ok[horsies.NewSegment] | horsies.Err[horsies.NewSegmentWithOpenSteps]:
+) -> horsies.Ok[horsies.NewSegment] | horsies.Err[horsies.NewSegmentWithOpenSteps] | horsies.Err[horsies.InvalidCall[horsies.RecordedValueInvalid]]:
     return ctx_like.new_segment(workflow, value)
 
 

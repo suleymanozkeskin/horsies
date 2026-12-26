@@ -63,6 +63,8 @@ mod inline_step_count_tests;
 mod input_change;
 pub mod invalid_call;
 pub(crate) mod journal_state;
+#[cfg(test)]
+mod leaf_gone_tests;
 pub(crate) mod linger;
 #[cfg(test)]
 mod linger_due_time_tests;

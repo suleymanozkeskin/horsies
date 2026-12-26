@@ -269,12 +269,15 @@ check passed: 3 definitions, 0 builders
 [DEFAULT] queue (task copy_files): default (priority 50)
 [DEFAULT] retry (task copy_files): none (at most one attempt)
 [DEFAULT] cancel_grace (task copy_files): 5 s
+[DEFAULT] output_limit (task copy_files): 1 GiB
 [DEFAULT] queue (task divide): default (priority 50)
 [DEFAULT] retry (task divide): none (at most one attempt)
 [DEFAULT] cancel_grace (task divide): 5 s
+[DEFAULT] output_limit (task divide): 1 GiB
 [DEFAULT] queue (task explode): default (priority 50)
 [DEFAULT] retry (task explode): none (at most one attempt)
 [DEFAULT] cancel_grace (task explode): 5 s
+[DEFAULT] output_limit (task explode): 1 GiB
 [WORKER] a lost worker is declared dead after 185 s (self_stop_after 120 s + beat_interval 30 s + kill of the children 5 s + liveness_margin 30 s); its running work is recovered within 310 s (+ beat_interval 30 s + kill of the children 5 s + 3 recovery turns of 30 s)
 open
 last published percent: 100
@@ -326,6 +329,13 @@ A task declares a value with `definePublishedValue({ name, value })`, lists it i
 `await attempt.output.write(chunk)` appends a chunk of 1 to 65,536 bytes (a `Uint8Array`) to the output of the attempt. Chunk numbers start at 1 in every attempt. When a worker gives a running attempt back at its drain, the attempt runs again, and its new chunks follow the chunks that are there.
 
 `app.waitOutput(run, { after, maxWait })` reads the chunks after `after`. With no position it reads from chunk 1 of the newest attempt. `OUTPUT_READ` carries the `attempt` number and up to 1,000 chunks (4 MiB). `OUTPUT_DONE` says that the run ended and every chunk was read. `NO_OUTPUT_YET` says that `maxWait` passed with no new chunk. The next position is `{ attempt, number }` of the last chunk. Chunks send no notice: a waiting call reads again each second and at the end of the task, so it sees a chunk at most about 1 second after the write of the chunk.
+
+An attempt stores at most the output limit of its task: 1 GiB when the task names none. The limit counts the bytes of each chunk and 112 bytes for its row and index entry, so many small chunks reach it as few large ones do. A task sets its own limit with `outputLimit: OutputLimit.atMost(bytes)`, or none with `OutputLimit.UNLIMITED`.
+
+- The chunk that would pass the limit is not stored, and no later chunk of this attempt is. The body goes on: `attempt.output.write` gives no outcome, and horsies records the cut once with the code `OUTPUT_AFTER_LIMIT`.
+- The limit is for each attempt. A retry starts its own output from chunk 1.
+- `OUTPUT_CUT` says that the output of the attempt was cut and that every stored chunk was read. Read on with its `position`: the call then waits for the next attempt or the end of the run.
+- With no limit the output of an attempt is cut only before chunk number 2,147,483,647.
 
 ## Input and Attempts
 

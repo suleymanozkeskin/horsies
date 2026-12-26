@@ -124,6 +124,8 @@ pub enum RefusalCode {
     /// The code of a `DeployError` refusal: the call is valid and the deployment is not ready.
     RunLimitOfDefinitionDiffers,
     /// The code of a `DeployError` refusal: the call is valid and the deployment is not ready.
+    OptionsOfDefinitionDiffer,
+    /// The code of a `DeployError` refusal: the call is valid and the deployment is not ready.
     ScheduleNotRegistered,
     /// The code of a `DeployError` refusal: the call is valid and the deployment is not ready.
     ScheduleTargetNotRegistered,
@@ -561,6 +563,7 @@ macro_rules! deploy_code_arms {
             DeployCode::RetentionClassNotRegistered => Self::RetentionClassNotRegistered,
             DeployCode::RunLimitNotRegistered => Self::RunLimitNotRegistered,
             DeployCode::RunLimitOfDefinitionDiffers => Self::RunLimitOfDefinitionDiffers,
+            DeployCode::OptionsOfDefinitionDiffer => Self::OptionsOfDefinitionDiffer,
             DeployCode::ScheduleNotRegistered => Self::ScheduleNotRegistered,
             DeployCode::ScheduleTargetNotRegistered => Self::ScheduleTargetNotRegistered,
             DeployCode::ClusterSettingsNotRegistered => Self::ClusterSettingsNotRegistered,

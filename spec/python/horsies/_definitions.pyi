@@ -52,6 +52,17 @@ class Cap:
         """At most `limit` (1 to 2,147,483,647) attempts claimed or running at once."""
 
 @final
+class OutputLimit:
+    """How much live output one attempt of a task stores: `OutputLimit.at_most(limit)` or `OutputLimit.UNLIMITED`.
+    The limit counts the bytes of each chunk and 112 bytes for its row and index entry. The chunk that would pass it is
+    not stored: the output is cut there, and the body goes on."""
+    UNLIMITED: Final[OutputLimit] = ...
+    """No limit. The output of an attempt then ends only before chunk number 2,147,483,647."""
+    @staticmethod
+    def at_most(limit: int) -> OutputLimit:
+        """At most `limit` (1 to 9,223,372,036,854,775,807) stored bytes for each attempt."""
+
+@final
 class Queue:
     """A queue where runs wait to be claimed. `priority` 1 is the highest (1 to 100)."""
     DEFAULT: Final[Queue] = ...
@@ -313,19 +324,21 @@ class TaskDecorator:
 @overload
 def task(
     name: str, *, execution: Literal[Execution.SHARED], timeout: timedelta, queue: Queue = ..., retry: Retry = ...,
-    retention: Retention = ..., cancel_grace: timedelta = ..., published: tuple[AnyPublishedValue, ...] = (),
-    run_limit: RunLimit | KeyedRunLimit | None = None,
+    retention: Retention = ..., cancel_grace: timedelta = ..., output_limit: OutputLimit = ...,
+    published: tuple[AnyPublishedValue, ...] = (), run_limit: RunLimit | KeyedRunLimit | None = None,
 ) -> TaskDecorator:
     """Declares a shared task (3 required arguments; `timeout`: 1 s to 49.7 days). `cancel_grace` (5 s by default,
     > 0, no maximum) is the time after a stop request before the child drains; a thread seat cannot be cancelled, so
-    a `def` body takes none (`CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`)."""
+    a `def` body takes none (`CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`). `output_limit` (1 GiB by default) is how much live
+    output one attempt stores."""
 @overload
 def task(
     name: str, *, execution: Literal[Execution.ISOLATED], timeout: timedelta, queue: Queue = ..., retry: Retry = ...,
     retention: Retention = ..., cancel_grace: timedelta = ..., on_stop_request: OnStopRequest = ...,
-    published: tuple[AnyPublishedValue, ...] = (), run_limit: RunLimit | KeyedRunLimit | None = None,
+    output_limit: OutputLimit = ..., published: tuple[AnyPublishedValue, ...] = (), run_limit: RunLimit | KeyedRunLimit | None = None,
 ) -> TaskDecorator:
-    """Declares an isolated task. `on_stop_request` (`KILL_AFTER_GRACE` by default) is only for an isolated task."""
+    """Declares an isolated task. `on_stop_request` (`KILL_AFTER_GRACE` by default) is only for an isolated task.
+    `output_limit` (1 GiB by default) is how much live output one attempt stores."""
 
 @final
 class DatabaseStepTaskDecorator:

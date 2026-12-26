@@ -724,17 +724,14 @@ pub async fn change_waits(
         number: 0,
     };
     match app.wait_output(&task_run, Some(after), bound).await {
-        Ok(OutputWaitAnswer::OutputRead {
-            attempt,
-            chunks,
-            end_marker,
-        }) => {
+        Ok(OutputWaitAnswer::OutputRead { attempt, chunks }) => {
             let sizes: Vec<(u32, usize)> = chunks
                 .iter()
                 .map(|chunk| (chunk.number, chunk.data.len()))
                 .collect();
-            read((attempt, sizes, end_marker));
+            read((attempt, sizes));
         }
+        Ok(OutputWaitAnswer::OutputCut { position }) => read((position.attempt, position.number)),
         Ok(OutputWaitAnswer::OutputDone { end }) => read(format!("{end:?}")),
         Ok(OutputWaitAnswer::NoOutputYet { state }) => read(format!("{state:?}")),
         Err(reason) => {

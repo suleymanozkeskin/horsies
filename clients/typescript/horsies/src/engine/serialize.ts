@@ -46,6 +46,7 @@ import { getAddon, unwrapSync } from "./bridge.ts";
 import { raiseSite, siteDto, type SourceSite } from "./caller_site.ts";
 import type {
   CapInternal,
+  OutputLimitInternal,
   DatabaseStepTaskDefinitionInternal,
   DefinitionsInternal,
   DurableFunctionDefinitionInternal,
@@ -73,6 +74,7 @@ import type {
   Definitions,
   Duration,
   GraphBody,
+  MatchKey,
   Schema,
   ValueCodec,
 } from "./types.ts";
@@ -265,6 +267,15 @@ function serializeCap(cap: CapInternal): unknown {
   return cap._limit === null
     ? { kind: "UNLIMITED" }
     : { kind: "AT_MOST", limit: cap._limit, stripes: cap._stripes ?? null };
+}
+
+/** The output limit of a task as declared, or `null` for none: the core applies its default. Pure. */
+function serializeOutputLimit(limit: OutputLimitInternal | undefined): unknown {
+  if (limit === undefined) {
+    return null;
+  }
+
+  return limit._limit === null ? { kind: "UNLIMITED" } : { kind: "AT_MOST", bytes: limit._limit };
 }
 
 /** The cancel grace of a task as declared, in microseconds, or `null` for none. An isolated task whose body decides at
@@ -620,8 +631,8 @@ export function serializeDefinitions(
   const tasksDto: unknown[] = [];
 
   /** One workflow of the bundle: the form of its first version, the distinct (name, buffer limit) signals of all its
-   * versions in version order (a name with two limits is two entries, which the check refuses:
-   * `SIGNAL_BUFFER_LIMIT_CONFLICT`), and its published value names (`mergePublishedNames`). */
+   * versions in version order (a name with two limits or two match key rules is two entries, which the check
+   * refuses: `SIGNAL_BUFFER_LIMIT_CONFLICT`, `SIGNAL_MATCH_KEY_RULE_CONFLICT`), and its published value names (`mergePublishedNames`). */
   const workflowsMap = new Map<
     string,
     {
@@ -630,7 +641,12 @@ export function serializeDefinitions(
       readonly site: ReturnType<typeof siteDto>;
       readonly signals: Map<
         string,
-        { readonly name: string; readonly buffer_limit: number; readonly site: ReturnType<typeof siteDto> }
+        {
+          readonly name: string;
+          readonly buffer_limit: number;
+          readonly match_key_rule: MatchKey;
+          readonly site: ReturnType<typeof siteDto>;
+        }
       >;
       readonly published: { readonly name: string; readonly site: ReturnType<typeof siteDto> }[];
     }
@@ -825,6 +841,7 @@ export function serializeDefinitions(
           run_limit: serializeRunLimitBinding(def._runLimit),
           cancel_grace_micros: cancelGraceMicros,
           on_stop_request: onStopRequest,
+          output_limit: serializeOutputLimit(def._outputLimit),
           retention: def._retention !== undefined ? serializeRetention(def._retention) : null,
         },
         timeout_micros: declaredMicros(def._timeout, "timeout"),
@@ -931,12 +948,13 @@ export function serializeDefinitions(
     for (const sig of def._signals) {
       // SAFETY: runtime check and wire contract guarantee this narrowed type.
       const s = sig as unknown as SignalDefinitionInternal<string, unknown, unknown>;
-      const key = declarationKey({ name: s.name, buffer_limit: s._bufferLimit });
+      const key = declarationKey({ name: s.name, buffer_limit: s._bufferLimit, match_key_rule: s.matchKey });
 
       if (!wfAgg.signals.has(key)) {
         wfAgg.signals.set(key, {
           name: s.name,
           buffer_limit: s._bufferLimit,
+          match_key_rule: s.matchKey,
           site: siteDto(s._site),
         });
       }
@@ -1378,7 +1396,11 @@ export function serializeDefinitions(
   const workflowsDto = workflowEntries.map((wf) => ({
     name: wf.name,
     form: wf.form,
-    signals: [...wf.signals.values()].map((signal) => ({ name: signal.name, buffer_limit: signal.buffer_limit })),
+    signals: [...wf.signals.values()].map((signal) => ({
+      name: signal.name,
+      buffer_limit: signal.buffer_limit,
+      match_key_rule: signal.match_key_rule,
+    })),
     published_value_names: wf.published.map((entry) => entry.name),
   }));
 

@@ -578,11 +578,16 @@ def _refusal_fixture() -> JsonObject:
 
 
 def refusal_records() -> list[JsonObject]:
-    """Each refusal record of the core, with the texts of the Python client: `field` holds a text for each client family."""
+    """Each refusal record of the core, with the texts of the Python client: `field`, also the one inside a cause, holds a
+    text for each client family."""
+
+    def with_own_field(refused: JsonObject) -> JsonObject:
+        field = refused.get('field')
+        return {**refused, 'field': field['PYTHON']} if isinstance(field, dict) else refused
 
     def in_python(record: JsonObject) -> JsonObject:
-        field = record.get('field')
-        return {**record, 'field': field['PYTHON']} if isinstance(field, dict) else record
+        cause = record.get('cause')
+        return with_own_field({**record, 'cause': with_own_field(cause)} if isinstance(cause, dict) else record)
 
     return [in_python(record) for record in objects_of(_refusal_fixture()['records'])]
 

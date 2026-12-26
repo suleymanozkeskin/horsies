@@ -58,6 +58,11 @@ export type HeldCall = T.HeldCall;
 /** At most this many attempts and wake-ups of a queue, or of the cluster, are claimed or running at once. */
 export type Cap = T.Cap;
 
+/** How much live output one attempt of a task stores: `OutputLimit.atMost(limit)` or `OutputLimit.UNLIMITED`. The limit
+ * counts the bytes of each chunk and 112 bytes for its row and index entry. The chunk that would pass it is not stored:
+ * the output is cut there, and the body goes on. */
+export type OutputLimit = T.OutputLimit;
+
 /** Where runs wait to be claimed. `priority` 1 is the highest (1 to 100). `cap`: the most attempts and wake-ups of the
  * queue claimed or running at once (default `Cap.UNLIMITED`). */
 export type Queue = T.Queue;
@@ -163,6 +168,7 @@ import { TraceLink as engine_TraceLink } from "../engine/ids.ts";
 import { TaskRunRef as engine_TaskRunRef } from "../engine/ids.ts";
 import { HeldCall as engine_HeldCall } from "../engine/ids.ts";
 import { Cap as engine_Cap } from "../engine/definitions.ts";
+import { OutputLimit as engine_OutputLimit } from "../engine/definitions.ts";
 import { PlaceReuseDelay as engine_PlaceReuseDelay } from "../engine/definitions.ts";
 import { DEFAULT_QUEUE, Queue as engine_Queue } from "../engine/definitions.ts";
 import { Retention as engine_Retention } from "../engine/definitions.ts";
@@ -231,6 +237,7 @@ export const TraceLink: T.TraceLinkApi = engine_TraceLink;
 export const TaskRunRef: T.TaskRunRefApi = engine_TaskRunRef;
 export const HeldCall: T.HeldCallApi = engine_HeldCall;
 export const Cap: T.CapApi = engine_Cap;
+export const OutputLimit: T.OutputLimitApi = engine_OutputLimit;
 export const PlaceReuseDelay: T.PlaceReuseDelayApi = engine_PlaceReuseDelay;
 
 export const Queue: T.QueueWithDefault = Object.assign(engine_Queue, { DEFAULT: DEFAULT_QUEUE });
