@@ -160,8 +160,15 @@ pub fn instant_of_epoch_micros(
 /// refused: the package sends one form. Pure.
 pub fn uuid_of_text(subject: &str, text: &str) -> Result<Uuid, BoundaryRefusal> {
     match Uuid::try_parse(text) {
-        Ok(id) if text_of_uuid(id) == text => Ok(id),
-        Ok(_) | Err(_) => Err(BoundaryRefusal::new(subject, UUID_RULE)),
+        Ok(id) => {
+            let mut buf = [0u8; 36];
+            if id.hyphenated().encode_lower(&mut buf) == text {
+                Ok(id)
+            } else {
+                Err(BoundaryRefusal::new(subject, UUID_RULE))
+            }
+        }
+        Err(_) => Err(BoundaryRefusal::new(subject, UUID_RULE)),
     }
 }
 
