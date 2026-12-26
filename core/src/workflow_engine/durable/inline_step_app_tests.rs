@@ -755,6 +755,7 @@ async fn every_operation(attempt: AttemptHandle, targets: Targets) -> Replies {
     let signal = json!({
         "run": targets.signalled.to_string(),
         "workflow": "dur.parent",
+        "form": "DURABLE_FUNCTION",
         "signal": approval(&slot(0, 2)),
     });
     replies
@@ -880,6 +881,7 @@ fn writing_calls(targets: &Targets) -> Vec<(&'static str, Value, &'static [u8])>
     let signal = json!({
         "run": targets.signalled.to_string(),
         "workflow": "dur.parent",
+        "form": "DURABLE_FUNCTION",
         "signal": approval(&slot(0, 2)),
     });
     let commands = calls_on(targets)

@@ -694,7 +694,7 @@ async fn names_form_outbox_start_signal_and_signal_or_start_resolve_names_and_ap
     let payload = b"\"yes\"";
     let signal = json!({
         "run": started_id.to_string(),
-        "workflow": DURABLE,
+        "workflow": DURABLE, "form": "DURABLE_FUNCTION",
         "signal": { "name": "approval", "payload": whole(payload), "match_key": { "declared": "NOT_TAKEN", "key": null } },
     });
     let (signal_record, signal_answer) = app

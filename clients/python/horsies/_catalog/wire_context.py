@@ -373,6 +373,10 @@ __all__ = [
     'CtxSignalReqTargetRetentionNotKnown',
     'CtxSignalReqTargetRetention',
     'CtxSignalReqTarget',
+    'CtxSignalReqExpectedDefinitionNamed',
+    'CtxSignalReqExpectedDefinitionNotKnown',
+    'CtxSignalReqExpectedDefinition',
+    'CtxSignalReqExpected',
     'CtxSignalReqMatchKey',
     'CtxSignalReqDedupByRequestId',
     'CtxSignalReqDedupByKey',
@@ -1757,6 +1761,22 @@ class CtxSignalReqTarget(WireRecord):
     retention: CtxSignalReqTargetRetention
 
 
+class CtxSignalReqExpectedDefinitionNamed(WireRecord):
+    name: str
+
+
+class CtxSignalReqExpectedDefinitionNotKnown(WireRecord):
+    pass
+
+
+type CtxSignalReqExpectedDefinition = CtxSignalReqExpectedDefinitionNamed | CtxSignalReqExpectedDefinitionNotKnown
+
+
+class CtxSignalReqExpected(WireRecord):
+    definition: CtxSignalReqExpectedDefinition
+    form: Literal['GRAPH', 'DURABLE_FUNCTION']
+
+
 class CtxSignalReqMatchKey(WireRecord):
     declared: Literal['NOT_TAKEN', 'REQUIRED']
     key: str | None = None
@@ -1775,7 +1795,7 @@ type CtxSignalReqDedup = CtxSignalReqDedupByRequestId | CtxSignalReqDedupByKey
 
 class CtxSignalReq(WireRecord):
     target: CtxSignalReqTarget
-    expected_workflow_name: str | None = None
+    expected: CtxSignalReqExpected
     signal_name: str
     payload: bytes
     match_key: CtxSignalReqMatchKey
@@ -1953,25 +1973,9 @@ class CtxReplyReq(WireRecord):
     plain_value: bytes
 
 
-class CtxRequestEndReqExpectedDefinitionNamed(WireRecord):
-    name: str
-
-
-class CtxRequestEndReqExpectedDefinitionNotKnown(WireRecord):
-    pass
-
-
-type CtxRequestEndReqExpectedDefinition = CtxRequestEndReqExpectedDefinitionNamed | CtxRequestEndReqExpectedDefinitionNotKnown
-
-
-class CtxRequestEndReqExpected(WireRecord):
-    definition: CtxRequestEndReqExpectedDefinition
-    form: Literal['GRAPH', 'DURABLE_FUNCTION']
-
-
 class CtxRequestEndReq(WireRecord):
     target: CtxSignalReqTarget
-    expected: CtxRequestEndReqExpected
+    expected: CtxSignalReqExpected
     window: timedelta
     reason: str
 
@@ -2055,7 +2059,7 @@ type CtxCommandWorkflowRunReqAction = CtxCommandWorkflowRunReqActionPause | CtxC
 
 class CtxCommandWorkflowRunReq(WireRecord):
     target: CtxSignalReqTarget
-    expected: CtxRequestEndReqExpected
+    expected: CtxSignalReqExpected
     action: CtxCommandWorkflowRunReqAction
     reason: str
 
@@ -2178,7 +2182,7 @@ class CtxReadOtherRunReqTargetWorkflowRunRun(WireRecord):
 
 class CtxReadOtherRunReqTargetWorkflowRun(WireRecord):
     run: CtxReadOtherRunReqTargetWorkflowRunRun
-    expected: CtxRequestEndReqExpected
+    expected: CtxSignalReqExpected
 
 
 class CtxReadOtherRunReqTargetTaskRunRun(WireRecord):
@@ -2663,7 +2667,7 @@ type CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunFact = CtxWa
 
 class CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRun(WireRecord):
     run: CtxReadOtherRunReqTargetWorkflowRunRun
-    expected: CtxRequestEndReqExpected
+    expected: CtxSignalReqExpected
     fact: CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunFact
 
 
@@ -3353,16 +3357,20 @@ CtxRequestEndReqTargetRetentionForever = CtxSendReqRetentionForever
 CtxRequestEndReqTargetRetentionNotKnown = CtxSignalReqTargetRetentionNotKnown
 CtxRequestEndReqTargetRetention = CtxSignalReqTargetRetention
 CtxRequestEndReqTarget = CtxSignalReqTarget
+CtxRequestEndReqExpectedDefinitionNamed = CtxSignalReqExpectedDefinitionNamed
+CtxRequestEndReqExpectedDefinitionNotKnown = CtxSignalReqExpectedDefinitionNotKnown
+CtxRequestEndReqExpectedDefinition = CtxSignalReqExpectedDefinition
+CtxRequestEndReqExpected = CtxSignalReqExpected
 CtxRequestEndAnsRefusedRefusalRunOfAnotherDefinition = CtxSignalAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition
 CtxCommandWorkflowRunReqTargetRetentionDays = CtxSendReqRetentionDays
 CtxCommandWorkflowRunReqTargetRetentionForever = CtxSendReqRetentionForever
 CtxCommandWorkflowRunReqTargetRetentionNotKnown = CtxSignalReqTargetRetentionNotKnown
 CtxCommandWorkflowRunReqTargetRetention = CtxSignalReqTargetRetention
 CtxCommandWorkflowRunReqTarget = CtxSignalReqTarget
-CtxCommandWorkflowRunReqExpectedDefinitionNamed = CtxRequestEndReqExpectedDefinitionNamed
-CtxCommandWorkflowRunReqExpectedDefinitionNotKnown = CtxRequestEndReqExpectedDefinitionNotKnown
-CtxCommandWorkflowRunReqExpectedDefinition = CtxRequestEndReqExpectedDefinition
-CtxCommandWorkflowRunReqExpected = CtxRequestEndReqExpected
+CtxCommandWorkflowRunReqExpectedDefinitionNamed = CtxSignalReqExpectedDefinitionNamed
+CtxCommandWorkflowRunReqExpectedDefinitionNotKnown = CtxSignalReqExpectedDefinitionNotKnown
+CtxCommandWorkflowRunReqExpectedDefinition = CtxSignalReqExpectedDefinition
+CtxCommandWorkflowRunReqExpected = CtxSignalReqExpected
 CtxCommandWorkflowRunAnsRefusedRefusalNotAllowedInState = CtxRequestEndAnsRefusedRefusalNotAllowedInState
 CtxCommandWorkflowRunAnsRefusedRefusalRunAlreadyEnded = CtxRequestEndAnsRefusedRefusalRunAlreadyEnded
 CtxCommandWorkflowRunAnsRefusedRefusalCommandOnOwnRun = CtxRequestEndAnsRefusedRefusalCommandOnOwnRun
@@ -3377,10 +3385,10 @@ CtxReadOtherRunReqTargetWorkflowRunRunRetentionDays = CtxSendReqRetentionDays
 CtxReadOtherRunReqTargetWorkflowRunRunRetentionForever = CtxSendReqRetentionForever
 CtxReadOtherRunReqTargetWorkflowRunRunRetentionNotKnown = CtxSignalReqTargetRetentionNotKnown
 CtxReadOtherRunReqTargetWorkflowRunRunRetention = CtxSignalReqTargetRetention
-CtxReadOtherRunReqTargetWorkflowRunExpectedDefinitionNamed = CtxRequestEndReqExpectedDefinitionNamed
-CtxReadOtherRunReqTargetWorkflowRunExpectedDefinitionNotKnown = CtxRequestEndReqExpectedDefinitionNotKnown
-CtxReadOtherRunReqTargetWorkflowRunExpectedDefinition = CtxRequestEndReqExpectedDefinition
-CtxReadOtherRunReqTargetWorkflowRunExpected = CtxRequestEndReqExpected
+CtxReadOtherRunReqTargetWorkflowRunExpectedDefinitionNamed = CtxSignalReqExpectedDefinitionNamed
+CtxReadOtherRunReqTargetWorkflowRunExpectedDefinitionNotKnown = CtxSignalReqExpectedDefinitionNotKnown
+CtxReadOtherRunReqTargetWorkflowRunExpectedDefinition = CtxSignalReqExpectedDefinition
+CtxReadOtherRunReqTargetWorkflowRunExpected = CtxSignalReqExpected
 CtxReadOtherRunReqTargetTaskRunRunRetentionDays = CtxSendReqRetentionDays
 CtxReadOtherRunReqTargetTaskRunRunRetentionForever = CtxSendReqRetentionForever
 CtxReadOtherRunReqTargetTaskRunRunRetentionNotKnown = CtxSignalReqTargetRetentionNotKnown
@@ -3443,10 +3451,10 @@ CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetentionForev
 CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetentionNotKnown = CtxSignalReqTargetRetentionNotKnown
 CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetention = CtxSignalReqTargetRetention
 CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunRun = CtxReadOtherRunReqTargetWorkflowRunRun
-CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinitionNamed = CtxRequestEndReqExpectedDefinitionNamed
-CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinitionNotKnown = CtxRequestEndReqExpectedDefinitionNotKnown
-CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinition = CtxRequestEndReqExpectedDefinition
-CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunExpected = CtxRequestEndReqExpected
+CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinitionNamed = CtxSignalReqExpectedDefinitionNamed
+CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinitionNotKnown = CtxSignalReqExpectedDefinitionNotKnown
+CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinition = CtxSignalReqExpectedDefinition
+CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunExpected = CtxSignalReqExpected
 CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunRunRetentionDays = CtxSendReqRetentionDays
 CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunRunRetentionForever = CtxSendReqRetentionForever
 CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunRunRetentionNotKnown = CtxSignalReqTargetRetentionNotKnown
@@ -3554,10 +3562,10 @@ CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetentionForever
 CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetentionNotKnown = CtxSignalReqTargetRetentionNotKnown
 CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetention = CtxSignalReqTargetRetention
 CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunRun = CtxReadOtherRunReqTargetWorkflowRunRun
-CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinitionNamed = CtxRequestEndReqExpectedDefinitionNamed
-CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinitionNotKnown = CtxRequestEndReqExpectedDefinitionNotKnown
-CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinition = CtxRequestEndReqExpectedDefinition
-CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunExpected = CtxRequestEndReqExpected
+CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinitionNamed = CtxSignalReqExpectedDefinitionNamed
+CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinitionNotKnown = CtxSignalReqExpectedDefinitionNotKnown
+CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinition = CtxSignalReqExpectedDefinition
+CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunExpected = CtxSignalReqExpected
 CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunFactEnd = CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunFactEnd
 CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunFactState = CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunFactState
 CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunFactPublishedValue = CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunFactPublishedValue
@@ -5333,6 +5341,38 @@ def _enc_CtxSignalReqTarget(val: CtxSignalReqTarget, enc: WireEncoder) -> dict[s
     return obj
 
 
+def _enc_CtxSignalReqExpectedDefinitionNamed(val: CtxSignalReqExpectedDefinitionNamed, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    obj['name'] = val.name
+    return obj
+
+
+def _enc_CtxSignalReqExpectedDefinitionNotKnown(val: CtxSignalReqExpectedDefinitionNotKnown, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    return obj
+
+
+def _enc_CtxSignalReqExpectedDefinition(val: CtxSignalReqExpectedDefinition, enc: WireEncoder) -> dict[str, object]:
+    match val:
+        case CtxSignalReqExpectedDefinitionNamed():
+            obj = _enc_CtxSignalReqExpectedDefinitionNamed(val, enc)
+            obj['kind'] = 'named'
+            return obj
+        case CtxSignalReqExpectedDefinitionNotKnown():
+            obj = _enc_CtxSignalReqExpectedDefinitionNotKnown(val, enc)
+            obj['kind'] = 'not_known'
+            return obj
+        case _:
+            raise WireEncodeError(f'unexpected variant for CtxSignalReqExpectedDefinition: {type(val).__name__}')
+
+
+def _enc_CtxSignalReqExpected(val: CtxSignalReqExpected, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    obj['definition'] = _enc_CtxSignalReqExpectedDefinition(val.definition, enc)
+    obj['form'] = val.form
+    return obj
+
+
 def _enc_CtxSignalReqMatchKey(val: CtxSignalReqMatchKey, enc: WireEncoder) -> dict[str, object]:
     obj: dict[str, object] = {}
     obj['declared'] = val.declared
@@ -5369,8 +5409,7 @@ def _enc_CtxSignalReqDedup(val: CtxSignalReqDedup, enc: WireEncoder) -> dict[str
 def _enc_CtxSignalReq(val: CtxSignalReq, enc: WireEncoder) -> dict[str, object]:
     obj: dict[str, object] = {}
     obj['target'] = _enc_CtxSignalReqTarget(val.target, enc)
-    if (v := val.expected_workflow_name) is not None:
-        obj['expected_workflow_name'] = v
+    obj['expected'] = _enc_CtxSignalReqExpected(val.expected, enc)
     obj['signal_name'] = val.signal_name
     obj['payload'] = enc.slot(val.payload)
     obj['match_key'] = _enc_CtxSignalReqMatchKey(val.match_key, enc)
@@ -5847,42 +5886,10 @@ def _enc_CtxReplyReq(val: CtxReplyReq, enc: WireEncoder) -> dict[str, object]:
     return obj
 
 
-def _enc_CtxRequestEndReqExpectedDefinitionNamed(val: CtxRequestEndReqExpectedDefinitionNamed, enc: WireEncoder) -> dict[str, object]:
-    obj: dict[str, object] = {}
-    obj['name'] = val.name
-    return obj
-
-
-def _enc_CtxRequestEndReqExpectedDefinitionNotKnown(val: CtxRequestEndReqExpectedDefinitionNotKnown, enc: WireEncoder) -> dict[str, object]:
-    obj: dict[str, object] = {}
-    return obj
-
-
-def _enc_CtxRequestEndReqExpectedDefinition(val: CtxRequestEndReqExpectedDefinition, enc: WireEncoder) -> dict[str, object]:
-    match val:
-        case CtxRequestEndReqExpectedDefinitionNamed():
-            obj = _enc_CtxRequestEndReqExpectedDefinitionNamed(val, enc)
-            obj['kind'] = 'named'
-            return obj
-        case CtxRequestEndReqExpectedDefinitionNotKnown():
-            obj = _enc_CtxRequestEndReqExpectedDefinitionNotKnown(val, enc)
-            obj['kind'] = 'not_known'
-            return obj
-        case _:
-            raise WireEncodeError(f'unexpected variant for CtxRequestEndReqExpectedDefinition: {type(val).__name__}')
-
-
-def _enc_CtxRequestEndReqExpected(val: CtxRequestEndReqExpected, enc: WireEncoder) -> dict[str, object]:
-    obj: dict[str, object] = {}
-    obj['definition'] = _enc_CtxRequestEndReqExpectedDefinition(val.definition, enc)
-    obj['form'] = val.form
-    return obj
-
-
 def _enc_CtxRequestEndReq(val: CtxRequestEndReq, enc: WireEncoder) -> dict[str, object]:
     obj: dict[str, object] = {}
     obj['target'] = _enc_CtxSignalReqTarget(val.target, enc)
-    obj['expected'] = _enc_CtxRequestEndReqExpected(val.expected, enc)
+    obj['expected'] = _enc_CtxSignalReqExpected(val.expected, enc)
     obj['window'] = enc.micros(val.window)
     obj['reason'] = val.reason
     return obj
@@ -6102,7 +6109,7 @@ def _enc_CtxCommandWorkflowRunReqAction(val: CtxCommandWorkflowRunReqAction, enc
 def _enc_CtxCommandWorkflowRunReq(val: CtxCommandWorkflowRunReq, enc: WireEncoder) -> dict[str, object]:
     obj: dict[str, object] = {}
     obj['target'] = _enc_CtxSignalReqTarget(val.target, enc)
-    obj['expected'] = _enc_CtxRequestEndReqExpected(val.expected, enc)
+    obj['expected'] = _enc_CtxSignalReqExpected(val.expected, enc)
     obj['action'] = _enc_CtxCommandWorkflowRunReqAction(val.action, enc)
     obj['reason'] = val.reason
     return obj
@@ -6443,7 +6450,7 @@ def _enc_CtxReadOtherRunReqTargetWorkflowRunRun(val: CtxReadOtherRunReqTargetWor
 def _enc_CtxReadOtherRunReqTargetWorkflowRun(val: CtxReadOtherRunReqTargetWorkflowRun, enc: WireEncoder) -> dict[str, object]:
     obj: dict[str, object] = {}
     obj['run'] = _enc_CtxReadOtherRunReqTargetWorkflowRunRun(val.run, enc)
-    obj['expected'] = _enc_CtxRequestEndReqExpected(val.expected, enc)
+    obj['expected'] = _enc_CtxSignalReqExpected(val.expected, enc)
     return obj
 
 
@@ -7889,7 +7896,7 @@ def _enc_CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunFact(val
 def _enc_CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRun(val: CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRun, enc: WireEncoder) -> dict[str, object]:
     obj: dict[str, object] = {}
     obj['run'] = _enc_CtxReadOtherRunReqTargetWorkflowRunRun(val.run, enc)
-    obj['expected'] = _enc_CtxRequestEndReqExpected(val.expected, enc)
+    obj['expected'] = _enc_CtxSignalReqExpected(val.expected, enc)
     obj['fact'] = _enc_CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunFact(val.fact, enc)
     return obj
 

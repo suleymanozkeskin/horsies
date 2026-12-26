@@ -466,7 +466,7 @@ async fn a_wire_signal_in_the_callers_transaction_is_held_with_its_transaction_i
     let payload = b"\"yes\"";
     let args = on_horsies(json!({
         "run": run.to_string(),
-        "workflow": DURABLE,
+        "workflow": DURABLE, "form": "DURABLE_FUNCTION",
         "signal": { "name": "approval", "payload": whole(payload), "match_key": { "declared": "NOT_TAKEN", "key": null } },
     }));
     let mut caller = TestCallerTransaction::begin(h.db.url()).await;
@@ -498,7 +498,7 @@ async fn a_wire_signal_to_a_run_that_does_not_exist_yet_is_held_and_its_run_is_f
     let payload = b"\"yes\"";
     let args = on_horsies(json!({
         "run": run.to_string(),
-        "workflow": DURABLE,
+        "workflow": DURABLE, "form": "DURABLE_FUNCTION",
         "signal": { "name": "approval", "payload": whole(payload), "match_key": { "declared": "NOT_TAKEN", "key": null } },
     }));
     let mut caller = TestCallerTransaction::begin(h.db.url()).await;
@@ -573,7 +573,7 @@ async fn a_wire_signal_to_a_run_that_retention_dropped_is_held_and_its_answer_na
     let payload = b"\"late\"";
     let args = on_horsies(json!({
         "run": run.to_string(),
-        "workflow": DURABLE,
+        "workflow": DURABLE, "form": "DURABLE_FUNCTION",
         "signal": { "name": "approval", "payload": whole(payload), "match_key": { "declared": "NOT_TAKEN", "key": null } },
     }));
     let mut caller = TestCallerTransaction::begin(h.db.url()).await;

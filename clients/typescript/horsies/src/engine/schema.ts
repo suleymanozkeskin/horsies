@@ -714,7 +714,8 @@ function scalarToWire(kind: ScalarKind, value: unknown, path: string): SchemaRes
     case "string":
       return typeof value === "string" ? textToWire(value, path) : doesNotFit(path, "string");
     case "int":
-      return typeof value === "number" && Number.isSafeInteger(value) ? schemaOk(value) : doesNotFit(path, "safe integer");
+      // An integer has no -0: adding 0 turns -0 into 0.
+      return typeof value === "number" && Number.isSafeInteger(value) ? schemaOk(value + 0) : doesNotFit(path, "safe integer");
     case "float":
       if (typeof value !== "number") {
         return doesNotFit(path, "finite number");
@@ -747,7 +748,7 @@ function scalarToWire(kind: ScalarKind, value: unknown, path: string): SchemaRes
       return typeof value === "string" && isDecimalText(value) ? schemaOk(value) : doesNotFit(path, "decimal text");
     case "intEnum":
       return typeof value === "number" && kind.values.includes(value)
-        ? schemaOk(value)
+        ? schemaOk(value + 0)
         : doesNotFit(path, `one of ${kind.values.join(", ")}`);
     case "none":
       return value === null ? schemaOk(null) : doesNotFit(path, "null");

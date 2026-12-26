@@ -920,6 +920,7 @@ type RepeatableSubtag =
   | "WORKFLOW_START"
   | "WORKFLOW_START_BATCH"
   | "SIGNAL"
+  | "SIGNAL_OR_START"
   | "TASK_RERUN"
   | "WORKFLOW_RERUN";
 
@@ -932,6 +933,7 @@ const LOST_CALL_OUTCOMES: Readonly<
   WORKFLOW_START: { kind: "MAYBE_STARTED", runField: "run" },
   WORKFLOW_START_BATCH: { kind: "MAYBE_BATCH_STARTED", runField: "runs" },
   SIGNAL: { kind: "MAYBE_SIGNALED", runField: "none" },
+  SIGNAL_OR_START: { kind: "MAYBE_SIGNALED_OR_STARTED", runField: "run" },
   TASK_RERUN: { kind: "MAYBE_RERUN", runField: "run" },
   WORKFLOW_RERUN: { kind: "MAYBE_RERUN", runField: "run" },
 };
@@ -1020,19 +1022,6 @@ export function parseLostWrite(
   }
 
   const { subtag, reason, named } = parsed.value;
-
-  // The core reads this text too. `LostCall` does not hold it, because `app.repeat` does not take it.
-  if (subtag === "SIGNAL_OR_START") {
-    return err(
-      // SAFETY: TEXT_OF_ANOTHER_KIND is a code of every parse of a stored text.
-      makeInvalidCall(
-        "TEXT_OF_ANOTHER_KIND",
-        "PARSE",
-        "the text is of a lost signal-or-start, which app.repeat does not take",
-        "text",
-      ) as InvalidCall<ParseLostInvalid & InvalidCallCode>,
-    );
-  }
 
   if (!isRepeatableSubtag(subtag)) {
     throw new HorsiesDefect("parseLostCall", `the core named the lost call operation ${subtag}, which this client does not know`);

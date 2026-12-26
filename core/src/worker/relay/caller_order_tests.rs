@@ -198,7 +198,9 @@ fn signal_to_a_run_not_found(h: &GraphTestHarness, run: Uuid) -> PreparedSignal 
             workflow_run_id: run,
             retention_class_id: h.workflow_class_id,
         },
-        expected_workflow_name: Some(WORKFLOW.to_owned()),
+        expected: crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun::named(
+            WORKFLOW.to_owned(),
+        ),
         signal_name: SIGNAL.to_owned(),
         payload: b"\"second\"".to_vec(),
         match_key: SignalMatchKey::NoKey,

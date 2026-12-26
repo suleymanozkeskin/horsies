@@ -51,11 +51,11 @@ from horsies.core.codec import (
 )
 from horsies.core.pieces import Pieces, at_once, in_turns
 from horsies.core.retry_wire import retry_declaration, td_us
+from horsies.core.worker.import_path import words_before_the_module
 from horsies.core.worker.child_entry import (
     LOCATOR_KIND,
     PRELOAD_MODULE,
-    child_launch_arguments,
-    preload_launch_arguments,
+    launch_arguments,
 )
 from horsies.core.worker.child_loop import wrap_those_of_the_start_hook
 from horsies.core.worker.rerun_entry import interpreter_options, read_worker_entry
@@ -1041,17 +1041,17 @@ def _default_child_launch(child_preload: ChildPreload) -> BridgeDict:
     locator program here; `serve()` refuses that entry before any child starts."""
     app_locator = app_locator_of_this_process()
     if app_locator:
-        options = list(interpreter_options(list(sys.orig_argv)))
+        before = [*interpreter_options(list(sys.orig_argv)), *words_before_the_module()]
         return _child_launch(
-            [*options, '-m', 'horsies.core.worker.child_main', '--app', app_locator],
-            [*options, '-m', PRELOAD_MODULE, LOCATOR_KIND, app_locator],
+            [*before, 'horsies.core.worker.child_main', '--app', app_locator],
+            [*before, PRELOAD_MODULE, LOCATOR_KIND, app_locator],
             child_preload,
         )
     entry = read_worker_entry(list(sys.orig_argv), interactive=bool(sys.flags.interactive))
-    rerun_args = child_launch_arguments(entry)
-    if rerun_args is None:
+    rerun = launch_arguments(entry)
+    if rerun is None:
         return _child_launch(['-m', 'horsies.core.worker.child_main'], None, child_preload)
-    return _child_launch(rerun_args, preload_launch_arguments(entry), child_preload)
+    return _child_launch(rerun.child, rerun.preload, child_preload)
 
 
 def compile_client_config(

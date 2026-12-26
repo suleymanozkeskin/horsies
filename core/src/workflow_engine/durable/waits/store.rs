@@ -1047,7 +1047,9 @@ pub(super) mod tests {
                     workflow_run_id: run,
                     retention_class_id: fx.wf_rc_id,
                 },
-                expected_workflow_name: Some("dur.parent".to_owned()),
+                expected: crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun::named(
+                    "dur.parent".to_owned(),
+                ),
                 signal_name: "approval".to_owned(),
                 payload: b"1".to_vec(),
                 match_key: SignalMatchKey::NoKey,

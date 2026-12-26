@@ -59,7 +59,7 @@ Repository = "https://github.com/suleymanozkeskin/horsies"
 Issues = "https://github.com/suleymanozkeskin/horsies/issues"
 
 [project.scripts]
-horsies = "horsies.core.cli:main"
+horsies = "horsies.core.cli:run_command"
 
 [tool.maturin]
 # The extension module horsies._core, built from clients/python/bridge.

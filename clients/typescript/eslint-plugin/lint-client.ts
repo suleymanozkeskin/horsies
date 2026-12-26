@@ -280,9 +280,14 @@ const THROW_BOUNDARIES: readonly ThrowBoundary[] = [
   },
   {
     file: "engine/context.ts",
-    function: "#requireReadableRecord",
+    function: "#requireOpenWakeUp",
     reason:
-      "throws the kept `UnreadableRecordSignal` again: a body can catch the first throw, and no later call may reach the core.",
+      "throws the kept `UnreadableRecordSignal` or defect again: a body can catch the first throw, and no later call may reach the core.",
+  },
+  {
+    file: "engine/context.ts",
+    function: "#limitKeyOrEnd",
+    reason: "throws again what the read of the run limit key threw, after it kept a defect as the end of the wake-up",
   },
   {
     file: "engine/context.ts",
