@@ -1403,6 +1403,11 @@ jobs:
       - name: Check the generated Python files
         run: cargo run -p horsies-codegen -- check clients/python/horsies
 
+      # In a full run the job rust has it, with the other tests from outside the core.
+      - name: Compare the public surface of the core
+        if: inputs.scope == 'landing' && needs.scope.outputs.run_rust == 'true'
+        run: cargo test --locked -p horsies-core --features web,metrics-endpoint --test public_surface
+
       # The scripts render three files of the Rust client from the spec model,
       # the core enums and the async surface. They need rustfmt and no build.
       # The fix is the script of the file with no argument.
@@ -1486,10 +1491,6 @@ jobs:
           HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/horsies
           TESTS: ${{ needs.scope.outputs.core_tests }}
         run: .github/scripts/cargo-test.sh --locked -p horsies-core --features web,metrics-endpoint --lib -- --test-threads 4 $TESTS
-
-      - name: Compare the public surface of the core
-        if: needs.scope.outputs.run_rust == 'true'
-        run: cargo test --locked -p horsies-core --features web,metrics-endpoint --test public_surface
 
       - name: Cancel the run, because this job is red
         if: ${{ failure() && !inputs.report_every_job }}
