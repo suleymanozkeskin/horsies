@@ -1191,6 +1191,54 @@ impl DurableFunction for PassesItsTimeLimit {
     }
 }
 
+/// [`WaitsForTheLimit`] with a blocking body. It returns at its stop request, because nothing can drop a call in a thread.
+struct BlocksUntilTheLimit;
+
+#[horsies::task]
+impl BlockingTask for BlocksUntilTheLimit {
+    const NAME: &'static str = "body_ends_blocks_until_the_limit";
+    type Input = ();
+    type Output = String;
+    type Error = NoError;
+    fn spec() -> BlockingTaskSpec<Self> {
+        BlockingTaskSpec::new(Execution::Shared, LONG_STEP_TIMEOUT).retry(Retry::none())
+    }
+    fn run(attempt: blocking::Attempt, _input: ()) -> Result<String, AttemptStop<NoError>> {
+        let started = Instant::now();
+        while started.elapsed() < LONG_STEP_TIMEOUT * 2
+            && matches!(attempt.stop_request(), StopRequestAnswer::NoStopRequest)
+        {
+            std::thread::sleep(TICK);
+        }
+        Ok(returned())
+    }
+}
+
+/// [`PassesItsTimeLimit`] with a blocking body and a blocking step. The time limit unwinds the body.
+struct BlockingPassesItsTimeLimit;
+
+#[horsies::workflow]
+impl BlockingDurableFunction for BlockingPassesItsTimeLimit {
+    const NAME: &'static str = "body_ends_blocking_passes_its_time_limit";
+    const VERSION: u16 = 1;
+    type Input = Job;
+    type Output = String;
+    type Error = NoError;
+    fn spec() -> BlockingDurableFunctionSpec<Self> {
+        BlockingDurableFunctionSpec::new(Execution::Shared, RunDeadline::NoDeadline)
+    }
+    fn run(ctx: blocking::WorkflowContext, job: Job) -> Result<String, RunStop<NoError>> {
+        let mut lines = lines_of_a_body_that_suspends(&job);
+        if lines.is_first() {
+            lines.block_for(WAKE_UP_TIME_LIMIT / 3);
+        }
+        // At the limit this call gives no answer. A later body reads the recorded end of the step.
+        let _returned = ctx.run_inline_step(BlocksUntilTheLimit::inline_call(()));
+        lines.end_by_the_code();
+        Ok(returned())
+    }
+}
+
 /// The step of the durable bodies below: it returns at once.
 struct ReturnsAtOnce;
 
@@ -1400,6 +1448,7 @@ fn definitions() -> Definitions {
         .task::<LongStepTask>()
         .blocking_task::<LongThreadStepTask>()
         .task::<WaitsForTheLimit>()
+        .blocking_task::<BlocksUntilTheLimit>()
         .task::<ReturnsAtOnce>()
         .task::<LimitedStep>()
         .task::<AsyncHolder>()
@@ -1414,6 +1463,7 @@ fn definitions() -> Definitions {
         .durable_function::<Sleeper>()
         .blocking_durable_function::<BlockingSleeper>()
         .durable_function::<PassesItsTimeLimit>()
+        .blocking_durable_function::<BlockingPassesItsTimeLimit>()
         .durable_function::<WaitsForAStep>()
         .durable_function::<MakesCalls>()
         .durable_function::<LimitedStepFlow>()
@@ -1607,6 +1657,7 @@ enum Program {
     Sleeper,
     BlockingSleeper,
     PassesItsTimeLimit,
+    BlockingPassesItsTimeLimit,
     WaitsForAStep,
     MakesCalls,
     LimitedStepFlow,
@@ -1648,6 +1699,9 @@ fn program_of(case: &Case) -> Result<Program, String> {
         }
         (BodyOf::DurableBody, Stop::WorkerDrain | Stop::OperatorCancel) => Ok(Program::MakesCalls),
         (BodyOf::BlockingDurableBody, Stop::Suspend) => Ok(Program::BlockingSleeper),
+        (BodyOf::BlockingDurableBody, Stop::WakeUpTimeLimit) => {
+            Ok(Program::BlockingPassesItsTimeLimit)
+        }
         (body, stop) => Err(format!("{}: no program for {body:?} and {stop:?}", case.id)),
     }
 }
@@ -1717,6 +1771,9 @@ async fn begun(client: &Client, program: Program, job: &Job) -> Result<Run, Stri
         Program::Sleeper => started(client, || Sleeper::call(job())).await,
         Program::BlockingSleeper => started(client, || BlockingSleeper::call(job())).await,
         Program::PassesItsTimeLimit => started(client, || PassesItsTimeLimit::call(job())).await,
+        Program::BlockingPassesItsTimeLimit => {
+            started(client, || BlockingPassesItsTimeLimit::call(job())).await
+        }
         Program::WaitsForAStep => started(client, || WaitsForAStep::call(job())).await,
         Program::MakesCalls => started(client, || MakesCalls::call(job())).await,
         Program::LimitedStepFlow => started(client, || LimitedStepFlow::call(job())).await,

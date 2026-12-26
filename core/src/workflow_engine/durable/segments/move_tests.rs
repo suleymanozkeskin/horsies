@@ -419,7 +419,9 @@ async fn a_refused_new_segment_before_a_recorded_step_refuses_the_move() {
 async fn buffer_the_signal(h: &GraphTestHarness, run: Uuid) {
     let request = SignalSendRequest {
         target: at(h, run),
-        expected_workflow_name: Some(WORKFLOW.to_owned()),
+        expected: crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun::named(
+            WORKFLOW.to_owned(),
+        ),
         signal_name: SIGNAL.to_owned(),
         payload: b"{}".to_vec(),
         match_key: SignalMatchKey::NoKey,

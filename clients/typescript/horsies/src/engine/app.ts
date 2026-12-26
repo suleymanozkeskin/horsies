@@ -313,7 +313,6 @@ import type {
   DatabaseStepTaskDefinition,
   StartBy,
   DeadlineCause,
-  DedupedSignalOrStartOptions,
   Definitions,
   Duration,
   EncodedError,
@@ -340,6 +339,7 @@ import type {
   RunEndKind,
   Scheduler,
   Schema,
+  SignalOrStartOptions,
   SignalAwaitingReply,
   SignalDefinition,
   SignalDelivery,
@@ -1218,10 +1218,23 @@ function unreadableRecordAnswer({ record, declaredType, cause }: UnreadableRecor
   return { kind: "RECORD_UNREADABLE", record, declaredType, cause };
 }
 
+/** The answer of a wake-up that `failure` ended: an unreadable record, or a raise. A raise goes to the log, where `code`
+ * names the body. */
+function answerOfFailure(failure: unknown, code: () => string): NativeDurableAnswer {
+  if (failure instanceof UnreadableRecordSignal) {
+    return unreadableRecordAnswer(failure);
+  }
+
+  logThrown(code(), failure);
+
+  return { kind: "RAISED", ...raisedFacts(failure) };
+}
+
 /**
  * Runs `body`, a durable body with the encode of what it returns, and gives the answer of its wake-up. A record that did not
- * read ends the wake-up, whatever the body did after it: a `catch` of the body takes the signal of the record, and a
- * fallback value would hide it. What the body threw goes to the log, where `code` names the body. It never throws.
+ * read, or a call that was refused before the core got it, ends the wake-up, whatever the body did after it: a `catch` of
+ * the body takes the error, and a fallback value would hide it. What the body threw, and a refusal that it caught, go to
+ * the log, where `code` names the body. It never throws.
  */
 export async function durableBodyAnswer(
   ledger: DurableLedger,
@@ -1231,21 +1244,11 @@ export async function durableBodyAnswer(
   try {
     const answer = await body();
 
-    return ledger.unreadable === undefined ? answer : unreadableRecordAnswer(ledger.unreadable);
+    return ledger.endedBy === undefined ? answer : answerOfFailure(ledger.endedBy, code);
   } catch (err) {
-    const unreadable = err instanceof UnreadableRecordSignal ? err : ledger.unreadable;
+    const failure = ledger.endedBy ?? err;
 
-    if (unreadable !== undefined) {
-      return unreadableRecordAnswer(unreadable);
-    }
-
-    if (err instanceof HorsiesSuspendSignal) {
-      return { kind: "SUSPENDED" };
-    }
-
-    logThrown(code(), err);
-
-    return { kind: "RAISED", ...raisedFacts(err) };
+    return failure instanceof HorsiesSuspendSignal ? { kind: "SUSPENDED" } : answerOfFailure(failure, code);
   }
 }
 
@@ -2472,13 +2475,15 @@ function decodeStepOutcome(
     }
 
     case "signal_consumed": {
-      if (out.payload !== null && out.payload.kind === "erased") {
+      if (out.payload?.kind === "erased") {
         return { erased: true };
       }
 
-      const raw = out.payload !== null && out.payload.kind === "decoded" ? out.payload.value : UTF8_ENCODER.encode("null");
+      if (out.payload === null) {
+        throw new HorsiesDefect("app.step", `core contract broken: step ${stepSeq} consumed a signal with no payload`);
+      }
 
-      return stepCompleted(decodeSchemaBytes(outputSchema, raw));
+      return stepCompleted(decodeSchemaBytes(outputSchema, out.payload.value));
     }
 
     case "system_failure": {
@@ -2612,7 +2617,8 @@ function decodeSignalOrStartAnswerObject<R>(
   readonly started: boolean;
   readonly signal: SignalSent | SignalAwaitingReply<R>;
 } {
-  if (ans.kind === "started_with_signal") {
+  // A run that an earlier copy of the call started is a start of the call.
+  if (ans.kind === "started_with_signal" || ans.kind === "started_by_earlier_copy") {
     const runId = makeWorkflowRunIdFromUuid(ans.run);
     const delivery: SignalDelivery = ans.delivery.kind === "delivered" ? "DELIVERED" : "BUFFERED";
 
@@ -2839,6 +2845,8 @@ function parsedRepeatPlan(maybe: ParsedLostWrite<unknown>, ledger: LedgerSlot): 
       subject,
       ledger,
       maybeFields: (runs) => maybeWrittenRuns(maybeKind, runs, refOf, subject),
+      // Only a signal-or-start has a key among the writes that `app.repeat` takes.
+      ...(maybeKind === "MAYBE_SIGNALED_OR_STARTED" ? { keyConflict: (run) => ({ run: refs.workflow(run) }) } : {}),
     },
     (repaired) => decodeRepairedWrite(repaired, refs),
   );
@@ -3879,6 +3887,7 @@ export function createHorsiesApp(
     const call = encodeSignalWorkflow({
       run: workflowRunIdToUuid(run.id),
       workflow: workflowName,
+      form: run.form,
       signal: {
         name: signalDef.name,
         payload: payloadBytes,
@@ -3898,13 +3907,14 @@ export function createHorsiesApp(
     return makeOutcome("SIGNALED", { sent: decodeSignalAnswerObject(ans, run.id, sigInternal._replySchema) }, undefined, subject);
   };
 
-  /** Signals the run of a key, or starts it with the signal (`signalOrStart`). The call always has a key. */
+  /** Signals the run of a key, or starts it with the signal (`signalOrStart`). `dedupKey` present: the same call again
+   * repairs a lost reply; else `app.repeat` does. */
   const writeSignalOrStart = async <I, O, E, N extends string, P, R>(
     workflow: WorkflowDefinition<I, O, E>,
     input: I,
     signalDef: SignalDefinition<N, P, R>,
     payload: P,
-    sosOptions: DedupedSignalOrStartOptions,
+    sosOptions: SignalOrStartOptions,
   ): Promise<object> => {
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const wfDef = workflow as unknown as DurableFunctionDefinitionInternal<I, O, E> | GraphDefinitionInternal<I, O>;
@@ -3921,7 +3931,7 @@ export function createHorsiesApp(
     const spec = specWithPlan(
       {
         kinds: { not: "NOT_SIGNALED_OR_STARTED", maybe: "MAYBE_SIGNALED_OR_STARTED" },
-        keyed: true,
+        keyed: sosOptions.dedupKey !== undefined,
         subject,
         ledger,
         maybeFields: (runs) => ({ run: refs.workflow(onlyRun(runs, subject)) }),
@@ -3992,7 +4002,7 @@ export function createHorsiesApp(
           name: signalDef.name,
           payload: payloadBytes,
           matchKey: matchKeyOnWire(signalDef, sosOptions.matchKey),
-          dedupKey: sosOptions.dedupKey,
+          dedupKey: sosOptions.dedupKey ?? null,
         },
       }),
     );
@@ -4262,7 +4272,7 @@ export function createHorsiesApp(
       input: unknown,
       signalDef: SignalDefinition<string, unknown, unknown>,
       payload: unknown,
-      sosOptions: DedupedSignalOrStartOptions,
+      sosOptions: SignalOrStartOptions,
     ): Promise<object> => writeSignalOrStart(workflow, input, signalDef, payload, sosOptions)) as unknown as Horsies["signalOrStart"],
 
     async rerun<I, O, E>(

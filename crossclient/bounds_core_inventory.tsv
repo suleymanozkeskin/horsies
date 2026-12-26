@@ -1006,6 +1006,11 @@ core/src/worker_manifest/config_sections.rs	NANOS_PER_MICRO	u128	1_000	no
 core/src/worker_manifest/sections.rs	MAX_PAYLOAD_BYTES	u64	u64::MAX	no
 core/src/workflow_engine/args_merge.rs	STEP_ERROR_ENVELOPE_MAGIC	&[u8; 5]	b"HSTE\x01"	no
 core/src/workflow_engine/child_cascade.rs	CHILDREN_PER_DELIVERY	usize	FRONTIER_TARGETS_MAXIMUM / 2	no
+core/src/workflow_engine/durable/expected_run.rs	DEFINITION_NAMED	u8	1	no
+core/src/workflow_engine/durable/expected_run.rs	DEFINITION_NOT_KNOWN	u8	0	no
+core/src/workflow_engine/durable/expected_run.rs	FORM_ANY	u8	0	no
+core/src/workflow_engine/durable/expected_run.rs	FORM_DURABLE_FUNCTION	u8	2	no
+core/src/workflow_engine/durable/expected_run.rs	FORM_GRAPH	u8	1	no
 core/src/workflow_engine/durable/frontier/dry_replay.rs	DRY_REPLAY_TIME_LIMIT	std::time::Duration	std::time::Duration::from_secs(60)	no
 core/src/workflow_engine/durable/input_change.rs	COMPARED_INPUT_MAXIMUM	usize	1024 * 1024	no
 core/src/workflow_engine/durable/input_change.rs	NAMED_PLACES_MAXIMUM	usize	8	no

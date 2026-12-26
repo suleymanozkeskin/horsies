@@ -1484,6 +1484,7 @@ class TransactionCalls {
         call: {
           run: workflowRunIdToUuid(run.id),
           workflow: expectedWorkflowNameOfRef(run),
+          form: run.form,
           signal: {
             name: sigDef.name,
             payload: payloadBytes,

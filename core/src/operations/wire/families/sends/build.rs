@@ -50,6 +50,7 @@ use crate::operations::CallName;
 use crate::refusal::{
     Failure, NameKind, RefusalCode, RefusalKind, RefusalOf, RunId, SubjectTarget, WorkflowRunId,
 };
+use crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun;
 use crate::workflow_engine::signals::{
     SignalDedup, SignalMatchKey, SignalOrStartRequest, SignalSendRequest, SignalTargetKnowledge,
 };
@@ -570,10 +571,7 @@ pub(crate) async fn signal(
     let (match_key, dedup) = signal_keys(&request.signal);
     Ok(SignalSendRequest {
         target: location,
-        expected_workflow_name: request
-            .workflow
-            .as_ref()
-            .map(|name| name.as_str().to_owned()),
+        expected: ExpectedWorkflowRun::of_ref(request.workflow.as_ref(), request.form),
         signal_name: request.signal.name.0,
         payload: request.signal.payload.into_bytes(),
         match_key,
@@ -629,10 +627,7 @@ pub(crate) async fn signal_in_caller(
     let (match_key, dedup) = signal_keys(&request.signal);
     let signal = SignalSendRequest {
         target: location,
-        expected_workflow_name: request
-            .workflow
-            .as_ref()
-            .map(|name| name.as_str().to_owned()),
+        expected: ExpectedWorkflowRun::of_ref(request.workflow.as_ref(), request.form),
         signal_name: request.signal.name.0,
         payload: request.signal.payload.into_bytes(),
         match_key,

@@ -556,7 +556,9 @@ async fn asked(h: &GraphTestHarness, run: Uuid) -> SentSignalRef {
     let prepared = prepare_signal(
         SignalSendRequest {
             target: receiver,
-            expected_workflow_name: Some(REPLIER.to_owned()),
+            expected: crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun::named(
+                REPLIER.to_owned(),
+            ),
             signal_name: ASK.to_owned(),
             payload: b"1".to_vec(),
             match_key: SignalMatchKey::NoKey,
