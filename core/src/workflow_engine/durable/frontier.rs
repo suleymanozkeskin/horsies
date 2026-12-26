@@ -16,6 +16,7 @@
 //! - Active-segment step loading queries `WHERE step_seq > $segment_first_seq`
 //!   so replay cost is strictly `O(segment)`.
 
+use crate::own_frame::in_own_frame;
 use crate::workflow_engine::durable::context_database::{
     ContextDatabase, LeafRead, PoolUse, RunWrite,
 };
@@ -6127,9 +6128,11 @@ async fn run_and_write_end(
                 workflow_run_id: begun.workflow_run_id,
                 retention_class_id: begun.retention_class_id,
             };
-            let look =
-                look_before_phase1_on(&mut conn, log, &leaves, own_location, cause, deadline);
-            match Box::pin(look).await? {
+            match in_own_frame(|| {
+                look_before_phase1_on(&mut conn, log, &leaves, own_location, cause, deadline)
+            })
+            .await?
+            {
                 LeafAnswer::Answered(look) => early_look = Some(look),
                 LeafAnswer::LeafGone => return Ok(report_of_absent_run(SegmentLoad::NotLoaded)),
             }
@@ -6166,7 +6169,9 @@ async fn run_and_write_end(
                     }
                 };
                 let Some(unwritten) = unwritten else {
-                    tx.commit(deadline).await.map_err(BrokerError::from)?;
+                    in_own_frame(|| tx.commit(deadline))
+                        .await
+                        .map_err(BrokerError::from)?;
                     break (claimed_at, p1, None);
                 };
                 roll_back(tx, deadline).await?;
@@ -6222,13 +6227,15 @@ async fn run_and_write_end(
 
     if !child_cascades.is_empty() {
         let _db_phase = options.phase.enter(WakeUpPhase::HorsiesDbCall);
-        Box::pin(deliver_child_cascades(
-            &pool,
-            &mut conn,
-            log,
-            leaves.parent_run(begun),
-            &child_cascades,
-        ))
+        in_own_frame(|| {
+            deliver_child_cascades(
+                &pool,
+                &mut conn,
+                log,
+                leaves.parent_run(begun),
+                &child_cascades,
+            )
+        })
         .await?;
     }
     let origin = run.run_origin()?;
@@ -6259,7 +6266,7 @@ async fn run_and_write_end(
     } = match after {
         AfterPhase1::RunsTheBody(journal) => journal,
         AfterPhase1::Ends(end) => {
-            let written = write_end_before_the_body(pending_end, &pool).await?;
+            let written = in_own_frame(|| write_end_before_the_body(pending_end, &pool)).await?;
             let LeafAnswer::Answered(()) = written else {
                 return Ok(report_of_absent_run(loaded_segment));
             };
@@ -6274,72 +6281,79 @@ async fn run_and_write_end(
                 steps_recorded: phase1_steps_recorded,
             };
             return Ok(DurableWakeUpReport {
-                outcome: Box::pin(end_after_phase1(&turn, end)).await?,
+                outcome: in_own_frame(|| end_after_phase1(&turn, end)).await?,
                 segment: loaded_segment,
             });
         }
     };
 
     // Decode active-segment input bytes through ValueCodec.
-    let decoded_input = match durable_run_input(&pool, log, &run, options.codec.as_ref()).await? {
-        DurableRunInput::Decoded(bytes) => bytes,
-        DurableRunInput::CodecFailed(cause) => {
-            let written = write_end_before_the_body(pending_end, &pool).await?;
-            let LeafAnswer::Answered(()) = written else {
-                return Ok(report_of_absent_run(loaded_segment));
-            };
-            tracing::warn!(
-                workflow_run_id = %begun.workflow_run_id,
-                wake_up_generation = begun.claim_generation,
-                error = %cause,
-                "the input of a durable run did not decode ({cause})"
-            );
-            return Ok(DurableWakeUpReport {
-                outcome: end_wake_up_of_deferred_call(
-                    &pool,
-                    log,
-                    begun,
-                    DeferredCallCause::ValueCodecRefused,
-                    phase1_steps_recorded,
-                )
-                .await?,
-                segment: loaded_segment,
-            });
-        }
-        DurableRunInput::Unreadable(err) => {
-            let written = write_end_before_the_body(pending_end, &pool).await?;
-            let LeafAnswer::Answered(()) = written else {
-                return Ok(report_of_absent_run(loaded_segment));
-            };
-            let detail = QuarantineDetail::record_unreadable(
-                UnreadableRecord::RunInput,
-                &format!("failed to decode durable run input: {err}"),
-            );
-            let reason = detail.reason();
-            let written = quarantine_durable_run(
-                &pool,
-                log,
-                begun,
-                &detail,
-                phase1_steps_recorded,
-                Some(&options.notice_pump),
-            )
-            .await?;
-            if let QuarantineWrite::StateKept(state) = written {
-                panic!(
-                    "input quarantine of {:?} kept state {state:?}",
-                    detail.reason()
+    let decoded_input =
+        match in_own_frame(|| durable_run_input(&pool, log, &run, options.codec.as_ref())).await? {
+            DurableRunInput::Decoded(bytes) => bytes,
+            DurableRunInput::CodecFailed(cause) => {
+                let written =
+                    in_own_frame(|| write_end_before_the_body(pending_end, &pool)).await?;
+                let LeafAnswer::Answered(()) = written else {
+                    return Ok(report_of_absent_run(loaded_segment));
+                };
+                tracing::warn!(
+                    workflow_run_id = %begun.workflow_run_id,
+                    wake_up_generation = begun.claim_generation,
+                    error = %cause,
+                    "the input of a durable run did not decode ({cause})"
                 );
+                return Ok(DurableWakeUpReport {
+                    outcome: in_own_frame(|| {
+                        end_wake_up_of_deferred_call(
+                            &pool,
+                            log,
+                            begun,
+                            DeferredCallCause::ValueCodecRefused,
+                            phase1_steps_recorded,
+                        )
+                    })
+                    .await?,
+                    segment: loaded_segment,
+                });
             }
-            return Ok(DurableWakeUpReport {
-                outcome: DurableTurnOutcome::Quarantined {
-                    reason,
-                    steps_recorded: phase1_steps_recorded,
-                },
-                segment: loaded_segment,
-            });
-        }
-    };
+            DurableRunInput::Unreadable(err) => {
+                let written =
+                    in_own_frame(|| write_end_before_the_body(pending_end, &pool)).await?;
+                let LeafAnswer::Answered(()) = written else {
+                    return Ok(report_of_absent_run(loaded_segment));
+                };
+                let detail = QuarantineDetail::record_unreadable(
+                    UnreadableRecord::RunInput,
+                    &format!("failed to decode durable run input: {err}"),
+                );
+                let reason = detail.reason();
+                let written = in_own_frame(|| {
+                    quarantine_durable_run(
+                        &pool,
+                        log,
+                        begun,
+                        &detail,
+                        phase1_steps_recorded,
+                        Some(&options.notice_pump),
+                    )
+                })
+                .await?;
+                if let QuarantineWrite::StateKept(state) = written {
+                    panic!(
+                        "input quarantine of {:?} kept state {state:?}",
+                        detail.reason()
+                    );
+                }
+                return Ok(DurableWakeUpReport {
+                    outcome: DurableTurnOutcome::Quarantined {
+                        reason,
+                        steps_recorded: phase1_steps_recorded,
+                    },
+                    segment: loaded_segment,
+                });
+            }
+        };
 
     match options.linger {
         // Another turn of this wake-up can come.
@@ -6415,13 +6429,16 @@ async fn run_and_write_end(
     let body_res = settle_ended_body(&handle, ended).await;
     let mut ctx = handle.context().lock().await;
     // A refusal of `new_segment` that no call wrote yet is written now.
-    let body_res = match (ctx.write_staged_segment_refusals().await, body_res) {
+    let body_res = match (
+        in_own_frame(|| ctx.write_staged_segment_refusals()).await,
+        body_res,
+    ) {
         (Ok(()), ended) => ended,
         (Err(error), Ok(_) | Err(DurableBodyError::Suspend(_))) => Err(error),
         (Err(_), failed @ Err(_)) => failed,
     };
     // A wake-up that replays a pending version settles the move first.
-    let body_res = settle_move_replay(&mut ctx, body_res).await;
+    let body_res = in_own_frame(|| settle_move_replay(&mut ctx, body_res)).await;
     let body_res = refuse_undeclarable_end_code(body_res);
     let body_res = refuse_early_return(&ctx.cursor, body_res);
     {
@@ -6437,7 +6454,7 @@ async fn run_and_write_end(
     // and the next wake-up finds the item in the inbox. An end that finds a leaf of the
     // run gone ends the turn: a run that is absent gets no other end.
     if !matches!(&body_res, Err(DurableBodyError::Broker(_))) {
-        if let Err(not_written) = ctx.database.write_pending_end().await {
+        if let Err(not_written) = in_own_frame(|| ctx.database.write_pending_end()).await {
             return Ok(DurableWakeUpReport {
                 outcome: not_written.into_turn_end()?,
                 segment: loaded_segment,
@@ -6448,38 +6465,39 @@ async fn run_and_write_end(
     // Phase 3: settle the wake-up turn based on body result.
     match body_res {
         Err(DurableBodyError::Suspend(sig)) => Ok(DurableWakeUpReport {
-            outcome: suspend_or_linger(
-                &pool,
-                log,
-                &leaves,
-                begun,
-                options.linger,
-                &sig,
-                SuspendFacts {
-                    steps_recorded: total_steps_recorded,
-                    next_due_at: earliest_due(sig.next_due_at, end_window_ends_at),
-                    before_inline_retry: ctx.cursor.stands_before_inline_retry(),
-                },
-            )
+            outcome: in_own_frame(|| {
+                suspend_or_linger(
+                    &pool,
+                    log,
+                    &leaves,
+                    begun,
+                    options.linger,
+                    &sig,
+                    SuspendFacts {
+                        steps_recorded: total_steps_recorded,
+                        next_due_at: earliest_due(sig.next_due_at, end_window_ends_at),
+                        before_inline_retry: ctx.cursor.stands_before_inline_retry(),
+                    },
+                )
+            })
             .await?,
             segment: loaded_segment,
         }),
         Err(DurableBodyError::Quarantine(detail)) => {
-            let written = quarantine_durable_run(
-                &pool,
-                log,
-                begun,
-                &detail,
-                total_steps_recorded,
-                Some(&options.notice_pump),
-            )
+            let written = in_own_frame(|| {
+                quarantine_durable_run(
+                    &pool,
+                    log,
+                    begun,
+                    &detail,
+                    total_steps_recorded,
+                    Some(&options.notice_pump),
+                )
+            })
             .await?;
-            let outcome = Box::pin(settle_quarantine_write(
-                &ctx,
-                written,
-                detail.reason(),
-                total_steps_recorded,
-            ))
+            let outcome = in_own_frame(|| {
+                settle_quarantine_write(&ctx, written, detail.reason(), total_steps_recorded)
+            })
             .await?;
             Ok(DurableWakeUpReport {
                 outcome,
@@ -6493,12 +6511,15 @@ async fn run_and_write_end(
             segment: loaded_segment,
         }),
         Err(DurableBodyError::CallDeferred { cause, .. }) => Ok(DurableWakeUpReport {
-            outcome: end_wake_up_of_deferred_call(&pool, log, begun, cause, total_steps_recorded)
-                .await?,
+            outcome: in_own_frame(|| {
+                end_wake_up_of_deferred_call(&pool, log, begun, cause, total_steps_recorded)
+            })
+            .await?,
             segment: loaded_segment,
         }),
         Err(DurableBodyError::RunNotActive { state }) => Ok(DurableWakeUpReport {
-            outcome: settle_run_not_active(&ctx, state, total_steps_recorded).await?,
+            outcome: in_own_frame(|| settle_run_not_active(&ctx, state, total_steps_recorded))
+                .await?,
             segment: loaded_segment,
         }),
         Err(DurableBodyError::LostClaim) => Ok(DurableWakeUpReport {
@@ -6506,20 +6527,20 @@ async fn run_and_write_end(
             segment: loaded_segment,
         }),
         Err(DurableBodyError::VersionMoveRefused(difference)) => Ok(DurableWakeUpReport {
-            outcome: end_wake_up_of_unsettled_move(
-                &ctx,
-                UnsettledMove::Refused(difference),
-                total_steps_recorded,
-            )
+            outcome: in_own_frame(|| {
+                end_wake_up_of_unsettled_move(
+                    &ctx,
+                    UnsettledMove::Refused(difference),
+                    total_steps_recorded,
+                )
+            })
             .await?,
             segment: loaded_segment,
         }),
         Err(DurableBodyError::VersionMoveSuperseded) => Ok(DurableWakeUpReport {
-            outcome: end_wake_up_of_unsettled_move(
-                &ctx,
-                UnsettledMove::Superseded,
-                total_steps_recorded,
-            )
+            outcome: in_own_frame(|| {
+                end_wake_up_of_unsettled_move(&ctx, UnsettledMove::Superseded, total_steps_recorded)
+            })
             .await?,
             segment: loaded_segment,
         }),
@@ -6535,21 +6556,20 @@ async fn run_and_write_end(
                 &format!("uncaught new_segment error: {err}"),
             );
             let reason = detail.reason();
-            let written = quarantine_durable_run(
-                &pool,
-                log,
-                begun,
-                &detail,
-                total_steps_recorded,
-                Some(&options.notice_pump),
-            )
+            let written = in_own_frame(|| {
+                quarantine_durable_run(
+                    &pool,
+                    log,
+                    begun,
+                    &detail,
+                    total_steps_recorded,
+                    Some(&options.notice_pump),
+                )
+            })
             .await?;
-            let outcome = Box::pin(settle_quarantine_write(
-                &ctx,
-                written,
-                reason,
-                total_steps_recorded,
-            ))
+            let outcome = in_own_frame(|| {
+                settle_quarantine_write(&ctx, written, reason, total_steps_recorded)
+            })
             .await?;
             Ok(DurableWakeUpReport {
                 outcome,
@@ -6560,21 +6580,20 @@ async fn run_and_write_end(
             let detail =
                 QuarantineDetail::code_raised(CodePlace::DurableFunctionBody, &cause.to_string());
             let reason = detail.reason();
-            let written = quarantine_durable_run(
-                &pool,
-                log,
-                begun,
-                &detail,
-                total_steps_recorded,
-                Some(&options.notice_pump),
-            )
+            let written = in_own_frame(|| {
+                quarantine_durable_run(
+                    &pool,
+                    log,
+                    begun,
+                    &detail,
+                    total_steps_recorded,
+                    Some(&options.notice_pump),
+                )
+            })
             .await?;
-            let outcome = Box::pin(settle_quarantine_write(
-                &ctx,
-                written,
-                reason,
-                total_steps_recorded,
-            ))
+            let outcome = in_own_frame(|| {
+                settle_quarantine_write(&ctx, written, reason, total_steps_recorded)
+            })
             .await?;
             Ok(DurableWakeUpReport {
                 outcome,
@@ -6588,21 +6607,20 @@ async fn run_and_write_end(
             let detail =
                 QuarantineDetail::code_raised(CodePlace::DurableFunctionBody, seen.as_str());
             let reason = detail.reason();
-            let written = quarantine_durable_run(
-                &pool,
-                log,
-                begun,
-                &detail,
-                total_steps_recorded,
-                Some(&options.notice_pump),
-            )
+            let written = in_own_frame(|| {
+                quarantine_durable_run(
+                    &pool,
+                    log,
+                    begun,
+                    &detail,
+                    total_steps_recorded,
+                    Some(&options.notice_pump),
+                )
+            })
             .await?;
-            let outcome = Box::pin(settle_quarantine_write(
-                &ctx,
-                written,
-                reason,
-                total_steps_recorded,
-            ))
+            let outcome = in_own_frame(|| {
+                settle_quarantine_write(&ctx, written, reason, total_steps_recorded)
+            })
             .await?;
             Ok(DurableWakeUpReport {
                 outcome,
@@ -6614,22 +6632,24 @@ async fn run_and_write_end(
             error_message,
             error_data,
         }) => {
-            let outcome = settle_durable_terminal_return(
-                &pool,
-                log,
-                &leaves,
-                begun,
-                &ctx,
-                8,
-                None,
-                Some(DeclaredEndError {
-                    code: &error_code,
-                    message: error_message.as_deref(),
-                    data_plain: error_data.as_deref(),
-                }),
-                total_steps_recorded,
-                Some(&options.notice_pump),
-            )
+            let outcome = in_own_frame(|| {
+                settle_durable_terminal_return(
+                    &pool,
+                    log,
+                    &leaves,
+                    begun,
+                    &ctx,
+                    8,
+                    None,
+                    Some(DeclaredEndError {
+                        code: &error_code,
+                        message: error_message.as_deref(),
+                        data_plain: error_data.as_deref(),
+                    }),
+                    total_steps_recorded,
+                    Some(&options.notice_pump),
+                )
+            })
             .await?;
             Ok(DurableWakeUpReport {
                 outcome,
@@ -6652,18 +6672,20 @@ async fn run_and_write_end(
                                 }),
                             ),
                         };
-                    let outcome = settle_durable_terminal_return(
-                        &pool,
-                        log,
-                        &leaves,
-                        begun,
-                        &ctx,
-                        intended_end,
-                        output,
-                        error,
-                        total_steps_recorded,
-                        Some(&options.notice_pump),
-                    )
+                    let outcome = in_own_frame(|| {
+                        settle_durable_terminal_return(
+                            &pool,
+                            log,
+                            &leaves,
+                            begun,
+                            &ctx,
+                            intended_end,
+                            output,
+                            error,
+                            total_steps_recorded,
+                            Some(&options.notice_pump),
+                        )
+                    })
                     .await?;
                     Ok(DurableWakeUpReport {
                         outcome,
@@ -6675,22 +6697,24 @@ async fn run_and_write_end(
                     error_message,
                     error_data,
                 } => {
-                    let outcome = settle_durable_terminal_return(
-                        &pool,
-                        log,
-                        &leaves,
-                        begun,
-                        &ctx,
-                        8,
-                        None,
-                        Some(DeclaredEndError {
-                            code: &error_code,
-                            message: error_message.as_deref(),
-                            data_plain: error_data.as_deref(),
-                        }),
-                        total_steps_recorded,
-                        Some(&options.notice_pump),
-                    )
+                    let outcome = in_own_frame(|| {
+                        settle_durable_terminal_return(
+                            &pool,
+                            log,
+                            &leaves,
+                            begun,
+                            &ctx,
+                            8,
+                            None,
+                            Some(DeclaredEndError {
+                                code: &error_code,
+                                message: error_message.as_deref(),
+                                data_plain: error_data.as_deref(),
+                            }),
+                            total_steps_recorded,
+                            Some(&options.notice_pump),
+                        )
+                    })
                     .await?;
                     Ok(DurableWakeUpReport {
                         outcome,
@@ -6716,13 +6740,15 @@ async fn run_and_write_end(
                         target_version,
                         stored_value_limit: ctx.stored_value_limit,
                     };
-                    match commit_new_segment(
-                        &pool,
-                        log,
-                        ctx.codec.as_ref(),
-                        &seg_req,
-                        Some(&options.notice_pump),
-                    )
+                    match in_own_frame(|| {
+                        commit_new_segment(
+                            &pool,
+                            log,
+                            ctx.codec.as_ref(),
+                            &seg_req,
+                            Some(&options.notice_pump),
+                        )
+                    })
                     .await
                     {
                         Ok(SegmentTransitionOutcome::Advanced {
@@ -6755,19 +6781,16 @@ async fn run_and_write_end(
                         // wake-up finds the run paused and suspends; after the
                         // resume, the body replays to its new segment again.
                         Ok(SegmentTransitionOutcome::RunPaused) => {
-                            let released = yield_wake_up(
-                                &pool,
-                                log,
-                                &YieldWakeUpRequest {
-                                    workflow_run_id: begun.workflow_run_id,
-                                    retention_class_id: begun.retention_class_id,
-                                    worker_id: begun.worker_id,
-                                    claim_generation: begun.claim_generation,
-                                    steps_recorded: total_steps_recorded,
-                                    next_route_id: None,
-                                },
-                            )
-                            .await?;
+                            let request = YieldWakeUpRequest {
+                                workflow_run_id: begun.workflow_run_id,
+                                retention_class_id: begun.retention_class_id,
+                                worker_id: begun.worker_id,
+                                claim_generation: begun.claim_generation,
+                                steps_recorded: total_steps_recorded,
+                                next_route_id: None,
+                            };
+                            let released =
+                                in_own_frame(|| yield_wake_up(&pool, log, &request)).await?;
                             Ok(DurableWakeUpReport {
                                 outcome: turn_outcome_of_release(
                                     begun,
@@ -6783,11 +6806,13 @@ async fn run_and_write_end(
                         // ran. An ending keeps its first end: the new segment is
                         // dropped, and the ending drains, as for a return.
                         Ok(SegmentTransitionOutcome::RunInItsEnding) => Ok(DurableWakeUpReport {
-                            outcome: settle_run_not_active(
-                                &ctx,
-                                HeldRunNotActive::Ending,
-                                total_steps_recorded,
-                            )
+                            outcome: in_own_frame(|| {
+                                settle_run_not_active(
+                                    &ctx,
+                                    HeldRunNotActive::Ending,
+                                    total_steps_recorded,
+                                )
+                            })
                             .await?,
                             segment: loaded_segment,
                         }),
@@ -6812,21 +6837,20 @@ async fn run_and_write_end(
                                 &format!("new_segment refused at commit: {other}"),
                             );
                             let reason = detail.reason();
-                            let written = quarantine_durable_run(
-                                &pool,
-                                log,
-                                begun,
-                                &detail,
-                                total_steps_recorded,
-                                Some(&options.notice_pump),
-                            )
+                            let written = in_own_frame(|| {
+                                quarantine_durable_run(
+                                    &pool,
+                                    log,
+                                    begun,
+                                    &detail,
+                                    total_steps_recorded,
+                                    Some(&options.notice_pump),
+                                )
+                            })
                             .await?;
-                            let outcome = Box::pin(settle_quarantine_write(
-                                &ctx,
-                                written,
-                                reason,
-                                total_steps_recorded,
-                            ))
+                            let outcome = in_own_frame(|| {
+                                settle_quarantine_write(&ctx, written, reason, total_steps_recorded)
+                            })
                             .await?;
                             Ok(DurableWakeUpReport {
                                 outcome,
@@ -6836,18 +6860,20 @@ async fn run_and_write_end(
                     }
                 }
                 DurableBodyResult::CancelledByEndRequest(_accepted) => {
-                    let outcome = settle_durable_terminal_return(
-                        &pool,
-                        log,
-                        &leaves,
-                        begun,
-                        &ctx,
-                        WorkflowRunState::Cancelled.to_db_code(),
-                        None,
-                        None,
-                        total_steps_recorded,
-                        Some(&options.notice_pump),
-                    )
+                    let outcome = in_own_frame(|| {
+                        settle_durable_terminal_return(
+                            &pool,
+                            log,
+                            &leaves,
+                            begun,
+                            &ctx,
+                            WorkflowRunState::Cancelled.to_db_code(),
+                            None,
+                            None,
+                            total_steps_recorded,
+                            Some(&options.notice_pump),
+                        )
+                    })
                     .await?;
                     Ok(DurableWakeUpReport {
                         outcome,
@@ -6855,19 +6881,15 @@ async fn run_and_write_end(
                     })
                 }
                 DurableBodyResult::Yield => {
-                    let released = yield_wake_up(
-                        &pool,
-                        log,
-                        &YieldWakeUpRequest {
-                            workflow_run_id: begun.workflow_run_id,
-                            retention_class_id: begun.retention_class_id,
-                            worker_id: begun.worker_id,
-                            claim_generation: begun.claim_generation,
-                            steps_recorded: total_steps_recorded,
-                            next_route_id: None,
-                        },
-                    )
-                    .await?;
+                    let request = YieldWakeUpRequest {
+                        workflow_run_id: begun.workflow_run_id,
+                        retention_class_id: begun.retention_class_id,
+                        worker_id: begun.worker_id,
+                        claim_generation: begun.claim_generation,
+                        steps_recorded: total_steps_recorded,
+                        next_route_id: None,
+                    };
+                    let released = in_own_frame(|| yield_wake_up(&pool, log, &request)).await?;
                     Ok(DurableWakeUpReport {
                         outcome: turn_outcome_of_release(
                             begun,

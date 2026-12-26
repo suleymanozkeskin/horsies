@@ -36,6 +36,7 @@ use crate::host::hosted_steps::{
 };
 use crate::host::step_statements::{StepStatement, StepStatementOutcome};
 use crate::operations::wire::WireCall;
+use crate::own_frame::in_own_frame;
 use crate::refusal::{CoreComponent, DefectCause, DefectSubject, HorsiesDefect};
 use crate::workflow_engine::change_waiters::TaskRunLocation;
 use crate::workflow_engine::durable::recorded_calls::{
@@ -227,106 +228,122 @@ pub(crate) fn execute(
     Box::pin(async move {
         let _database_call = context.enter_database_call();
         match call {
-            ContextCall::RunInlineStep(step) => run_hosted_inline_step(context, &services, step)
-                .await
-                .map(ContextAnswer::StepOutcome),
+            ContextCall::RunInlineStep(step) => {
+                in_own_frame(|| run_hosted_inline_step(context, &services, step))
+                    .await
+                    .map(ContextAnswer::StepOutcome)
+            }
             ContextCall::RunDatabaseStep(step) => {
-                run_hosted_database_step(context, &services, step)
+                in_own_frame(|| run_hosted_database_step(context, &services, step))
                     .await
                     .map(ContextAnswer::StepOutcome)
             }
             ContextCall::StepStatement { tx, statement } => Ok(ContextAnswer::StepStatement(
                 services.open_step.run_statement(tx, statement).await,
             )),
-            ContextCall::RunStep(r) => context.run_task(r).await.map(ContextAnswer::StepOutcome),
-            ContextCall::StartStep(r) => context.start_task(r).await.map(ContextAnswer::Handle),
-            ContextCall::StartSteps(b) => context.start_tasks(b).await.map(ContextAnswer::Handles),
+            ContextCall::RunStep(r) => in_own_frame(|| context.run_task(r))
+                .await
+                .map(ContextAnswer::StepOutcome),
+            ContextCall::StartStep(r) => in_own_frame(|| context.start_task(r))
+                .await
+                .map(ContextAnswer::Handle),
+            ContextCall::StartSteps(b) => in_own_frame(|| context.start_tasks(b))
+                .await
+                .map(ContextAnswer::Handles),
             ContextCall::AwaitStep(h) => context.await_step(h).map(ContextAnswer::StepOutcome),
-            ContextCall::RunChild(r) => context.run_child(r).await.map(ContextAnswer::StepOutcome),
+            ContextCall::RunChild(r) => in_own_frame(|| context.run_child(r))
+                .await
+                .map(ContextAnswer::StepOutcome),
             ContextCall::StartChild(r) => {
-                let handle = context.start_child(r).await?;
+                let handle = in_own_frame(|| context.start_child(r)).await?;
                 context
                     .child_as_started(handle)
                     .map(ContextAnswer::ChildStarted)
             }
-            ContextCall::Sleep(r) => context.sleep(r).await.map(|()| ContextAnswer::Done),
-            ContextCall::StopSteps(handles) => context
-                .stop_steps(&handles)
+            ContextCall::Sleep(r) => in_own_frame(|| context.sleep(r))
                 .await
                 .map(|()| ContextAnswer::Done),
-            ContextCall::RecordBegin => {
-                context.record_begin().await.map(ContextAnswer::RecordBegun)
+            ContextCall::StopSteps(handles) => in_own_frame(|| context.stop_steps(&handles))
+                .await
+                .map(|()| ContextAnswer::Done),
+            ContextCall::RecordBegin => in_own_frame(|| context.record_begin())
+                .await
+                .map(ContextAnswer::RecordBegun),
+            ContextCall::RecordFinish { slot, computed } => {
+                in_own_frame(|| context.record_finish(slot, computed))
+                    .await
+                    .map(ContextAnswer::StepOutcome)
             }
-            ContextCall::RecordFinish { slot, computed } => context
-                .record_finish(slot, computed)
+            ContextCall::PatchApplies(id) => in_own_frame(|| context.patch(&id))
                 .await
-                .map(ContextAnswer::StepOutcome),
-            ContextCall::PatchApplies(id) => context.patch(&id).await.map(ContextAnswer::Bool),
-            ContextCall::Now => context.now().await.map(ContextAnswer::Time),
-            ContextCall::NewId => context.new_id().await.map(ContextAnswer::Id),
-            ContextCall::Publish { name, plain_value } => context
-                .publish(&name, &plain_value)
+                .map(ContextAnswer::Bool),
+            ContextCall::Now => in_own_frame(|| context.now())
                 .await
-                .map(|()| ContextAnswer::Done),
-            ContextCall::Send(item) => context.send(item).await.map(ContextAnswer::Sent),
-            ContextCall::Start(item) => context.start(item).await.map(ContextAnswer::Started),
-            ContextCall::Signal(r) => context
-                .signal_at_target(r)
+                .map(ContextAnswer::Time),
+            ContextCall::NewId => in_own_frame(|| context.new_id())
+                .await
+                .map(ContextAnswer::Id),
+            ContextCall::Publish { name, plain_value } => {
+                in_own_frame(|| context.publish(&name, &plain_value))
+                    .await
+                    .map(|()| ContextAnswer::Done)
+            }
+            ContextCall::Send(item) => in_own_frame(|| context.send(item))
+                .await
+                .map(ContextAnswer::Sent),
+            ContextCall::Start(item) => in_own_frame(|| context.start(item))
+                .await
+                .map(ContextAnswer::Started),
+            ContextCall::Signal(r) => in_own_frame(|| context.signal_at_target(r))
                 .await
                 .map(ContextAnswer::Signalled),
-            ContextCall::SignalOrStart(r) => context
-                .signal_or_start(r)
+            ContextCall::SignalOrStart(r) => in_own_frame(|| context.signal_or_start(r))
                 .await
                 .map(ContextAnswer::SignalOrStarted),
             ContextCall::Reply {
                 received,
                 plain_value,
-            } => context
-                .reply(&received, &plain_value)
+            } => in_own_frame(|| context.reply(&received, &plain_value))
                 .await
                 .map(|()| ContextAnswer::Done),
             ContextCall::RequestEnd {
                 target,
                 window,
                 reason,
-            } => context
-                .request_end_at_target(target, window, &reason)
+            } => in_own_frame(|| context.request_end_at_target(target, window, &reason))
                 .await
                 .map(ContextAnswer::EndRequested),
             ContextCall::CommandWorkflowRun {
                 target,
                 action,
                 reason,
-            } => context
-                .command_workflow_run_at_target(target, action, &reason)
+            } => in_own_frame(|| context.command_workflow_run_at_target(target, action, &reason))
                 .await
                 .map(ContextAnswer::Commanded),
             ContextCall::CancelTaskRun {
                 target,
                 scope,
                 reason,
-            } => context
-                .cancel_task_run_at_target(target, scope, &reason)
+            } => in_own_frame(|| context.cancel_task_run_at_target(target, scope, &reason))
                 .await
                 .map(ContextAnswer::TaskCancelled),
-            ContextCall::ReadOtherRun { target, what } => context
-                .read_other_run_at_target(target, what)
-                .await
-                .map(ContextAnswer::Read),
+            ContextCall::ReadOtherRun { target, what } => {
+                in_own_frame(|| context.read_other_run_at_target(target, what))
+                    .await
+                    .map(ContextAnswer::Read)
+            }
             ContextCall::WaitFirst {
                 members,
                 until,
                 others,
-            } => context
-                .wait_first_at_target(&members, until, others)
+            } => in_own_frame(|| context.wait_first_at_target(&members, until, others))
                 .await
                 .map(ContextAnswer::WaitFirst),
             ContextCall::WaitAll {
                 members,
                 early,
                 until,
-            } => context
-                .wait_all_at_target(&members, &early, until)
+            } => in_own_frame(|| context.wait_all_at_target(&members, &early, until))
                 .await
                 .map(ContextAnswer::WaitAll),
         }
