@@ -516,21 +516,15 @@ fn classify(kind: CallerCommandKind, refusal: CallRefusedAtApply) -> Stored {
         CallRefusedAtApply::PayloadMalformed => {
             Stored::Ready(Err(defect_of(ContractDefect::HeldCommandPayloadMalformed)))
         }
-        CallRefusedAtApply::RerunSourceCompleted { .. } => {
-            ready(Kind::RerunRefusedSourceCompleted)
-        }
-        CallRefusedAtApply::RerunSourceNotEnded { .. } => {
-            ready(Kind::RerunRefusedSourceNotEnded)
-        }
+        CallRefusedAtApply::RerunSourceCompleted { .. } => ready(Kind::RerunRefusedSourceCompleted),
+        CallRefusedAtApply::RerunSourceNotEnded { .. } => ready(Kind::RerunRefusedSourceNotEnded),
         CallRefusedAtApply::RerunSourceIsChild {
             root_workflow_run_id,
         } => ready(Kind::RerunSourceIsChild {
             root: WorkflowRunId::new(root_workflow_run_id),
         }),
         CallRefusedAtApply::RunNotFound { .. } => ready(Kind::RunNotFound),
-        CallRefusedAtApply::RunDroppedByRetention { .. } => {
-            ready(Kind::RunDroppedByRetention)
-        }
+        CallRefusedAtApply::RunDroppedByRetention { .. } => ready(Kind::RunDroppedByRetention),
         CallRefusedAtApply::RunDroppedOutsideRetention { .. } => {
             ready(Kind::RunDroppedOutsideRetention)
         }
