@@ -271,7 +271,7 @@ async def _count_task_ended_feed_events(
             if remaining <= 0.0:
                 break
             wait = timedelta(milliseconds=max(100, int(min(remaining, 1.0) * 1_000)))
-            outcome = await client.feed.read(reader, after=position, max_wait=wait)
+            outcome = await client.feed.acknowledge_and_read(reader, acknowledge_to=position, max_wait=wait)
             match outcome:
                 case horsies.FeedWindow(events=events, last_position=last_position):
                     position = last_position

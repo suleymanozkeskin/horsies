@@ -1123,7 +1123,7 @@ async fn scenario(_mode: Mode) {
         );
         let gone = app
             .feed()
-            .read(name, starts.get(name).expect("reader start"), FEED_WAIT)
+            .acknowledge_and_read(name, starts.get(name).expect("reader start"), FEED_WAIT)
             .await;
         match gone {
             FeedReadOutcome::NotRead(reason) => {
@@ -1178,7 +1178,11 @@ async fn read_to_sent_event(
     let bound = chrono::Duration::from_std(END_BOUND).expect("the bound fits");
     let deadline = database_time(app).await + bound;
     while database_time(app).await < deadline {
-        match app.feed().read(name, &after, FEED_WAIT).await {
+        match app
+            .feed()
+            .acknowledge_and_read(name, &after, FEED_WAIT)
+            .await
+        {
             FeedReadOutcome::FeedEmpty { .. } => {}
             FeedReadOutcome::FeedWindow {
                 events,

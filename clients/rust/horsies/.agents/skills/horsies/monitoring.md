@@ -130,7 +130,7 @@ pub fn run_text(summary: &RunSummary) -> String {
 ## Event feed
 
 The feed is a sequenced, durable stream of events (task run sent and ended, workflow run started, ended, state changed, quarantined, signals, step records, schedule fire refusals, child process incidents).
-A registered reader keeps its unread events for `max_lag` (at least 1 minute). The position that you pass as `after` acknowledges the events before it.
+A registered reader keeps its unread events for `max_lag` (at least 1 minute). The position that you pass as `acknowledge_to` acknowledges every event up to it. Retention may drop every event up to `acknowledge_to`: pass only the position of the last event that you processed.
 
 ```rust
 use horsies::{FeedEvent, FeedPosition, FeedReadOutcome, FeedStart, FeedRegisterOutcome, TaskRunEvent};
@@ -143,7 +143,7 @@ pub async fn drain_feed(app: &Client, after: Option<FeedPosition>) -> Result<Fee
         FeedRegisterOutcome::MaybeReaderRegistered(maybe) => return Err(format!("not confirmed, register again: {}", maybe.reason)),
     };
     let current = after.unwrap_or(start);
-    match app.feed().read("audit", &current, Duration::from_secs(1)).await {
+    match app.feed().acknowledge_and_read("audit", &current, Duration::from_secs(1)).await {
         FeedReadOutcome::FeedWindow { events, last_position } => {
             for item in &events {
                 if let FeedEvent::TaskRun(TaskRunEvent::Ended { run_id, end, .. }) = &item.event {

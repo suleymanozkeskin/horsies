@@ -616,7 +616,10 @@ async fn surface_02_feed_and_step_reason_refusals() {
         .expect("a feed position has a text form")
         .parse()
         .expect("the text parses as a feed position");
-    let ahead = app.feed().read("ahead", &ahead_position, FEED_WAIT).await;
+    let ahead = app
+        .feed()
+        .acknowledge_and_read("ahead", &ahead_position, FEED_WAIT)
+        .await;
     assert!(
         matches!(
             &ahead,
@@ -1587,7 +1590,10 @@ async fn surface_02_feed_outcomes_replay_test_and_live_check() {
         matches!(&again, FeedRegisterOutcome::ReaderAlreadyRegistered { position } if *position == start),
         "{again:?}"
     );
-    let empty = app.feed().read("feed-outcomes", &start, FEED_WAIT).await;
+    let empty = app
+        .feed()
+        .acknowledge_and_read("feed-outcomes", &start, FEED_WAIT)
+        .await;
     assert!(
         matches!(&empty, FeedReadOutcome::FeedEmpty { position } if *position == start),
         "{empty:?}"
@@ -1600,7 +1606,10 @@ async fn surface_02_feed_outcomes_replay_test_and_live_check() {
             label: "feed-event".to_owned()
         }
     );
-    let window = app.feed().read("feed-outcomes", &start, BOUND).await;
+    let window = app
+        .feed()
+        .acknowledge_and_read("feed-outcomes", &start, BOUND)
+        .await;
     let FeedReadOutcome::FeedWindow {
         events,
         last_position,
@@ -1617,7 +1626,11 @@ async fn surface_02_feed_outcomes_replay_test_and_live_check() {
     let mut position = last_position;
     let mut reached_end = false;
     for _page in 0..invariants::PAGE_BOUND {
-        match app.feed().read("feed-outcomes", &position, FEED_WAIT).await {
+        match app
+            .feed()
+            .acknowledge_and_read("feed-outcomes", &position, FEED_WAIT)
+            .await
+        {
             FeedReadOutcome::FeedEmpty { position: at } => {
                 assert_eq!(at, position);
                 reached_end = true;
@@ -1646,7 +1659,10 @@ async fn surface_02_feed_outcomes_replay_test_and_live_check() {
         matches!(absent, FeedUnregisterOutcome::ReaderAlreadyAbsent),
         "{absent:?}"
     );
-    let gone = app.feed().read("feed-outcomes", &start, FEED_WAIT).await;
+    let gone = app
+        .feed()
+        .acknowledge_and_read("feed-outcomes", &start, FEED_WAIT)
+        .await;
     assert!(
         matches!(
             gone,

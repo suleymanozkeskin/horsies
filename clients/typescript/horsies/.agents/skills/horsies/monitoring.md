@@ -120,7 +120,7 @@ function runText(summary: RunSummary): string {
 ## Event feed
 
 The feed is a sequenced, durable stream of events (task run sent and ended, workflow run started, ended, state changed, quarantined, signals, step records, schedule fire refusals, child process incidents).
-A registered reader keeps its unread events for `maxLag` (at least 1 minute). The position that you pass as `after` acknowledges the events before it.
+A registered reader keeps its unread events for `maxLag` (at least 1 minute). The position that you pass as `acknowledgeTo` acknowledges every event up to it. Retention may drop every event up to `acknowledgeTo`: pass only the position of the last event that you processed.
 
 ```ts
 import type { FeedPosition } from "horsies";
@@ -145,10 +145,10 @@ async function drainFeed(app: Horsies, saved: FeedPosition | undefined): Promise
   }
 
   // A saved position resumes the reader. With none, read from the position of the registration:
-  // `read` acknowledges every event up to `after`, so the position of `currentPosition()` would skip the backlog.
+  // `acknowledgeAndRead` acknowledges every event up to `acknowledgeTo`, so the position of `currentPosition()` would skip the backlog.
   const after = saved ?? registered.position;
 
-  const window = await app.feed.read("audit", { after, maxWait: Duration.seconds(1) });
+  const window = await app.feed.acknowledgeAndRead("audit", { acknowledgeTo: after, maxWait: Duration.seconds(1) });
 
   switch (window.kind) {
     case "FEED_WINDOW":
@@ -335,7 +335,7 @@ export async function runMonitoringExample(url: string): Promise<void> {
 
     assert.ok(reader.kind === "READER_REGISTERED");
 
-    const fromStart = await app.feed.read("replay", { after: reader.position, maxWait: Duration.seconds(1) });
+    const fromStart = await app.feed.acknowledgeAndRead("replay", { acknowledgeTo: reader.position, maxWait: Duration.seconds(1) });
 
     assert.ok(fromStart.kind === "FEED_WINDOW" || fromStart.kind === "FEED_EMPTY");
 

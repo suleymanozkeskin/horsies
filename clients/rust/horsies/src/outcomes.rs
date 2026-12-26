@@ -1448,7 +1448,7 @@ pub enum FeedUnregisterOutcome {
     MaybeReaderRemoved(MaybeReaderRemoved),
 }
 
-/// `feed().read` acknowledges `after`; its reply was lost, so the acknowledgment may have happened and no events
+/// `feed().acknowledge_and_read` acknowledges `acknowledge_to`; its reply was lost, so the acknowledgment may have happened and no events
 /// came back. The same call again is safe.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
@@ -1456,9 +1456,9 @@ pub struct MaybeAcknowledged {
     pub reason: LostReply<RepairBySameCall>,
 }
 
-/// The outcome of `feed().read`: events after the reader's position, in feed order (at most 1,000), no event within
+/// The outcome of `feed().acknowledge_and_read`: events after the reader's position, in feed order (at most 1,000), no event within
 /// `max_wait`, the read was refused, or the reply was lost. A reader that saves the position of an event and crashes
-/// passes it as `after` and goes on at the next event.
+/// passes it as `acknowledge_to` and goes on at the next event.
 #[derive(Debug, Clone, PartialEq)]
 #[must_use = "a feed read answers FeedWindow, FeedEmpty, NotRead or MaybeAcknowledged"]
 pub enum FeedReadOutcome {

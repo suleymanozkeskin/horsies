@@ -860,7 +860,7 @@ impl Limits {
 
 impl Feed {
     /// Registers a feed reader. A `FeedStart::After` position is exclusive. Retention keeps unread events up to
-    /// `max_lag` (1 minute or more, no maximum); after that `read` can answer `FeedGap`.
+    /// `max_lag` (1 minute or more, no maximum); after that `acknowledge_and_read` can answer `FeedGap`.
     pub fn register(&self, name: &str, start: FeedStart, max_lag: Duration) -> FeedRegisterOutcome {
         self.runtime
             .run("Feed::register", self.inner.register(name, start, max_lag))
@@ -869,13 +869,22 @@ impl Feed {
         self.runtime
             .run("Feed::unregister", self.inner.unregister(name))
     }
-    /// Reads at most 1,000 events after `after`, in feed order, and moves the reader's acknowledged position to
-    /// `after`. Every event has its own position: a reader that saves the position of an event and crashes passes it
-    /// as `after` and goes on at the next event, with no event lost or repeated.
+    /// Acknowledges the events up to `acknowledge_to`, then reads at most 1,000 events after it, in feed order.
+    /// Retention may drop every event up to `acknowledge_to`: pass only the position of the last event that you
+    /// processed. Every event has its own position: a reader that saves the position of an event and crashes passes it as `acknowledge_to` and goes
+    /// on at the next event, with no event lost or repeated.
     /// `max_wait`: above 0, no maximum.
-    pub fn read(&self, name: &str, after: &FeedPosition, max_wait: Duration) -> FeedReadOutcome {
-        self.runtime
-            .run("Feed::read", self.inner.read(name, after, max_wait))
+    pub fn acknowledge_and_read(
+        &self,
+        name: &str,
+        acknowledge_to: &FeedPosition,
+        max_wait: Duration,
+    ) -> FeedReadOutcome {
+        self.runtime.run(
+            "Feed::acknowledge_and_read",
+            self.inner
+                .acknowledge_and_read(name, acknowledge_to, max_wait),
+        )
     }
     pub fn current_position(&self) -> Result<FeedPosition, OpsReadReason> {
         self.runtime
@@ -961,8 +970,9 @@ impl Client {
     pub fn create(definitions: Definitions, config: Config) -> Result<Client, InvalidConfig> {
         crate::Client::create(definitions, config).map(Client::of)
     }
-    /// Closes the connections of the client. A call after it, or in flight, is a defect. There is no close on drop (a
-    /// drop cannot wait for I/O).
+    /// Closes the connections of the client. It waits up to 5 seconds for the calls in flight that write. A call after
+    /// it is a defect, and a call that is still in flight then can be one. There is no close on drop (a drop cannot wait
+    /// for I/O).
     /// A worker of the client that still drains has connections of its own: the calls of its running attempts go on.
     pub fn close(self) {
         self.runtime.run("Client::close", self.inner.close());

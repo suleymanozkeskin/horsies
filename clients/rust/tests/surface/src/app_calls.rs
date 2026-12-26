@@ -1330,7 +1330,10 @@ pub async fn feed(app: &Client, position: FeedPosition) {
     }
     let _from_now = feed.register("other", FeedStart::Now, day).await;
     let _from_oldest = feed.register("old", FeedStart::Oldest, day).await;
-    match feed.read("audit", &position, Duration::from_secs(20)).await {
+    match feed
+        .acknowledge_and_read("audit", &position, Duration::from_secs(20))
+        .await
+    {
         FeedReadOutcome::FeedWindow {
             events,
             last_position,

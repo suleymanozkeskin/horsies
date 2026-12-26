@@ -955,7 +955,7 @@ fn unregister_failure_of(any: AnyRefusal) -> FeedUnregisterOutcome {
     }
 }
 
-/// `Feed::read`.
+/// `Feed::acknowledge_and_read`.
 pub(crate) async fn feed_read(
     shared: &ClientShared,
     name: &str,
@@ -1012,9 +1012,11 @@ fn feed_read_failure_of(any: AnyRefusal) -> FeedReadOutcome {
             FeedReadOutcome::MaybeAcknowledged(MaybeAcknowledged { reason: reply })
         }
         RefusalForm::LostReplyRepeatable { reply, .. } => {
-            not_the_same_call("feed.read", reply.retry())
+            not_the_same_call("feed.acknowledge_and_read", reply.retry())
         }
-        RefusalForm::LostReplyReadsTheState(reply) => not_the_same_call("feed.read", reply.retry()),
+        RefusalForm::LostReplyReadsTheState(reply) => {
+            not_the_same_call("feed.acknowledge_and_read", reply.retry())
+        }
         other @ (RefusalForm::KeyConflict { .. }
         | RefusalForm::ScheduleNameTaken
         | RefusalForm::CoreOnly(_)
@@ -1708,7 +1710,7 @@ mod lost_reply_reason_tests {
             }
             other => panic!("unexpected feed read outcome: {other:?}"),
         }
-        assert_defect("feed.read", || {
+        assert_defect("feed.acknowledge_and_read", || {
             let _ =
                 feed_read_failure_of(lost_repeat(CoreCallName::ReadFeed, LostCallKeying::Unkeyed));
         });

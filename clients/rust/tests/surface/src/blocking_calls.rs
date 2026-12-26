@@ -230,7 +230,9 @@ pub fn sub_surfaces(
     let _reader = app
         .feed()
         .register("audit", FeedStart::Now, Duration::from_secs(60));
-    let _window = app.feed().read("audit", &position, Duration::from_secs(1));
+    let _window = app
+        .feed()
+        .acknowledge_and_read("audit", &position, Duration::from_secs(1));
     let _position = app.feed().current_position();
     let _reader_removed = app.feed().unregister("audit");
     let _runs = app.ops().list_runs(RunFilter::open_task_runs(), page());

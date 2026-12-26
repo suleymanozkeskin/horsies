@@ -162,7 +162,7 @@ async function readAll(app: H.Horsies, name: string, after: H.FeedPosition): Pro
   let position = after;
 
   for (;;) {
-    const window = await app.feed.read(name, { after: position, maxWait: FEED_WAIT });
+    const window = await app.feed.acknowledgeAndRead(name, { acknowledgeTo: position, maxWait: FEED_WAIT });
 
     if (window.kind === "FEED_EMPTY") {
       return events;
@@ -186,7 +186,7 @@ async function readInPages(app: H.Horsies, name: string, start: H.FeedPosition):
   let pages = 0;
 
   for (;;) {
-    const window = await app.feed.read(name, { after: position, maxWait: FEED_WAIT });
+    const window = await app.feed.acknowledgeAndRead(name, { acknowledgeTo: position, maxWait: FEED_WAIT });
 
     if (window.kind === "FEED_EMPTY") {
       return events;
@@ -459,7 +459,7 @@ async function readToSentEvent(
   let position = after;
 
   while ((await databaseTime(app)).toDate().getTime() < deadline) {
-    const window = await app.feed.read(name, { after: position, maxWait: FEED_WAIT });
+    const window = await app.feed.acknowledgeAndRead(name, { acknowledgeTo: position, maxWait: FEED_WAIT });
 
     if (window.kind === "FEED_EMPTY") {
       continue;
@@ -968,8 +968,8 @@ test("obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_filters_and_
 
         assert.equal(again.kind, "READER_ALREADY_ABSENT", `${name}: ${JSON.stringify(again)}`);
 
-        const gone = await app.feed.read(name, {
-          after: helpersH.must(starts.get(name), `missing ${name} start`),
+        const gone = await app.feed.acknowledgeAndRead(name, {
+          acknowledgeTo: helpersH.must(starts.get(name), `missing ${name} start`),
           maxWait: FEED_WAIT,
         });
 

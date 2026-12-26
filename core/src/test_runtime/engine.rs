@@ -346,7 +346,7 @@ fn held_ends_of(regains: LockRegains) -> HeldEnds {
 fn end_options_of(definitions: &AppDefinitions) -> EndBatchOptions {
     let limit = u64::try_from(definitions.cluster_settings.stored_value_limit)
         .expect("the registration kept the stored value limit above zero");
-    EndBatchOptions::of_registered_limit(limit)
+    EndBatchOptions::of_declared_limit(limit)
 }
 
 /// The coordinator and the outcome writer of a registered worker.
