@@ -729,116 +729,143 @@ fn prepare_items<'item>(
     items: &'item [EndTaskRunItem],
     options: EndBatchOptions,
 ) -> Result<Vec<PreparedEndItem<'item>>, TerminalizationError> {
-    if items.len() > END_BATCH_MAXIMUM {
+    prepare_items_iter(codec, items.len(), items.iter(), options)
+}
+
+fn prepare_items_iter<'item>(
+    codec: Option<&dyn ValueCodec>,
+    len: usize,
+    items: impl Iterator<Item = &'item EndTaskRunItem>,
+    options: EndBatchOptions,
+) -> Result<Vec<PreparedEndItem<'item>>, TerminalizationError> {
+    if len > END_BATCH_MAXIMUM {
         return Err(TerminalizationError::BatchTooLarge {
-            actual: items.len(),
+            actual: len,
             maximum: END_BATCH_MAXIMUM,
         });
     }
 
     let effective_limit = options.effective_stored_value_limit();
     let error_data_limit = effective_limit.min(STORED_WRAPPER_MAXIMUM);
-    let mut seen_ids = HashSet::with_capacity(items.len());
-    let mut prepared = Vec::with_capacity(items.len());
+    let mut seen_ids = HashSet::with_capacity(len);
+    let mut prepared = Vec::with_capacity(len);
 
-    for (input_index, item) in items.iter().enumerate() {
+    for (input_index, item) in items.enumerate() {
         if !seen_ids.insert(item.task_run_id) {
             return Err(TerminalizationError::DuplicateTaskRunId {
                 task_run_id: item.task_run_id,
             });
         }
+        prepared.push(prepare_one_item(
+            codec,
+            input_index,
+            item,
+            effective_limit,
+            error_data_limit,
+        )?);
+    }
 
-        if let Some(fence) = item.fence {
-            if fence.task_run_id != item.task_run_id {
-                return Err(TerminalizationError::FenceTaskRunIdMismatch {
-                    expected: item.task_run_id,
-                    fence_task_run_id: fence.task_run_id,
-                });
+    Ok(prepared)
+}
+
+fn prepare_one_item<'item>(
+    codec: Option<&dyn ValueCodec>,
+    input_index: usize,
+    item: &'item EndTaskRunItem,
+    effective_limit: usize,
+    error_data_limit: usize,
+) -> Result<PreparedEndItem<'item>, TerminalizationError> {
+    if let Some(fence) = item.fence {
+        if fence.task_run_id != item.task_run_id {
+            return Err(TerminalizationError::FenceTaskRunIdMismatch {
+                expected: item.task_run_id,
+                fence_task_run_id: fence.task_run_id,
+            });
+        }
+    }
+
+    let requires_fence = match item.ended_by {
+        AttemptEndedBy::Worker | AttemptEndedBy::Recovery => true,
+        AttemptEndedBy::TaskRunCancel
+        | AttemptEndedBy::WorkflowRunEnding
+        | AttemptEndedBy::DeadlineExpiry
+        | AttemptEndedBy::StoppedByWorkflowCode
+        | AttemptEndedBy::TaskRunCancelByRun
+        | AttemptEndedBy::RefusedByRunLimit
+        | AttemptEndedBy::TaskRunRecordUnreadable => false,
+    };
+    if requires_fence && item.fence.is_none() {
+        return Err(TerminalizationError::MissingFence {
+            task_run_id: item.task_run_id,
+            ended_by: item.ended_by,
+        });
+    }
+    if requires_fence && item.seat_end.is_none() {
+        return Err(TerminalizationError::MissingSeatEnd {
+            task_run_id: item.task_run_id,
+            ended_by: item.ended_by,
+        });
+    }
+
+    if let Some(seat_end) = item.seat_end {
+        ExitFacts::validate_for_seat_end(item.exit_facts, seat_end).map_err(|source| {
+            TerminalizationError::ExitFacts {
+                task_run_id: item.task_run_id,
+                source,
             }
-        }
-
-        let requires_fence = match item.ended_by {
-            AttemptEndedBy::Worker | AttemptEndedBy::Recovery => true,
-            AttemptEndedBy::TaskRunCancel
-            | AttemptEndedBy::WorkflowRunEnding
-            | AttemptEndedBy::DeadlineExpiry
-            | AttemptEndedBy::StoppedByWorkflowCode
-            | AttemptEndedBy::TaskRunCancelByRun
-            | AttemptEndedBy::RefusedByRunLimit
-            | AttemptEndedBy::TaskRunRecordUnreadable => false,
-        };
-        if requires_fence && item.fence.is_none() {
-            return Err(TerminalizationError::MissingFence {
+        })?;
+    } else if let Some(facts) = item.exit_facts {
+        facts
+            .validate()
+            .map_err(|source| TerminalizationError::ExitFacts {
                 task_run_id: item.task_run_id,
-                ended_by: item.ended_by,
-            });
-        }
-        if requires_fence && item.seat_end.is_none() {
-            return Err(TerminalizationError::MissingSeatEnd {
-                task_run_id: item.task_run_id,
-                ended_by: item.ended_by,
-            });
-        }
-
-        if let Some(seat_end) = item.seat_end {
-            ExitFacts::validate_for_seat_end(item.exit_facts, seat_end).map_err(|source| {
-                TerminalizationError::ExitFacts {
-                    task_run_id: item.task_run_id,
-                    source,
-                }
+                source,
             })?;
-        } else if let Some(facts) = item.exit_facts {
-            facts
-                .validate()
-                .map_err(|source| TerminalizationError::ExitFacts {
-                    task_run_id: item.task_run_id,
-                    source,
-                })?;
-        }
+    }
 
-        let (worker_id, claim_generation, attempt) = match item.fence {
-            Some(f) => (Some(f.worker_id), Some(f.claim_generation), Some(f.attempt)),
-            None => (None, None, None),
-        };
-        let (exit_kind, exit_value) = match item.exit_facts {
-            Some(f) => (Some(f.kind.to_db_code()), f.value),
-            None => (None, None),
-        };
-        let codec_root = item
-            .codec_root
-            .unwrap_or_else(|| CodecRoot::task_run(item.task_run_id));
+    let (worker_id, claim_generation, attempt) = match item.fence {
+        Some(f) => (Some(f.worker_id), Some(f.claim_generation), Some(f.attempt)),
+        None => (None, None, None),
+    };
+    let (exit_kind, exit_value) = match item.exit_facts {
+        Some(f) => (Some(f.kind.to_db_code()), f.value),
+        None => (None, None),
+    };
+    let codec_root = item
+        .codec_root
+        .unwrap_or_else(|| CodecRoot::task_run(item.task_run_id));
 
-        let mut converted_to_result_too_large = false;
+    let mut converted_to_result_too_large = false;
 
-        let (
-            outcome,
-            error_code,
-            error_message,
-            result,
-            error_data,
-            retry,
-            retry_delay_us,
-            retry_route_id,
-            next_suspect_count,
-        ) = match &item.kind {
-            EndTaskRunKind::Completed { result } => match result {
-                Some(value) => {
-                    let ctx = CodecContext::new(CodecRole::Output, codec_root);
-                    match encode_plain_stored(codec, value, &ctx, Some(effective_limit)) {
-                        Ok(encoded) => (
-                            RunEndKind::Completed.to_db_code(),
-                            None,
-                            None,
-                            Some(encoded),
-                            None,
-                            false,
-                            None,
-                            None,
-                            None,
-                        ),
-                        Err(ValueCodecError::StoredSizeExceeded { actual, limit, .. }) => {
-                            converted_to_result_too_large = true;
-                            (
+    let (
+        outcome,
+        error_code,
+        error_message,
+        result,
+        error_data,
+        retry,
+        retry_delay_us,
+        retry_route_id,
+        next_suspect_count,
+    ) = match &item.kind {
+        EndTaskRunKind::Completed { result } => match result {
+            Some(value) => {
+                let ctx = CodecContext::new(CodecRole::Output, codec_root);
+                match encode_plain_stored(codec, value, &ctx, Some(effective_limit)) {
+                    Ok(encoded) => (
+                        RunEndKind::Completed.to_db_code(),
+                        None,
+                        None,
+                        Some(encoded),
+                        None,
+                        false,
+                        None,
+                        None,
+                        None,
+                    ),
+                    Err(ValueCodecError::StoredSizeExceeded { actual, limit, .. }) => {
+                        converted_to_result_too_large = true;
+                        (
                                 RunEndKind::Failed.to_db_code(),
                                 Some(BuiltInCode::ResultTooLarge.as_str().to_owned()),
                                 Some(format!(
@@ -851,187 +878,184 @@ fn prepare_items<'item>(
                                 None,
                                 None,
                             )
-                        }
-                        Err(source) => {
-                            return Err(TerminalizationError::ValueCodec {
+                    }
+                    Err(source) => {
+                        return Err(TerminalizationError::ValueCodec {
+                            task_run_id: item.task_run_id,
+                            source,
+                        });
+                    }
+                }
+            }
+            None => (
+                RunEndKind::Completed.to_db_code(),
+                None,
+                None,
+                None,
+                None,
+                false,
+                None,
+                None,
+                None,
+            ),
+        },
+        EndTaskRunKind::Failed {
+            error_code,
+            error_message,
+            error_data,
+            retry,
+        } => {
+            validate_error_code(item.task_run_id, error_code)?;
+            let encoded_err_data = encode_error_data(
+                codec,
+                item.task_run_id,
+                codec_root,
+                error_data.as_deref(),
+                error_data_limit,
+            )?;
+            let (error_code, stored_message, encoded_err_data, retry) = match encoded_err_data {
+                EncodedErrorData::NotGiven => (
+                    error_code.clone(),
+                    error_message.as_deref().map(stored_error_message),
+                    None,
+                    retry.as_ref(),
+                ),
+                EncodedErrorData::Stored(encoded) => (
+                    error_code.clone(),
+                    error_message.as_deref().map(stored_error_message),
+                    Some(encoded),
+                    retry.as_ref(),
+                ),
+                EncodedErrorData::OverLimit(size) => {
+                    converted_to_result_too_large = true;
+                    (
+                        BuiltInCode::ResultTooLarge.as_str().to_owned(),
+                        Some(size.message_of(error_code)),
+                        None,
+                        None,
+                    )
+                }
+            };
+            let (do_retry, delay_us, route_id, suspect) = match retry {
+                Some(r) => {
+                    if let Some(s) = r.next_suspect_count {
+                        if s < 0 || s > i16::from(MAX_SUSPECT_COUNT) {
+                            return Err(TerminalizationError::SuspectCountOutOfRange {
                                 task_run_id: item.task_run_id,
-                                source,
+                                got: s,
                             });
                         }
                     }
-                }
-                None => (
-                    RunEndKind::Completed.to_db_code(),
-                    None,
-                    None,
-                    None,
-                    None,
-                    false,
-                    None,
-                    None,
-                    None,
-                ),
-            },
-            EndTaskRunKind::Failed {
-                error_code,
-                error_message,
-                error_data,
-                retry,
-            } => {
-                validate_error_code(item.task_run_id, error_code)?;
-                let encoded_err_data = encode_error_data(
-                    codec,
-                    item.task_run_id,
-                    codec_root,
-                    error_data.as_deref(),
-                    error_data_limit,
-                )?;
-                let (error_code, stored_message, encoded_err_data, retry) = match encoded_err_data {
-                    EncodedErrorData::NotGiven => (
-                        error_code.clone(),
-                        error_message.as_deref().map(stored_error_message),
-                        None,
-                        retry.as_ref(),
-                    ),
-                    EncodedErrorData::Stored(encoded) => (
-                        error_code.clone(),
-                        error_message.as_deref().map(stored_error_message),
-                        Some(encoded),
-                        retry.as_ref(),
-                    ),
-                    EncodedErrorData::OverLimit(size) => {
-                        converted_to_result_too_large = true;
-                        (
-                            BuiltInCode::ResultTooLarge.as_str().to_owned(),
-                            Some(size.message_of(error_code)),
-                            None,
-                            None,
-                        )
-                    }
-                };
-                let (do_retry, delay_us, route_id, suspect) = match retry {
-                    Some(r) => {
-                        if let Some(s) = r.next_suspect_count {
-                            if s < 0 || s > i16::from(MAX_SUSPECT_COUNT) {
-                                return Err(TerminalizationError::SuspectCountOutOfRange {
-                                    task_run_id: item.task_run_id,
-                                    got: s,
-                                });
-                            }
+                    let us = i64::try_from(r.delay.as_micros()).map_err(|_| {
+                        TerminalizationError::RetryDelayOverflow {
+                            task_run_id: item.task_run_id,
                         }
-                        let us = i64::try_from(r.delay.as_micros()).map_err(|_| {
-                            TerminalizationError::RetryDelayOverflow {
-                                task_run_id: item.task_run_id,
-                            }
-                        })?;
-                        (true, Some(us), r.retry_route_id, r.next_suspect_count)
-                    }
-                    None => (false, None, None, None),
-                };
-                (
-                    RunEndKind::Failed.to_db_code(),
-                    Some(error_code),
-                    stored_message,
-                    None,
-                    encoded_err_data,
-                    do_retry,
-                    delay_us,
-                    route_id,
-                    suspect,
-                )
-            }
-            EndTaskRunKind::Cancelled {
-                error_code,
-                error_message,
-                error_data,
-            } => {
-                validate_error_code(item.task_run_id, error_code)?;
-                let encoded_err_data = encode_error_data(
-                    codec,
-                    item.task_run_id,
-                    codec_root,
-                    error_data.as_deref(),
-                    error_data_limit,
-                )?;
-                let (error_code, stored_message, encoded_err_data) = match encoded_err_data {
-                    EncodedErrorData::NotGiven => (
-                        error_code.clone(),
-                        error_message.as_deref().map(stored_error_message),
-                        None,
-                    ),
-                    EncodedErrorData::Stored(encoded) => (
-                        error_code.clone(),
-                        error_message.as_deref().map(stored_error_message),
-                        Some(encoded),
-                    ),
-                    EncodedErrorData::OverLimit(size) => {
-                        converted_to_result_too_large = true;
-                        (
-                            BuiltInCode::ResultTooLarge.as_str().to_owned(),
-                            Some(size.message_of(error_code)),
-                            None,
-                        )
-                    }
-                };
-                (
-                    RunEndKind::Cancelled.to_db_code(),
-                    Some(error_code),
-                    stored_message,
-                    None,
-                    encoded_err_data,
-                    false,
-                    None,
-                    None,
-                    None,
-                )
-            }
-            EndTaskRunKind::DeadlinePassed {
-                error_code,
-                error_message,
-            } => {
-                validate_error_code(item.task_run_id, error_code)?;
-                let stored_message = error_message.as_deref().map(stored_error_message);
-                (
-                    RunEndKind::DeadlinePassed.to_db_code(),
-                    Some(error_code.clone()),
-                    stored_message,
-                    None,
-                    None,
-                    false,
-                    None,
-                    None,
-                    None,
-                )
-            }
-        };
-
-        prepared.push(PreparedEndItem {
-            input_index,
-            task_run_id: item.task_run_id,
-            retention_class_id: item.retention_class_id,
-            ended_by: item.ended_by.to_db_code(),
-            outcome,
-            worker_id,
-            claim_generation,
-            attempt,
-            ended_how: item.seat_end.map(SeatEndCode::to_db_code),
-            exit_kind,
-            exit_value,
+                    })?;
+                    (true, Some(us), r.retry_route_id, r.next_suspect_count)
+                }
+                None => (false, None, None, None),
+            };
+            (
+                RunEndKind::Failed.to_db_code(),
+                Some(error_code),
+                stored_message,
+                None,
+                encoded_err_data,
+                do_retry,
+                delay_us,
+                route_id,
+                suspect,
+            )
+        }
+        EndTaskRunKind::Cancelled {
             error_code,
             error_message,
-            result,
             error_data,
-            retry,
-            retry_delay_us,
-            retry_route_id,
-            next_suspect_count,
-            key_digest: item.key.digest(),
-            lookup_key_digest: item.key == RunKey::NotRead,
-            converted_to_result_too_large,
-        });
-    }
+        } => {
+            validate_error_code(item.task_run_id, error_code)?;
+            let encoded_err_data = encode_error_data(
+                codec,
+                item.task_run_id,
+                codec_root,
+                error_data.as_deref(),
+                error_data_limit,
+            )?;
+            let (error_code, stored_message, encoded_err_data) = match encoded_err_data {
+                EncodedErrorData::NotGiven => (
+                    error_code.clone(),
+                    error_message.as_deref().map(stored_error_message),
+                    None,
+                ),
+                EncodedErrorData::Stored(encoded) => (
+                    error_code.clone(),
+                    error_message.as_deref().map(stored_error_message),
+                    Some(encoded),
+                ),
+                EncodedErrorData::OverLimit(size) => {
+                    converted_to_result_too_large = true;
+                    (
+                        BuiltInCode::ResultTooLarge.as_str().to_owned(),
+                        Some(size.message_of(error_code)),
+                        None,
+                    )
+                }
+            };
+            (
+                RunEndKind::Cancelled.to_db_code(),
+                Some(error_code),
+                stored_message,
+                None,
+                encoded_err_data,
+                false,
+                None,
+                None,
+                None,
+            )
+        }
+        EndTaskRunKind::DeadlinePassed {
+            error_code,
+            error_message,
+        } => {
+            validate_error_code(item.task_run_id, error_code)?;
+            let stored_message = error_message.as_deref().map(stored_error_message);
+            (
+                RunEndKind::DeadlinePassed.to_db_code(),
+                Some(error_code.clone()),
+                stored_message,
+                None,
+                None,
+                false,
+                None,
+                None,
+                None,
+            )
+        }
+    };
 
-    Ok(prepared)
+    Ok(PreparedEndItem {
+        input_index,
+        task_run_id: item.task_run_id,
+        retention_class_id: item.retention_class_id,
+        ended_by: item.ended_by.to_db_code(),
+        outcome,
+        worker_id,
+        claim_generation,
+        attempt,
+        ended_how: item.seat_end.map(SeatEndCode::to_db_code),
+        exit_kind,
+        exit_value,
+        error_code,
+        error_message,
+        result,
+        error_data,
+        retry,
+        retry_delay_us,
+        retry_route_id,
+        next_suspect_count,
+        key_digest: item.key.digest(),
+        lookup_key_digest: item.key == RunKey::NotRead,
+        converted_to_result_too_large,
+    })
 }
 
 fn validate_error_code(task_run_id: Uuid, code: &str) -> Result<(), TerminalizationError> {
@@ -1123,9 +1147,9 @@ fn needs_the_registered_limit(options: EndBatchOptions, prepared: &[PreparedEndI
 fn prepared_under_registered_limit<'item>(
     rows: &[tokio_postgres::Row],
     codec: Option<&dyn ValueCodec>,
-    items: &'item [EndTaskRunItem],
+    item_at: impl Fn(usize) -> &'item EndTaskRunItem,
     options: EndBatchOptions,
-    prepared: Vec<PreparedEndItem<'item>>,
+    mut prepared: Vec<PreparedEndItem<'item>>,
 ) -> Result<Vec<PreparedEndItem<'item>>, TerminalizationError> {
     let Some(row) = rows.first() else {
         return Ok(prepared);
@@ -1137,15 +1161,19 @@ fn prepared_under_registered_limit<'item>(
     if registered <= options.effective_stored_value_limit() {
         return Ok(prepared);
     }
-    prepare_items(
-        codec,
-        items,
-        EndBatchOptions {
-            stored_value_limit: registered,
-            above_limit: ValueAboveLimit::Refused,
-            ..options
-        },
-    )
+    let error_data_limit = registered.min(STORED_WRAPPER_MAXIMUM);
+    for slot in &mut prepared {
+        if slot.converted_to_result_too_large {
+            *slot = prepare_one_item(
+                codec,
+                slot.input_index,
+                item_at(slot.input_index),
+                registered,
+                error_data_limit,
+            )?;
+        }
+    }
+    Ok(prepared)
 }
 
 /// Executes a unified end batch (up to [`END_BATCH_MAXIMUM`] items) inside an
@@ -1169,7 +1197,30 @@ pub async fn end_task_run_batch_in_tx(
     if needs_the_registered_limit(options, &prepared) {
         let read = READ_REGISTERED_LIMIT.bind().finish();
         let rows = query_in(tx, log, &read, deadline).await?;
-        prepared = prepared_under_registered_limit(&rows, codec, items, options, prepared)?;
+        prepared = prepared_under_registered_limit(&rows, codec, |i| &items[i], options, prepared)?;
+    }
+
+    prepared.sort_by_key(|item| item.task_run_id);
+    end_prepared_in_tx(tx, log, &prepared, options, deadline).await
+}
+
+async fn end_task_run_batch_refs_in_tx(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    codec: Option<&dyn ValueCodec>,
+    items: &[&EndTaskRunItem],
+    options: EndBatchOptions,
+    deadline: WorkDeadline,
+) -> Result<EndTaskRunBatchOutcome, TerminalizationError> {
+    if items.is_empty() {
+        return Ok(EndTaskRunBatchOutcome::default());
+    }
+
+    let mut prepared = prepare_items_iter(codec, items.len(), items.iter().copied(), options)?;
+    if needs_the_registered_limit(options, &prepared) {
+        let read = READ_REGISTERED_LIMIT.bind().finish();
+        let rows = query_in(tx, log, &read, deadline).await?;
+        prepared = prepared_under_registered_limit(&rows, codec, |i| items[i], options, prepared)?;
     }
 
     prepared.sort_by_key(|item| item.task_run_id);
@@ -1242,7 +1293,7 @@ async fn end_prepared_on<'item>(
     if needs_the_registered_limit(options, &prepared) {
         let read = READ_REGISTERED_LIMIT.bind().finish();
         let rows = query_on(connection, log, &read, deadline).await?;
-        prepared = prepared_under_registered_limit(&rows, codec, items, options, prepared)?;
+        prepared = prepared_under_registered_limit(&rows, codec, |i| &items[i], options, prepared)?;
     }
     prepared.sort_by_key(|item| item.task_run_id);
     if !pool.commit_has_a_duty() {
@@ -1297,7 +1348,7 @@ pub(crate) async fn end_task_runs_in_tx(
     if items.len() <= END_BATCH_MAXIMUM {
         return end_task_run_batch_in_tx(tx, log, codec, items, options, deadline).await;
     }
-    let mut ascending = items.to_vec();
+    let mut ascending: Vec<&EndTaskRunItem> = items.iter().collect();
     ascending.sort_by_key(|item| item.task_run_id);
     let ids: Vec<Uuid> = ascending.iter().map(|item| item.task_run_id).collect();
     let lock = LOCK_ENTRIES_OF_SEVERAL_BATCHES.bind().value(&ids).finish();
@@ -1305,7 +1356,8 @@ pub(crate) async fn end_task_runs_in_tx(
 
     let mut ended = EndTaskRunBatchOutcome::default();
     for batch in ascending.chunks(END_BATCH_MAXIMUM) {
-        let answered = end_task_run_batch_in_tx(tx, log, codec, batch, options, deadline).await?;
+        let answered =
+            end_task_run_batch_refs_in_tx(tx, log, codec, batch, options, deadline).await?;
         ended.results.extend(answered.results);
         ended.emitted_notices |= answered.emitted_notices;
         ended.waited_for_replication |= answered.waited_for_replication;
