@@ -41,7 +41,7 @@ LOCATOR_KIND = 'locator'
 locator of the app."""
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ChildStart:
     """What the worker passed to this child process."""
 
