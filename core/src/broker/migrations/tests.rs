@@ -1601,6 +1601,7 @@ async fn task_functions_install_on_both_forms() {
         "horsies_renew_attempt_leases",
         "horsies_return_attempt_permits",
         "horsies_return_permits",
+        "horsies_return_permits_of_entries",
         "horsies_return_wake_up_permits",
         "horsies_run_limit_arrive_attempt_locked",
         "horsies_run_limit_arrive_locked",
