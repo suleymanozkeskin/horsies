@@ -13,9 +13,11 @@ from dataclasses import dataclass
 from typing import Final
 
 from tests.e2e.history.form import (
+    Answer,
     Attempt,
     AttemptFact,
     BodyStart,
+    Call,
     ChildStepKeptRunning,
     CommandApplied,
     Effect,
@@ -23,6 +25,7 @@ from tests.e2e.history.form import (
     EffectFence,
     EffectRefusal,
     EffectRepeat,
+    End,
     HistoryRunEnd,
     Record,
     RunForm,
@@ -211,6 +214,10 @@ def _effect_groups(scenario: str, items: list[Record]) -> tuple[EffectGroups, li
                 refusals.append((refusal, record))
             case Effect(detail=EffectFence() as fence):
                 fences[fence.operation_key] = fence.fence
+            case Call() | Answer() | Attempt() | End():
+                pass
+            case Effect():
+                raise AssertionError(f'an effect record with a detail that this check does not know: {record}')
     return (applied, repeats, refusals, fences, starts), findings
 
 

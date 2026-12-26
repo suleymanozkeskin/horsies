@@ -47,7 +47,7 @@ from tests.e2e.caller_tx_apps import (
     tx_graph,
     tx_wait,
 )
-from tests.integration.test_pt_web_shell import _asgi_get
+from tests.integration.test_pt_web_shell import asgi_get
 from tests.json_support import json_list, json_object
 from tests.transaction_support import unkeyed_calls
 
@@ -306,7 +306,7 @@ def _refused_calls_file(env: LiveEnv) -> pathlib.Path:
 
 async def _refused_calls_on_the_health_page(app: horsies.AsyncHorsies) -> Counter[tuple[object, object]]:
     """The refused held calls that the health route of the web UI counts, by kind and code."""
-    status, _, body = await _asgi_get(app.ops.web_ui(allow_commands=False), '/api/health')
+    status, _, body = await asgi_get(app.ops.web_ui(allow_commands=False), '/api/health')
     assert status == 200, body[:500]
     refused = json_object(json_object(json.loads(body))['refused_held_calls'])
     counts = [json_object(item) for item in json_list(refused['by_code'])]
