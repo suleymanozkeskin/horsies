@@ -200,6 +200,7 @@ context_choice! {
     pub enum AbsenceWire mirrors WorkflowAbsenceReason {
         RunNotFound = "RUN_NOT_FOUND",
         RunDroppedByRetention = "RUN_DROPPED_BY_RETENTION",
+        RunDroppedOutsideRetention = "RUN_DROPPED_OUTSIDE_RETENTION",
         RunNotFoundMayStillCommit = "RUN_NOT_FOUND_MAY_STILL_COMMIT",
     }
 }
@@ -222,6 +223,7 @@ context_union! {
         RunNotFound = "run_not_found" {},
         RunNotFoundMayStillCommit = "run_not_found_may_still_commit" {},
         RunDroppedByRetention = "run_dropped_by_retention" {},
+        RunDroppedOutsideRetention = "run_dropped_outside_retention" {},
         WaitTargetRunsInsideWakeUp = "wait_target_runs_inside_wake_up" {},
         RunOfAnotherDefinition = "run_of_another_definition" { found: NameText },
         PublishedValueNotDeclared = "published_value_not_declared" {
@@ -238,6 +240,7 @@ impl From<ChangeMemberRefusal> for ChangeRefusalWire {
             ChangeMemberRefusal::RunNotFound => Self::RunNotFound {},
             ChangeMemberRefusal::RunNotFoundMayStillCommit => Self::RunNotFoundMayStillCommit {},
             ChangeMemberRefusal::RunDroppedByRetention => Self::RunDroppedByRetention {},
+            ChangeMemberRefusal::RunDroppedOutsideRetention => Self::RunDroppedOutsideRetention {},
             ChangeMemberRefusal::WaitTargetRunsInsideWakeUp => Self::WaitTargetRunsInsideWakeUp {},
             ChangeMemberRefusal::RunOfAnotherDefinition { found } => Self::RunOfAnotherDefinition {
                 found: name_text_of(&found),
@@ -263,6 +266,7 @@ context_union! {
         RunNotFound = "run_not_found" {},
         RunNotFoundMayStillCommit = "run_not_found_may_still_commit" {},
         RunDroppedByRetention = "run_dropped_by_retention" {},
+        RunDroppedOutsideRetention = "run_dropped_outside_retention" {},
         RunOfAnotherDefinition = "run_of_another_definition" { found: NameText },
     }
 }
@@ -273,6 +277,7 @@ impl From<RecordedReadRefusal> for ReadRefusalWire {
             RecordedReadRefusal::RunNotFound => Self::RunNotFound {},
             RecordedReadRefusal::RunNotFoundMayStillCommit => Self::RunNotFoundMayStillCommit {},
             RecordedReadRefusal::RunDroppedByRetention => Self::RunDroppedByRetention {},
+            RecordedReadRefusal::RunDroppedOutsideRetention => Self::RunDroppedOutsideRetention {},
             RecordedReadRefusal::RunOfAnotherDefinition { found } => Self::RunOfAnotherDefinition {
                 found: name_text_of(&found),
             },

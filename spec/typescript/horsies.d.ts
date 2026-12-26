@@ -354,6 +354,7 @@ export type BuiltInCode =
   | "RETURN_TEXT_NOT_JSON"
   | "STORED_INPUT_UNREADABLE"
   | "TASK_RUN_RECORD_UNREADABLE"
+  | "TASK_RUN_BEGIN_REFUSED"
   | "RESULT_TOO_LARGE"
   | "TASK_TIMEOUT"
   | "TASK_STUCK"
@@ -784,6 +785,8 @@ export interface RunLimitFull extends FlatReason<"RUN_LIMIT_FULL", "AFTER_TARGET
 export interface RunNotFound extends FlatReason<"RUN_NOT_FOUND", "NEVER"> {}
 /** Retention dropped the id window; if the run existed, its record is gone. */
 export interface RunDroppedByRetention extends FlatReason<"RUN_DROPPED_BY_RETENTION", "NEVER"> {}
+/** Something other than retention dropped the partition of the run; if the run existed, its record is gone. */
+export interface RunDroppedOutsideRetention extends FlatReason<"RUN_DROPPED_OUTSIDE_RETENTION", "NEVER"> {}
 /** No run has this id yet, and its id window is still open (a transaction can still commit it). */
 export interface RunNotFoundMayStillCommit
   extends FlatReason<"RUN_NOT_FOUND_MAY_STILL_COMMIT", "AFTER_TARGET_STATE_CHANGE"> {}
@@ -946,6 +949,7 @@ export type Reason =
   | RunLimitFull
   | RunNotFound
   | RunDroppedByRetention
+  | RunDroppedOutsideRetention
   | RunNotFoundMayStillCommit
   | RunOfAnotherDefinition
   | RunAlreadyEnded
@@ -999,6 +1003,7 @@ export type ReasonCode =
   | "RUN_LIMIT_FULL"
   | "RUN_NOT_FOUND"
   | "RUN_DROPPED_BY_RETENTION"
+  | "RUN_DROPPED_OUTSIDE_RETENTION"
   | "RUN_NOT_FOUND_MAY_STILL_COMMIT"
   | "RUN_OF_ANOTHER_DEFINITION"
   | "RUN_ALREADY_ENDED"
@@ -2107,6 +2112,7 @@ export type HeldCallRefusalCode =
   | "RERUN_SOURCE_IS_CHILD"
   | "RUN_NOT_FOUND"
   | "RUN_DROPPED_BY_RETENTION"
+  | "RUN_DROPPED_OUTSIDE_RETENTION"
   | "RUN_NOT_FOUND_MAY_STILL_COMMIT"
   | "RUN_OF_ANOTHER_DEFINITION"
   | "RUN_ALREADY_ENDED"
@@ -2867,7 +2873,7 @@ export interface NoStopRequest extends Outcome<"NO_STOP_REQUEST"> {}
 
 /** The target run cannot be read: it never committed, retention dropped it, it may still commit, or it is a run of
  * another definition. */
-export type TargetNotReadable = RunNotFound | RunDroppedByRetention | RunNotFoundMayStillCommit | RunOfAnotherDefinition;
+export type TargetNotReadable = RunNotFound | RunDroppedByRetention | RunDroppedOutsideRetention | RunNotFoundMayStillCommit | RunOfAnotherDefinition;
 
 // ── send ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -3183,10 +3189,10 @@ export type TokenPublishedWaitReason =
   | ValueErased
   | TokenPublishedWaitFaults;
 export type OutputWaitReason = TargetNotReadable | ValueErased | OutputWaitFaults;
-export type ReplyWaitReason = RunDroppedByRetention | ValueErased | ReplyWaitFaults;
+export type ReplyWaitReason = RunDroppedByRetention | RunDroppedOutsideRetention | ValueErased | ReplyWaitFaults;
 export type RunForKeyReason = RunForKeyFaults;
 /** `app.workflowRun`: the run of the id is not readable, or the read failed. */
-export type WorkflowRunReadReason = RunNotFound | RunDroppedByRetention | RunNotFoundMayStillCommit | ReadByIdFaults;
+export type WorkflowRunReadReason = RunNotFound | RunDroppedByRetention | RunDroppedOutsideRetention | RunNotFoundMayStillCommit | ReadByIdFaults;
 export type ListRunsReason = ListRunsFaults;
 /** `ctx.state`: a recorded read answers no passing fault. */
 export type RecordedStateReadReason = TargetNotReadable | RecordedReadFaults;
@@ -3620,6 +3626,7 @@ export declare function defineError<const C extends string, D>(
  *
  * - `UNHANDLED_MAYBE_OUTCOME`: the forgotten Maybe may be the Maybe of an unkeyed call, and a retry could write twice.
  * - `STORED_INPUT_UNREADABLE` and `TASK_RUN_RECORD_UNREADABLE`: the next attempt reads the same stored bytes.
+ * - `TASK_RUN_BEGIN_REFUSED`: no attempt began, because the database refused each begin for a value of the run's row.
  * - `RESULT_TOO_LARGE`: the same body returns the same size again.
  * - `STEP_INPUT_REFUSED`, `RUN_LIMIT_FULL`, `CHILD_DEPTH_LIMIT_REACHED` and `SIGNAL_WAIT_TIMED_OUT`: a step or a wait
  *   of a workflow ends with them, and no attempt of a task does.
@@ -3631,6 +3638,7 @@ export type RetryableBuiltInCode = Exclude<
   | "UNHANDLED_MAYBE_OUTCOME"
   | "STORED_INPUT_UNREADABLE"
   | "TASK_RUN_RECORD_UNREADABLE"
+  | "TASK_RUN_BEGIN_REFUSED"
   | "RESULT_TOO_LARGE"
   | "STEP_INPUT_REFUSED"
   | "RUN_LIMIT_FULL"
@@ -4243,7 +4251,7 @@ export declare const ChangeOf: {
   /** Waits for the reply to a signal sent with a reply type. */
   reply<R>(
     sent: SignalAwaitingReply<R>,
-  ): WaitMember<Replied<R> | ReplyNotComing | NotRead<RunDroppedByRetention | ValueErased>, "ChangeOf">;
+  ): WaitMember<Replied<R> | ReplyNotComing | NotRead<RunDroppedByRetention | RunDroppedOutsideRetention | ValueErased>, "ChangeOf">;
 };
 
 // =====================================================================================================================
@@ -8307,13 +8315,14 @@ export type RecordedValueFaults = InvalidCall<RecordedValueInvalid>;
 export type TaskRunEndFailure =
   | "UNHANDLED_EXCEPTION" | "UNHANDLED_FAILED_OUTCOME" | "UNHANDLED_MAYBE_OUTCOME" | "RETURN_TYPE_MISMATCH"
   | "RETURN_NOT_A_TASK_RESULT" | "RESULT_DOES_NOT_READ_BACK" | "RETURN_VALUE_NOT_STORABLE" | "RETURN_TEXT_NOT_JSON"
-  | "STORED_INPUT_UNREADABLE" | "TASK_RUN_RECORD_UNREADABLE" | "RESULT_TOO_LARGE" | "TASK_TIMEOUT" | "TASK_STUCK"
-  | "TASK_STUCK_AFTER_RETURN" | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT" | "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE"
-  | "STEP_TRANSACTION_ABORTED" | "ATTEMPT_CRASHED_ITS_CHILD_PROCESS" | "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS"
-  | "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED" | "ATTEMPT_LOST_WITH_WORKER" | "ATTEMPT_LOST_AT_WORKER_SHUTDOWN"
-  | "ATTEMPT_LOST_SEAT_LEASE_EXPIRED" | "ATTEMPT_LOST_SEAT_DEFECT" | "NEIGHBOUR_BLOCKED_LOOP" | "NEIGHBOUR_STUCK"
-  | "TASK_BLOCKED_EVENT_LOOP" | "WORKER_RESOLUTION_ERROR" | "RESULT_REFUSED_BY_VALUE_CODEC"
-  | "RESULT_REFUSED_BY_DATABASE" | "TASK_CANCELLED" | "VALUE_TOO_LARGE_TO_RECORD" | "VALUE_TOO_LARGE_TO_PUBLISH";
+  | "STORED_INPUT_UNREADABLE" | "TASK_RUN_RECORD_UNREADABLE" | "TASK_RUN_BEGIN_REFUSED" | "RESULT_TOO_LARGE"
+  | "TASK_TIMEOUT" | "TASK_STUCK" | "TASK_STUCK_AFTER_RETURN" | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT"
+  | "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE" | "STEP_TRANSACTION_ABORTED" | "ATTEMPT_CRASHED_ITS_CHILD_PROCESS"
+  | "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS" | "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED"
+  | "ATTEMPT_LOST_WITH_WORKER" | "ATTEMPT_LOST_AT_WORKER_SHUTDOWN" | "ATTEMPT_LOST_SEAT_LEASE_EXPIRED"
+  | "ATTEMPT_LOST_SEAT_DEFECT" | "NEIGHBOUR_BLOCKED_LOOP" | "NEIGHBOUR_STUCK" | "TASK_BLOCKED_EVENT_LOOP"
+  | "WORKER_RESOLUTION_ERROR" | "RESULT_REFUSED_BY_VALUE_CODEC" | "RESULT_REFUSED_BY_DATABASE" | "TASK_CANCELLED"
+  | "VALUE_TOO_LARGE_TO_RECORD" | "VALUE_TOO_LARGE_TO_PUBLISH";
 export type TaskRunEndCancel =
   | "TASK_RUN_CANCELLED_BY_OPERATOR" | "CANCELLED_BY_WORKFLOW_ENDING" | "STOPPED_BY_WORKFLOW_CODE" | "CANCELLED_BY_RUN"
   | "REFUSED_BY_RUN_LIMIT";
@@ -8327,14 +8336,14 @@ export type TaskRunEndReason =
 export type StepEndFailure =
   | "UNHANDLED_EXCEPTION" | "UNHANDLED_FAILED_OUTCOME" | "UNHANDLED_MAYBE_OUTCOME" | "RETURN_TYPE_MISMATCH"
   | "RETURN_NOT_A_TASK_RESULT" | "RESULT_DOES_NOT_READ_BACK" | "RETURN_VALUE_NOT_STORABLE" | "RETURN_TEXT_NOT_JSON"
-  | "STORED_INPUT_UNREADABLE" | "TASK_RUN_RECORD_UNREADABLE" | "RESULT_TOO_LARGE" | "TASK_TIMEOUT" | "TASK_STUCK"
-  | "TASK_STUCK_AFTER_RETURN" | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT" | "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE"
-  | "STEP_TRANSACTION_ABORTED" | "ATTEMPT_CRASHED_ITS_CHILD_PROCESS" | "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS"
-  | "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED" | "ATTEMPT_LOST_WITH_WORKER" | "ATTEMPT_LOST_AT_WORKER_SHUTDOWN"
-  | "ATTEMPT_LOST_SEAT_LEASE_EXPIRED" | "ATTEMPT_LOST_SEAT_DEFECT" | "NEIGHBOUR_BLOCKED_LOOP" | "NEIGHBOUR_STUCK"
-  | "TASK_BLOCKED_EVENT_LOOP" | "WORKER_RESOLUTION_ERROR" | "RESULT_REFUSED_BY_VALUE_CODEC"
-  | "RESULT_REFUSED_BY_DATABASE" | "TASK_CANCELLED" | "VALUE_TOO_LARGE_TO_RECORD" | "VALUE_TOO_LARGE_TO_PUBLISH"
-  | "STEP_INPUT_REFUSED" | "RUN_LIMIT_FULL";
+  | "STORED_INPUT_UNREADABLE" | "TASK_RUN_RECORD_UNREADABLE" | "TASK_RUN_BEGIN_REFUSED" | "RESULT_TOO_LARGE"
+  | "TASK_TIMEOUT" | "TASK_STUCK" | "TASK_STUCK_AFTER_RETURN" | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT"
+  | "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE" | "STEP_TRANSACTION_ABORTED" | "ATTEMPT_CRASHED_ITS_CHILD_PROCESS"
+  | "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS" | "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED"
+  | "ATTEMPT_LOST_WITH_WORKER" | "ATTEMPT_LOST_AT_WORKER_SHUTDOWN" | "ATTEMPT_LOST_SEAT_LEASE_EXPIRED"
+  | "ATTEMPT_LOST_SEAT_DEFECT" | "NEIGHBOUR_BLOCKED_LOOP" | "NEIGHBOUR_STUCK" | "TASK_BLOCKED_EVENT_LOOP"
+  | "WORKER_RESOLUTION_ERROR" | "RESULT_REFUSED_BY_VALUE_CODEC" | "RESULT_REFUSED_BY_DATABASE" | "TASK_CANCELLED"
+  | "VALUE_TOO_LARGE_TO_RECORD" | "VALUE_TOO_LARGE_TO_PUBLISH" | "STEP_INPUT_REFUSED" | "RUN_LIMIT_FULL";
 export type StepEndCancel =
   | "TASK_RUN_CANCELLED_BY_OPERATOR" | "CANCELLED_BY_WORKFLOW_ENDING" | "STOPPED_BY_WORKFLOW_CODE" | "CANCELLED_BY_RUN"
   | "REFUSED_BY_RUN_LIMIT";
@@ -8376,15 +8385,15 @@ export type ChildEndReason =
 export type NodeEndFailure =
   | "UNHANDLED_EXCEPTION" | "UNHANDLED_FAILED_OUTCOME" | "UNHANDLED_MAYBE_OUTCOME" | "RETURN_TYPE_MISMATCH"
   | "RETURN_NOT_A_TASK_RESULT" | "RESULT_DOES_NOT_READ_BACK" | "RETURN_VALUE_NOT_STORABLE" | "RETURN_TEXT_NOT_JSON"
-  | "STORED_INPUT_UNREADABLE" | "TASK_RUN_RECORD_UNREADABLE" | "RESULT_TOO_LARGE" | "TASK_TIMEOUT" | "TASK_STUCK"
-  | "TASK_STUCK_AFTER_RETURN" | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT" | "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE"
-  | "STEP_TRANSACTION_ABORTED" | "ATTEMPT_CRASHED_ITS_CHILD_PROCESS" | "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS"
-  | "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED" | "ATTEMPT_LOST_WITH_WORKER" | "ATTEMPT_LOST_AT_WORKER_SHUTDOWN"
-  | "ATTEMPT_LOST_SEAT_LEASE_EXPIRED" | "ATTEMPT_LOST_SEAT_DEFECT" | "NEIGHBOUR_BLOCKED_LOOP" | "NEIGHBOUR_STUCK"
-  | "TASK_BLOCKED_EVENT_LOOP" | "WORKER_RESOLUTION_ERROR" | "RESULT_REFUSED_BY_VALUE_CODEC"
-  | "RESULT_REFUSED_BY_DATABASE" | "TASK_CANCELLED" | "VALUE_TOO_LARGE_TO_RECORD" | "VALUE_TOO_LARGE_TO_PUBLISH"
-  | "FAILED_BY_OPERATOR" | "FAILED_BY_RUN" | "STEP_INPUT_REFUSED" | "RUN_LIMIT_FULL" | "CHILD_DEPTH_LIMIT_REACHED"
-  | "SIGNAL_WAIT_TIMED_OUT";
+  | "STORED_INPUT_UNREADABLE" | "TASK_RUN_RECORD_UNREADABLE" | "TASK_RUN_BEGIN_REFUSED" | "RESULT_TOO_LARGE"
+  | "TASK_TIMEOUT" | "TASK_STUCK" | "TASK_STUCK_AFTER_RETURN" | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT"
+  | "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE" | "STEP_TRANSACTION_ABORTED" | "ATTEMPT_CRASHED_ITS_CHILD_PROCESS"
+  | "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS" | "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED"
+  | "ATTEMPT_LOST_WITH_WORKER" | "ATTEMPT_LOST_AT_WORKER_SHUTDOWN" | "ATTEMPT_LOST_SEAT_LEASE_EXPIRED"
+  | "ATTEMPT_LOST_SEAT_DEFECT" | "NEIGHBOUR_BLOCKED_LOOP" | "NEIGHBOUR_STUCK" | "TASK_BLOCKED_EVENT_LOOP"
+  | "WORKER_RESOLUTION_ERROR" | "RESULT_REFUSED_BY_VALUE_CODEC" | "RESULT_REFUSED_BY_DATABASE" | "TASK_CANCELLED"
+  | "VALUE_TOO_LARGE_TO_RECORD" | "VALUE_TOO_LARGE_TO_PUBLISH" | "FAILED_BY_OPERATOR" | "FAILED_BY_RUN"
+  | "STEP_INPUT_REFUSED" | "RUN_LIMIT_FULL" | "CHILD_DEPTH_LIMIT_REACHED" | "SIGNAL_WAIT_TIMED_OUT";
 export type NodeEndCancel =
   | "TASK_RUN_CANCELLED_BY_OPERATOR" | "CANCELLED_BY_WORKFLOW_ENDING" | "STOPPED_BY_WORKFLOW_CODE" | "CANCELLED_BY_RUN"
   | "REFUSED_BY_RUN_LIMIT" | "CANCELLED_BY_OPERATOR" | "CANCELLED_BY_PARENT" | "END_REQUEST_ACCEPTED_BY_CODE"

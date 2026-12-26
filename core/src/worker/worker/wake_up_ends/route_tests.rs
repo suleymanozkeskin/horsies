@@ -66,8 +66,8 @@ use crate::workflow_engine::wake_up::{
 const FLOW: &str = "dur.crashes";
 /// A start priority that no version declares.
 const START_PRIORITY: i16 = 7;
-/// The crash limit of the worker: no run of these tests reaches it.
-const CRASH_LIMIT: i16 = 3;
+/// The crash limit of the worker: no run of the tests of this file reaches it.
+pub(in crate::worker::worker) const CRASH_LIMIT: i16 = 3;
 
 fn version(number: i16) -> WorkflowSpecConfig {
     WorkflowSpecConfig {
@@ -77,7 +77,7 @@ fn version(number: i16) -> WorkflowSpecConfig {
     }
 }
 
-async fn fixture() -> GraphTestHarness {
+pub(in crate::worker::worker) async fn fixture() -> GraphTestHarness {
     let cfg = HarnessConfig::default()
         .with_workflow(version(1))
         .with_workflow(version(2));
@@ -98,6 +98,16 @@ fn watched_coordinator(h: &GraphTestHarness, watched: &WatchedTelemetry) -> Work
 
 /// [`coordinator`] with the held end store `held_ends`.
 fn coordinator_holding_in(h: &GraphTestHarness, held_ends: HeldEnds) -> WorkerCoordinator {
+    coordinator_claiming(h, held_ends, ClaimLimit::from_constant(1))
+}
+
+/// [`coordinator`] with the held end store `held_ends`, which claims at most
+/// `claim_limit` wake-ups in one turn.
+pub(in crate::worker::worker) fn coordinator_claiming(
+    h: &GraphTestHarness,
+    held_ends: HeldEnds,
+    claim_limit: ClaimLimit,
+) -> WorkerCoordinator {
     let versions = h.ids.workflow_versions.values();
     let served = versions.map(|id| (*id, ExecutionMode::SharedAsync));
     WorkerCoordinator::new(
@@ -116,7 +126,7 @@ fn coordinator_holding_in(h: &GraphTestHarness, held_ends: HeldEnds) -> WorkerCo
             registered_workflow_versions: RegisteredWorkflowVersions::from_ids(served),
             segment_limits: HashMap::new(),
             wake_up_policy: Some(WakeUpPolicy::with_crash_limit(CRASH_LIMIT).expect("a policy")),
-            claim_limit: ClaimLimit::from_constant(1),
+            claim_limit,
             claim_lease: Duration::from_secs(60),
             max_claim_renew_age: Duration::from_secs(180),
             end_batch_flushers: NonZeroUsize::MIN,
@@ -130,7 +140,7 @@ fn coordinator_holding_in(h: &GraphTestHarness, held_ends: HeldEnds) -> WorkerCo
     )
 }
 
-async fn start_with_its_own_priority(h: &GraphTestHarness) -> Uuid {
+pub(in crate::worker::worker) async fn start_with_its_own_priority(h: &GraphTestHarness) -> Uuid {
     let mut item = WorkflowStartItem::new(FLOW, Some(1), h.workflow_class_id, b"{}".to_vec());
     item.priority_override = Some(START_PRIORITY);
     let prepared = prepare_workflow_start(&item, &PrepareWorkflowStartConfig::default())

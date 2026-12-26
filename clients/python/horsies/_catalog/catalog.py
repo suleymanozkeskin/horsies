@@ -759,6 +759,9 @@ class RefusalCode(Enum):
     RUN_DROPPED_BY_RETENTION = 'RUN_DROPPED_BY_RETENTION'
     """The code of a domain or recovery class of refusal."""
 
+    RUN_DROPPED_OUTSIDE_RETENTION = 'RUN_DROPPED_OUTSIDE_RETENTION'
+    """The code of a domain or recovery class of refusal."""
+
     RUN_ALREADY_ENDED = 'RUN_ALREADY_ENDED'
     """The code of a domain or recovery class of refusal."""
 
@@ -1598,6 +1601,8 @@ class BuiltInCode(Enum):
     STORED_INPUT_UNREADABLE = 'STORED_INPUT_UNREADABLE'
 
     TASK_RUN_RECORD_UNREADABLE = 'TASK_RUN_RECORD_UNREADABLE'
+
+    TASK_RUN_BEGIN_REFUSED = 'TASK_RUN_BEGIN_REFUSED'
 
     RESULT_TOO_LARGE = 'RESULT_TOO_LARGE'
 

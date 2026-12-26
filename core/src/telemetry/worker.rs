@@ -37,8 +37,8 @@ use crate::telemetry::catalog::MetricId;
 use crate::telemetry::declared::{self, CauseCodeValue, DeclaredValue, ErrorCodeValue};
 use crate::telemetry::labels::{
     ClaimPassResult, ClaimReleaseReason, EventDropCause, ListenerEvent, MemoryProcess, PassFailure,
-    ReaperAction, RelayResult, RelaySource, ReplaceReason, ResendCause, RunFamily, SignalOutcome,
-    WakeUpUnwrittenCause,
+    ReaperAction, RefusedBeginState, RelayResult, RelaySource, ReplaceReason, ResendCause,
+    RunFamily, SignalOutcome, WakeUpUnwrittenCause,
 };
 use crate::telemetry::registry::{
     Counter, Gauge, HandleRefused, Histogram, ProcessFacts, Registry,
@@ -188,6 +188,7 @@ struct PointMetrics {
     record_duration: Histogram<(ExecutionMode,)>,
     retries: Counter<(TaskLabel, QueueLabel, CauseCodeValue)>,
     claims_released: Counter<(ClaimReleaseReason,)>,
+    begins_refused: Counter<(RefusedBeginState,)>,
     end_path_retries: Counter<(ResendCause,)>,
     end_path_held_bytes: Gauge<()>,
     end_path_held_ends: Gauge<()>,
@@ -200,6 +201,7 @@ struct PointMetrics {
     recovery_failures: Counter<(PassFailure,)>,
     wake_ups: Counter<(WorkflowLabel, SeatEndCode)>,
     wake_ups_unwritten: Counter<(WakeUpUnwrittenCause,)>,
+    wake_up_begins_refused: Counter<(RefusedBeginState,)>,
     wake_up_duration: Histogram<(WorkflowLabel, ExecutionMode)>,
     steps_recorded: Counter<()>,
     fires_refused: Counter<(ScheduleLabel, ScheduleRefusalCause)>,
@@ -241,6 +243,7 @@ impl PointMetrics {
             record_duration: registry.histogram(MetricId::TaskRecordDuration)?,
             retries: registry.counter(MetricId::TaskRetries)?,
             claims_released: registry.counter(MetricId::TaskClaimsReleased)?,
+            begins_refused: registry.counter(MetricId::TaskBeginsRefused)?,
             end_path_retries: registry.counter(MetricId::EndPathRetries)?,
             end_path_held_bytes: registry.gauge(MetricId::EndPathHeldBytes)?,
             end_path_held_ends: registry.gauge(MetricId::EndPathHeldEnds)?,
@@ -253,6 +256,7 @@ impl PointMetrics {
             recovery_failures: registry.counter(MetricId::RecoveryPassFailures)?,
             wake_ups: registry.counter(MetricId::WorkflowWakeUps)?,
             wake_ups_unwritten: registry.counter(MetricId::WorkflowWakeUpsUnwritten)?,
+            wake_up_begins_refused: registry.counter(MetricId::WorkflowWakeUpBeginsRefused)?,
             wake_up_duration: registry.histogram(MetricId::WorkflowWakeUpDuration)?,
             steps_recorded: registry.counter(MetricId::WorkflowStepsRecorded)?,
             fires_refused: registry.counter(MetricId::ScheduleFiresRefused)?,

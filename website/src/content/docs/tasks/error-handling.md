@@ -275,6 +275,7 @@ A failed run carries `BuiltInFailure(code=...)`, or `FailedOutcomeReturned(cause
 | `RESULT_REFUSED_BY_VALUE_CODEC` | The body ran, but the app's value codec refused, raised, or panicked on its result. |
 | `RESULT_REFUSED_BY_DATABASE` | The body ran, but PostgreSQL refused a field of the attempt end (SQLSTATE class 22 or 23). |
 | `TASK_RUN_RECORD_UNREADABLE` | The stored record of the run could not be read or used (at claim/begin no attempt begins; for unusable stored options in the child, the attempt fails before task code runs). See [Task Lifecycle](/horsies/concepts/task-lifecycle/#a-run-whose-record-cannot-be-read). |
+| `TASK_RUN_BEGIN_REFUSED` | The database refused each begin of the run for a value of its row, while other runs began. No attempt began. The message names the SQLSTATE and the text of the server. See [Task Lifecycle](/horsies/concepts/task-lifecycle/#a-run-whose-begin-the-database-refuses). |
 | `TASK_TIMEOUT` | The attempt ran longer than `timeout`. |
 | `TASK_STUCK_AFTER_RETURN` | The body returned, and the encode and the send of its result made no progress. |
 | `INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT` | An inline step was stopped because its wake-up passed the wake-up time limit. |

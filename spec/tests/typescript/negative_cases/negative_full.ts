@@ -420,6 +420,7 @@ export async function neg117(app: Horsies, workflow: OrderRef, token: ChangeToke
   switch (change.reason.kind) {
     case "RUN_NOT_FOUND":
     case "RUN_DROPPED_BY_RETENTION":
+    case "RUN_DROPPED_OUTSIDE_RETENTION":
     case "RUN_NOT_FOUND_MAY_STILL_COMMIT":
     case "RUN_OF_ANOTHER_DEFINITION":
     case "INVALID_CALL":
@@ -439,6 +440,7 @@ export async function neg118(app: Horsies, workflow: OrderRef): Promise<string> 
   switch (hooks.reason.kind) {
     case "RUN_NOT_FOUND":
     case "RUN_DROPPED_BY_RETENTION":
+    case "RUN_DROPPED_OUTSIDE_RETENTION":
     case "RUN_NOT_FOUND_MAY_STILL_COMMIT":
     case "RUN_OF_ANOTHER_DEFINITION":
     case "INVALID_CALL":

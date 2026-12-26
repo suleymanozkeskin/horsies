@@ -327,6 +327,7 @@ _MEMBERS_OF_ANSWER: Final[Mapping[str, frozenset[MemberKind]]] = {
     'run_not_found': _CHANGES,
     'run_not_found_may_still_commit': _CHANGES,
     'run_dropped_by_retention': frozenset({*_CHANGES, 'REPLY'}),
+    'run_dropped_outside_retention': frozenset({*_CHANGES, 'REPLY'}),
     'wait_target_runs_inside_wake_up': frozenset({'TASK_END', 'TASK_PUBLISHED'}),
     'run_of_another_definition': _CHANGES,
     'published_value_not_declared': frozenset({'TASK_PUBLISHED', 'WORKFLOW_PUBLISHED'}),

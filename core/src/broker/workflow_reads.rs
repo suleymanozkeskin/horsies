@@ -31,6 +31,9 @@ use crate::broker::core_rows::{
     required_column, roll_back, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
+use crate::broker::range_absence::{
+    absence_after_the_look, absence_in, range_absence_columns, RangeSeen,
+};
 use crate::broker::registries::RetentionFamily;
 use crate::broker::registries::WorkflowForm;
 use crate::broker::repeat::{BinaryReader, PageCursorText, TextFormError, TextFormKind};
@@ -46,8 +49,7 @@ use crate::core::history::identity::keys::workflow_key_digest;
 use crate::core::history::identity::uuid7::{is_client_uuid7, is_engine_uuid8, uuid_time_birth_at};
 use crate::core::history::partitions::range_of_id::range_of_id;
 use crate::core::history::reads::{
-    classify_covering_ranges, validate_page_size, DecodedValue, PageRequestError,
-    RangeAbsenceObservation, RunKeyText, TaskAbsenceReason,
+    validate_page_size, DecodedValue, PageRequestError, RunKeyText, TaskAbsenceReason,
 };
 use crate::core::task::error::ErrorCodeText;
 use crate::core::value_codec::{
@@ -112,7 +114,9 @@ static LOAD_WORKFLOW_RETENTION_CLASSES: TypedStatement = TypedStatement::new(
 static PROBE_WORKFLOW_COVERING_RANGES: TypedStatement = TypedStatement::new(
     "workflow_reads_probe_covering_ranges",
     concat!(
-        "SELECT p.retention_class_id, p.state, p.purged_at \
+        "SELECT ",
+        range_absence_columns!(),
+        " \
      FROM horsies.horsies_retention_classes rc JOIN ",
         range_of_id!("rc.retention_class_id", "$2"),
         " \
@@ -215,6 +219,9 @@ pub enum WorkflowAbsenceReason {
     /// The workflow run's covering partition leaf was detached, dropped, or
     /// purged by retention (monotonic once entered).
     RunDroppedByRetention,
+    /// The partition of the workflow run was dropped by something other than
+    /// retention (monotonic once entered).
+    RunDroppedOutsideRetention,
     /// No workflow run row was found yet, but an open partition range covers
     /// the ID so a concurrent start may still commit.
     RunNotFoundMayStillCommit,
@@ -225,6 +232,7 @@ impl From<TaskAbsenceReason> for WorkflowAbsenceReason {
         match reason {
             TaskAbsenceReason::RunNotFound => Self::RunNotFound,
             TaskAbsenceReason::RunDroppedByRetention => Self::RunDroppedByRetention,
+            TaskAbsenceReason::RunDroppedOutsideRetention => Self::RunDroppedOutsideRetention,
             TaskAbsenceReason::RunNotFoundMayStillCommit => Self::RunNotFoundMayStillCommit,
         }
     }
@@ -3718,8 +3726,12 @@ async fn load_workflow_classes_in(
 
 static PROBE_RANGES_OF_CLASS: TypedStatement = TypedStatement::new(
     "workflow_reads_probe_ranges_of_class",
-    "SELECT retention_class_id, state, purged_at FROM horsies.horsies_partition_ranges \
-     WHERE retention_class_id = $1 AND lower_id <= $2 AND upper_id > $2",
+    concat!(
+        "SELECT ",
+        range_absence_columns!(),
+        " FROM horsies.horsies_partition_ranges p \
+     WHERE p.retention_class_id = $1 AND p.lower_id <= $2 AND p.upper_id > $2"
+    ),
     &[ParameterType::Int2, ParameterType::Uuid],
 );
 
@@ -3776,16 +3788,52 @@ pub(crate) async fn classify_absent_run_in(
         .value(&run_id)
         .finish();
     let rows = query_in(tx, log, &bound, deadline).await?;
-    let mut observations = Vec::with_capacity(rows.len());
+    let mut ranges = Vec::with_capacity(rows.len());
     for row in &rows {
-        observations.push(RangeAbsenceObservation {
-            retention_class_id: column(row, &PROBE_RANGES_OF_CLASS, "retention_class_id")?,
-            state: column(row, &PROBE_RANGES_OF_CLASS, "state")?,
-            purged_at: column(row, &PROBE_RANGES_OF_CLASS, "purged_at")?,
-            leaf_missing_42p01: leaf == LeafPresence::Missing,
-        });
+        ranges.push(RangeSeen::of_row(
+            row,
+            &PROBE_RANGES_OF_CLASS,
+            run_id,
+            |_class_id| leaf == LeafPresence::Missing,
+        )?);
     }
-    Ok(classify_covering_ranges(&observations).into())
+    Ok(absence_in(tx, log, &ranges, deadline).await?.into())
+}
+
+/// Why the run (task or workflow) `run_id` of a class is absent, whose leaf a read did
+/// not find: reads the id range that covers the run in a statement of its own, after that
+/// read.
+///
+/// Errors: a failed checkout or statement.
+pub(crate) async fn absence_without_leaf(
+    pool: &CorePool,
+    log: StatementLog,
+    run: (Uuid, i16),
+) -> Result<TaskAbsenceReason, BrokerError> {
+    let deadline = pool.caller_work_deadline();
+    let mut conn = checkout_batch(pool, &PROBE_RANGES_OF_CLASS, deadline).await?;
+    absence_without_leaf_on(&mut conn, log, run, deadline).await
+}
+
+/// [`absence_without_leaf`] on `conn`, which has no open transaction.
+pub(crate) async fn absence_without_leaf_on(
+    conn: &mut PooledConnection,
+    log: StatementLog,
+    (run_id, retention_class_id): (Uuid, i16),
+    deadline: WorkDeadline,
+) -> Result<TaskAbsenceReason, BrokerError> {
+    let statement = &PROBE_RANGES_OF_CLASS;
+    let bound = statement
+        .bind()
+        .value(&retention_class_id)
+        .value(&run_id)
+        .finish();
+    let ranges = query_on(conn, log, &bound, deadline)
+        .await?
+        .iter()
+        .map(|row| RangeSeen::of_row(row, statement, run_id, |_class_id| true))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(absence_after_the_look(&ranges))
 }
 
 async fn classify_workflow_absence(
@@ -3809,7 +3857,8 @@ async fn classify_workflow_absence(
     .await
     .map_err(BrokerError::from)?;
 
-    absence_of_workflow_ranges(&rows, missing_leaf_classes)
+    let ranges = workflow_ranges_seen(&rows, workflow_run_id, missing_leaf_classes)?;
+    Ok(absence_after_the_look(&ranges).into())
 }
 
 /// [`classify_workflow_absence`] in the open transaction `tx`, in a statement
@@ -3830,33 +3879,25 @@ async fn classify_workflow_absence_in(
     let rows = query_in(tx, log, &bound, deadline)
         .await
         .map_err(BrokerError::from)?;
-    absence_of_workflow_ranges(&rows, missing_leaf_classes)
+    let ranges = workflow_ranges_seen(&rows, workflow_run_id, missing_leaf_classes)?;
+    Ok(absence_in(tx, log, &ranges, deadline).await?.into())
 }
 
-/// Why a workflow run has no row, from the rows of
-/// [`PROBE_WORKFLOW_COVERING_RANGES`] and the classes whose leaf does not
-/// exist.
-fn absence_of_workflow_ranges(
+/// The ranges of the rows of [`PROBE_WORKFLOW_COVERING_RANGES`] for `workflow_run_id`,
+/// with the classes whose leaf does not exist.
+fn workflow_ranges_seen(
     rows: &[Row],
+    workflow_run_id: Uuid,
     missing_leaf_classes: &HashSet<i16>,
-) -> Result<WorkflowAbsenceReason, WorkflowReadError> {
-    let mut observations = Vec::with_capacity(rows.len());
-    for row in rows {
-        let retention_class_id: i16 =
-            column(row, &PROBE_WORKFLOW_COVERING_RANGES, "retention_class_id")
-                .map_err(BrokerError::from)?;
-        let state: i16 =
-            column(row, &PROBE_WORKFLOW_COVERING_RANGES, "state").map_err(BrokerError::from)?;
-        let purged_at: Option<DateTime<Utc>> =
-            column(row, &PROBE_WORKFLOW_COVERING_RANGES, "purged_at").map_err(BrokerError::from)?;
-        observations.push(RangeAbsenceObservation {
-            retention_class_id,
-            state,
-            purged_at,
-            leaf_missing_42p01: missing_leaf_classes.contains(&retention_class_id),
-        });
-    }
-    Ok(classify_covering_ranges(&observations).into())
+) -> Result<Vec<RangeSeen>, BrokerError> {
+    let statement = &PROBE_WORKFLOW_COVERING_RANGES;
+    rows.iter()
+        .map(|row| {
+            RangeSeen::of_row(row, statement, workflow_run_id, |class_id| {
+                missing_leaf_classes.contains(&class_id)
+            })
+        })
+        .collect()
 }
 
 fn decode_value_with_erasure(
