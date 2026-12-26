@@ -652,8 +652,14 @@ timeout_minutes = 45
 [[check]]
 id = "a-leaf-statement-of-a-missing-relation-leaves-the-held-ones"
 file = "core/src/db/pool.rs"
-find = "            let _gone = self.pooled_mut().leaf_statements.forget(sql);"
-replace = "            let _kept = sql;"
+find = '''        if answer.as_ref().is_err_and(names_a_missing_relation) {
+            // The statement that leaves is closed on the server when this
+            // handle of it drops.
+            let _gone = self.pooled_mut().leaf_statements.forget(sql);
+        }'''
+replace = '''        if answer.as_ref().is_err_and(names_a_missing_relation) {
+            let _kept = sql;
+        }'''
 command = 'cargo test -p horsies-core --lib -- db::pool::leaf_statement_tests::a_statement_of_a_relation_that_is_gone_is_refused_and_leaves_the_held_ones --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -723,8 +729,16 @@ timeout_minutes = 45
 [[check]]
 id = "a-repeated-inline-end-with-a-retry-waits-for-the-next-attempt"
 file = "core/src/workflow_engine/durable/inline_step.rs"
-find = "            next_attempt: None,"
-replace = "            next_attempt: _,"
+find = '''        if let EndTaskRunItemOutcome::AlreadyApplied {
+            ended_at,
+            next_attempt: None,
+            ..
+        } = end_res'''
+replace = '''        if let EndTaskRunItemOutcome::AlreadyApplied {
+            ended_at,
+            next_attempt: _,
+            ..
+        } = end_res'''
 command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::step_attempt_tests::an_inline_end_with_a_retry_that_lost_its_connection_is_written_again_and_leaves_one_retry --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -752,9 +766,9 @@ timeout_minutes = 45
 [[check]]
 id = "an-inline-begin-asks-no-function-for-the-wake-up-span"
 file = "core/src/workflow_engine/durable/inline_step.rs"
-find = '''                 $14, $6, $15, horsies.horsies_step_span_id($1, $6), \
+find = '''                 CASE WHEN look.raw_span_id = 0 THEN 1::bigint ELSE look.raw_span_id END, \
                  $18, \'''
-replace = '''                 $14, $6, $15, horsies.horsies_step_span_id($1, $6), \
+replace = '''                 CASE WHEN look.raw_span_id = 0 THEN 1::bigint ELSE look.raw_span_id END, \
                  horsies.horsies_active_wake_up_span_id($1, $2), \'''
 command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::inline_step::begin_statement_tests::the_begin_statement_asks_no_function_for_the_wake_up_span --exact'
 expect = "fail"

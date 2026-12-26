@@ -57,6 +57,7 @@ export function refusalText(refusal: ErrorBody): string {
     case 'OUTCOME_UNKNOWABLE':
     case 'TASK_RUN_IS_STEP_OF_WORKFLOW_RUN':
     case 'DATABASE_SCHEMA_OBJECT_MISSING':
+    case 'DATABASE_PARTITION_MISSING':
     case 'DATABASE_SCHEMA_NOT_OWN_CHAIN':
     case 'DATABASE_SCHEMA_NEWER_THAN_CLIENT':
     case 'DATABASE_SCHEMA_OLDER_THAN_CLIENT':

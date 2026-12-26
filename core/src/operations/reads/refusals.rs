@@ -50,7 +50,7 @@ pub(super) const TRANSIENT_CODES: [RefusalCode; 30] = [
 ];
 
 /// Every code of the `DeployError` class.
-pub(super) const DEPLOY_CODES: [RefusalCode; 78] = [
+pub(super) const DEPLOY_CODES: [RefusalCode; 79] = [
     RefusalCode::DatabaseServerDiskFull,
     RefusalCode::DatabaseAuthenticationRefused,
     RefusalCode::DatabasePermissionDenied,
@@ -129,6 +129,7 @@ pub(super) const DEPLOY_CODES: [RefusalCode; 78] = [
     RefusalCode::DatabaseConnectionVariableRefused,
     RefusalCode::DatabasePasswordMissing,
     RefusalCode::DatabaseAuthenticationFailedInClient,
+    RefusalCode::DatabasePartitionMissing,
 ];
 
 /// The three answers of a run that is not there.

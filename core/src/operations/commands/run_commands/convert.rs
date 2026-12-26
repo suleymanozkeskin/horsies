@@ -362,5 +362,12 @@ pub(crate) fn cancel_outcome(
             RefusalKind::Transient(crate::catalog::TransientCode::IdRangeNotOpen),
             &detail,
         )),
+        CancelTaskRunOutcome::EndLeafNotCovered { leaf_name } => Err(Failure::refused(
+            RefusalKind::Deploy(crate::catalog::DeployCode::DatabasePartitionMissing),
+            &format!(
+                "the end partition {leaf_name} of the task run is missing and partition \
+                 maintenance does not cover its window"
+            ),
+        )),
     }
 }

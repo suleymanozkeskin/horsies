@@ -242,7 +242,8 @@ pub(super) async fn cancel_a_task_run(
         | CancelTaskRunOutcome::CommandOnOwnRun
         | CancelTaskRunOutcome::CommandIdReused { .. }
         | CancelTaskRunOutcome::RequestRecordLostToRetention { .. }
-        | CancelTaskRunOutcome::MissingLeaf { .. }) => panic!("the cancel gives {other:?}"),
+        | CancelTaskRunOutcome::MissingLeaf { .. }
+        | CancelTaskRunOutcome::EndLeafNotCovered { .. }) => panic!("the cancel gives {other:?}"),
     }
 }
 
