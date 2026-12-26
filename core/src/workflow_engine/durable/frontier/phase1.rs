@@ -51,6 +51,8 @@ const MIRROR_COMPLETED_CHILDREN: &str = "durable_phase1_mirror_completed_childre
 pub(super) enum Phase1Result {
     Ready(Box<Phase1Output>),
     LostClaim,
+    /// The run or its version has no row, or a leaf of the run is gone. The
+    /// caller rolls back: a leaf that is gone aborted the transaction.
     RunAbsent,
 }
 
@@ -184,6 +186,13 @@ struct Phase1Loaded {
     ended_through: i32,
 }
 
+/// The steps of the active segment, and what phase 1 needs to end the open ones.
+struct SegmentSteps {
+    steps: Vec<RecordedStepRow>,
+    open_with_work: BTreeSet<i32>,
+    step_hooks: StepHookPlan,
+}
+
 /// The load of phase 1: its facts, or the end of phase 1.
 enum Phase1Load {
     Loaded(Box<Phase1Loaded>),
@@ -215,6 +224,14 @@ pub(super) async fn start_phase1_step_hooks_in(
 /// Runs phase 1 in `tx`: loads the active segment, recovers the lost inline
 /// attempts, consumes the inbox, settles the waits and writes the run
 /// counters. Writes in `tx`; it does not commit.
+///
+/// [`Phase1Result::RunAbsent`] is the one answer for every leaf of the run that
+/// is gone: of the run row, the steps, the outcomes, the wake-up records, the task
+/// runs and the superseded attempts. `tx` can hold writes then, so the caller rolls
+/// it back.
+///
+/// Errors: a statement failed, or a stored fact broke its contract. The caller
+/// rolls back.
 pub(super) async fn phase1_reconcile_in_tx(
     tx: &mut Transaction<'_>,
     input: &Phase1Input<'_>,
@@ -234,7 +251,11 @@ pub(super) async fn phase1_reconcile_in_tx(
         deadline: input.deadline,
         db_now: loaded.db_now,
     };
-    let defect = recover_lost_inline_steps(tx, input, cx.db_now, &mut loaded.state).await?;
+    let recovered = recover_lost_inline_steps(tx, input, cx.db_now, &mut loaded.state).await?;
+    let defect = match recovered {
+        LeafAnswer::Answered(defect) => defect,
+        LeafAnswer::LeafGone => return Ok(Phase1Result::RunAbsent),
+    };
     if let Some(detail) = defect {
         let end = EndAfterPhase1::Quarantine(Box::new(detail));
         return Ok(output_of(&cx, *loaded, AfterPhase1::Ends(end)));
@@ -253,7 +274,10 @@ pub(super) async fn phase1_reconcile_in_tx(
     write_run_counters(tx, &cx, &loaded.state).await?;
     let after = match end_with_no_body(&cx, &loaded.state, &inbox, not_storable)? {
         Some(end) => AfterPhase1::Ends(end),
-        None => AfterPhase1::RunsTheBody(read_body_journal_in(tx, &cx, &mut loaded.state).await?),
+        None => match read_body_journal_in(tx, &cx, &mut loaded.state).await? {
+            LeafAnswer::Answered(journal) => AfterPhase1::RunsTheBody(journal),
+            LeafAnswer::LeafGone => return Ok(Phase1Result::RunAbsent),
+        },
     };
     Ok(output_of(&cx, *loaded, after))
 }
@@ -361,7 +385,8 @@ fn index_of(steps: &[RecordedStepRow]) -> HashMap<i32, usize> {
 }
 
 /// Reads the run, its version, its active segment steps and the hook plan of
-/// its open steps, under the fence of the wake-up.
+/// its open steps, under the fence of the wake-up. A leaf that is gone ends
+/// phase 1 as a run with no row does.
 async fn load_phase1(
     tx: &mut Transaction<'_>,
     input: &Phase1Input<'_>,
@@ -374,25 +399,22 @@ async fn load_phase1(
         deadline,
         ..
     } = *input;
-    let Some(run) = load_durable_run_row_in(
-        tx,
-        log,
-        &leaves.run_leaf,
-        begun.workflow_run_id,
-        begun.retention_class_id,
-        true,
-        deadline,
-    )
-    .await?
-    else {
-        return Ok(Phase1Load::Ended(Phase1Result::RunAbsent));
+    let (run_id, class_id) = (begun.workflow_run_id, begun.retention_class_id);
+    let load = load_durable_run_row_in(tx, log, &leaves.run_leaf, run_id, class_id, true, deadline);
+    let run = match load.await? {
+        LeafAnswer::Answered(Some(run)) => run,
+        LeafAnswer::Answered(None) | LeafAnswer::LeafGone => {
+            return Ok(Phase1Load::Ended(Phase1Result::RunAbsent))
+        }
     };
     let own_location = WorkflowRunLocation {
         workflow_run_id: begun.workflow_run_id,
         retention_class_id: begun.retention_class_id,
     };
-    let locked_targets =
-        lock_open_wait_targets_in_phase1(tx, log, leaves, own_location, look, deadline).await?;
+    let lock = lock_open_wait_targets_in_phase1(tx, log, leaves, own_location, look, deadline);
+    let LeafAnswer::Answered(locked_targets) = lock.await? else {
+        return Ok(Phase1Load::Ended(Phase1Result::RunAbsent));
+    };
     if !run.is_claimed_by(begun) {
         return Ok(Phase1Load::Ended(Phase1Result::LostClaim));
     }
@@ -401,8 +423,15 @@ async fn load_phase1(
     let Some(version_meta) = read_version_meta_of(tx, input, run.workflow_version_id).await? else {
         return Ok(Phase1Load::Ended(Phase1Result::RunAbsent));
     };
-    let (steps, open_with_work, step_hooks) =
-        load_steps_and_hook_plan(tx, input, &run, own_location).await?;
+    let load = load_steps_and_hook_plan(tx, input, &run, own_location);
+    let LeafAnswer::Answered(segment) = load.await? else {
+        return Ok(Phase1Load::Ended(Phase1Result::RunAbsent));
+    };
+    let SegmentSteps {
+        steps,
+        open_with_work,
+        step_hooks,
+    } = segment;
     let ended_through = ended_through(run.segment_first_seq, &steps);
     Ok(Phase1Load::Loaded(Box::new(Phase1Loaded {
         state: Phase1State {
@@ -428,13 +457,16 @@ async fn load_phase1(
 
 /// Loads the steps of the active segment and the hook plan of the steps that
 /// phase 1 may end, and takes the limit key locks of their hooks before the
-/// first in-flight write.
+/// first in-flight write. [`LeafAnswer::LeafGone`]: the leaf of the steps is
+/// gone.
+///
+/// Errors: a statement failed, or a step row does not decode.
 async fn load_steps_and_hook_plan(
     tx: &mut Transaction<'_>,
     input: &Phase1Input<'_>,
     run: &DurableRunRow,
     own_location: WorkflowRunLocation,
-) -> Result<(Vec<RecordedStepRow>, BTreeSet<i32>, StepHookPlan), BrokerError> {
+) -> Result<LeafAnswer<SegmentSteps>, BrokerError> {
     let Phase1Input {
         log,
         leaves,
@@ -445,7 +477,7 @@ async fn load_steps_and_hook_plan(
     } = *input;
     // Only the steps of the active segment, and of these only the ones after the ended
     // front that an earlier turn of this wake-up read.
-    let later = load_active_segment_steps_in(
+    let load = load_active_segment_steps_in(
         tx,
         log,
         &leaves.steps_leaf,
@@ -453,8 +485,10 @@ async fn load_steps_and_hook_plan(
         begun.retention_class_id,
         kept_front.through(run.segment_first_seq),
         deadline,
-    )
-    .await?;
+    );
+    let LeafAnswer::Answered(later) = load.await? else {
+        return Ok(LeafAnswer::LeafGone);
+    };
     let steps = kept_front.steps_with(run.segment_first_seq, later);
     let open_with_work = open_steps_with_work(&steps);
     let step_hooks = read_step_hook_plan_in(
@@ -467,7 +501,11 @@ async fn load_steps_and_hook_plan(
     )
     .await?;
     step_hooks.lock_limit_keys_in(tx, log, deadline).await?;
-    Ok((steps, open_with_work, step_hooks))
+    Ok(LeafAnswer::Answered(SegmentSteps {
+        steps,
+        open_with_work,
+        step_hooks,
+    }))
 }
 
 /// The identity of version `workflow_version_id`, or none when its row is
@@ -499,13 +537,16 @@ async fn read_version_meta_of(
 
 /// Recovers the stale inline step attempts (`ended_by = 2`), ended at
 /// `db_now`. Gives the generation of a wake-up whose end was not recorded, when
-/// one is found.
+/// one is found. [`LeafAnswer::LeafGone`]: the leaf of the wake-up records, of the
+/// task runs or of the superseded attempts is gone, and `state` is used no more.
+///
+/// Errors: as [`reconcile_lost_inline_steps_in_tx`].
 async fn recover_lost_inline_steps(
     tx: &mut Transaction<'_>,
     input: &Phase1Input<'_>,
     db_now: DateTime<Utc>,
     state: &mut Phase1State,
-) -> Result<Option<QuarantineDetail>, BrokerError> {
+) -> Result<LeafAnswer<Option<QuarantineDetail>>, BrokerError> {
     let Phase1Input {
         log,
         leaves,
@@ -529,7 +570,7 @@ async fn recover_lost_inline_steps(
             superseded: sup_leaf,
         },
     };
-    let inline_recovery = reconcile_lost_inline_steps_in_tx(
+    let recovered = reconcile_lost_inline_steps_in_tx(
         tx,
         log,
         &lost_inline_run,
@@ -542,37 +583,43 @@ async fn recover_lost_inline_steps(
         deadline,
     )
     .await?;
-    Ok(inline_recovery
+    let report = match recovered {
+        LeafAnswer::Answered(report) => report,
+        LeafAnswer::LeafGone => return Ok(LeafAnswer::LeafGone),
+    };
+    let defect = report
         .wake_up_end_not_recorded_gen
-        .map(|wake_up_generation| QuarantineDetail::WakeUpEndNotRecorded { wake_up_generation }))
+        .map(|wake_up_generation| QuarantineDetail::WakeUpEndNotRecorded { wake_up_generation });
+    Ok(LeafAnswer::Answered(defect))
 }
 
 /// Reads the stored facts that the replay of the body needs beside the steps. An
 /// empty segment has none; the first body of a segment stores the step limit of
-/// the segment in their place.
+/// the segment in their place. [`LeafAnswer::LeafGone`]: the leaf of the outcomes
+/// is gone.
 ///
 /// Errors: a statement failed, or a cancelled step has no cause.
 async fn read_body_journal_in(
     tx: &mut Transaction<'_>,
     cx: &Phase1Context<'_>,
     state: &mut Phase1State,
-) -> Result<BodyJournal, BrokerError> {
+) -> Result<LeafAnswer<BodyJournal>, BrokerError> {
     if state.steps.is_empty() {
         if state.run.segment_step_limit.is_none() {
             store_segment_step_limit_in(tx, cx).await?;
             state.run.segment_step_limit = Some(cx.declared_step_limit);
         }
-        return Ok(BodyJournal {
+        return Ok(LeafAnswer::Answered(BodyJournal {
             outcomes: Vec::new(),
             cancelled_step_causes: HashMap::new(),
-        });
+        }));
     }
     let run = WorkflowRunLocation {
         workflow_run_id: cx.begun.workflow_run_id,
         retention_class_id: cx.begun.retention_class_id,
     };
     let first_seq = state.run.segment_first_seq;
-    let later = load_active_segment_outcomes_in(
+    let load = load_active_segment_outcomes_in(
         tx,
         cx.log,
         cx.leaves,
@@ -580,15 +627,17 @@ async fn read_body_journal_in(
         run.retention_class_id,
         cx.kept_front.through(first_seq),
         cx.deadline,
-    )
-    .await?;
+    );
+    let LeafAnswer::Answered(later) = load.await? else {
+        return Ok(LeafAnswer::LeafGone);
+    };
     let outcomes = cx.kept_front.outcomes_with(first_seq, later);
     let cancelled_step_causes =
         causes_of_cancelled_steps_in(tx, cx.log, run, &state.steps, cx.deadline).await?;
-    Ok(BodyJournal {
+    Ok(LeafAnswer::Answered(BodyJournal {
         outcomes,
         cancelled_step_causes,
-    })
+    }))
 }
 
 /// Stores the declared step limit as the one of the active segment. The caller

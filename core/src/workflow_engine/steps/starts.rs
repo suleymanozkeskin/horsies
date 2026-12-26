@@ -36,6 +36,7 @@ use crate::broker::core_rows::{query_unnamed_in, RowDecodeError};
 use crate::broker::error::BrokerError;
 use crate::db::{ParameterType, Transaction, WorkDeadline};
 use crate::workflow_engine::graph_runtime::{DecodedGraphShape, GraphNodeKind};
+use crate::workflow_engine::leaf_answer::LeafAnswer;
 use crate::workflow_engine::slice_work::{PhaseRoom, SlicePiece};
 use crate::workflow_engine::value_refusal::ValueRefusal;
 
@@ -151,6 +152,8 @@ impl StartPhase {
 
 /// Runs one pass of starts for an active run; starts nothing for a run in
 /// another state. The ends that the pass made are not propagated yet.
+/// [`LeafAnswer::LeafGone`]: a node needs the leaf of the signals, which is gone. The
+/// pass ends there, and `state` is used no more.
 ///
 /// Errors: a statement failed, or a stored fact of a node broke its contract.
 pub(super) async fn start_ready_nodes_in(
@@ -158,13 +161,13 @@ pub(super) async fn start_ready_nodes_in(
     ctx: &SliceContext<'_>,
     state: &mut SliceState,
     phase: &mut StartPhase,
-) -> Result<(), BrokerError> {
+) -> Result<LeafAnswer<()>, BrokerError> {
     if state.steps.run.state != RUN_ACTIVE {
-        return Ok(());
+        return Ok(LeafAnswer::Answered(()));
     }
     let nodes = phase.nodes_of_next_pass(&state.steps.ready, ctx.max_starts);
     if nodes.is_empty() {
-        return Ok(());
+        return Ok(LeafAnswer::Answered(()));
     }
     let sources = ended_sources_of(ctx.start.shape, &state.steps.rows, &nodes);
     Box::pin(state.outcomes.read_in(tx, &ctx.start, &sources)).await?;
@@ -173,13 +176,15 @@ pub(super) async fn start_ready_nodes_in(
         if !phase.starts_one_more() {
             break;
         }
-        let start = Box::pin(start_node_in(tx, ctx, state, step_seq)).await?;
-        phase.note(step_seq, start);
+        match Box::pin(start_node_in(tx, ctx, state, step_seq)).await? {
+            LeafAnswer::Answered(start) => phase.note(step_seq, start),
+            LeafAnswer::LeafGone => return Ok(LeafAnswer::LeafGone),
+        }
     }
     let run = &state.steps.run;
     let (tree, child_depth) = (run.root_workflow_run_id, run.depth.saturating_add(1));
     let write = write_root_starts_in(tx, &ctx.start, tree, child_depth, &mut state.starts);
-    Box::pin(write).await
+    Box::pin(write).await.map(LeafAnswer::Answered)
 }
 
 /// The ended steps of `steps` whose outcomes the inputs of `nodes` bind. Pure.
@@ -264,7 +269,8 @@ async fn read_static_inputs_in(
 }
 
 /// Starts the ready node `step_seq`. A node that needs the lock of a limit key that
-/// the slice did not take stays ready.
+/// the slice did not take stays ready. [`LeafAnswer::LeafGone`]: the leaf of the
+/// signals is gone, and the node needs it.
 ///
 /// Errors: a statement failed; a ready step that has no node in the shape, or
 /// that is a `Join` node, which ends when its join holds and is never ready.
@@ -273,12 +279,12 @@ async fn start_node_in(
     ctx: &SliceContext<'_>,
     state: &mut SliceState,
     step_seq: i32,
-) -> Result<NodeStart, BrokerError> {
+) -> Result<LeafAnswer<NodeStart>, BrokerError> {
     let node = ctx.start.shape.node(step_seq);
     if let Some(node) = node {
         let limit_key = limit_key_of_node(ctx, state, node)?;
         if !state.locked_keys.holds(limit_key) {
-            return Ok(NodeStart::StaysReady);
+            return Ok(LeafAnswer::Answered(NodeStart::StaysReady));
         }
     }
     let prepared = match node.map(|node| &node.kind) {
@@ -309,7 +315,8 @@ async fn start_node_in(
             Box::pin(prepare).await?
         }
         Some(GraphNodeKind::Sleep(spec)) => {
-            return Box::pin(start_sleep_in(tx, ctx, state, step_seq, spec)).await;
+            let start = Box::pin(start_sleep_in(tx, ctx, state, step_seq, spec)).await?;
+            return Ok(LeafAnswer::Answered(start));
         }
         Some(GraphNodeKind::SignalWait(spec)) => {
             return Box::pin(start_signal_wait_in(tx, ctx, state, step_seq, spec)).await;
@@ -331,9 +338,9 @@ fn note_prepared_root(
     state: &mut SliceState,
     step_seq: i32,
     prepared: DispatchStepResult,
-) -> NodeStart {
+) -> LeafAnswer<NodeStart> {
     let steps = &mut state.steps;
-    match prepared {
+    LeafAnswer::Answered(match prepared {
         DispatchStepResult::Started => {
             let _was_ready = steps.ready.remove(&step_seq);
             steps.recorded += 1;
@@ -348,7 +355,8 @@ fn note_prepared_root(
         }
         DispatchStepResult::StaysReady => NodeStart::StaysReady,
         DispatchStepResult::Refused(refusal) => NodeStart::Refused(refusal),
-    }
+        DispatchStepResult::LeafGone => return LeafAnswer::LeafGone,
+    })
 }
 
 #[cfg(test)]

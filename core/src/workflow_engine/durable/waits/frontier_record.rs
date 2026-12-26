@@ -58,6 +58,7 @@ use crate::workflow_engine::durable::{
     DurableStepState, DurableSuspendReason, DurableSuspendSignal, HeldRunNotActive,
 };
 use crate::workflow_engine::engine_clock::read_clock_and_stored_value_limit_in;
+use crate::workflow_engine::leaf_answer::LeafAnswer;
 use crate::workflow_engine::quarantine::{QuarantineDetail, UnreadableRecord};
 use crate::workflow_engine::signals::matching::{
     read_matching_inputs_in_tx, FirstAnswer, WaitInboxItem,
@@ -335,7 +336,7 @@ impl DurableContext {
         deadline: WorkDeadline,
     ) -> Result<DurableRunRow, DurableBodyError> {
         let location = self.own_location();
-        let run = load_durable_run_row_in(
+        let load = load_durable_run_row_in(
             tx,
             self.log,
             &self.leaves.run_leaf,
@@ -343,9 +344,13 @@ impl DurableContext {
             location.retention_class_id,
             true,
             deadline,
-        )
-        .await?
-        .ok_or(DurableBodyError::RunAbsent)?;
+        );
+        let run = match load.await? {
+            LeafAnswer::Answered(Some(run)) => run,
+            LeafAnswer::Answered(None) | LeafAnswer::LeafGone => {
+                return Err(DurableBodyError::RunAbsent)
+            }
+        };
         let mut locks = vec![(location.workflow_run_id, RunLockMode::Exclusive)];
         locks.extend_from_slice(others);
         lock_runs_in_key_order_in(tx, self.log, &locks, deadline).await?;

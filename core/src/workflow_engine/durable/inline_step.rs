@@ -76,6 +76,7 @@
 use crate::workflow_engine::durable::context_database::NoPendingEnd;
 use crate::workflow_engine::durable::run_stop_watch::RunStopWatch;
 use crate::workflow_engine::durable::step_definitions::ListedTask;
+use crate::workflow_engine::leaf_answer::LeafAnswer;
 use std::collections::BTreeSet;
 use std::future::Future;
 use std::time::{Duration, Instant};
@@ -2716,6 +2717,14 @@ pub(crate) struct RunStepCounters<'a> {
 /// the exit facts of the record. It retries only when the stored retry
 /// policy of its task run names its error code and attempts are left
 /// ([`lost_attempt_retries`]).
+///
+/// [`LeafAnswer::LeafGone`]: the leaf of the wake-up records, of the task runs
+/// or of the superseded attempts is gone. The caller rolls back, which also
+/// takes back the recovery of the steps before; `counters` and `steps` may hold
+/// it still, so the caller does not use them after that.
+///
+/// Errors: a statement failed, or a stored fact broke its contract. The caller
+/// rolls back.
 pub(crate) async fn reconcile_lost_inline_steps_in_tx(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -2723,7 +2732,7 @@ pub(crate) async fn reconcile_lost_inline_steps_in_tx(
     counters: &mut RunStepCounters<'_>,
     steps: &mut [RecordedStepRow],
     deadline: WorkDeadline,
-) -> Result<LostInlineRecoveryReport, BrokerError> {
+) -> Result<LeafAnswer<LostInlineRecoveryReport>, BrokerError> {
     let mut report = LostInlineRecoveryReport::default();
     for step in steps.iter_mut() {
         let Some(lost) = LostInlineAttempt::of_step(step, run.current_claim_generation) else {
@@ -2731,9 +2740,10 @@ pub(crate) async fn reconcile_lost_inline_steps_in_tx(
         };
         let generation = lost.generation;
         match recover_lost_inline_step(tx, log, run, counters, step, lost, deadline).await? {
+            StepRecovery::LeafGone => return Ok(LeafAnswer::LeafGone),
             StepRecovery::EndNotRecorded => {
                 report.wake_up_end_not_recorded_gen = Some(generation);
-                return Ok(report);
+                return Ok(LeafAnswer::Answered(report));
             }
             StepRecovery::NotEnded => {}
             StepRecovery::RetryWaits => report.recovered_steps.push(step.step_seq),
@@ -2743,7 +2753,7 @@ pub(crate) async fn reconcile_lost_inline_steps_in_tx(
             }
         }
     }
-    Ok(report)
+    Ok(LeafAnswer::Answered(report))
 }
 
 /// The live facts of an inline attempt that an older wake-up began and did
@@ -2787,12 +2797,17 @@ impl LostInlineAttempt {
 /// What the recovery of one lost inline attempt did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StepRecovery {
-    /// The wake-up record of the attempt's generation is missing, or it
-    /// names no end (a defect): the run is quarantined, and the recovery
-    /// stops.
+    /// The leaf of the wake-up records, of the task runs or of the superseded
+    /// attempts is gone, and the transaction is aborted: nothing of the
+    /// recovery is written, and the recovery stops.
+    LeafGone,
+    /// The wake-up record of the attempt's generation is missing from its
+    /// leaf, or it names no end (a defect): the run is quarantined, and the
+    /// recovery stops.
     EndNotRecorded,
-    /// The attempt was not ended: its task run row is missing, or its end
-    /// did not apply (a lost claim, a state conflict, a missing leaf).
+    /// The attempt was not ended: its leaf has no row of its task run, or its
+    /// end did not apply ([`LostAttemptWrite::NotApplied`]). The transaction
+    /// can go on.
     NotEnded,
     /// The attempt ended, and its retry waits.
     RetryWaits,
@@ -2814,18 +2829,24 @@ async fn recover_lost_inline_step(
     lost: LostInlineAttempt,
     deadline: WorkDeadline,
 ) -> Result<StepRecovery, BrokerError> {
-    // A missing wake-up record of an older inline attempt is defect 15.
-    let Some(record) = read_lost_wake_up_record(tx, log, run, lost.generation, deadline).await?
-    else {
-        return Ok(StepRecovery::EndNotRecorded);
+    let record = match read_lost_wake_up_record(tx, log, run, lost.generation, deadline).await? {
+        LeafAnswer::Answered(Some(record)) => record,
+        // A missing wake-up record of an older inline attempt is defect 15.
+        LeafAnswer::Answered(None) => return Ok(StepRecovery::EndNotRecorded),
+        LeafAnswer::LeafGone => return Ok(StepRecovery::LeafGone),
     };
     let Some(end) = lost_attempt_end(&record, run.workflow_run_id, lost.generation)? else {
         return Ok(StepRecovery::EndNotRecorded);
     };
-    let Some(task) = read_lost_task_run(tx, log, run, lost.task_run_id, deadline).await? else {
-        return Ok(StepRecovery::NotEnded);
+    let task = match read_lost_task_run(tx, log, run, lost.task_run_id, deadline).await? {
+        LeafAnswer::Answered(Some(task)) => task,
+        LeafAnswer::Answered(None) => return Ok(StepRecovery::NotEnded),
+        LeafAnswer::LeafGone => return Ok(StepRecovery::LeafGone),
     };
-    let prior = count_superseded_attempts(tx, log, run, lost.task_run_id, deadline).await?;
+    let prior = match count_superseded_attempts(tx, log, run, lost.task_run_id, deadline).await? {
+        LeafAnswer::Answered(prior) => prior,
+        LeafAnswer::LeafGone => return Ok(StepRecovery::LeafGone),
+    };
     let facts = LostAttemptFacts {
         lost,
         record_worker_id: record.worker_id,
@@ -2993,8 +3014,10 @@ impl LostAttemptFacts {
 /// What the end write of a lost attempt gave.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LostAttemptWrite {
-    /// The end did not apply: the claim is gone, the state forbids it, no
-    /// task run exists, or a leaf is missing.
+    /// The end did not apply: another writer ended the task run, or this
+    /// attempt of it, before. The end batch answers a missing leaf only for a
+    /// task run with a queue entry, which an inline attempt does not have: its
+    /// end statement fails when a leaf is gone.
     NotApplied,
     /// The attempt ended (now or in an earlier transaction), and its retry
     /// waits.
@@ -3007,7 +3030,8 @@ enum LostAttemptWrite {
 /// ([`LostAttemptFacts::task_end`]). Writes in `tx`; it does not commit.
 ///
 /// Errors: the end statement failed, with its own cause, so a failure that
-/// may clear is seen as one; or the end broke the contract of the end batch.
+/// may clear is seen as one (an end whose leaf is gone fails it too); or the
+/// end broke the contract of the end batch.
 async fn end_lost_attempt(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -3039,8 +3063,8 @@ async fn end_lost_attempt(
     })
 }
 
-/// The wake-up record of generation `generation` of the run (`None`: no
-/// record, or no leaf of it).
+/// The wake-up record of generation `generation` of the run (`None`: the leaf
+/// has no record of it). A leaf that is gone is [`LeafAnswer::LeafGone`].
 ///
 /// Errors: the read failed; as [`lost_wake_up_record`].
 async fn read_lost_wake_up_record(
@@ -3049,7 +3073,7 @@ async fn read_lost_wake_up_record(
     run: &LostInlineRun<'_>,
     generation: i64,
     deadline: WorkDeadline,
-) -> Result<Option<LostWakeUpRecord>, BrokerError> {
+) -> Result<LeafAnswer<Option<LostWakeUpRecord>>, BrokerError> {
     let sql = format!(
         "SELECT worker_id, ended_how, exit_kind, exit_value \
          FROM horsies.{wake_ups_leaf} \
@@ -3072,17 +3096,21 @@ async fn read_lost_wake_up_record(
     .await
     {
         Ok(rows) => rows,
-        Err(err) if is_undefined_table(&err) => Vec::new(),
+        // The leaf of the wake-up records is gone.
+        Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::LeafGone),
         Err(err) => return Err(BrokerError::from(err)),
     };
     let subject = wake_up_record_text(run.workflow_run_id, generation);
-    rows.first()
+    let record = rows
+        .first()
         .map(|row| lost_wake_up_record(row, &subject))
-        .transpose()
+        .transpose()?;
+    Ok(LeafAnswer::Answered(record))
 }
 
 /// The task run `task_run_id` of a lost attempt: its task name, its
-/// attempts and its stored options (`None`: no row).
+/// attempts and its stored options (`None`: the leaf has no row of it). A leaf
+/// that is gone is [`LeafAnswer::LeafGone`].
 ///
 /// Errors: the read failed, or a column does not decode.
 async fn read_lost_task_run(
@@ -3091,7 +3119,7 @@ async fn read_lost_task_run(
     run: &LostInlineRun<'_>,
     task_run_id: Uuid,
     deadline: WorkDeadline,
-) -> Result<Option<LostTaskRun>, BrokerError> {
+) -> Result<LeafAnswer<Option<LostTaskRun>>, BrokerError> {
     const STATEMENT: &str = "durable_inline_recover_read_task";
     let sql = format!(
         "SELECT t.task_name_id, t.max_attempts, o.options \
@@ -3100,7 +3128,7 @@ async fn read_lost_task_run(
          WHERE t.id = $1 AND t.retention_class_id = $2",
         task_runs_leaf = run.leaves.task_runs,
     );
-    let rows = query_unnamed_in(
+    let rows = match query_unnamed_in(
         tx,
         log,
         STATEMENT,
@@ -3109,18 +3137,25 @@ async fn read_lost_task_run(
         &[&task_run_id, &run.retention_class_id],
         deadline,
     )
-    .await?;
-    let Some(row) = rows.first() else {
-        return Ok(None);
+    .await
+    {
+        Ok(rows) => rows,
+        // The leaf of the task runs is gone.
+        Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::LeafGone),
+        Err(err) => return Err(BrokerError::from(err)),
     };
-    Ok(Some(LostTaskRun {
+    let Some(row) = rows.first() else {
+        return Ok(LeafAnswer::Answered(None));
+    };
+    Ok(LeafAnswer::Answered(Some(LostTaskRun {
         task_name_id: get_col(row, STATEMENT, "task_name_id")?,
         max_attempts: get_col(row, STATEMENT, "max_attempts")?,
         stored_options: get_col(row, STATEMENT, "options")?,
-    }))
+    })))
 }
 
-/// The superseded attempts of `task_run_id` (0 when its leaf is missing).
+/// The number of superseded attempts of `task_run_id`. A leaf that is gone is
+/// [`LeafAnswer::LeafGone`], never a count.
 ///
 /// Errors: the read failed, or the count does not decode.
 async fn count_superseded_attempts(
@@ -3129,7 +3164,7 @@ async fn count_superseded_attempts(
     run: &LostInlineRun<'_>,
     task_run_id: Uuid,
     deadline: WorkDeadline,
-) -> Result<i16, BrokerError> {
+) -> Result<LeafAnswer<i16>, BrokerError> {
     const STATEMENT: &str = "durable_inline_recover_count_sup";
     let sql = format!(
         "SELECT count(*)::smallint AS cnt \
@@ -3148,12 +3183,13 @@ async fn count_superseded_attempts(
     )
     .await
     {
-        Ok(rows) => Ok(rows
-            .first()
-            .map(|row| get_col::<i16>(row, STATEMENT, "cnt"))
-            .transpose()?
-            .unwrap_or(0)),
-        Err(err) if is_undefined_table(&err) => Ok(0),
+        Ok(rows) => Ok(LeafAnswer::Answered(
+            rows.first()
+                .map(|row| get_col::<i16>(row, STATEMENT, "cnt"))
+                .transpose()?
+                .unwrap_or(0),
+        )),
+        Err(err) if is_undefined_table(&err) => Ok(LeafAnswer::LeafGone),
         Err(err) => Err(BrokerError::from(err)),
     }
 }
