@@ -333,8 +333,8 @@ mod tests {
                 base_path: "/horsies".to_owned(),
             },
             grant: CoreGrant {
-                may_view: true,
-                may_act: false,
+                view: Verdict::Allowed,
+                act: Verdict::NotAsked,
             },
         };
         let (cloned, stats) = crate::efficiency_counts::measure_allocs(|| req.clone());

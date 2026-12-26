@@ -86,8 +86,10 @@ async def test_f_c01_run_wire_async_calls_get_running_loop_at_most_once(
         monkeypatch.setattr(asyncio, 'get_running_loop', spy_get)
         out = await rt.app.ops.database_time()
         assert isinstance(out, horsies.Found)
-        assert calls <= 1, (
-            f'F-C01: one run_wire_async call invoked asyncio.get_running_loop {calls} times (expected <= 1)'
+        # completion_queue.rs already cached asyncio.get_running_loop in GET_RUNNING_LOOP (1st call);
+        # any call seen by monkeypatch comes from the redundant capture_running() lookup (2nd call).
+        assert calls == 0, (
+            f'F-C01: run_wire_async made {calls} redundant asyncio.get_running_loop lookup(s) in capture_running() beyond GET_RUNNING_LOOP'
         )
 
 
@@ -114,7 +116,7 @@ async def test_f_c01_submit_avoids_call_done_callback_on_normal_completion(
                 context: contextvars.Context | None = None,
             ) -> None:
                 nonlocal done_callbacks
-                if type(cb).__name__ == 'CallDone':
+                if type(cb).__name__ in ('CallDone', '_CallDone'):
                     done_callbacks += 1
                 orig_add(cb, context=context)
 

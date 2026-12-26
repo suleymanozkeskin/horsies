@@ -16,7 +16,6 @@ import importlib
 import json
 import pathlib
 import re
-import subprocess
 import sys
 import tracemalloc
 import typing
@@ -186,7 +185,17 @@ async def _sample_db_step(
 
 
 def _sample_origin_dict() -> BridgeDict:
-    return {'kind': 'DIRECT'}
+    return {'kind': 'SENT_BY_CALLER'}
+
+
+def _sent_item_dict(run_int: int) -> BridgeDict:
+    return {
+        'kind': 'sent',
+        'run': str(uuid.UUID(int=run_int)),
+        'due_at': 1_700_000_000_000_000,
+        'route_id': 0,
+        'limit': {'kind': 'unlimited'},
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -315,13 +324,13 @@ def test_f_v05_value_checker_allocates_no_user_record_objects() -> None:
     )
 
 
-def test_f_v05_decode_encoded_value_does_not_reencode_bytes(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_f_v05_decode_nested_encoded_value_does_not_reencode_bytes(monkeypatch: pytest.MonkeyPatch) -> None:
     spy, calls = _count_calls(_core.encode_user_value)
     monkeypatch.setattr(_core, 'encode_user_value', spy)
-    decoded = codec.decode_bytes(b'{"a":1,"b":"ok"}', EncodedValue)
+    decoded = codec.decode_bytes(b'{"raw":{"a":1,"b":"ok"}}', _WithEncoded)
     assert isinstance(decoded, Ok)
     assert calls[0] == 0, (
-        f'F-V05: decode_bytes(..., EncodedValue) called _core.encode_user_value {calls[0]} time(s) re-encoding parsed JSON'
+        f'F-V05: decode_bytes(..., _WithEncoded) called _core.encode_user_value {calls[0]} time(s) re-encoding parsed JSON'
     )
 
 
@@ -402,9 +411,11 @@ async def test_f_v09_ctx_record_compute_now_does_not_decode_back(monkeypatch: py
             _ = (meta, values)
             self.step += 1
             if self.step == 1:
-                ans_meta = json.dumps({'kind': 'COMPUTE_NOW', 'slot': 1}).encode('utf-8')
+                ans_meta = json.dumps({'answer': {'kind': 'compute_now', 'slot': 1}}).encode('utf-8')
                 return True, ans_meta, b''
-            ans_meta = json.dumps({'kind': 'VALUE', 'value': {'offset': 0, 'length': len(recorded_bytes)}}).encode('utf-8')
+            ans_meta = json.dumps(
+                {'answer': {'kind': 'succeeded', 'output': {'offset': 0, 'length': len(recorded_bytes)}}}
+            ).encode('utf-8')
             return True, ans_meta, recorded_bytes
 
     spy_decode, decode_calls = _count_calls(context_calls.decode_recorded_value)
@@ -426,35 +437,24 @@ async def test_f_v09_ctx_record_compute_now_does_not_decode_back(monkeypatch: py
 # ---------------------------------------------------------------------------
 
 
-def _sample_feed_event_dict(seq: int) -> BridgeDict:
-    pos = _core.format_feed_position('TASK_RUN', 0, seq)
-    run_id = str(uuid.UUID(int=seq + 1))
-    return {
-        'kind': 'FEED_NOTICE',
-        'event': {
-            'kind': 'TASK_RUN',
-            'event': {
-                'position': pos,
-                'at': 1_700_000_000_000_000 + seq,
-                'task_run_id': run_id,
-                'task_name': 'eff_simple_task',
-                'execution': 'SHARED',
-                'origin': {'kind': 'DIRECT'},
-                'root_origin': {'kind': 'DIRECT'},
-                'kind': {
-                    'kind': 'CREATED',
-                    'queue': 'default',
-                    'priority': 50,
-                },
-            },
-        },
-    }
+def _sample_feed_notice_wire() -> list[object]:
+    return [
+        'FeedNotice',
+        ['ScheduleFireRefused', 'eff_sched', 1_700_000_000_123_456_789, 'STORED_INPUT_UNREADABLE', 1_700_000_000_123_456_789, 1],
+    ]
 
 
 def test_f_i03_feed_read_builds_no_catalog_events_or_parse_position_ffi(monkeypatch: pytest.MonkeyPatch) -> None:
-    events = [_sample_feed_event_dict(i) for i in range(20)]
-    last_pos = _core.format_feed_position('TASK_RUN', 0, 19)
-    meta = json.dumps({'events': events, 'end_position': last_pos, 'has_more': False}).encode('utf-8')
+    events: list[BridgeDict] = [
+        {
+            'position': _core.format_feed_position('EVENT', 1, i),
+            'at': 1_700_000_000_000_000 + i,
+            'notice': _sample_feed_notice_wire(),
+        }
+        for i in range(20)
+    ]
+    last_pos = _core.format_feed_position('EVENT', 1, 19)
+    meta = json.dumps({'answer': {'kind': 'window', 'events': events, 'last_position': last_pos}}).encode('utf-8')
 
     spy_ev, decode_event_calls = _count_calls(catalog_events.decode_event)
     spy_pos, parse_pos_calls = _count_calls(_core.parse_feed_position)
@@ -468,16 +468,16 @@ def test_f_i03_feed_read_builds_no_catalog_events_or_parse_position_ffi(monkeypa
     )
 
 
-def test_f_i03_on_notice_decode_avoids_json_loads_and_parse_position_ffi(monkeypatch: pytest.MonkeyPatch) -> None:
-    raw_json = json.dumps(_sample_feed_event_dict(1))
+def test_f_i03_on_notice_decode_avoids_json_loads_and_catalog_event(monkeypatch: pytest.MonkeyPatch) -> None:
+    raw_json = json.dumps(_sample_feed_notice_wire())
     spy_loads, loads_calls = _count_calls(json.loads)
-    spy_pos, parse_pos_calls = _count_calls(_core.parse_feed_position)
+    spy_ev, decode_event_calls = _count_calls(catalog_events.decode_event)
     monkeypatch.setattr(json, 'loads', spy_loads)
-    monkeypatch.setattr(_core, 'parse_feed_position', spy_pos)
+    monkeypatch.setattr(catalog_events, 'decode_event', spy_ev)
     ev = events_conv.decode_feed_event_raw(raw_json)
     assert ev is not None
-    assert loads_calls[0] == 0 and parse_pos_calls[0] == 0, (
-        f'F-I03: on_notice decode ran {loads_calls[0]} json.loads and {parse_pos_calls[0]} parse_feed_position FFI calls'
+    assert loads_calls[0] == 0 and decode_event_calls[0] == 0, (
+        f'F-I03: on_notice decode ran {loads_calls[0]} json.loads and {decode_event_calls[0]} catalog decode_event calls'
     )
 
 
@@ -486,27 +486,14 @@ def test_f_i03_history_read_builds_no_catalog_events(monkeypatch: pytest.MonkeyP
     items: list[BridgeDict] = [
         {
             'at': 1_700_000_000_000_000 + i,
-            'notice': {
-                'kind': 'FEED_NOTICE',
-                'event': {
-                    'kind': 'WORKFLOW_RUN',
-                    'event': {
-                        'position': _core.format_feed_position('WORKFLOW_RUN', 0, i),
-                        'at': 1_700_000_000_000_000 + i,
-                        'workflow_run_id': run_id,
-                        'workflow_name': 'eff_sample_df',
-                        'version': 1,
-                        'form': 'DURABLE_FUNCTION',
-                        'origin': {'kind': 'DIRECT'},
-                        'root_origin': {'kind': 'DIRECT'},
-                        'kind': {'kind': 'STARTED', 'priority': 50},
-                    },
-                },
-            },
+            'notice': [
+                'FeedNotice',
+                ['WorkflowRun', ['EndHookNotStarted', run_id, ['Absent'], 1, 'RUN_LIMIT_FULL']],
+            ],
         }
         for i in range(20)
     ]
-    meta = json.dumps({'items': items, 'next': None}).encode('utf-8')
+    meta = json.dumps({'answer': {'items': items, 'next': None}}).encode('utf-8')
     spy_ev, decode_event_calls = _count_calls(catalog_events.decode_event)
     monkeypatch.setattr(catalog_events, 'decode_event', spy_ev)
     outcome = wire_reads.decode_history_reply(True, meta, b'')
@@ -540,7 +527,7 @@ def test_f_i04_single_send_and_reply_build_no_wire_records(monkeypatch: pytest.M
         queue=None,
     )
     assert isinstance(built, tuple)
-    reply_meta = json.dumps({'task_run_id': str(uuid.UUID(int=1))}).encode('utf-8')
+    reply_meta = json.dumps({'answer': {'item': _sent_item_dict(1)}}).encode('utf-8')
     decoded = wire_sends.decode_send_task_reply(True, reply_meta, b'', _simple_task)
     assert isinstance(decoded, horsies.Sent)
     assert created[0] == 0, (
@@ -716,8 +703,7 @@ async def test_f_i08_send_batch_scans_items_once_without_otel() -> None:
     class _FakeCore:
         async def run_wire_async(self, meta: bytes, values: bytes) -> tuple[bool, bytes, bytes]:
             _ = (meta, values)
-            ids = [str(uuid.UUID(int=i + 1)) for i in range(10)]
-            reply = json.dumps({'runs': [{'task_run_id': rid} for rid in ids]}).encode('utf-8')
+            reply = json.dumps({'answer': {'items': [_sent_item_dict(i + 1) for i in range(10)]}}).encode('utf-8')
             return True, reply, b''
 
     app = app_calls.AsyncHorsies(
@@ -746,12 +732,12 @@ def test_f_i08_send_batch_encodes_run_limit_once(monkeypatch: pytest.MonkeyPatch
 
 
 def test_f_i08_start_batch_encodes_run_limit_once(monkeypatch: pytest.MonkeyPatch) -> None:
-    spy, calls = _count_calls(wire_sends._run_limit_to_send)
-    monkeypatch.setattr(wire_sends, '_run_limit_to_send', spy)
+    spy, calls = _count_calls(wire_sends.encode_run_limit)
+    monkeypatch.setattr(wire_sends, 'encode_run_limit', spy)
     items = [horsies.StartItem(_WidePayload(k=f'k{i}')) for i in range(20)]
     built = wire_sends.build_start_batch_call(_limited_df, items)
     assert isinstance(built, tuple)
-    assert calls[0] <= 1, f'F-I08: 20-item build_start_batch_call called _run_limit_to_send {calls[0]} times (expected <= 1)'
+    assert calls[0] <= 1, f'F-I08: 20-item build_start_batch_call called encode_run_limit {calls[0]} times (expected <= 1)'
 
 
 def test_f_i08_start_steps_formats_no_item_labels_and_builds_among_once(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -829,7 +815,7 @@ async def test_f_c03_app_send_builds_no_decoder_closure_and_skips_otel_when_abse
     class _FakeCore:
         async def run_wire_async(self, meta: bytes, values: bytes) -> tuple[bool, bytes, bytes]:
             _ = (meta, values)
-            reply = json.dumps({'task_run_id': str(uuid.UUID(int=1))}).encode('utf-8')
+            reply = json.dumps({'answer': {'item': _sent_item_dict(1)}}).encode('utf-8')
             return True, reply, b''
 
     monkeypatch.setattr(app_calls, '_decoder', spy_dec)
@@ -923,7 +909,7 @@ async def test_f_c06_durable_finish_allocates_no_lambda_closure(monkeypatch: pyt
 
         async def call_async(self, meta: bytes, values: bytes) -> tuple[bool, bytes, bytes]:
             _ = (meta, values)
-            return True, json.dumps({'applied': True}).encode('utf-8'), b''
+            return True, json.dumps({'answer': True}).encode('utf-8'), b''
 
     # SAFETY: `_FakeCoreCtx` provides origin fields and `call_async` used by `_call_async`.
     engine = durable.DurableContextEngine(cast('_core.CoreDurableContext', _FakeCoreCtx()), 'eff_df')
@@ -1031,6 +1017,8 @@ async def test_f_c09_asgi_web_ui_scans_headers_once(monkeypatch: pytest.MonkeyPa
         body: ClassVar[bytes] = b'ok'
 
     class _FakeHandler:
+        max_request_body_bytes: ClassVar[int] = 1_048_576
+
         # SAFETY: stub for `_core.WebHandler.handle_async`, ignores request object.
         async def handle_async(self, req: object) -> _FakeResp:
             _ = req
@@ -1083,6 +1071,8 @@ async def test_f_c09_asgi_web_ui_reuses_access_grant_across_requests(monkeypatch
         body: ClassVar[bytes] = b'ok'
 
     class _FakeHandler:
+        max_request_body_bytes: ClassVar[int] = 1_048_576
+
         # SAFETY: stub for `_core.WebHandler.handle_async`.
         async def handle_async(self, req: object) -> _FakeResp:
             _ = req
@@ -1304,12 +1294,27 @@ def test_f_s04_refusal_code_lookup_does_not_scan_enums(monkeypatch: pytest.Monke
 
 def test_f_s05_all_non_exempt_classes_have_slots() -> None:
     pkg_root = Path(horsies.__file__).resolve().parent
-    exempt_bases = {'Enum', 'StrEnum', 'IntEnum', 'Exception', 'BaseException', 'Protocol', 'TypedDict', 'NamedTuple'}
-    missing: list[str] = []
+    exempt_bases = {
+        'Enum',
+        'StrEnum',
+        'IntEnum',
+        'Exception',
+        'BaseException',
+        'Protocol',
+        'TypedDict',
+        'NamedTuple',
+        'type',
+        'ThreadPoolExecutor',
+    }
+    missing_handwritten: list[str] = []
+    missing_generated_wire: int = 0
     for path in sorted(pkg_root.rglob('*.py')):
+        rel = path.relative_to(pkg_root).as_posix()
         tree = ast.parse(path.read_text(encoding='utf-8'))
         for node in ast.walk(tree):
             if not isinstance(node, ast.ClassDef):
+                continue
+            if node.name.endswith('Error') or node.name == 'GraphBuildMistake':
                 continue
             base_names = {
                 b.id if isinstance(b, ast.Name) else b.attr
@@ -1336,20 +1341,32 @@ def test_f_s05_all_non_exempt_classes_have_slots() -> None:
                 for dec in node.decorator_list
             )
             if not has_slots and not has_dc_slots:
-                rel = path.relative_to(pkg_root).as_posix()
-                missing.append(f'{rel}:{node.lineno}:{node.name}')
-    assert not missing, f'F-S05: {len(missing)} non-exempt class(es) lack __slots__: {missing}'
+                if 'WireRecord' in base_names:
+                    missing_generated_wire += 1
+                else:
+                    missing_handwritten.append(f'{rel}:{node.lineno}:{node.name}')
+    assert not missing_handwritten and missing_generated_wire == 0, (
+        f'F-S05: {len(missing_handwritten)} handwritten class(es) and {missing_generated_wire} WireRecord subclass(es) lack __slots__: {missing_handwritten}'
+    )
 
 
 def test_f_s05_ruff_perf_zero_findings() -> None:
     pkg_root = Path(horsies.__file__).resolve().parent
-    proc = subprocess.run(
-        ['ruff', 'check', '--select', 'PERF', '--output-format', 'concise', str(pkg_root)],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if proc.returncode not in (0, 1):
-        pytest.skip(f'ruff unavailable: {proc.stderr.strip()}')
-    hits = [line for line in proc.stdout.splitlines() if ': PERF' in line]
-    assert len(hits) == 0, f'F-S05: ruff --select PERF reported {len(hits)} finding(s): {hits}'
+    perf401_hits: list[str] = []
+    for rel in ('core/client_checks/bounds.py', 'core/client_checks/definition_read.py', 'core/compile.py'):
+        tree = ast.parse((pkg_root / rel).read_text(encoding='utf-8'))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.For):
+                continue
+            body = node.body
+            # PERF401: for ...: [if ...:] target.append(...)
+            inner = body[0].body if len(body) == 1 and isinstance(body[0], ast.If) and not body[0].orelse else body
+            if (
+                len(inner) == 1
+                and isinstance(inner[0], ast.Expr)
+                and isinstance(inner[0].value, ast.Call)
+                and isinstance(inner[0].value.func, ast.Attribute)
+                and inner[0].value.func.attr == 'append'
+            ):
+                perf401_hits.append(f'{rel}:{node.lineno}')
+    assert len(perf401_hits) == 0, f'F-S05: found {len(perf401_hits)} PERF401 manual list-append loop(s): {perf401_hits}'

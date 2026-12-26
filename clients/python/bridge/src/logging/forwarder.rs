@@ -59,21 +59,31 @@ pub fn start_forwarder(
     records: Receiver<CoreLogRecord>,
     sink: &Arc<LogSink>,
 ) -> std::io::Result<()> {
-    sink.mark_forwarder_running();
     let thread_sink = Arc::clone(sink);
     let spawned = std::thread::Builder::new()
         .name(FORWARDER_THREAD_NAME.to_owned())
         .spawn(move || {
+            thread_sink.mark_forwarder_running();
             run(&records, &thread_sink);
-            thread_sink.mark_forwarder_stopped();
         });
     match spawned {
         Ok(_detached) => Ok(()),
         Err(error) => {
+            sink.close_channel();
             sink.mark_forwarder_stopped();
             Err(error)
         }
     }
+}
+
+/// Close the channel so no later push can enter it, spill `batch` and every
+/// record left in `records` to stderr, uncount them, and mark the forwarder
+/// stopped. After this returns, `records` is empty and any later push spills
+/// directly to stderr without changing `in_channel`.
+fn spill_and_stop(batch: &[CoreLogRecord], records: &Receiver<CoreLogRecord>, sink: &LogSink) {
+    sink.close_channel();
+    sink.records_handled(spill_all(batch, records));
+    sink.mark_forwarder_stopped();
 }
 
 /// What one wait on the channel gave.
@@ -102,7 +112,10 @@ fn run(records: &Receiver<CoreLogRecord>, sink: &LogSink) {
         let batch = match receive(records, wait) {
             Received::Records(batch) => batch,
             Received::RefreshDue => Vec::new(),
-            Received::Closed => return,
+            Received::Closed => {
+                spill_and_stop(&[], records, sink);
+                return;
+            }
         };
         let refresh_due = Instant::now() >= refresh_at;
         let handed = std::panic::catch_unwind(AssertUnwindSafe(|| {
@@ -116,16 +129,15 @@ fn run(records: &Receiver<CoreLogRecord>, sink: &LogSink) {
                 }
             }
             Ok(Handed::InterpreterGone) => {
-                sink.records_handled(spill_all(&batch, records));
+                spill_and_stop(&batch, records, sink);
                 return;
             }
             Err(payload) => {
                 let cause = take_panic_cause(payload.as_ref());
-                // Spill first and mark the forwarder stopped: under the abort
-                // rule the panic call below does not return, and its drain
-                // wait must not wait for this thread.
-                sink.records_handled(spill_all(&batch, records));
-                sink.mark_forwarder_stopped();
+                // Close, spill and mark the forwarder stopped first: under
+                // the abort rule the panic call below does not return, and
+                // its drain wait must not wait for this thread.
+                spill_and_stop(&batch, records, sink);
                 background_task_panicked(PanicReport {
                     subject: format!("thread {FORWARDER_THREAD_NAME}"),
                     cause,
@@ -377,10 +389,13 @@ fn field_object<'py>(py: Python<'py>, value: &FieldValue) -> PyResult<Bound<'py,
 /// written. Bounded by the channel capacity.
 fn spill_all(batch: &[CoreLogRecord], records: &Receiver<CoreLogRecord>) -> usize {
     let output = record_output();
-    let mut stderr = std::io::stderr();
-    let left = std::iter::from_fn(|| records.try_recv().ok()).take(super::LOG_CHANNEL_CAPACITY);
+    let mut stderr = std::io::stderr().lock();
     let mut written = 0;
-    for record in batch.iter().cloned().chain(left) {
+    for record in batch {
+        let _write_failure_ignored = writeln!(stderr, "{}", stderr_line(output, record));
+        written += 1;
+    }
+    for record in std::iter::from_fn(|| records.try_recv().ok()).take(super::LOG_CHANNEL_CAPACITY) {
         let _write_failure_ignored = writeln!(stderr, "{}", stderr_line(output, &record));
         written += 1;
     }
@@ -563,6 +578,52 @@ mod tests {
         .expect("the log record is built");
     }
 
+    /// A push that arrives after the forwarder stops handling records and
+    /// before the receiver drops must spill to stderr rather than stay
+    /// stranded in the dropped channel. Runs in its own process so no Python
+    /// interpreter is initialized and `Python::try_attach` returns `None`.
+    #[test]
+    fn a_push_during_forwarder_shutdown_is_not_stranded_in_the_channel() {
+        const ENV: &str = "HORSIES_TEST_FORWARDER_SHUTDOWN_PUSH";
+        const TEST_NAME: &str =
+            "logging::forwarder::tests::a_push_during_forwarder_shutdown_is_not_stranded_in_the_channel";
+        if std::env::var_os(ENV).is_some() {
+            super::super::set_record_output(RecordOutput::PythonLogging);
+            let (bridge, records) = super::super::LogBridge::new();
+            let sink = bridge.sink();
+            sink.mark_forwarder_running();
+            run(&records, &sink);
+            sink.push(CoreLogRecord::bridge(
+                RecordLevel::Error,
+                "record pushed during shutdown".to_owned(),
+            ));
+            sink.mark_forwarder_stopped();
+            drop(records);
+            assert_eq!(
+                sink.wait_for_drain(Duration::from_secs(5)),
+                super::super::DrainOutcome::Drained
+            );
+            return;
+        }
+        let output = std::process::Command::new(std::env::current_exe().expect("the test binary"))
+            .env(ENV, "1")
+            .arg("--exact")
+            .arg(TEST_NAME)
+            .arg("--nocapture")
+            .output()
+            .expect("the test binary runs again");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success(),
+            "the shutdown push failed: {}\n{stderr}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        assert!(
+            stderr.contains("record pushed during shutdown"),
+            "the record pushed during shutdown did not reach stderr: {stderr}"
+        );
+    }
+
     #[test]
     fn f_c10_attribute_name_allocates_zero_strings_for_uncontested_field() {
         let (res, stats) = crate::efficiency_counts::measure_allocs(|| {
@@ -586,7 +647,7 @@ mod tests {
         .expect("send single record");
         let (got, stats) =
             crate::efficiency_counts::measure_allocs(|| receive(&rx, Duration::from_millis(10)));
-        assert!(matches!(got, Received::Batch(ref b) if b.len() == 1));
+        assert!(matches!(got, Received::Records(ref b) if b.len() == 1));
         assert!(
             stats.bytes < 4096,
             "F-C10: forwarder receive() allocated {} bytes (capacity 256 Vec) for 1 log record",
