@@ -630,16 +630,17 @@ export function encodedValueDefect(bytes: Uint8Array): HorsiesDefect | undefined
 
 /** The stored value of UTF-8 text, or a defect that names its value and the offset of its first invalid byte. */
 export function makeEncodedValue(bytes: Uint8Array): EncodedValue {
-  const defect = encodedValueDefect(bytes);
-
-  if (defect !== undefined) {
-    throw defect;
+  try {
+    return Object.freeze({
+      text: UTF8_DECODER.decode(bytes),
+      sizeBytes: bytes.byteLength,
+    });
+  } catch {
+    throw (
+      encodedValueDefect(bytes) ??
+      new HorsiesDefect("EncodedValue", `the stored value is not UTF-8; the value has ${String(bytes.byteLength)} bytes`)
+    );
   }
-
-  return Object.freeze({
-    text: UTF8_DECODER.decode(bytes),
-    sizeBytes: bytes.byteLength,
-  });
 }
 
 export function makeErrorDataErased(): ErrorDataErased {

@@ -1198,13 +1198,21 @@ export function* decodeInPieces<T>(schema: Schema<T>, bytes: Uint8Array): Pieces
 
 /** Decode the bytes of an untyped stored value (`EncodedValue`), or name why the bytes are not UTF-8 text. */
 export function decodeEncodedValue(bytes: Uint8Array): SchemaResult<EncodedValue> {
-  const defect = encodedValueDefect(bytes);
+  try {
+    return schemaOk(
+      Object.freeze({
+        text: UTF8_DECODER.decode(bytes),
+        sizeBytes: bytes.byteLength,
+      }),
+    );
+  } catch {
+    const defect = encodedValueDefect(bytes);
 
-  if (defect !== undefined) {
-    return schemaFailed({ kind: "BYTES_NOT_JSON", message: defect.cause });
+    return schemaFailed({
+      kind: "BYTES_NOT_JSON",
+      message: defect !== undefined ? defect.cause : `the stored value is not UTF-8; the value has ${String(bytes.byteLength)} bytes`,
+    });
   }
-
-  return schemaOk(makeEncodedValue(bytes));
 }
 
 /** The error `code` of the app with its stored data as text, for a reader that knows no declaration of it, or why the bytes
