@@ -94,6 +94,7 @@ use crate::workflow_engine::change_waiters::{
 };
 use crate::workflow_engine::durable::expected_run::RefDefinition;
 use crate::workflow_engine::durable::recorded_calls::TaskRunTarget;
+use crate::workflow_engine::durable::replay::compute_durable_input_digest;
 use crate::workflow_engine::durable::waits::{
     AfterOfMember, ChangeAnswer, ChangeOfMember, ChangeOfMemberRequest, OtherMembers,
     TaskFactOfMember, WaitAllAnswer, WaitAllMemberAnswer, WaitFirstAnswer, WaitMember,
@@ -101,8 +102,8 @@ use crate::workflow_engine::durable::waits::{
 };
 use crate::workflow_engine::durable::{
     run_durable_wake_up, DatabaseStepConfig, DatabaseStepTarget, DurableBodyResult, DurableContext,
-    DurableRunOptions, DurableStepMetadata, DurableStepOutcome, DurableTaskRequest,
-    DurableTurnOutcome,
+    DurableRunOptions, DurableStepKind, DurableStepMetadata, DurableStepOutcome,
+    DurableTaskRequest, DurableTurnOutcome,
 };
 use crate::workflow_engine::graph_runtime::{mint_step_task_run_id, GraphTimerTarget};
 use crate::workflow_engine::port_tests::support::{
@@ -410,6 +411,8 @@ async fn begin_one_inline_step_in_db(
         .await
         .expect("checkout");
     let meta = DurableStepMetadata::for_target("work.inline").encode();
+    let input_digest =
+        compute_durable_input_digest(DurableStepKind::InlineTask, "work.inline", b"{}");
     let rows = query_leaf_on(
         &mut conn,
         StatementLog::Off,
@@ -428,7 +431,7 @@ async fn begin_one_inline_step_in_db(
             &b"{}".to_vec(),
             &None::<Uuid>,
             &None::<String>,
-            &Uuid::nil(),
+            &input_digest,
             &claimed_at,
             &begun.claim_generation,
             &1_i32,
@@ -1576,7 +1579,10 @@ mod proof_2_lock_order {
         .await
         .expect("wake-up 3 completes")
         .outcome;
-        assert!(matches!(final_turn, DurableTurnOutcome::Completed { .. }));
+        assert!(
+            matches!(final_turn, DurableTurnOutcome::Completed { .. }),
+            "wake-up 3 expected Completed, got {final_turn:?}"
+        );
     }
 
     async fn assert_final_ranks_and_counters(
@@ -1796,9 +1802,9 @@ mod proof_2_lock_order {
         .await;
         assert_state_preserved_across_folded_end(
             "cancel_ending",
-            5,
+            4,
             "UPDATE horsies.horsies_workflow_runs \
-             SET state = 5::smallint, intended_end = 9::smallint, \
+             SET state = 4::smallint, intended_end = 9::smallint, \
                  ending_started_at = horsies.horsies_now(), ending_cause = 2::smallint, \
                  ending_task_policy = 2::smallint, state_change_seq = state_change_seq + 1 \
              WHERE id = $1 RETURNING state_change_seq",
