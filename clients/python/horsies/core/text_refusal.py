@@ -10,7 +10,8 @@ A stored text (an id, a cursor, a held call, a lost call) is one that horsies wr
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+import re
+from typing import TYPE_CHECKING, Final
 
 from horsies._reasons import CallName, HorsiesDefect, InvalidCall, InvalidCallCode, ReasonSubject
 
@@ -18,9 +19,11 @@ if TYPE_CHECKING:
     from horsies._codes import ParseInvalid
     from horsies._definitions import Once
 
+_LONE_SURROGATE_RE: Final[re.Pattern[str]] = re.compile(r'[\ud800-\udfff]')
+
 
 def has_lone_surrogate(text: str) -> bool:
-    return any('\ud800' <= char <= '\udfff' for char in text)
+    return not text.isascii() and _LONE_SURROGATE_RE.search(text) is not None
 
 
 def text_refusal(call: CallName, field: str, text: str | None) -> InvalidCall | None:
