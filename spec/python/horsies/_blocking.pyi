@@ -16,51 +16,42 @@ from ._codes import (
     RecordedValueInvalid, ServeDeploy, ServeInvalid, ServeTransient,
 )
 from ._context import (
-    ChildAtParentEnd, ChildPending, NewSegment, OtherMembers, Pending, SignalArrival, SignalReceived, StepItem,
-    TimeReached, WaitAllMember, WaitMember,
+    ChildAtParentEnd, ChildPending, Named, NewSegment, Pending, SignalArrival, SignalReceived, StepItem,
+    TimeReached, Unfinished, WaitAllMember, WaitMember,
 )
 from ._definitions import (
-    DatabaseStepTask, Deadline, Definitions, DurableFunction, EndHook, Graph, Once, Patch, PublishedValue, Queue,
-    Retention, SchedulePattern, Signal, Task,
+    DatabaseStepTask, Definitions, DurableFunction, EndHook, Graph, Once, Patch, PublishedValue, Queue, Retention,
+    SchedulePattern, Signal, StartBy, Task,
 )
 from ._outcomes import (
-    AttemptPublishedReadOutcome, AttemptsReadOutcome, BatchSendOutcome, BatchStartOutcome, CallAnswerOutcome,
-    ChangeWaitOutcome, ChildOutcome, DatabaseTimeOutcome, DedupSignalOutcome, DeferredRerun, DeferredRerunKeyed,
-    DeferredSend, DeferredSendBatch, DeferredSendBatchKeyed, DeferredSendKeyed, DeferredSignal,
-    DeferredSignalOrStart, DeferredStart, DeferredStartBatch, DeferredStartBatchKeyed, DeferredStartKeyed,
-    DrainWorkerOutcome, DurableWaitOutcome, Eighth, EndHooksReadOutcome, Err, FeedPositionOutcome, FeedReadOutcome,
-    FeedRegisterOutcome, FeedUnregisterOutcome, Fifth, First, Fourth, GraphChildOutcome, GraphStepsReadOutcome,
-    GraphWaitOutcome, HealthOutcome, HistoryReadOutcome, InputReadOutcome, KeyedBatchSendOutcome,
-    KeyedBatchStartOutcome, KeyedSendOutcome, KeyedStartOutcome, KeyedTaskRerunOutcome, KeyedWorkflowRerunOutcome,
-    LimitRunsOutcome, LimitStateOutcome, ListRunsOutcome, LiveCheckOutcome, MaybeBatchSent, MaybeBatchStarted,
-    MaybeRerun, MaybeSent, MaybeSignaled, MaybeStarted, MoveToVersionOutcome, NoStopRequest,
-    NoWaitBatchSendOutcome, NoWaitBatchStartOutcome, NoWaitDedupSignalOutcome, NoWaitKeyedBatchSendOutcome,
-    NoWaitKeyedBatchStartOutcome, NoWaitKeyedSendOutcome, NoWaitKeyedStartOutcome, NoWaitMoveToVersionOutcome,
-    NoWaitRepeatBatchSendOutcome, NoWaitRepeatBatchStartOutcome, NoWaitRepeatSendOutcome,
+    AttemptPublishedReadOutcome, AttemptsReadOutcome, BatchSendOutcome, BatchStartOutcome, ChangeWaitOutcome,
+    ChildOutcome, DatabaseTimeOutcome, DedupSignalOutcome, DurableStepEndHooksReadOutcome, DurableStepReadOutcome,
+    DurableStepsReadOutcome, DurableWaitOutcome, EndHooksReadOutcome, Err, FeedPositionOutcome, FeedReadOutcome,
+    FeedRegisterOutcome, FeedUnregisterOutcome, First, FirstOfList, GraphChildOutcome,
+    GraphStepEndHooksReadOutcome, GraphStepReadOutcome, GraphStepsReadOutcome, GraphWaitOutcome, HealthOutcome,
+    HeldBatchSend, HeldBatchStart, HeldKeyedBatchSend, HeldKeyedBatchStart, HeldKeyedRerun, HeldKeyedSend,
+    HeldKeyedStart, HeldRerun, HeldSend, HeldSignal, HeldSignalOrStart, HeldStart, HistoryReadOutcome,
+    InputReadOutcome, KeyedBatchSendOutcome, KeyedBatchStartOutcome, KeyedSendOutcome, KeyedStartOutcome,
+    KeyedTaskRerunOutcome, KeyedWorkflowRerunOutcome, LimitReadOutcome, LimitRunsReadOutcome,
+    LimitSetMaxOpenOutcome, ListRunsOutcome, LiveCheckOutcome, MaybeBatchSent, MaybeBatchStarted, MaybeRerun,
+    MaybeSent, MaybeSignaled, MaybeStarted, NoStopRequest, NoWaitBatchSendOutcome, NoWaitBatchStartOutcome,
+    NoWaitDedupSignalOutcome, NoWaitKeyedBatchSendOutcome, NoWaitKeyedBatchStartOutcome, NoWaitKeyedSendOutcome,
+    NoWaitKeyedStartOutcome, NoWaitRepeatBatchSendOutcome, NoWaitRepeatBatchStartOutcome, NoWaitRepeatSendOutcome,
     NoWaitRepeatSignalOutcome, NoWaitRepeatStartOutcome, NoWaitRequestEndOutcome, NoWaitSendOutcome,
     NoWaitSignalOrStartOutcome, NoWaitSignalOutcome, NoWaitStartOutcome, NoWaitTaskCancelOutcome,
-    NoWaitUnblockOutcome, NoWaitWorkflowCommandOutcome, NodeEndHooksReadOutcome, NodeReadOutcome, Ok,
-    OutboxInstallOutcome, OutboxRerunKeyedOutcome, OutboxRerunOutcome, OutboxSendBatchKeyedOutcome,
-    OutboxSendBatchOutcome, OutboxSendKeyedOutcome, OutboxSendOutcome, OutboxSignalOrStartOutcome,
-    OutboxSignalOutcome, OutboxStartBatchKeyedOutcome, OutboxStartBatchOutcome, OutboxStartKeyedOutcome,
-    OutboxStartOutcome, OutputWaitOutcome, PublishedReadOutcome, PublishedWaitOutcome, QueueCommandOutcome,
-    QueueStateOutcome, RecordedKeyedSendOutcome, RecordedKeyedStartOutcome, RecordedMoveToVersionOutcome,
-    RecordedPublishedOutcome, RecordedRequestEndOutcome, RecordedSendOutcome, RecordedSignalOrStartOutcome,
-    RecordedSignalOutcome, RecordedStartOutcome, RecordedStateOutcome, RecordedTaskCancelOutcome,
-    RecordedUnblockOutcome, RecordedWorkflowCommandOutcome, RegisteredWorkflowOutcome, RepeatBatchSendOutcome,
-    RepeatBatchStartOutcome, RepeatSendOutcome, RepeatSignalOutcome, RepeatStartOutcome, RepeatTaskRerunOutcome,
-    RepeatWorkflowRerunOutcome, ReplayTestOutcome, ReplyWaitOutcome, RequestEndOutcome, RerunHeldAnswer,
-    RerunKeyedHeldAnswer, RunForKeyOutcome, ScheduleChangeOutcome, ScheduleCreateOutcome, ScheduleFireOutcome,
-    ScheduleFiresOutcome, SchedulePauseOutcome, ScheduleRemoveOutcome, ScheduleStateOutcome, Second,
-    SendBatchHeldAnswer, SendBatchKeyedHeldAnswer, SendHeldAnswer, SendKeyedHeldAnswer, SendOutcome,
-    SetMaxOpenOutcome, Seventh, SignalHeldAnswer, SignalOrStartHeldAnswer, SignalOrStartOutcome, SignalOutcome,
-    Sixth, StartBatchHeldAnswer, StartBatchKeyedHeldAnswer, StartHeldAnswer, StartKeyedHeldAnswer, StartOutcome,
-    StateReadOutcome, StepEndHooksReadOutcome, StepOutcome, StepReadOutcome, StepsReadOutcome, StopRequested,
-    TaskCancelOutcome, TaskRerunOutcome, TaskWaitOutcome, Third, TokenChangeWaitOutcome, TokenPublishedWaitOutcome,
-    TxRerunKeyedOutcome, TxSendBatchKeyedOutcome, TxSendBatchOutcome, TxSendKeyedOutcome, TxSendOutcome,
-    TxSignalOrStartOutcome, TxSignalOutcome, TxStartBatchKeyedOutcome, TxStartBatchOutcome, TxStartKeyedOutcome,
-    TxStartOutcome, TxTaskRerunOutcome, TxWorkflowRerunOutcome, UnblockOutcome, WorkflowCommandOutcome,
-    WorkflowRerunOutcome, WorkflowRunOfIdOutcome,
+    NoWaitUnblockOutcome, NoWaitVersionMoveOutcome, NoWaitWorkflowCommandOutcome, Ok, OutboxInstallOutcome,
+    OutputWaitOutcome, PublishedReadOutcome, PublishedWaitOutcome, QueueCommandOutcome, QueueReadOutcome,
+    RecordedKeyedSendOutcome, RecordedKeyedStartOutcome, RecordedPublishedReadOutcome, RecordedRequestEndOutcome,
+    RecordedSendOutcome, RecordedSignalOrStartOutcome, RecordedSignalOutcome, RecordedStartOutcome,
+    RecordedStateReadOutcome, RecordedTaskCancelOutcome, RecordedUnblockOutcome, RecordedVersionMoveOutcome,
+    RecordedWorkflowCommandOutcome, RegisteredWorkflowOutcome, RepeatBatchSendOutcome, RepeatBatchStartOutcome,
+    RepeatSendOutcome, RepeatSignalOutcome, RepeatStartOutcome, RepeatTaskRerunOutcome, RepeatWorkflowRerunOutcome,
+    ReplayTestOutcome, ReplyWaitOutcome, RequestEndOutcome, RunForKeyOutcome, ScheduleChangeOutcome,
+    ScheduleCreateOutcome, ScheduleFireOutcome, ScheduleFiresReadOutcome, SchedulePauseOutcome,
+    ScheduleReadOutcome, ScheduleRemoveOutcome, SendOutcome, SignalOrStartOutcome, SignalOutcome, StartOutcome,
+    StateReadOutcome, StepOutcome, StopRequested, TaskCancelOutcome, TaskRerunOutcome, TaskWaitOutcome,
+    TokenChangeWaitOutcome, TokenPublishedWaitOutcome, UnblockOutcome, VersionMoveOutcome, WorkerDrainOutcome,
+    WorkflowCommandOutcome, WorkflowRerunOutcome, WorkflowRunReadOutcome,
 )
 from ._reasons import (
     DeployError, InvalidCall, LostReplyOnlyAsRepeat, NewSegmentWithOpenSteps, TransientError,
@@ -71,6 +62,17 @@ from ._runs import (
     LimitPlace, Origin, OutputPosition, PageCursor, QuarantineId, RanOnTestRuntime, RunningSteps,
     SignalAwaitingReply, SignalSent, SignalWaitStepReadEnd, StepState, TaskRunFacts, TaskRunId, TaskRunRef,
     TaskRunStateCode, TraceLink, WorkerId, WorkflowRunFacts, WorkflowRunId, WorkflowRunStateCode,
+)
+from ._transaction_outcomes import (
+    HeldAnswerOutcome, HeldBatchSendAnswer, HeldBatchStartAnswer, HeldKeyedBatchSendAnswer,
+    HeldKeyedBatchStartAnswer, HeldKeyedRerunAnswer, HeldKeyedSendAnswer, HeldKeyedStartAnswer, HeldRerunAnswer,
+    HeldSendAnswer, HeldSignalAnswer, HeldSignalOrStartAnswer, HeldStartAnswer, OutboxBatchSendOutcome,
+    OutboxBatchStartOutcome, OutboxKeyedBatchSendOutcome, OutboxKeyedBatchStartOutcome, OutboxKeyedRerunOutcome,
+    OutboxKeyedSendOutcome, OutboxKeyedStartOutcome, OutboxRerunOutcome, OutboxSendOutcome,
+    OutboxSignalOrStartOutcome, OutboxSignalOutcome, OutboxStartOutcome, TxBatchSendOutcome, TxBatchStartOutcome,
+    TxKeyedBatchSendOutcome, TxKeyedBatchStartOutcome, TxKeyedRerunOutcome, TxKeyedSendOutcome,
+    TxKeyedStartOutcome, TxSendOutcome, TxSignalOrStartOutcome, TxSignalOutcome, TxStartOutcome,
+    TxTaskRerunOutcome, TxWorkflowRerunOutcome,
 )
 
 class DbConnection(Protocol):
@@ -91,13 +93,13 @@ class CallsNow:
     start, a batch of each, and a rerun. Every other call is in `tx.after_commit`. Nothing of the run executes at the
     call: a worker takes it after the commit."""
     def send[In, T, E](
-        self, task: Task[In, T, E], input: In, *, deadline: Deadline | None = None,
+        self, task: Task[In, T, E], input: In, *, start_by: StartBy | None = None,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
         queue: Queue | None = None,
     ) -> TxSendOutcome[TaskRunRef[In, T, E]]: ...
     def send_batch[In, T, E](
         self, task: Task[In, T, E], items: Sequence[SendItem[In]]
-    ) -> TxSendBatchOutcome[TaskRunRef[In, T, E]]: ...
+    ) -> TxBatchSendOutcome[TaskRunRef[In, T, E]]: ...
     @overload
     def start[In, T, E](
         self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta | None = None,
@@ -111,11 +113,11 @@ class CallsNow:
     @overload
     def start_batch[In, T, E](
         self, workflow: DurableFunction[In, T, E], items: Sequence[StartItem[In]]
-    ) -> TxStartBatchOutcome[DurableRunRef[In, T, E]]: ...
+    ) -> TxBatchStartOutcome[DurableRunRef[In, T, E]]: ...
     @overload
     def start_batch[In, T](
         self, workflow: Graph[In, T], items: Sequence[StartItem[In]]
-    ) -> TxStartBatchOutcome[GraphRunRef[In, T]]: ...
+    ) -> TxBatchStartOutcome[GraphRunRef[In, T]]: ...
     @overload
     def rerun[In, T, E](
         self, source: TaskRunRef[In, T, E], *, reason: str
@@ -132,34 +134,34 @@ class CallsNow:
 @final
 class CallsAfterCommit:
     """`tx.after_commit`: the held calls (`...Held`). The transaction stores the call, and horsies applies it after the
-    commit. The apply can refuse the call when the transaction has already committed: `app.call_answer(held.call)` reads
+    commit. The apply can refuse the call when the transaction has already committed: `app.held_answer(held.call)` reads
     its answer. A rollback leaves no call."""
     def send_keyed[In, T, E](
-        self, task: Task[In, T, E], input: In, *, key: Once, deadline: Deadline | None = None,
+        self, task: Task[In, T, E], input: In, *, key: Once, start_by: StartBy | None = None,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
         queue: Queue | None = None,
-    ) -> TxSendKeyedOutcome[TaskRunRef[In, T, E]]: ...
+    ) -> TxKeyedSendOutcome[TaskRunRef[In, T, E]]: ...
     def send_batch_keyed[In, T, E](
         self, task: Task[In, T, E], items: Sequence[KeyedSendItem[In]]
-    ) -> TxSendBatchKeyedOutcome[TaskRunRef[In, T, E]]: ...
+    ) -> TxKeyedBatchSendOutcome[TaskRunRef[In, T, E]]: ...
     @overload
     def start_keyed[In, T, E](
         self, workflow: DurableFunction[In, T, E], input: In, *, key: Once, deadline: timedelta | None = None,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
-    ) -> TxStartKeyedOutcome[DurableRunRef[In, T, E]]: ...
+    ) -> TxKeyedStartOutcome[DurableRunRef[In, T, E]]: ...
     @overload
     def start_keyed[In, T](
         self, workflow: Graph[In, T], input: In, *, key: Once, deadline: timedelta | None = None,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
-    ) -> TxStartKeyedOutcome[GraphRunRef[In, T]]: ...
+    ) -> TxKeyedStartOutcome[GraphRunRef[In, T]]: ...
     @overload
     def start_batch_keyed[In, T, E](
         self, workflow: DurableFunction[In, T, E], items: Sequence[KeyedStartItem[In]]
-    ) -> TxStartBatchKeyedOutcome[DurableRunRef[In, T, E]]: ...
+    ) -> TxKeyedBatchStartOutcome[DurableRunRef[In, T, E]]: ...
     @overload
     def start_batch_keyed[In, T](
         self, workflow: Graph[In, T], items: Sequence[KeyedStartItem[In]]
-    ) -> TxStartBatchKeyedOutcome[GraphRunRef[In, T]]: ...
+    ) -> TxKeyedBatchStartOutcome[GraphRunRef[In, T]]: ...
     @overload
     def signal(  # pyright: ignore[reportOverlappingOverload]  # SAFETY: a `Signal[Never]` fits the overload of `Signal[R]` too, with `R = Never`; the first overload wins.
         self, run: AnyWorkflowRunRef, payload: Signal[Never], *, match_key: str | None = None,
@@ -175,7 +177,7 @@ class CallsAfterCommit:
         match_key: str | None = None, dedup_key: str | None = None,
     ) -> TxSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]:
         """Held: signals the open run of `key`, or starts a new run with `key` and the signal, after the commit.
-        `dedup_key` is optional here: the commit decides whether the call exists, and `app.call_answer` reads it."""
+        `dedup_key` is optional here: the commit decides whether the call exists, and `app.held_answer` reads it."""
     @overload
     def signal_or_start[In, T](
         self, workflow: Graph[In, T], input: In, payload: Signal[Never], *, key: Once, match_key: str | None = None,
@@ -189,15 +191,15 @@ class CallsAfterCommit:
     @overload
     def rerun_keyed[In, T, E](
         self, source: TaskRunRef[In, T, E], *, reason: str, key: Once
-    ) -> TxRerunKeyedOutcome[TaskRunRef[In, T, E]]: ...
+    ) -> TxKeyedRerunOutcome[TaskRunRef[In, T, E]]: ...
     @overload
     def rerun_keyed[In, T, E](
         self, source: DurableRunRef[In, T, E], *, reason: str, key: Once
-    ) -> TxRerunKeyedOutcome[DurableRunRef[In, T, E]]: ...
+    ) -> TxKeyedRerunOutcome[DurableRunRef[In, T, E]]: ...
     @overload
     def rerun_keyed[In, T](
         self, source: GraphRunRef[In, T], *, reason: str, key: Once
-    ) -> TxRerunKeyedOutcome[GraphRunRef[In, T]]: ...
+    ) -> TxKeyedRerunOutcome[GraphRunRef[In, T]]: ...
 
 @final
 class CallerTransaction[C: DbConnection = StepConnection]:
@@ -223,23 +225,23 @@ class CallerTransaction[C: DbConnection = StepConnection]:
 class OutboxCallsAfterCommit:
     """`tx.after_commit` of a transaction on an app database: every call writes one outbox row and is held (`...Held`).
     horsies applies it on the horsies database after the commit. The apply can refuse the call:
-    `app.call_answer(held.call)` reads its answer."""
+    `app.held_answer(held.call)` reads its answer."""
     def send[In, T, E](
-        self, task: Task[In, T, E], input: In, *, deadline: Deadline | None = None,
+        self, task: Task[In, T, E], input: In, *, start_by: StartBy | None = None,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
         queue: Queue | None = None,
     ) -> OutboxSendOutcome[TaskRunRef[In, T, E]]: ...
     def send_keyed[In, T, E](
-        self, task: Task[In, T, E], input: In, *, key: Once, deadline: Deadline | None = None,
+        self, task: Task[In, T, E], input: In, *, key: Once, start_by: StartBy | None = None,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
         queue: Queue | None = None,
-    ) -> OutboxSendKeyedOutcome[TaskRunRef[In, T, E]]: ...
+    ) -> OutboxKeyedSendOutcome[TaskRunRef[In, T, E]]: ...
     def send_batch[In, T, E](
         self, task: Task[In, T, E], items: Sequence[SendItem[In]]
-    ) -> OutboxSendBatchOutcome[TaskRunRef[In, T, E]]: ...
+    ) -> OutboxBatchSendOutcome[TaskRunRef[In, T, E]]: ...
     def send_batch_keyed[In, T, E](
         self, task: Task[In, T, E], items: Sequence[KeyedSendItem[In]]
-    ) -> OutboxSendBatchKeyedOutcome[TaskRunRef[In, T, E]]: ...
+    ) -> OutboxKeyedBatchSendOutcome[TaskRunRef[In, T, E]]: ...
     @overload
     def start[In, T, E](
         self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta | None = None,
@@ -254,28 +256,28 @@ class OutboxCallsAfterCommit:
     def start_keyed[In, T, E](
         self, workflow: DurableFunction[In, T, E], input: In, *, key: Once, deadline: timedelta | None = None,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
-    ) -> OutboxStartKeyedOutcome[DurableRunRef[In, T, E]]: ...
+    ) -> OutboxKeyedStartOutcome[DurableRunRef[In, T, E]]: ...
     @overload
     def start_keyed[In, T](
         self, workflow: Graph[In, T], input: In, *, key: Once, deadline: timedelta | None = None,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
-    ) -> OutboxStartKeyedOutcome[GraphRunRef[In, T]]: ...
+    ) -> OutboxKeyedStartOutcome[GraphRunRef[In, T]]: ...
     @overload
     def start_batch[In, T, E](
         self, workflow: DurableFunction[In, T, E], items: Sequence[StartItem[In]]
-    ) -> OutboxStartBatchOutcome[DurableRunRef[In, T, E]]: ...
+    ) -> OutboxBatchStartOutcome[DurableRunRef[In, T, E]]: ...
     @overload
     def start_batch[In, T](
         self, workflow: Graph[In, T], items: Sequence[StartItem[In]]
-    ) -> OutboxStartBatchOutcome[GraphRunRef[In, T]]: ...
+    ) -> OutboxBatchStartOutcome[GraphRunRef[In, T]]: ...
     @overload
     def start_batch_keyed[In, T, E](
         self, workflow: DurableFunction[In, T, E], items: Sequence[KeyedStartItem[In]]
-    ) -> OutboxStartBatchKeyedOutcome[DurableRunRef[In, T, E]]: ...
+    ) -> OutboxKeyedBatchStartOutcome[DurableRunRef[In, T, E]]: ...
     @overload
     def start_batch_keyed[In, T](
         self, workflow: Graph[In, T], items: Sequence[KeyedStartItem[In]]
-    ) -> OutboxStartBatchKeyedOutcome[GraphRunRef[In, T]]: ...
+    ) -> OutboxKeyedBatchStartOutcome[GraphRunRef[In, T]]: ...
     @overload
     def signal(  # pyright: ignore[reportOverlappingOverload]  # SAFETY: a `Signal[Never]` fits the overload of `Signal[R]` too, with `R = Never`; the first overload wins.
         self, run: AnyWorkflowRunRef, payload: Signal[Never], *, match_key: str | None = None,
@@ -291,7 +293,7 @@ class OutboxCallsAfterCommit:
         match_key: str | None = None, dedup_key: str | None = None,
     ) -> OutboxSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]:
         """Held: signals the open run of `key`, or starts a new run with `key` and the signal, after the commit.
-        `dedup_key` is optional here: the commit decides whether the call exists, and `app.call_answer` reads it."""
+        `dedup_key` is optional here: the commit decides whether the call exists, and `app.held_answer` reads it."""
     @overload
     def signal_or_start[In, T](
         self, workflow: Graph[In, T], input: In, payload: Signal[Never], *, key: Once, match_key: str | None = None,
@@ -313,15 +315,15 @@ class OutboxCallsAfterCommit:
     @overload
     def rerun_keyed[In, T, E](
         self, source: TaskRunRef[In, T, E], *, reason: str, key: Once
-    ) -> OutboxRerunKeyedOutcome[TaskRunRef[In, T, E]]: ...
+    ) -> OutboxKeyedRerunOutcome[TaskRunRef[In, T, E]]: ...
     @overload
     def rerun_keyed[In, T, E](
         self, source: DurableRunRef[In, T, E], *, reason: str, key: Once
-    ) -> OutboxRerunKeyedOutcome[DurableRunRef[In, T, E]]: ...
+    ) -> OutboxKeyedRerunOutcome[DurableRunRef[In, T, E]]: ...
     @overload
     def rerun_keyed[In, T](
         self, source: GraphRunRef[In, T], *, reason: str, key: Once
-    ) -> OutboxRerunKeyedOutcome[GraphRunRef[In, T]]: ...
+    ) -> OutboxKeyedRerunOutcome[GraphRunRef[In, T]]: ...
 
 @final
 class OutboxTransaction[C: DbConnection = DbConnection]:
@@ -347,7 +349,7 @@ class Schedules:
     def create[In, T, E](
         self, name: str, target: Task[In, T, E], input: In, *, pattern: SchedulePattern, timezone: ZoneInfo,
         catch_up: int, reason: str, retention: Retention | None = None, priority: int | None = None,
-        deadline_after: timedelta | None = None,
+        start_within: timedelta | None = None,
     ) -> ScheduleCreateOutcome: ...
     @overload
     def create[In, T, E](
@@ -363,7 +365,7 @@ class Schedules:
     def change[In, T, E](
         self, name: str, target: Task[In, T, E], input: In, *, pattern: SchedulePattern, timezone: ZoneInfo,
         catch_up: int, reason: str, retention: Retention | None = None, priority: int | None = None,
-        deadline_after: timedelta | None = None,
+        start_within: timedelta | None = None,
     ) -> ScheduleChangeOutcome: ...
     @overload
     def change[In, T, E](
@@ -383,30 +385,30 @@ class Schedules:
         fire times follow the pattern."""
     def fire(self, name: str, *, fire_time: datetime, reason: str) -> ScheduleFireOutcome:
         """Fires one fire time by hand; a fire time that fired already gives `AlreadyFired`."""
-    def state(self, name: str) -> ScheduleStateOutcome: ...
+    def state(self, name: str) -> ScheduleReadOutcome: ...
     def fires(
         self, name: str, *, page_size: int, after: PageCursor | None = None, from_at: datetime | None = None,
         to_at: datetime | None = None,
-    ) -> ScheduleFiresOutcome:
+    ) -> ScheduleFiresReadOutcome:
         """The fire history (`page_size` 1 to 1,000; an optional UTC window `[from_at, to_at]`)."""
 
 @final
 class Queues:
-    def state(self, name: str) -> QueueStateOutcome: ...
+    def state(self, name: str) -> QueueReadOutcome: ...
     def pause(self, name: str, *, reason: str) -> QueueCommandOutcome:
         """Stops new claims from the queue; running attempts go on."""
     def resume(self, name: str, *, reason: str) -> QueueCommandOutcome: ...
 
 @final
 class Limits:
-    def set_max_open(self, name: str, *, max_open: int, reason: str) -> SetMaxOpenOutcome:
+    def set_max_open(self, name: str, *, max_open: int, reason: str) -> LimitSetMaxOpenOutcome:
         """Sets the live bound of a run limit (1 to 10,000; `initial_max_open` only seeds it)."""
-    def state(self, name: str) -> LimitStateOutcome: ...
+    def state(self, name: str) -> LimitReadOutcome: ...
     def list_runs(
         self, name: str, *, role: Literal[LimitPlace.HOLDS_PLACE, LimitPlace.WAITS_FOR_PLACE] | None = None,
         key: str | int | TaskRunId | WorkflowRunId | CreatedByNoRun | None = None, page_size: int,
         after: PageCursor | None = None,
-    ) -> LimitRunsOutcome:
+    ) -> LimitRunsReadOutcome:
         """The runs under a limit (`role` none: both). `key`: a text or an int is the value of the key field of a
         `per_key` limit; a creating run id or `CreatedByNoRun.NO_RUN` selects runs of a `per_creating_run` limit."""
 
@@ -416,11 +418,15 @@ class Feed:
     def register(
         self, name: str, *, start: FeedStart | FeedPosition, max_lag: timedelta
     ) -> FeedRegisterOutcome:
-        """`max_lag` >= 1 minute, no maximum. A `FeedPosition` start is exclusive, as `read(after=...)`."""
+        """`max_lag` >= 1 minute, no maximum. A `FeedPosition` start is exclusive: the first event that the
+        reader gets is the one after it."""
     def unregister(self, name: str) -> FeedUnregisterOutcome: ...
-    def read(self, name: str, *, after: FeedPosition, max_wait: timedelta) -> FeedReadOutcome:
-        """At most 1,000 events after `after`, in feed order; `after` acknowledges and moves the position of the
-        reader. Every event has its own position, so a reader that saves one and crashes resumes at the next."""
+    def acknowledge_and_read(
+        self, name: str, *, acknowledge_to: FeedPosition, max_wait: timedelta
+    ) -> FeedReadOutcome:
+        """Acknowledges the events up to `acknowledge_to`, then gives at most 1,000 events after it, in feed order.
+        Retention may drop every event up to `acknowledge_to`: pass only the position of the last event that you
+        processed. Every event has its own position, so a reader that saves one and crashes resumes at the next."""
     def current_position(self) -> FeedPositionOutcome: ...
 
 @final
@@ -429,7 +435,7 @@ class Ops:
     def list_runs(self, filter: RunFilter, *, page_size: int, after: PageCursor | None = None) -> ListRunsOutcome:
         """Runs that match `filter` (`page_size` 1 to 1,000)."""
     def health(self) -> HealthOutcome: ...
-    def drain_worker(self, worker: WorkerId, *, reason: str) -> DrainWorkerOutcome:
+    def drain_worker(self, worker: WorkerId, *, reason: str) -> WorkerDrainOutcome:
         """Asks `worker` to drain: no new claims, running work finishes."""
     def registered_workflow(self, name: str, *, version: int | None = None) -> RegisteredWorkflowOutcome: ...
     def database_time(self) -> DatabaseTimeOutcome: ...
@@ -456,13 +462,13 @@ class NoWaitApp:
     bound of a lost write is the `give_up_after` of the app. A call of an attempt commits only
     while the attempt holds its claim: after that it gives `AttemptLostClaim`, and nothing was written."""
     def send[In, T, E](
-        self, task: Task[In, T, E], input: In, *, deadline: Deadline | None = None,
+        self, task: Task[In, T, E], input: In, *, start_by: StartBy | None = None,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
         queue: Queue | None = None,
     ) -> NoWaitSendOutcome[TaskRunRef[In, T, E]]:
         """A lost reply gives `MaybeSent` with `retry` `ONLY_AS_REPEAT`: only `app.repeat(maybe)` repairs it."""
     def send_keyed[In, T, E](
-        self, task: Task[In, T, E], input: In, *, key: Once, deadline: Deadline | None = None,
+        self, task: Task[In, T, E], input: In, *, key: Once, start_by: StartBy | None = None,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
         queue: Queue | None = None,
     ) -> NoWaitKeyedSendOutcome[TaskRunRef[In, T, E]]:
@@ -575,7 +581,7 @@ class NoWaitApp:
     def state(self, run: AnyWorkflowRunRef) -> StateReadOutcome[WorkflowRunFacts]: ...
     def published[V](self, run: AnyRunRef, published: PublishedValue[V]) -> PublishedReadOutcome[V]:
         """The latest value published under this name."""
-    def workflow_run(self, id: WorkflowRunId) -> WorkflowRunOfIdOutcome:
+    def workflow_run(self, id: WorkflowRunId) -> WorkflowRunReadOutcome:
         """The ref of a workflow run from its id alone (a log line, an event), of the form that the run has: a
         `DurableRunRef` or a `GraphRunRef`, values left encoded. `match` it to make a call of one form."""
         # A workflow run has two ref types, one per form, so a read by id finds the form.
@@ -604,7 +610,7 @@ class NoWaitApp:
     ) -> NoWaitRequestEndOutcome: ...
     def move_to_version(
         self, run: AnyDurableRunRef, *, version: int, reason: str
-    ) -> NoWaitMoveToVersionOutcome: ...
+    ) -> NoWaitVersionMoveOutcome: ...
 
 @final
 class Horsies(NoWaitApp):
@@ -634,8 +640,9 @@ class Horsies(NoWaitApp):
         18446744073709551615 microseconds. A `timedelta` holds no part below a microsecond."""
         ...
     def close(self) -> None:
-        """Closes the connections of the app. A call made after it is a defect. A worker of the app that still drains has
-        connections of its own: the calls of its running attempts go on."""
+        """Closes the connections of the app. It waits up to 5 seconds for the calls in flight that write. A call made
+        after it is a defect, and a call that is still in flight then can be one. A worker of the app that still drains
+        has connections of its own: the calls of its running attempts go on."""
         # close is a model call in all three languages; `async with` stays.
     @property
     def schedules(self) -> Schedules: ...
@@ -648,12 +655,12 @@ class Horsies(NoWaitApp):
     @property
     def ops(self) -> Ops: ...
     def send[In, T, E](
-        self, task: Task[In, T, E], input: In, *, deadline: Deadline | None = None,
+        self, task: Task[In, T, E], input: In, *, start_by: StartBy | None = None,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
         queue: Queue | None = None,
     ) -> SendOutcome[TaskRunRef[In, T, E]]: ...
     def send_keyed[In, T, E](
-        self, task: Task[In, T, E], input: In, *, key: Once, deadline: Deadline | None = None,
+        self, task: Task[In, T, E], input: In, *, key: Once, start_by: StartBy | None = None,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
         queue: Queue | None = None,
     ) -> KeyedSendOutcome[TaskRunRef[In, T, E]]: ...
@@ -806,31 +813,31 @@ class Horsies(NoWaitApp):
     def transaction[C: DbConnection](self, connection: C, *, database: str) -> OutboxTransaction[C]:
         """Wraps `connection`, which holds an open transaction on the app database `database`. No I/O."""
     @overload
-    def call_answer[R](self, call: DeferredSend[R]) -> CallAnswerOutcome[SendHeldAnswer[R]]:
+    def held_answer[R](self, call: HeldSend[R]) -> HeldAnswerOutcome[HeldSendAnswer[R]]:
         """The answer of a held call after the commit, or where it is now (not committed yet, not applied yet,
         rolled back). One overload per held verb: the answer is that verb's own."""
     @overload
-    def call_answer[R](self, call: DeferredSendKeyed[R]) -> CallAnswerOutcome[SendKeyedHeldAnswer[R]]: ...
+    def held_answer[R](self, call: HeldKeyedSend[R]) -> HeldAnswerOutcome[HeldKeyedSendAnswer[R]]: ...
     @overload
-    def call_answer[R](self, call: DeferredSendBatch[R]) -> CallAnswerOutcome[SendBatchHeldAnswer[R]]: ...
+    def held_answer[R](self, call: HeldBatchSend[R]) -> HeldAnswerOutcome[HeldBatchSendAnswer[R]]: ...
     @overload
-    def call_answer[R](self, call: DeferredSendBatchKeyed[R]) -> CallAnswerOutcome[SendBatchKeyedHeldAnswer[R]]: ...
+    def held_answer[R](self, call: HeldKeyedBatchSend[R]) -> HeldAnswerOutcome[HeldKeyedBatchSendAnswer[R]]: ...
     @overload
-    def call_answer[R](self, call: DeferredStart[R]) -> CallAnswerOutcome[StartHeldAnswer[R]]: ...
+    def held_answer[R](self, call: HeldStart[R]) -> HeldAnswerOutcome[HeldStartAnswer[R]]: ...
     @overload
-    def call_answer[R](self, call: DeferredStartKeyed[R]) -> CallAnswerOutcome[StartKeyedHeldAnswer[R]]: ...
+    def held_answer[R](self, call: HeldKeyedStart[R]) -> HeldAnswerOutcome[HeldKeyedStartAnswer[R]]: ...
     @overload
-    def call_answer[R](self, call: DeferredStartBatch[R]) -> CallAnswerOutcome[StartBatchHeldAnswer[R]]: ...
+    def held_answer[R](self, call: HeldBatchStart[R]) -> HeldAnswerOutcome[HeldBatchStartAnswer[R]]: ...
     @overload
-    def call_answer[R](self, call: DeferredStartBatchKeyed[R]) -> CallAnswerOutcome[StartBatchKeyedHeldAnswer[R]]: ...
+    def held_answer[R](self, call: HeldKeyedBatchStart[R]) -> HeldAnswerOutcome[HeldKeyedBatchStartAnswer[R]]: ...
     @overload
-    def call_answer[S](self, call: DeferredSignal[S]) -> CallAnswerOutcome[SignalHeldAnswer[S]]: ...
+    def held_answer[S](self, call: HeldSignal[S]) -> HeldAnswerOutcome[HeldSignalAnswer[S]]: ...
     @overload
-    def call_answer[R, S](self, call: DeferredSignalOrStart[R, S]) -> CallAnswerOutcome[SignalOrStartHeldAnswer[R, S]]: ...
+    def held_answer[R, S](self, call: HeldSignalOrStart[R, S]) -> HeldAnswerOutcome[HeldSignalOrStartAnswer[R, S]]: ...
     @overload
-    def call_answer[R](self, call: DeferredRerun[R]) -> CallAnswerOutcome[RerunHeldAnswer[R]]: ...
+    def held_answer[R](self, call: HeldRerun[R]) -> HeldAnswerOutcome[HeldRerunAnswer[R]]: ...
     @overload
-    def call_answer[R](self, call: DeferredRerunKeyed[R]) -> CallAnswerOutcome[RerunKeyedHeldAnswer[R]]: ...
+    def held_answer[R](self, call: HeldKeyedRerun[R]) -> HeldAnswerOutcome[HeldKeyedRerunAnswer[R]]: ...
     # Waits: `max_wait` 0 or more, no maximum; 0 reads the current answer once (`StillOpen`, `NoChangeYet`, ...
     # while the run is open); a pause never ends a wait.
     # zero is a length, not a sentinel; durable waits keep "above 0".
@@ -885,7 +892,7 @@ class Horsies(NoWaitApp):
     @overload
     def steps(
         self, run: AnyDurableRunRef, *, page_size: int, after: PageCursor | None = None
-    ) -> StepsReadOutcome: ...
+    ) -> DurableStepsReadOutcome: ...
     @overload
     def steps(
         self, run: GraphRunRef[object, object], *, page_size: int, after: PageCursor | None = None
@@ -893,42 +900,42 @@ class Horsies(NoWaitApp):
     @overload
     def step[In, T, E](
         self, run: AnyDurableRunRef, step: int, definition: Task[In, T, E] | DatabaseStepTask[In, T, E]
-    ) -> StepReadOutcome[StepState[T, E]]:
+    ) -> DurableStepReadOutcome[StepState[T, E]]:
         """One step of a durable-function run by its 1-based number (at most 2,147,483,647)."""
     @overload
     def step[In, T, E](
         self, run: AnyDurableRunRef, step: int, definition: DurableFunction[In, T, E]
-    ) -> StepReadOutcome[StepState[T, E, DurableFunctionStepReadEnd]]: ...
+    ) -> DurableStepReadOutcome[StepState[T, E, DurableFunctionStepReadEnd]]: ...
     @overload
     def step[In, T](
         self, run: AnyDurableRunRef, step: int, definition: Graph[In, T]
-    ) -> StepReadOutcome[StepState[T, Never, GraphStepReadEnd]]: ...
+    ) -> DurableStepReadOutcome[StepState[T, Never, GraphStepReadEnd]]: ...
     @overload
     def step[In, T, E](
         self, run: GraphRunRef[object, object], step: str, definition: Task[In, T, E]
-    ) -> NodeReadOutcome[StepState[T, E]]:
+    ) -> GraphStepReadOutcome[StepState[T, E]]:
         """One node of a graph run by its node id."""
     @overload
     def step[In, T, E](
         self, run: GraphRunRef[object, object], step: str, definition: DurableFunction[In, T, E]
-    ) -> NodeReadOutcome[StepState[T, E, DurableFunctionStepReadEnd]]: ...
+    ) -> GraphStepReadOutcome[StepState[T, E, DurableFunctionStepReadEnd]]: ...
     @overload
     def step[In, T](
         self, run: GraphRunRef[object, object], step: str, definition: Graph[In, T]
-    ) -> NodeReadOutcome[StepState[T, Never, GraphStepReadEnd]]: ...
+    ) -> GraphStepReadOutcome[StepState[T, Never, GraphStepReadEnd]]: ...
     @overload
     def step[S: Signal[Never]](
         self, run: GraphRunRef[object, object], step: str, definition: type[S]
-    ) -> NodeReadOutcome[StepState[S, Never, SignalWaitStepReadEnd]]:
+    ) -> GraphStepReadOutcome[StepState[S, Never, SignalWaitStepReadEnd]]:
         """One signal wait node of a graph run, by the signal that it waits for: `Completed` holds the payload."""
     @overload
     def end_hooks(self, run: AnyWorkflowRunRef, *, step: None = None) -> EndHooksReadOutcome:
         """The runs that the end hooks of `run` started."""
     @overload
-    def end_hooks(self, run: AnyDurableRunRef, *, step: int) -> StepEndHooksReadOutcome:
+    def end_hooks(self, run: AnyDurableRunRef, *, step: int) -> DurableStepEndHooksReadOutcome:
         """The runs that the end hooks of one step started."""
     @overload
-    def end_hooks(self, run: GraphRunRef[object, object], *, step: str) -> NodeEndHooksReadOutcome:
+    def end_hooks(self, run: GraphRunRef[object, object], *, step: str) -> GraphStepEndHooksReadOutcome:
         """The runs that the end hooks of one node started."""
     def history(
         self, run: AnyWorkflowRunRef, *, page_size: int, after: PageCursor | None = None
@@ -967,7 +974,7 @@ class Horsies(NoWaitApp):
         error: a graceful stop of a graph is `cancel(..., running_steps=LET_RUNNING_STEPS_FINISH)` with an end hook."""
     def move_to_version(
         self, run: AnyDurableRunRef, *, version: int, reason: str
-    ) -> MoveToVersionOutcome:
+    ) -> VersionMoveOutcome:
         """The next wake-up of the run replays on `version`. A graph run is a type error."""
     def serve(self) -> Ok[WorkerStopped] | Err[InvalidCall[ServeInvalid] | DeployError[ServeDeploy] | TransientError[ServeTransient]]:
         """Registers the definitions and runs the worker (and the scheduler) until a stop signal or a drain. With no
@@ -1024,7 +1031,7 @@ class WorkflowContext:
     and deployment faults, so a call lists only what the body must decide. Read no clock, randomness, file, network or
     database directly (`horsies check` scans for them)."""
     def run_step[In, T, E](
-        self, task: Task[In, T, E], input: In, *, deadline: Deadline | None = None, priority: int | None = None,
+        self, task: Task[In, T, E], input: In, *, start_by: StartBy | None = None, priority: int | None = None,
         end_hooks: Sequence[EndHook] = (),
         among: Sequence[Task[In, T, E]] | None = None,
     ) -> StepOutcome[T, E]:
@@ -1033,7 +1040,7 @@ class WorkflowContext:
         `among`: the tasks that this call can start, for a `task` that the code picks at run time. A pick outside
         the list quarantines the run with `STEP_NOT_IN_DEFINITIONS`."""
     def start_step[In, T, E](
-        self, task: Task[In, T, E], input: In, *, deadline: Deadline | None = None, priority: int | None = None,
+        self, task: Task[In, T, E], input: In, *, start_by: StartBy | None = None, priority: int | None = None,
         end_hooks: Sequence[EndHook] = (),
         among: Sequence[Task[In, T, E]] | None = None,
     ) -> Pending[StepOutcome[T, E]]:
@@ -1045,7 +1052,7 @@ class WorkflowContext:
         self, task: Task[In, T, E], items: Sequence[StepItem[In]], *, among: Sequence[Task[In, T, E]] | None = None
     ) -> tuple[Pending[StepOutcome[T, E]], ...]:
         """Starts one queued step of `task` for each item (1 to 10,000) with no wait, and gives their `Pending` in item
-        order: pass them to `wait_all_list`. An item that a full run limit or a passed deadline refuses is a step that
+        order: pass them to `wait_all_list`. An item that a full run limit or a passed start bound refuses is a step that
         failed; the other items start.
 
         `among`: the tasks that this call can start, for a `task` that the code picks at run time. A pick outside
@@ -1094,13 +1101,13 @@ class WorkflowContext:
         among: Sequence[Graph[In, T]] | None = None,
     ) -> ChildPending[GraphChildOutcome[T], GraphRunRef[In, T]]: ...
     def send[In, T, E](
-        self, task: Task[In, T, E], input: In, *, deadline: Deadline | None = None,
+        self, task: Task[In, T, E], input: In, *, start_by: StartBy | None = None,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
         queue: Queue | None = None,
     ) -> RecordedSendOutcome[TaskRunRef[In, T, E]]:
         """Sends a task run that this run does not wait for."""
     def send_keyed[In, T, E](
-        self, task: Task[In, T, E], input: In, *, key: Once, deadline: Deadline | None = None,
+        self, task: Task[In, T, E], input: In, *, key: Once, start_by: StartBy | None = None,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
         queue: Queue | None = None,
     ) -> RecordedKeyedSendOutcome[TaskRunRef[In, T, E]]: ...
@@ -1151,66 +1158,89 @@ class WorkflowContext:
         match_key: str | None = None, dedup_key: str | None = None,
     ) -> RecordedSignalOrStartOutcome[DurableRunRef[In, T, E], SignalAwaitingReply[R]]: ...
     @overload
-    def state(self, run: AnyTaskRunRef) -> RecordedStateOutcome[TaskRunFacts]: ...
+    def state(self, run: AnyTaskRunRef) -> RecordedStateReadOutcome[TaskRunFacts]: ...
     @overload
-    def state(self, run: AnyWorkflowRunRef) -> RecordedStateOutcome[WorkflowRunFacts]: ...
-    def published[V](self, run: AnyRunRef, published: PublishedValue[V]) -> RecordedPublishedOutcome[V]: ...
+    def state(self, run: AnyWorkflowRunRef) -> RecordedStateReadOutcome[WorkflowRunFacts]: ...
+    def published[V](self, run: AnyRunRef, published: PublishedValue[V]) -> RecordedPublishedReadOutcome[V]: ...
     def publish[V](self, published: PublishedValue[V], value: V) -> None:
         """No outcome: horsies records a failure, and the run goes on. A value over the protocol maximum is a defect;
         over the registered limit it quarantines the run."""
     def reply[R](self, received: SignalReceived[Signal[R]], value: R) -> None:
         """Replies to a received signal. A second reply to one signal is a defect (`HorsiesDefect`)."""
-    def wait[A](self, member: WaitMember[A], /, *, until: timedelta | datetime) -> A | TimeReached:
-        """Waits for one member, or `until` (> 0, no maximum), and gives the answer of the member itself. It stops no
-        work. For more than one member: `wait_first` or `wait_all`."""
-    # Variadic waits take 1 to 8 members (one overload per arity). A wait_first answer names its member by position.
+    def wait[A](
+        self, member: WaitMember[A], /, *, until: timedelta | datetime, unfinished: Unfinished = Unfinished.LET_RUN,
+    ) -> A | TimeReached:
+        """Waits for one member, or `until` (> 0, no maximum), and gives the answer of the member itself. `unfinished` says
+        what happens to a step or a child that has not ended at `until`. For more than one member: `wait_first` or
+        `wait_all`."""
+    # `wait_first` takes 2 to 8 members (one overload for each count).
     @overload
-    def wait_first[A](
-        self, a: WaitMember[A], /, *, until: timedelta | datetime,
-        others: OtherMembers = OtherMembers.LET_RUN,
-    ) -> First[A] | TimeReached:
-        """Waits for the first of 1 to 8 members, or `until` (> 0, no maximum). The answer names the member that came
-        first (`First(value)`, `Second(value)`, ...). `others` says what happens to the other members: they go on, or
-        they are stopped before the answer."""
+    def wait_first[KA: LiteralString, A, KB: LiteralString, B](
+        self, a: Named[KA, A], b: Named[KB, B], /, *, until: timedelta | datetime,
+        unfinished: Unfinished = Unfinished.LET_RUN,
+    ) -> First[KA, A] | First[KB, B] | TimeReached:
+        """Waits for the first of 2 to 8 members, or `until` (> 0, no maximum). Each member has a name, a fixed text that no
+        other member of the call has. The answer is `First(member, answer)` with the name of the member that came first.
+        `unfinished` says what happens to the members that have not finished: they go on, or they are stopped before the
+        answer."""
     @overload
-    def wait_first[A, B](
-        self, a: WaitMember[A], b: WaitMember[B], /, *, until: timedelta | datetime,
-        others: OtherMembers = OtherMembers.LET_RUN,
-    ) -> First[A] | Second[B] | TimeReached: ...
+    def wait_first[KA: LiteralString, A, KB: LiteralString, B, KC: LiteralString, C](
+        self, a: Named[KA, A], b: Named[KB, B], c: Named[KC, C], /, *, until: timedelta | datetime,
+        unfinished: Unfinished = Unfinished.LET_RUN,
+    ) -> First[KA, A] | First[KB, B] | First[KC, C] | TimeReached: ...
     @overload
-    def wait_first[A, B, C](
-        self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], /, *, until: timedelta | datetime,
-        others: OtherMembers = OtherMembers.LET_RUN,
-    ) -> First[A] | Second[B] | Third[C] | TimeReached: ...
+    def wait_first[KA: LiteralString, A, KB: LiteralString, B, KC: LiteralString, C, KD: LiteralString, D](
+        self, a: Named[KA, A], b: Named[KB, B], c: Named[KC, C], d: Named[KD, D], /, *, until: timedelta | datetime,
+        unfinished: Unfinished = Unfinished.LET_RUN,
+    ) -> First[KA, A] | First[KB, B] | First[KC, C] | First[KD, D] | TimeReached: ...
     @overload
-    def wait_first[A, B, C, D](
-        self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], d: WaitMember[D], /, *, until: timedelta | datetime,
-        others: OtherMembers = OtherMembers.LET_RUN,
-    ) -> First[A] | Second[B] | Third[C] | Fourth[D] | TimeReached: ...
+    def wait_first[
+        KA: LiteralString, A, KB: LiteralString, B, KC: LiteralString, C, KD: LiteralString, D, KE: LiteralString, E
+    ](
+        self, a: Named[KA, A], b: Named[KB, B], c: Named[KC, C], d: Named[KD, D], e: Named[KE, E], /, *,
+        until: timedelta | datetime,
+        unfinished: Unfinished = Unfinished.LET_RUN,
+    ) -> First[KA, A] | First[KB, B] | First[KC, C] | First[KD, D] | First[KE, E] | TimeReached: ...
     @overload
-    def wait_first[A, B, C, D, E](
-        self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C],
-        d: WaitMember[D], e: WaitMember[E], /, *, until: timedelta | datetime,
-        others: OtherMembers = OtherMembers.LET_RUN,
-    ) -> First[A] | Second[B] | Third[C] | Fourth[D] | Fifth[E] | TimeReached: ...
+    def wait_first[
+        KA: LiteralString, A, KB: LiteralString, B, KC: LiteralString, C, KD: LiteralString, D, KE: LiteralString, E,
+        KF: LiteralString, F
+    ](
+        self, a: Named[KA, A], b: Named[KB, B], c: Named[KC, C], d: Named[KD, D], e: Named[KE, E], f: Named[KF, F],
+        /, *, until: timedelta | datetime,
+        unfinished: Unfinished = Unfinished.LET_RUN,
+    ) -> First[KA, A] | First[KB, B] | First[KC, C] | First[KD, D] | First[KE, E] | First[KF, F] | TimeReached: ...
     @overload
-    def wait_first[A, B, C, D, E, F](
-        self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C],
-        d: WaitMember[D], e: WaitMember[E], f: WaitMember[F], /, *, until: timedelta | datetime,
-        others: OtherMembers = OtherMembers.LET_RUN,
-    ) -> First[A] | Second[B] | Third[C] | Fourth[D] | Fifth[E] | Sixth[F] | TimeReached: ...
+    def wait_first[
+        KA: LiteralString, A, KB: LiteralString, B, KC: LiteralString, C, KD: LiteralString, D, KE: LiteralString, E,
+        KF: LiteralString, F, KG: LiteralString, G
+    ](
+        self, a: Named[KA, A], b: Named[KB, B], c: Named[KC, C], d: Named[KD, D], e: Named[KE, E], f: Named[KF, F],
+        g: Named[KG, G], /, *, until: timedelta | datetime,
+        unfinished: Unfinished = Unfinished.LET_RUN,
+    ) -> (
+        First[KA, A] | First[KB, B] | First[KC, C] | First[KD, D] | First[KE, E] | First[KF, F] | First[KG, G] |
+        TimeReached
+    ): ...
     @overload
-    def wait_first[A, B, C, D, E, F, G](
-        self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], d: WaitMember[D],
-        e: WaitMember[E], f: WaitMember[F], g: WaitMember[G], /, *, until: timedelta | datetime,
-        others: OtherMembers = OtherMembers.LET_RUN,
-    ) -> First[A] | Second[B] | Third[C] | Fourth[D] | Fifth[E] | Sixth[F] | Seventh[G] | TimeReached: ...
-    @overload
-    def wait_first[A, B, C, D, E, F, G, H](
-        self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], d: WaitMember[D],
-        e: WaitMember[E], f: WaitMember[F], g: WaitMember[G], h: WaitMember[H], /, *, until: timedelta | datetime,
-        others: OtherMembers = OtherMembers.LET_RUN,
-    ) -> First[A] | Second[B] | Third[C] | Fourth[D] | Fifth[E] | Sixth[F] | Seventh[G] | Eighth[H] | TimeReached: ...
+    def wait_first[
+        KA: LiteralString, A, KB: LiteralString, B, KC: LiteralString, C, KD: LiteralString, D, KE: LiteralString, E,
+        KF: LiteralString, F, KG: LiteralString, G, KH: LiteralString, H
+    ](
+        self, a: Named[KA, A], b: Named[KB, B], c: Named[KC, C], d: Named[KD, D], e: Named[KE, E], f: Named[KF, F],
+        g: Named[KG, G], h: Named[KH, H], /, *, until: timedelta | datetime,
+        unfinished: Unfinished = Unfinished.LET_RUN,
+    ) -> (
+        First[KA, A] | First[KB, B] | First[KC, C] | First[KD, D] | First[KE, E] | First[KF, F] | First[KG, G] |
+        First[KH, H] | TimeReached
+    ): ...
+    def wait_first_list[A](
+        self, members: Sequence[WaitMember[A]], *, until: timedelta | datetime,
+        unfinished: Unfinished = Unfinished.LET_RUN,
+    ) -> FirstOfList[A] | TimeReached:
+        """Waits for the first member of one list (1 to 10,000), or `until` (> 0, no maximum): the list form of
+        `wait_first`, for members that the run makes. The answer is `FirstOfList(index, answer)` with the index in
+        `members`. `unfinished`: as in `wait_first`."""
     @overload
     def wait_all[A](
         self, a: Pending[A], /,
@@ -1347,4 +1377,4 @@ class WorkflowContext:
     ) -> RecordedRequestEndOutcome: ...
     def move_to_version(
         self, run: AnyDurableRunRef, *, version: int, reason: str
-    ) -> RecordedMoveToVersionOutcome: ...
+    ) -> RecordedVersionMoveOutcome: ...

@@ -695,9 +695,9 @@ fn coordinator_of(
 }
 
 /// The options of the attempt-end writes of the worker: the stored value
-/// limit that the cluster registered. Pure.
+/// limit that its definitions declare. Pure.
 pub(super) fn end_batch_options_of(plan: &BootPlan) -> EndBatchOptions {
-    EndBatchOptions::of_registered_limit(plan.stored_value_limit.get())
+    EndBatchOptions::of_declared_limit(plan.stored_value_limit.get())
 }
 
 /// The serving parts of a booted worker: the coordinator (with the relays

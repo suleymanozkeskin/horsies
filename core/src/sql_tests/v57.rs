@@ -47,7 +47,7 @@ const ALTERNATIVES_SQL: &str = include_str!("cases/v57/alternatives_v57.sql");
 const ROW_RULES_PROOF_SQL: &str = include_str!("cases/v57/row_rules_proof.sql");
 
 /// Expected case counts for every baseline SQL suite.
-const EXPECTED_DDL_CASES: usize = 1399;
+const EXPECTED_DDL_CASES: usize = 1403;
 const EXPECTED_DDL_WIDTH_CASES: usize = 122;
 const EXPECTED_DDL_WIDTH_ROWS: usize = 94;
 const EXPECTED_CORRECTNESS_CHECKS: usize = 166;
@@ -63,7 +63,7 @@ const EXPECTED_ALTERNATIVES_CHECKS: usize = 52;
 /// The CHECKs of `0001_schema.sql`, and its tables that have a CHECK. Each of
 /// these tables holds its CHECKs as the rules of one row rule function
 /// (`0002_row_rules.sql`).
-const EXPECTED_TOTAL_CHECKS: usize = 292;
+const EXPECTED_TOTAL_CHECKS: usize = 293;
 const EXPECTED_ROW_RULE_TABLES: usize = 58;
 /// Objects of the schema `horsies` after the baseline files `0001` and `0002`,
 /// counted from the catalog by `v57_baseline_object_counts`: the foreign keys,
@@ -71,8 +71,8 @@ const EXPECTED_ROW_RULE_TABLES: usize = 58;
 /// ones, and every relation (the tables, the indexes and the sequences).
 const EXPECTED_FOREIGN_KEYS: i64 = 33;
 const EXPECTED_TABLES: i64 = 67;
-const EXPECTED_INDEXES: i64 = 125;
-const EXPECTED_RELATIONS: i64 = 203;
+const EXPECTED_INDEXES: i64 = 126;
+const EXPECTED_RELATIONS: i64 = 204;
 
 /// Compatibility `uuidv7()` polyfill installed only on PostgreSQL < 18
 /// (PostgreSQL 18 provides built-in `uuidv7()`).

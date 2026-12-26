@@ -11,7 +11,7 @@ import { Client } from "pg";
 
 import {
   AllOf,
-  Deadline,
+  FirstAttempt,
   Definitions,
   Duration,
   DurableRunRef,
@@ -36,7 +36,7 @@ import {
   implement,
   ok,
 } from "horsies";
-import type { AnyReasonCode, AppDatabase, MaybeReason, ValueCodec } from "horsies";
+import type { AnyReasonCode, AppDatabase, KeyedRunLimit, MaybeReason, StartBy, ValueCodec } from "horsies";
 
 import { LOST_REPLY_GIVE_UP } from "../support/give_up_bounds.ts";
 import { assertDone, assertKind, assertOk } from "../support/outcomes.ts";
@@ -83,9 +83,8 @@ const PER_TENANT = defineTask({
   timeout: Duration.seconds(10),
   retry: Retry.none(),
   retention: Retention.days(7),
-  runLimit: TENANTS.perKey((input: { readonly tenant?: string | undefined }) => input.tenant ?? "none", {
-    field: "tenant",
-  }),
+  // SAFETY: the type refuses this key field; the test gives it to the check at run time.
+  runLimit: TENANTS.perKey({ field: "tenant" }) as unknown as KeyedRunLimit<unknown>,
 });
 
 /** A task that no worker of these tests registers. */
@@ -130,7 +129,7 @@ const DEFINITIONS = Definitions({
     implement(STAGES, async (ctx, input) => {
       await ctx.publish(FIRST, input.label);
       await ctx.publish(SECOND, input.label);
-      ignore(await ctx.waitFirst([GO.arrival()], { until: Duration.hours(12) }));
+      ignore(await ctx.wait(GO.arrival(),{ until: Duration.hours(12) }));
 
       return ok(input);
     }),
@@ -201,11 +200,11 @@ async function idle(rt: TestRuntime): Promise<void> {
   assertDone(await rt.runUntilIdle({ maxItems: 500 }));
 }
 
-/** A deadline one minute after now: it passes when the clock moves by `TWO_MINUTES`. */
-async function inOneMinute(rt: TestRuntime): Promise<Deadline> {
+/** A start bound one minute after now: it passes when the clock moves by `TWO_MINUTES`. */
+async function inOneMinute(rt: TestRuntime): Promise<StartBy> {
   const now = assertOk(await rt.clock.now());
 
-  return Deadline.firstAttempt({ startBy: new Date(now.toDate().getTime() + 60_000) });
+  return FirstAttempt(new Date(now.toDate().getTime() + 60_000));
 }
 
 /** A run of `STAGES` that published its two values and waits. */
@@ -242,7 +241,7 @@ function asANewerHorsiesWritesIt(cursor: PageCursor): PageCursor {
 describe("a deadline that passes before the call is applied", () => {
   test("a held send that is applied after its deadline is not sent", { timeout: TEST_TIMEOUT_MS }, async () => {
     await withRuntime("late_apply", async (rt, databaseUrl) => {
-      const options = { key: Once("late", { keep: Duration.days(1) }), deadline: await inOneMinute(rt) };
+      const options = { key: Once("late", { keep: Duration.days(1) }), startBy: await inOneMinute(rt) };
 
       const committed = await withConnection(databaseUrl, async (connection) =>
         rt.app.inTransaction(connection, async (tx) => tx.afterCommit.sendKeyed(ECHO, { label: "late" }, options)),
@@ -253,7 +252,7 @@ describe("a deadline that passes before the call is applied", () => {
       assertDone(await rt.clock.advance(TWO_MINUTES));
       await idle(rt);
 
-      const { reason } = assertKind(await rt.app.callAnswer(held.call), "NOT_SENT");
+      const { reason } = assertKind(await rt.app.heldAnswer(held.call), "NOT_SENT");
 
       assert.ok(reason.kind === "APPLY_REFUSED" && reason.cause.kind === "INVALID_CALL", JSON.stringify(reason));
       assert.ok(reason.cause.code === "DEADLINE_NOT_AFTER_DUE_TIME", JSON.stringify(reason));
@@ -264,7 +263,7 @@ describe("a deadline that passes before the call is applied", () => {
     await withRuntime("late_repeat", async (rt) => {
       rt.loseReplyUntilGiveUp("SEND");
 
-      const lost = assertKind(await rt.app.send(ECHO, { label: "late" }, { deadline: await inOneMinute(rt) }), "MAYBE_SENT");
+      const lost = assertKind(await rt.app.send(ECHO, { label: "late" }, { startBy: await inOneMinute(rt) }), "MAYBE_SENT");
 
       // The other database never saw a commit of the first call.
       await withRuntime("late_repeat_other", async (other) => {
@@ -282,7 +281,7 @@ describe("a deadline that passes before the call is applied", () => {
 
   test("a refused repeat of a batch names the item, and is final once the first call can no longer arrive", { timeout: TEST_TIMEOUT_MS }, async () => {
     await withRuntime("late_batch", async (rt) => {
-      const items = [{ input: { label: "no deadline" } }, { input: { label: "late" }, deadline: await inOneMinute(rt) }];
+      const items = [{ input: { label: "no bound" } }, { input: { label: "late" }, startBy: await inOneMinute(rt) }];
 
       rt.loseReplyUntilGiveUp("SEND_BATCH");
 
@@ -404,7 +403,7 @@ describe("a database that is not ready for the call", () => {
           );
 
           const held = assertKind(assertKind(committed, "COMMITTED").value, "SEND_HELD");
-          const { reason } = assertKind(await rt.app.callAnswer(held.call), "NOT_READ");
+          const { reason } = assertKind(await rt.app.heldAnswer(held.call), "NOT_READ");
 
           assert.ok(reason.kind === "INVALID_CALL", JSON.stringify(reason));
           assert.ok(reason.code === "APP_DATABASE_NOT_IN_CONFIG", JSON.stringify(reason));
@@ -604,7 +603,7 @@ describe("the arguments of a read or a wait", () => {
       });
 
       const after = assertOk(FeedPosition.parse(past));
-      const { reason } = assertKind(await feed.read("reader", { after, maxWait: AT_ONCE }), "NOT_READ");
+      const { reason } = assertKind(await feed.acknowledgeAndRead("reader", { acknowledgeTo: after, maxWait: AT_ONCE }), "NOT_READ");
 
       assert.equal(reason.kind, "FEED_POSITION_AHEAD_OF_READER", JSON.stringify(reason));
     });

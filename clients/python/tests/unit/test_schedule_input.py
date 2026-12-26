@@ -39,15 +39,6 @@ async def _task(attempt: horsies.AsyncAttempt, number: int) -> horsies.TaskResul
     return horsies.Ok(number)
 
 
-def _other_of(inp: _OtherIn) -> str:
-    return inp.other
-
-
-def _float_tenant_of(inp: _FloatKeyIn) -> str | int:
-    # SAFETY: the test pins that a non-canonical float key value is refused; the value stays a float at runtime
-    return cast('str | int', inp.tenant)
-
-
 # SAFETY: the cases pass inputs of every type, including ones that do not fit the target; the schedule must refuse them
 def _definitions(schedule_input: object) -> horsies.Definitions:
     schedule = horsies.Schedule(
@@ -113,7 +104,7 @@ def test_schedule_without_limit_key_field_is_refused_at_check_and_create() -> No
         timeout=timedelta(seconds=10),
         retry=horsies.Retry.none(),
         retention=horsies.Retention.days(7),
-        run_limit=lim.per_key(_other_of, field='tenant'),
+        run_limit=lim.per_key(field='tenant'),
     )
     async def _keyed_task(attempt: horsies.AsyncAttempt, data: _OtherIn) -> horsies.TaskResult[int]:
         _ = (attempt, data)
@@ -144,7 +135,7 @@ def test_schedule_with_non_canonical_limit_key_value_is_refused_at_check() -> No
         timeout=timedelta(seconds=10),
         retry=horsies.Retry.none(),
         retention=horsies.Retention.days(7),
-        run_limit=lim.per_key(_float_tenant_of, field='tenant'),
+        run_limit=lim.per_key(field='tenant'),
     )
     async def _float_keyed_task(attempt: horsies.AsyncAttempt, data: _FloatKeyIn) -> horsies.TaskResult[int]:
         _ = (attempt, data)

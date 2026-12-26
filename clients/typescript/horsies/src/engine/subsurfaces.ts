@@ -110,8 +110,8 @@ import type { CheckedArguments } from "./call_arguments.ts";
 import { firstTextNotUtf8 } from "./text_utf8.ts";
 import { HorsiesDefect, isWireReason, makeInvalidCall, refusalFromWireMeta } from "./results.ts";
 import type { WireRefusal } from "./results.ts";
-import { encodeSchemaBytes } from "./schema.ts";
-import { DurationNotWholeMicroseconds, waitBoundMicros, wholeMicrosOrRefusal } from "./units.ts";
+import { encodeRefusalCode, encodeSchemaBytes } from "./schema.ts";
+import { Duration, DurationNotWholeMicroseconds, waitBoundMicros, wholeMicrosOrRefusal } from "./units.ts";
 import { convertDrainClock, convertFeedEventNotice, convertWorkflowRunNotice, microsToInstant, taskRunStatus, workflowRunStatus } from "./wire_convert.ts";
 import { brand } from "./types.ts";
 
@@ -135,6 +135,8 @@ import type {
   Fire,
   FireRefused,
   HealthCheck,
+  RefusedHeldCallCount,
+  RefusedHeldCalls,
   Limits,
   Ops,
   Page,
@@ -830,7 +832,7 @@ export function createSchedules(
         "SCHEDULE_NOT_CREATED",
           {
             reason: makeInvalidCall(
-              "INPUT_REFUSED",
+              encodeRefusalCode(encodedInput.error, "INPUT_REFUSED"),
               "CREATE_SCHEDULE",
               encodedInput.error.message,
               "input",
@@ -843,14 +845,14 @@ export function createSchedules(
 
       inputBytes = encodedInput.value;
 
-      const deadlineAfterMicros =
-        declaration.deadlineAfter === undefined ? null : wholeMicrosOrRefusal(declaration.deadlineAfter, "deadlineAfter");
+      const startWithinMicros =
+        declaration.startWithin === undefined ? null : wholeMicrosOrRefusal(declaration.startWithin, "startWithin");
 
-      if (deadlineAfterMicros instanceof DurationNotWholeMicroseconds) {
+      if (startWithinMicros instanceof DurationNotWholeMicroseconds) {
         // SAFETY: the outcome is the one that the call names in the public type.
         return makeOutcome(
           "SCHEDULE_NOT_CREATED",
-          { reason: makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "CREATE_SCHEDULE", deadlineAfterMicros.message, deadlineAfterMicros.field) },
+          { reason: makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "CREATE_SCHEDULE", startWithinMicros.message, startWithinMicros.field) },
           ledger,
           "schedules.create",
         ) as never;
@@ -868,7 +870,7 @@ export function createSchedules(
               kind: "task",
               name: target.name,
               priority: declaration.priority ?? null,
-              deadlineAfter: deadlineAfterMicros,
+              deadlineAfter: startWithinMicros,
             }
           : {
               kind: "workflow",
@@ -944,7 +946,7 @@ export function createSchedules(
         "NOT_APPLIED",
           {
             reason: makeInvalidCall(
-              "INPUT_REFUSED",
+              encodeRefusalCode(encodedInput.error, "INPUT_REFUSED"),
               "CHANGE_SCHEDULE",
               encodedInput.error.message,
               "input",
@@ -957,14 +959,14 @@ export function createSchedules(
 
       inputBytes = encodedInput.value;
 
-      const deadlineAfterMicros =
-        declaration.deadlineAfter === undefined ? null : wholeMicrosOrRefusal(declaration.deadlineAfter, "deadlineAfter");
+      const startWithinMicros =
+        declaration.startWithin === undefined ? null : wholeMicrosOrRefusal(declaration.startWithin, "startWithin");
 
-      if (deadlineAfterMicros instanceof DurationNotWholeMicroseconds) {
+      if (startWithinMicros instanceof DurationNotWholeMicroseconds) {
         // SAFETY: the outcome is the one that the call names in the public type.
         return makeOutcome(
           "NOT_APPLIED",
-          { reason: makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "CHANGE_SCHEDULE", deadlineAfterMicros.message, deadlineAfterMicros.field) },
+          { reason: makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "CHANGE_SCHEDULE", startWithinMicros.message, startWithinMicros.field) },
           ledger,
           "schedules.change",
         ) as never;
@@ -982,7 +984,7 @@ export function createSchedules(
               kind: "task",
               name: target.name,
               priority: declaration.priority ?? null,
-              deadlineAfter: deadlineAfterMicros,
+              deadlineAfter: startWithinMicros,
             }
           : {
               kind: "workflow",
@@ -1603,7 +1605,7 @@ export function createFeed(client: NativeCoreClient, ledger: LedgerSlot): Feed {
         : makeOutcome("READER_REMOVED", {}, ledger, "feed.unregister");
     },
 
-    async read(name, options) {
+    async acknowledgeAndRead(name, options) {
       const notUtf8 = firstTextNotUtf8({ name });
 
       if (notUtf8 !== undefined) {
@@ -1612,7 +1614,7 @@ export function createFeed(client: NativeCoreClient, ledger: LedgerSlot): Feed {
           "NOT_READ",
           "MAYBE_ACKNOWLEDGED",
           ledger,
-          "feed.read",
+          "feed.acknowledgeAndRead",
         );
       }
 
@@ -1620,17 +1622,17 @@ export function createFeed(client: NativeCoreClient, ledger: LedgerSlot): Feed {
 
       const call = encodeReadFeed({
         name,
-        after: options.after.toText(),
+        after: options.acknowledgeTo.toText(),
         maxWait,
       });
 
-      const reply = await unwrapAsync("feed.read", () =>
+      const reply = await unwrapAsync("feed.acknowledgeAndRead", () =>
         client.runWire(call.meta, call.values),
       );
 
       if (!reply.answered) {
         // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-        return failedOutcome(decodeWireRefusal(reply.meta), "NOT_READ", "MAYBE_ACKNOWLEDGED", ledger, "feed.read");
+        return failedOutcome(decodeWireRefusal(reply.meta), "NOT_READ", "MAYBE_ACKNOWLEDGED", ledger, "feed.acknowledgeAndRead");
       }
 
       const ans = decodeReadFeedAnswer(reply.meta, reply.values);
@@ -1640,7 +1642,7 @@ export function createFeed(client: NativeCoreClient, ledger: LedgerSlot): Feed {
           "FEED_EMPTY",
           { position: parseFeedPositionTrusted(ans.position) },
           ledger,
-          "feed.read",
+          "feed.acknowledgeAndRead",
         );
       }
 
@@ -1654,7 +1656,7 @@ export function createFeed(client: NativeCoreClient, ledger: LedgerSlot): Feed {
         "FEED_WINDOW",
         { events, lastPosition: parseFeedPositionTrusted(ans.lastPosition) },
         ledger,
-        "feed.read",
+        "feed.acknowledgeAndRead",
       );
     },
 
@@ -1909,7 +1911,7 @@ export function createOps(
 
           const childProcesses: ChildProcessFacts[] = s.childProcesses.map((cp) => ({
             pid: cp.pid,
-            mode: cp.mode,
+            execution: cp.mode,
             state: cp.state,
             occupants: cp.occupants,
             stuck: cp.stuckOccupants,
@@ -1973,7 +1975,13 @@ export function createOps(
         detail: c.detail,
       }));
 
-      return foundOutcome({ workers, checks }, ledger);
+      const refusedHeldCalls: RefusedHeldCalls = {
+        window: Duration.microseconds(Number(ans.refusedHeldCalls.window)),
+        // SAFETY: the core gives a code of the three closed sets only.
+        byCode: ans.refusedHeldCalls.byCode.map((one) => ({ code: one.code as RefusedHeldCallCount["code"], calls: Number(one.calls) })),
+      };
+
+      return foundOutcome({ workers, checks, refusedHeldCalls }, ledger);
     },
 
     async drainWorker(worker, drainOptions) {

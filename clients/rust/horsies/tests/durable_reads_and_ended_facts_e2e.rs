@@ -7,8 +7,8 @@
 use std::time::Duration;
 
 use horsies::{
-    ChangeOf, Definitions, DurableFunction, DurableFunctionSpec, Execution, FirstOf1, NoError,
-    PublishedValue, PublishedWaitAnswer, RunEndAnswer, RunStop, RunningSteps, StepError,
+    BoundedWaitAnswer, ChangeOf, Definitions, DurableFunction, DurableFunctionSpec, Execution,
+    NoError, PublishedValue, PublishedWaitAnswer, RunEndAnswer, RunStop, RunningSteps, StepError,
     TestRuntime, TestRuntimeReason, TestSettings, WaitAnswer, WorkflowContext, WorkflowRunId,
 };
 use horsies_test_support::database::TestDatabase;
@@ -61,19 +61,19 @@ impl DurableFunction for Watcher {
         let id: WorkflowRunId = input.parse().expect("the input names a workflow run");
         let target = Sleeper::ref_of(id);
         let read = ctx.state(&target).await.expect("recorded state read");
-        let first = ctx.wait_first((ChangeOf::state(&target),), DAY).await;
-        let FirstOf1::First(Ok(seen)) = first else {
+        let first = ctx.wait(ChangeOf::state(&target), DAY).await;
+        let BoundedWaitAnswer::Member(Ok(seen)) = first else {
             return Ok(format!("state wait gave {first:?}"));
         };
         let next = ctx
-            .wait_first((ChangeOf::state_after(&target, seen.token.clone()),), DAY)
+            .wait(ChangeOf::state_after(&target, seen.token.clone()), DAY)
             .await;
-        let FirstOf1::First(Ok(changed)) = next else {
+        let BoundedWaitAnswer::Member(Ok(changed)) = next else {
             return Ok(format!("state_after wait gave {next:?}"));
         };
-        let end = ctx.wait_first((ChangeOf::end(&target),), DAY).await;
+        let end = ctx.wait(ChangeOf::end(&target), DAY).await;
         let ended = match end {
-            FirstOf1::First(Ok(RunEndAnswer::Ended(Err(StepError::NotCompleted(
+            BoundedWaitAnswer::Member(Ok(RunEndAnswer::Ended(Err(StepError::NotCompleted(
                 not_completed,
             ))))) => {
                 format!(
@@ -143,11 +143,10 @@ impl DurableFunction for StageWatcher {
     async fn run(ctx: WorkflowContext, input: String) -> Result<String, RunStop<NoError>> {
         let id: WorkflowRunId = input.parse().expect("the input names a workflow run");
         let target = Publisher::ref_of(id);
-        match ctx
-            .wait_first((ChangeOf::published(&target, STAGE),), DAY)
-            .await
-        {
-            FirstOf1::First(Ok(seen)) => Ok(format!("{} skipped={}", seen.value, seen.skipped)),
+        match ctx.wait(ChangeOf::published(&target, STAGE), DAY).await {
+            BoundedWaitAnswer::Member(Ok(seen)) => {
+                Ok(format!("{} skipped={}", seen.value, seen.skipped))
+            }
             other => Ok(format!("the wait gave {other:?}")),
         }
     }

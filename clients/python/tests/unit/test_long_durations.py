@@ -65,7 +65,7 @@ def _calls(app: horsies.Horsies) -> dict[str, _TooLong]:
     position = horsies.FeedPosition('EVENT', 1, 9)
     return {
         'send delay': _TooLong(lambda: app.send(_task, 1, delay=longest), 'delay'),
-        'send deadline': _TooLong(lambda: app.send(_task, 1, deadline=horsies.Deadline.every_attempt(start_by=longest)), 'deadline'),
+        'send start_by': _TooLong(lambda: app.send(_task, 1, start_by=horsies.EveryAttempt(longest)), 'start_by'),
         'send key window': _TooLong(lambda: app.send_keyed(_task, 1, key=horsies.Once('k', keep=longest)), 'key.keep'),
         'start deadline': _TooLong(lambda: app.start(_flow, 1, deadline=longest), 'deadline'),
         'wait task': _TooLong(lambda: app.wait(task_run, max_wait=longest), 'max_wait'),
@@ -75,7 +75,7 @@ def _calls(app: horsies.Horsies) -> dict[str, _TooLong]:
         'wait_output': _TooLong(lambda: app.wait_output(task_run, max_wait=longest), 'max_wait'),
         'request_end': _TooLong(lambda: app.request_end(flow_run, window=longest, reason='r'), 'window'),
         'feed.register': _TooLong(lambda: app.feed.register('r', start=horsies.FeedStart.NOW, max_lag=longest), 'max_lag'),
-        'feed.read': _TooLong(lambda: app.feed.read('r', after=position, max_wait=longest), 'max_wait'),
+        'feed.acknowledge_and_read': _TooLong(lambda: app.feed.acknowledge_and_read('r', acknowledge_to=position, max_wait=longest), 'max_wait'),
         'schedules.create': _TooLong(
             lambda: app.schedules.create(
                 's',
@@ -85,9 +85,9 @@ def _calls(app: horsies.Horsies) -> dict[str, _TooLong]:
                 timezone=ZoneInfo('UTC'),
                 catch_up=1,
                 reason='r',
-                deadline_after=longest,
+                start_within=longest,
             ),
-            'deadline_after',
+            'start_within',
         ),
     }
 
@@ -107,8 +107,8 @@ def open_app() -> Iterator[horsies.Horsies]:
 @pytest.mark.parametrize(
     'name',
     [
-        'send delay', 'send deadline', 'send key window', 'start deadline', 'wait task', 'wait workflow', 'wait_change',
-        'wait_published', 'wait_output', 'request_end', 'feed.register', 'feed.read', 'schedules.create',
+        'send delay', 'send start_by', 'send key window', 'start deadline', 'wait task', 'wait workflow', 'wait_change',
+        'wait_published', 'wait_output', 'request_end', 'feed.register', 'feed.acknowledge_and_read', 'schedules.create',
     ],
 )
 def test_a_length_above_the_wire_count_is_refused_with_its_argument(app: horsies.Horsies, name: str) -> None:

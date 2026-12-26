@@ -237,13 +237,13 @@ export function program(mode: Mode): Program {
       throw new Error(`reserve step ended ${reserved.kind}`);
     }
 
-    const first = await ctx.waitFirst(
-      [PaymentConfirmed.arrival({ matchKey: value.orderId })],
+    const first = await ctx.wait(
+      PaymentConfirmed.arrival({ matchKey: value.orderId }),
       { until: Duration.seconds(value.paymentWindowSeconds) },
     );
 
-    if (first.kind === "FIRST") {
-      await ctx.reply(first.value, { recordedAt: await ctx.now() });
+    if (first.kind === "SIGNAL_RECEIVED") {
+      await ctx.reply(first, { recordedAt: await ctx.now() });
     } else if (first.kind === "TIME_REACHED") {
       const released = await ctx.runStep(releaseStock, order);
 
@@ -350,12 +350,12 @@ export function program(mode: Mode): Program {
   const errAfterStartBody = implement(errAfterStart, async (ctx, value) => {
     await ctx.startStep(openStep, value);
 
-    const first = await ctx.waitFirst(
-      [PaymentConfirmed.arrival({ matchKey: value.orderId })],
+    const first = await ctx.wait(
+      PaymentConfirmed.arrival({ matchKey: value.orderId }),
       { until: Duration.seconds(PAID_ORDER_WINDOW_SECONDS) },
     );
 
-    if (first.kind === "FIRST") {
+    if (first.kind === "SIGNAL_RECEIVED") {
       return err(ShippingFailed({ orderId: value.orderId }));
     }
 

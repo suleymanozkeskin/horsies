@@ -387,8 +387,12 @@ pub(crate) const DUE_MICROS: i64 = 4_102_444_800_000_000;
 
 /// The members that make an item of a batch refused, each with the code and
 /// the field of the check: a value outside its bound, and `deadline`, which is
-/// at the due time [`DUE_MICROS`] and so not after it.
-pub(crate) fn refused_item_members(deadline: &Value) -> [(Value, &'static str, &'static str); 5] {
+/// at the due time [`DUE_MICROS`] and so not after it. `deadline_field` is the
+/// name that a refusal gives the member `deadline` of the item.
+pub(crate) fn refused_item_members(
+    deadline: &Value,
+    deadline_field: &'static str,
+) -> [(Value, &'static str, &'static str); 5] {
     [
         (json!({ "priority": 0 }), "COUNT_OUT_OF_RANGE", "priority"),
         (
@@ -412,7 +416,7 @@ pub(crate) fn refused_item_members(deadline: &Value) -> [(Value, &'static str, &
                 "deadline": deadline,
             }),
             "DEADLINE_NOT_AFTER_DUE_TIME",
-            "deadline",
+            deadline_field,
         ),
     ]
 }

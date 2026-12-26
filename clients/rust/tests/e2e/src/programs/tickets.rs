@@ -14,10 +14,10 @@ use std::time::Duration;
 use horsies::blocking;
 use horsies::{
     Attempt, AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec, BlockingTask,
-    BlockingTaskSpec, DefinitionRef, Definitions, DurableFunction, DurableFunctionCall,
-    DurableFunctionSpec, DurableRunRef, Execution, FirstOf1, HorsiesError, MatchKeyRequired,
-    NoError, RunStop, Signal, Task, TaskRunId, TaskRunRef, TaskSpec, Worker, WorkflowContext,
-    WorkflowRunId,
+    BlockingTaskSpec, BoundedWaitAnswer, DefinitionRef, Definitions, DurableFunction,
+    DurableFunctionCall, DurableFunctionSpec, DurableRunRef, Execution, HorsiesError,
+    MatchKeyRequired, NoError, RunStop, Signal, Task, TaskRunId, TaskRunRef, TaskSpec, Worker,
+    WorkflowContext, WorkflowRunId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -205,14 +205,14 @@ macro_rules! async_program {
                     let mut texts: Vec<String> = Vec::new();
                     for number in 1..=REPLIES_PER_TICKET {
                         let text = match ctx
-                            .wait_first(
-                                (CUSTOMER_REPLY.arrival_matching(&input.ticket_id),),
+                            .wait(
+                                CUSTOMER_REPLY.arrival_matching(&input.ticket_id),
                                 REPLY_WINDOW,
                             )
                             .await
                         {
-                            FirstOf1::First(received) => received.payload.text,
-                            FirstOf1::TimeReached(_reached) => {
+                            BoundedWaitAnswer::Member(received) => received.payload.text,
+                            BoundedWaitAnswer::TimeReached(_reached) => {
                                 return Err(TicketError::NoReply {
                                     ticket_id: input.ticket_id,
                                 }
@@ -283,9 +283,9 @@ impl DurableFunction for TakeNotes {
                 Some(key) => KEYED_CUSTOMER_NOTE.arrival_matching(key),
                 None => CUSTOMER_NOTE.arrival(),
             };
-            match ctx.wait_first((arrival,), BUFFERED_NOTE_WINDOW).await {
-                FirstOf1::First(received) => texts.push(received.payload.text),
-                FirstOf1::TimeReached(_) => {
+            match ctx.wait(arrival, BUFFERED_NOTE_WINDOW).await {
+                BoundedWaitAnswer::Member(received) => texts.push(received.payload.text),
+                BoundedWaitAnswer::TimeReached(_) => {
                     return Err(TicketError::NoReply { ticket_id }.into());
                 }
             }
@@ -373,12 +373,12 @@ pub mod shared_thread {
             let _opened = ctx.run_step(OpenTicket::step_call(input.clone()))?;
             let mut texts: Vec<String> = Vec::new();
             for number in 1..=REPLIES_PER_TICKET {
-                let text = match ctx.wait_first(
-                    (CUSTOMER_REPLY.arrival_matching(&input.ticket_id),),
+                let text = match ctx.wait(
+                    CUSTOMER_REPLY.arrival_matching(&input.ticket_id),
                     REPLY_WINDOW,
                 ) {
-                    FirstOf1::First(received) => received.payload.text,
-                    FirstOf1::TimeReached(_reached) => {
+                    BoundedWaitAnswer::Member(received) => received.payload.text,
+                    BoundedWaitAnswer::TimeReached(_reached) => {
                         return Err(TicketError::NoReply {
                             ticket_id: input.ticket_id,
                         }

@@ -10,10 +10,10 @@ use std::convert::Infallible;
 use std::time::Duration;
 
 use horsies::{
-    AllOf, Attempt, AttemptStop, Definitions, DurableFunction, DurableFunctionCall,
-    DurableFunctionSpec, DurableRunRef, Execution, FirstOf1, Graph, GraphBuilder, GraphCall,
-    GraphEnd, GraphRunRef, GraphSpec, MatchKeyRequired, NoError, RunStop, Signal, StepError, Task,
-    TaskCall, TaskRunRef, TaskSpec, Worker, WorkflowContext,
+    AllOf, Attempt, AttemptStop, BoundedWaitAnswer, Definitions, DurableFunction,
+    DurableFunctionCall, DurableFunctionSpec, DurableRunRef, Execution, Graph, GraphBuilder,
+    GraphCall, GraphEnd, GraphRunRef, GraphSpec, MatchKeyRequired, NoError, RunStop, Signal,
+    StepError, Task, TaskCall, TaskRunRef, TaskSpec, Worker, WorkflowContext,
 };
 use serde::{Deserialize, Serialize};
 
@@ -142,11 +142,11 @@ impl DurableFunction for Fulfil {
 
     async fn run(ctx: WorkflowContext, input: OrderRef) -> Result<Done, RunStop<NoError>> {
         match ctx
-            .wait_first((PAID.arrival_matching(&input.order_id),), PAID_WINDOW)
+            .wait(PAID.arrival_matching(&input.order_id), PAID_WINDOW)
             .await
         {
-            FirstOf1::First(_received) => {}
-            FirstOf1::TimeReached(_reached) => {
+            BoundedWaitAnswer::Member(_received) => {}
+            BoundedWaitAnswer::TimeReached(_reached) => {
                 panic!("{}: no Paid signal within the bound", input.order_id)
             }
         }

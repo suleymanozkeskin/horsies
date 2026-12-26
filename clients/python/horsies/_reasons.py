@@ -391,7 +391,7 @@ class CallName(Enum):
     RERUN = 'RERUN'
     REPEAT = 'REPEAT'
     RUN_FOR_KEY = 'RUN_FOR_KEY'
-    CALL_ANSWER = 'CALL_ANSWER'
+    HELD_ANSWER = 'HELD_ANSWER'
     WAIT = 'WAIT'
     WAIT_CHANGE = 'WAIT_CHANGE'
     WAIT_PUBLISHED = 'WAIT_PUBLISHED'
@@ -729,7 +729,7 @@ type LostReplyCallAgain = LostReply[Literal[RetryCondition.SAME_CALL_AGAIN]]
 
 @final
 class OutcomeUnknowable(_RetryReconcileByIds):
-    """Only from `app.repeat` and `app.call_answer`: retention removed the record of the first call, so no call can
+    """Only from `app.repeat` and `app.held_answer`: retention removed the record of the first call, so no call can
     tell whether it committed. Reconcile by `run_ids`."""
 
     __slots__ = ('_run_ids',)
@@ -1379,7 +1379,7 @@ class GraphNotBuiltYet(_RetryAfterTargetStateChange):
 
 @final
 class FeedGap(_RetryNever):
-    """`feed.read`: retention dropped unread events; resume from `lowest_position`."""
+    """`feed.acknowledge_and_read`: retention dropped unread events; resume from `lowest_position`."""
 
     __slots__ = ('_lowest_position',)
     def __init__(self, *, lowest_position: FeedPosition, subject: ReasonSubject, detail: str) -> None:
@@ -1408,7 +1408,7 @@ class FeedReaderNotRegistered(_RetryAfterTargetStateChange):
 
 @final
 class FeedPositionAheadOfReader(_RetryAfterCallChange):
-    """`feed.read`: `after` is a position that the feed does not have: past its last event, or past the last event of
+    """`feed.acknowledge_and_read`: `acknowledge_to` is a position that the feed does not have: past its last event, or past the last event of
     its group (a position of another database, or one saved before a restore)."""
 
     __slots__ = ()
@@ -1662,6 +1662,7 @@ class CheckProblemCode(StrEnum):
     SINK_NODE_NOT_IN_END_JOIN = 'SINK_NODE_NOT_IN_END_JOIN'
     OUTPUT_NODE_NOT_REQUIRED_BY_END_JOIN = 'OUTPUT_NODE_NOT_REQUIRED_BY_END_JOIN'
     RUN_LIMIT_KEY_OF_ANOTHER_INPUT = 'RUN_LIMIT_KEY_OF_ANOTHER_INPUT'
+    RUN_LIMIT_KEY_FIELD_NOT_TEXT_OR_INTEGER = 'RUN_LIMIT_KEY_FIELD_NOT_TEXT_OR_INTEGER'
     RUN_LIMIT_WAIT_CYCLE = 'RUN_LIMIT_WAIT_CYCLE'
     LIMITED_WORKFLOW_WITHOUT_DEADLINE = 'LIMITED_WORKFLOW_WITHOUT_DEADLINE'
     SIGNAL_NAME_RESERVED = 'SIGNAL_NAME_RESERVED'
@@ -1809,3 +1810,17 @@ class CheckProblemCode(StrEnum):
     'A body or a graph builder declares `other_targets` and has a call whose step, child or node target the check cannot\n    name: a finding that names the call, because a missing entry of `other_targets` quarantines the run.'
     STOP_REQUEST_NOT_READ = 'STOP_REQUEST_NOT_READ'
     'A task leaves a stop request to its body (`LEAVE_TO_BODY`), and the check finds no `stop_request` call in the\n    body: a finding, because such a body runs to its end after a cancel.'
+    WAIT_MEMBER_NAME_REPEATED = 'WAIT_MEMBER_NAME_REPEATED'
+    'Two members of one `wait_first` have the same name, so the answer cannot say which of them came first.'
+    WAIT_MEMBER_NAME_NOT_LITERAL = 'WAIT_MEMBER_NAME_NOT_LITERAL'
+    'The name of a member of a `wait_first` is a computed value; write it as a text in the call.'
+    WAIT_MEMBER_NAME_EMPTY = 'WAIT_MEMBER_NAME_EMPTY'
+    'The name of a member of a `wait_first` is an empty text.'
+    WAIT_MEMBER_NAME_NOT_IDENTIFIER = 'WAIT_MEMBER_NAME_NOT_IDENTIFIER'
+    'The name of a member of a `wait_first` is no identifier: an ASCII letter or `_` first, then ASCII letters, digits\n    or `_`, and not `_` alone.'
+    WAIT_MEMBER_COUNT_ABOVE_MAXIMUM = 'WAIT_MEMBER_COUNT_ABOVE_MAXIMUM'
+    'A `wait_first` has more than 8 members in the call. `wait_first_list` takes a list of up to 10,000.'
+    WAIT_MEMBER_LIST_NOT_LITERAL = 'WAIT_MEMBER_LIST_NOT_LITERAL'
+    'A `wait_first` takes its members from a list (`*members`). `wait_first_list` waits for a list.'
+    HELD_CALLS_REFUSED = 'HELD_CALLS_REFUSED'
+    'Held calls were refused at their apply in the last 24 hours: a finding of `check --live` with the count of each code.'

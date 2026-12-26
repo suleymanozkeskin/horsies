@@ -142,7 +142,7 @@ describe("a length with a part below one microsecond, in the other call families
     });
   });
 
-  test("schedules.create and feed.register answer InvalidCall, and the wait of feed.read is rounded up", async () => {
+  test("schedules.create and feed.register answer InvalidCall, and the wait of feed.acknowledgeAndRead is rounded up", async () => {
     await withRuntime("fraction_subs", async (rt) => {
       const created = await rt.app.schedules.create({
         name: "frac",
@@ -152,14 +152,14 @@ describe("a length with a part below one microsecond, in the other call families
         timezone: "UTC",
         catchUp: 1,
         reason: "fraction",
-        deadlineAfter: FRACTION,
+        startWithin: FRACTION,
       });
 
       assert.equal(created.kind, "SCHEDULE_NOT_CREATED");
 
       if (created.kind === "SCHEDULE_NOT_CREATED") {
         assert.equal(created.reason.kind, "INVALID_CALL");
-        assert.equal(created.reason.field, "deadlineAfter");
+        assert.equal(created.reason.field, "startWithin");
       }
 
       const position = await rt.app.feed.currentPosition();
@@ -179,7 +179,7 @@ describe("a length with a part below one microsecond, in the other call families
         assert.equal(registered.reason.field, "maxLag");
       }
 
-      const read = await rt.app.feed.read("r", { after: position.value, maxWait: FRACTION });
+      const read = await rt.app.feed.acknowledgeAndRead("r", { acknowledgeTo: position.value, maxWait: FRACTION });
 
       assert.equal(read.kind, "NOT_READ");
 

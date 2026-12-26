@@ -589,8 +589,9 @@ async fn an_oversized_row_before_a_refusal_closes_its_connection_on_return() {
 
 /// Each connection that leaves for its payload counts once in the tally of
 /// its core handle: two oversized statements on one checkout count once, a
-/// connection within the limit counts nothing, and the pools of a reopen
-/// count in the same tally.
+/// connection within the limit counts nothing, and the pool of the database
+/// steps of the handle counts in the same tally. A closed handle opens no
+/// connection again and keeps its tally.
 #[tokio::test]
 async fn each_eviction_counts_once_in_the_tally_of_its_handle() {
     let database = TestDatabase::create_empty().await;
@@ -616,14 +617,22 @@ async fn each_eviction_counts_once_in_the_tally_of_its_handle() {
     assert_eq!(handle.oversized_evictions(), 2);
     drop(open);
 
-    let _closed = handle.close().await;
-    let reopened = handle.pools().expect("the pools of the reopened handle");
-    let mut after = checkout(reopened.main()).await;
-    send_text(&mut after, reopened.main(), above).await;
-    drop(after);
+    let steps = handle
+        .database_step_pool(NonZeroU32::MIN, false)
+        .expect("the pool of the database steps");
+    let mut step = checkout(&steps).await;
+    send_text(&mut step, &steps, above).await;
+    drop(step);
     assert_eq!(handle.oversized_evictions(), 3);
-    drop(reopened);
+    steps.close();
+
     let _closed = handle.close().await;
+    let closed = handle.pools().expect("the closed pools");
+    assert!(matches!(
+        closed.main().checkout(CheckoutClass::Batch).await,
+        Err(CheckoutFailure::PoolClosed { .. })
+    ));
+    assert_eq!(handle.oversized_evictions(), 3);
     database.drop().await;
 }
 

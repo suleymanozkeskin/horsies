@@ -103,7 +103,7 @@ impl SeparateOutbox {
     }
 }
 
-/// The state of a deferred call that `call_answer` answers.
+/// The state of a held call that `call_answer` answers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CallAnswerState {
     /// The call committed and was applied; this is its own answer.
@@ -119,7 +119,7 @@ pub enum CallAnswerState {
     NotCommitted,
 }
 
-/// The answer of the deferred call `call`.
+/// The answer of the held call `call`.
 #[derive(Debug, Clone)]
 pub struct CallAnswer {
     pub call: DeferredCallRecord,
@@ -128,7 +128,7 @@ pub struct CallAnswer {
 
 fn answer_site() -> CallSite {
     CallSite {
-        call: CallName::CallAnswer,
+        call: CallName::HeldAnswer,
         access: StatementAccess::ReadOnly,
         lost_reply: LostReplyRepair::ReadOnly,
     }
@@ -604,14 +604,14 @@ async fn state_of(
             )?;
             Err(Failure::refused(
                 kind,
-                "the apply of the deferred call refused it",
+                "the apply of the held call refused it",
             ))
         }
         CallAnswerOutcome::OutcomeUnknowable(reason) => Err(Failure::refused(
             RefusalKind::OutcomeUnknowable {
                 run_ids: RunsToReconcile::Runs(run_ids_of(call)?),
             },
-            &format!("the record of the deferred call is gone: {reason:?}"),
+            &format!("the record of the held call is gone: {reason:?}"),
         )),
     }
 }
@@ -619,7 +619,7 @@ async fn state_of(
 impl sealed::Sealed for CallAnswer {}
 
 impl CoreOperation for CallAnswer {
-    const CALL: CallName = CallName::CallAnswer;
+    const CALL: CallName = CallName::HeldAnswer;
     /// `CallAnswerError`: `Refused(CallApplyRefusal)`, `ApplyRefused`,
     /// `OutcomeUnknowable`, `DeployError`, `TransientError`.
     const REFUSALS: &'static [RefusalCode] = crate::refusal_set![

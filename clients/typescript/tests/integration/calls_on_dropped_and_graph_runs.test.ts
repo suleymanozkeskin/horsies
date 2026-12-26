@@ -9,7 +9,7 @@ import { Client } from "pg";
 
 import {
   AllOf,
-  DeferredCall,
+  HeldCall,
   Definitions,
   Duration,
   DurableRunRef,
@@ -149,7 +149,7 @@ const DEFINITIONS = Definitions({
   ],
   workflows: [
     implement(RECEIVER, async (ctx, input) => {
-      ignore(await ctx.waitFirst([GO.arrival()], { until: Duration.hours(12) }));
+      ignore(await ctx.wait(GO.arrival(),{ until: Duration.hours(12) }));
 
       return ok(input);
     }),
@@ -287,7 +287,7 @@ describe("calls on a run that retention dropped and on a graph run", () => {
         const held = assertKind(assertKind(committed, "COMMITTED").value, "SIGNAL_HELD");
 
         await idle(rt);
-        assertNamesTheDrop(await rt.app.callAnswer(held.call));
+        assertNamesTheDrop(await rt.app.heldAnswer(held.call));
       } finally {
         await pg.end();
       }
@@ -302,11 +302,11 @@ describe("calls on a run that retention dropped and on a graph run", () => {
       await idle(rt);
 
       const output = assertOk(await rt.app.wait(sender.run, { maxWait: Duration.seconds(5) }));
-      const call = assertOk(DeferredCall.parse(output.held));
+      const call = assertOk(HeldCall.parse(output.held));
 
       assert.ok(call.kind === "SIGNAL", call.kind);
       await idle(rt);
-      assertNamesTheDrop(await rt.app.callAnswer(call));
+      assertNamesTheDrop(await rt.app.heldAnswer(call));
     });
   });
 

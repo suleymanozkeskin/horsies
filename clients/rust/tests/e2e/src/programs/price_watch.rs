@@ -13,10 +13,10 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use horsies::{
-    Attempt, AttemptStop, ChangeOf, ChangeToken, Cluster, DefinitionRef, Definitions,
-    DurableFunction, DurableFunctionCall, DurableFunctionSpec, DurableRunRef, Execution, FirstOf1,
-    NoError, PublishedValue, RunEndAnswer, RunStop, StepError, Task, TaskRunId, TaskRunRef,
-    TaskSpec, Worker, WorkflowContext,
+    Attempt, AttemptStop, BoundedWaitAnswer, ChangeOf, ChangeToken, Cluster, DefinitionRef,
+    Definitions, DurableFunction, DurableFunctionCall, DurableFunctionSpec, DurableRunRef,
+    Execution, NoError, PublishedValue, RunEndAnswer, RunStop, StepError, Task, TaskRunId,
+    TaskRunRef, TaskSpec, Worker, WorkflowContext,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -259,23 +259,23 @@ macro_rules! async_program {
                     let feed = sent.run;
                     let mut quotes: Vec<i64> = Vec::new();
                     let first_seen = match ctx
-                        .wait_first((ChangeOf::published(&feed, QUOTE),), WAIT_WINDOW)
+                        .wait(ChangeOf::published(&feed, QUOTE), WAIT_WINDOW)
                         .await
                     {
-                        FirstOf1::First(Ok(seen)) => seen,
+                        BoundedWaitAnswer::Member(Ok(seen)) => seen,
                         other => panic!("quote change wait gave an unexpected answer: {other:?}"),
                     };
                     quotes.push(first_seen.value);
                     let mut token: ChangeToken = first_seen.token;
                     for _ in 1..QUOTE_COUNT {
                         let seen = match ctx
-                            .wait_first(
-                                (ChangeOf::published_after(&feed, QUOTE, token.clone()),),
+                            .wait(
+                                ChangeOf::published_after(&feed, QUOTE, token.clone()),
                                 WAIT_WINDOW,
                             )
                             .await
                         {
-                            FirstOf1::First(Ok(seen)) => seen,
+                            BoundedWaitAnswer::Member(Ok(seen)) => seen,
                             other => {
                                 panic!("quote change wait gave an unexpected answer: {other:?}")
                             }
@@ -290,19 +290,15 @@ macro_rules! async_program {
                         .await
                         .unwrap_or_else(|reason| panic!("start refused: {reason:?}"));
                     let peer_run = started.run;
-                    match ctx
-                        .wait_first((ChangeOf::state(&peer_run),), WAIT_WINDOW)
-                        .await
-                    {
-                        FirstOf1::First(Ok(_seen)) => {}
+                    match ctx.wait(ChangeOf::state(&peer_run), WAIT_WINDOW).await {
+                        BoundedWaitAnswer::Member(Ok(_seen)) => {}
                         other => panic!("state wait gave an unexpected answer: {other:?}"),
                     }
-                    let peer_out = match ctx
-                        .wait_first((ChangeOf::end(&peer_run),), WAIT_WINDOW)
-                        .await
-                    {
-                        FirstOf1::First(Ok(RunEndAnswer::Ended(Ok(peer_out)))) => peer_out,
-                        FirstOf1::First(Ok(other)) => {
+                    let peer_out = match ctx.wait(ChangeOf::end(&peer_run), WAIT_WINDOW).await {
+                        BoundedWaitAnswer::Member(Ok(RunEndAnswer::Ended(Ok(peer_out)))) => {
+                            peer_out
+                        }
+                        BoundedWaitAnswer::Member(Ok(other)) => {
                             panic!("end wait gave an unexpected end: {other:?}")
                         }
                         other => panic!("end wait gave an unexpected answer: {other:?}"),

@@ -28,7 +28,7 @@ async function kindsOfChildren(app: H.Horsies, workerPid: number): Promise<Map<n
       const facts = harness.liveWorkerFacts(health.value).find((worker) => worker.pid === workerPid);
 
       return facts !== undefined && facts.childProcesses.length === CHILDREN
-        ? new Map(facts.childProcesses.map((child) => [child.pid, child.mode]))
+        ? new Map(facts.childProcesses.map((child) => [child.pid, child.execution]))
         : undefined;
     },
     { bound: helpersJ.SNAPSHOT_BOUND, what: `the ${String(CHILDREN)} child processes of worker ${String(workerPid)}` },

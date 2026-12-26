@@ -118,8 +118,8 @@ def program(mode: Mode) -> Program:
                     return failure
         if value.plan is Plan.ENDS_UNASKED:
             return horsies.Ok(Sold(item=value.item))
-        match await ctx.wait_first(Quote.arrival(), until=QUOTE_WINDOW):
-            case horsies.First(horsies.SignalReceived() as received):
+        match await ctx.wait(Quote.arrival(), until=QUOTE_WINDOW):
+            case horsies.SignalReceived() as received:
                 match await ctx.run_step(price, item):
                     case horsies.Completed():
                         await ctx.reply(received, offer_for(value.item))
@@ -127,8 +127,8 @@ def program(mode: Mode) -> Program:
                         return failure
             case horsies.TimeReached():
                 return horsies.Ok(Sold(item=value.item))
-        match await ctx.wait_first(Quote.arrival(), until=QUOTE_WINDOW):
-            case horsies.First(horsies.SignalReceived()):
+        match await ctx.wait(Quote.arrival(), until=QUOTE_WINDOW):
+            case horsies.SignalReceived():
                 return horsies.Ok(Sold(item=value.item))
             case horsies.TimeReached():
                 return horsies.Ok(Sold(item=value.item))
@@ -147,8 +147,8 @@ def program(mode: Mode) -> Program:
                 pass
             case horsies.NotSignaled() as failure:
                 return failure
-        match await ctx.wait_first(horsies.ChangeOf.reply(sent), until=QUOTE_WINDOW):
-            case horsies.First(horsies.Replied(value=offer)):
+        match await ctx.wait(horsies.ChangeOf.reply(sent), until=QUOTE_WINDOW):
+            case horsies.Replied(value=offer):
                 return horsies.Ok(offer)
             case _:
                 return horsies.Err(NoOffer(item=value.label))
@@ -167,8 +167,8 @@ def program(mode: Mode) -> Program:
                 pass
             case _:
                 return horsies.Err(NoOffer(item=value.label))
-        match await ctx.wait_first(horsies.ChangeOf.reply(sent), until=QUOTE_WINDOW):
-            case horsies.First(horsies.Replied(value=offer)):
+        match await ctx.wait(horsies.ChangeOf.reply(sent), until=QUOTE_WINDOW):
+            case horsies.Replied(value=offer):
                 return horsies.Ok(offer)
             case _:
                 return horsies.Err(NoOffer(item=value.label))

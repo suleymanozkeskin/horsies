@@ -14,12 +14,12 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use horsies::{
-    BatchSendOutcome, BatchStartOutcome, BatchStartReason, Client, Config, Database, Definitions,
-    InvalidConfig, KeyedBatchSendReason, KeyedBatchStartReason, KeyedSendOutcome, KeyedSendReason,
-    KeyedStartOutcome, KeyedStartReason, SendBatchKeyedTransient, SendKeyedTransient, SendOutcome,
+    BatchSendOutcome, BatchStartOutcome, BatchStartReason, BatchStartTransient, Client, Config,
+    Database, Definitions, InvalidConfig, KeyedBatchSendReason, KeyedBatchSendTransient,
+    KeyedBatchStartReason, KeyedBatchStartTransient, KeyedSendOutcome, KeyedSendReason,
+    KeyedSendTransient, KeyedStartOutcome, KeyedStartReason, KeyedStartTransient, SendOutcome,
     SendReason, SendTransient, SignalOrStartOutcome, SignalOrStartReason, SignalOrStartTransient,
-    StartBatchKeyedTransient, StartBatchTransient, StartKeyedTransient, StartOutcome, StartReason,
-    StartTransient, WorkerEntry, WorkerId, WorkerStateCode,
+    StartOutcome, StartReason, StartTransient, WorkerEntry, WorkerId, WorkerStateCode,
 };
 use horsies_program_test_support::database::ScratchDatabase;
 use horsies_program_test_support::error::SupportError;
@@ -794,7 +794,7 @@ pub async fn wait_child_modes(
                 let known: BTreeMap<u32, horsies::ExecutionKind> = facts
                     .child_processes
                     .iter()
-                    .map(|child| (child.pid, child.mode))
+                    .map(|child| (child.pid, child.execution))
                     .collect();
                 let all_match = pids.iter().all(|pid| known.get(pid).copied() == Some(mode));
                 return all_match.then_some(());
@@ -844,7 +844,7 @@ impl<R> RangeOutcome for KeyedSendOutcome<R> {
     fn is_id_range_not_open(&self) -> bool {
         match self {
             KeyedSendOutcome::NotSent(KeyedSendReason::TransientError(reason)) => {
-                reason.code == SendKeyedTransient::IdRangeNotOpen
+                reason.code == KeyedSendTransient::IdRangeNotOpen
             }
             KeyedSendOutcome::NotSent(_)
             | KeyedSendOutcome::Sent(_)
@@ -858,7 +858,7 @@ impl<R> RangeOutcome for KeyedStartOutcome<R> {
     fn is_id_range_not_open(&self) -> bool {
         match self {
             KeyedStartOutcome::NotStarted(KeyedStartReason::TransientError(reason)) => {
-                reason.code == StartKeyedTransient::IdRangeNotOpen
+                reason.code == KeyedStartTransient::IdRangeNotOpen
             }
             KeyedStartOutcome::NotStarted(_)
             | KeyedStartOutcome::Started(_)
@@ -887,7 +887,7 @@ impl<R, M> RangeOutcome for BatchSendOutcome<R, KeyedBatchSendReason, M> {
     fn is_id_range_not_open(&self) -> bool {
         match self {
             BatchSendOutcome::NotSent(KeyedBatchSendReason::TransientError(reason)) => {
-                reason.code == SendBatchKeyedTransient::IdRangeNotOpen
+                reason.code == KeyedBatchSendTransient::IdRangeNotOpen
             }
             BatchSendOutcome::NotSent(_)
             | BatchSendOutcome::BatchSent(_)
@@ -900,7 +900,7 @@ impl<R, M> RangeOutcome for BatchStartOutcome<R, BatchStartReason, M> {
     fn is_id_range_not_open(&self) -> bool {
         match self {
             BatchStartOutcome::NotStarted(BatchStartReason::TransientError(reason)) => {
-                reason.code == StartBatchTransient::IdRangeNotOpen
+                reason.code == BatchStartTransient::IdRangeNotOpen
             }
             BatchStartOutcome::NotStarted(_)
             | BatchStartOutcome::BatchStarted(_)
@@ -913,7 +913,7 @@ impl<R, M> RangeOutcome for BatchStartOutcome<R, KeyedBatchStartReason, M> {
     fn is_id_range_not_open(&self) -> bool {
         match self {
             BatchStartOutcome::NotStarted(KeyedBatchStartReason::TransientError(reason)) => {
-                reason.code == StartBatchKeyedTransient::IdRangeNotOpen
+                reason.code == KeyedBatchStartTransient::IdRangeNotOpen
             }
             BatchStartOutcome::NotStarted(_)
             | BatchStartOutcome::BatchStarted(_)

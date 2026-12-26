@@ -1,6 +1,7 @@
 // Horsies application runtime: static `check`, native host callbacks,
 // `createHorsiesApp`, and `Horsies.create`.
 
+import { STORED_VALUE_MAXIMUM } from "../_catalog/defaults.ts";
 import { withChildStartHook } from "./child_start_hook.ts";
 import { applyLogFormat } from "./log_format.ts";
 import { readSeatMarker } from "./seat_marker.ts";
@@ -15,14 +16,14 @@ import { codecRootOfText } from "./codec_root.ts";
 import { workerEntryOf, type ProcessCommand } from "./worker_entry.ts";
 import { firstRefusedArgument, refusedReply, type CheckedArguments } from "./call_arguments.ts";
 import { firstItemRefusal, firstSendOptionRefusal } from "./send_option_checks.ts";
-import { runLimitWireOf } from "./run_limit_key.ts";
+import { runLimitOrRefusal } from "./run_limit_key.ts";
 import { readThrown } from "../thrown-facts.ts";
 import { whileRunning } from "./detached_failures.ts";
 import { logThrown, runOfOccupant } from "./thrown_log.ts";
 import { withLeftWork } from "./left_work.ts";
 import { definitionTextProblems } from "./definition_texts.ts";
 import { configProblemOf, definitionDefaultsOf, problemsOfRefusedCheck } from "./native_problems.ts";
-import { deadlineFact, matchKeyOnWire, onceFact, retentionFact } from "./definitions.ts";
+import { startByFact, matchKeyOnWire, onceFact, retentionFact } from "./definitions.ts";
 import { CLIENT_DEFAULTS } from "../_catalog/defaults.ts";
 import {
   decodeCallAnswerAnswer,
@@ -128,7 +129,6 @@ import type {
   SendTaskReqItemDue,
   SendTaskReqItemKey,
   SendTaskReqItemRetention,
-  SendTaskReqItemRunLimit,
   SignalOrStartWorkflowAns,
   SignalWorkflowAns,
   StartWorkflowBatchReqItemsItem,
@@ -138,8 +138,10 @@ import type {
   WaitWorkflowRunAnsEndedDetail,
   WorkflowRunForKeyAns,
 } from "../_catalog/wire_ops.ts";
-import { bodyOutcomeEndAnswer, encodeReturnedFailedOutcomeCause, judgeBodyEnd, thrownEndText } from "./body_end.ts";
+import { bodyOutcomeEndAnswer, judgeBodyEnd, returnedOutcomeAnswer, thrownEndText } from "./body_end.ts";
 import { LOOP_MARKS_OFF } from "./loop_marks.ts";
+import { WalkWork, atOnce, inTurns } from "./pieces.ts";
+import type { Pieces } from "./pieces.ts";
 import type { LoopMarks } from "./loop_marks.ts";
 import { createAttempt, registerNoWaitAppFactory } from "./attempt.ts";
 import { getAddon, LARGEST_BRIDGE_COUNT, unwrapAsync, unwrapSync, wrapNativeCallback } from "./bridge.ts";
@@ -176,7 +178,6 @@ import type {
   DurableFunctionDefinitionInternal,
   GraphDefinitionInternal,
   PublishedValueInternal,
-  RunLimitInternal,
   SignalDefinitionInternal,
   TaskDefinitionInternal,
   TaskImplementationInternal,
@@ -207,8 +208,8 @@ import {
   workflowRunIdToUuid,
 } from "./ids.ts";
 import type {
-  DeferredCallInternal,
-  DeferredVerb,
+  HeldCallInternal,
+  HeldVerb,
 } from "./ids.ts";
 import { checkSubject, invalidConfig } from "../api/invalid_config.ts";
 import { makeErr, makeOk, makeOutcome } from "../api/outcomes.ts";
@@ -234,7 +235,9 @@ import {
   completed,
   decodeEncodedError,
   decodeEncodedValue,
+  decodeInPieces,
   decodeSchemaBytes,
+  encodeInPieces,
   encodeSchemaBytes,
   endReason,
   notCompleted,
@@ -242,7 +245,8 @@ import {
   reviveDeclaredOrSystemError,
   schemaTypeText,
 } from "./schema.ts";
-import { schemaFailed, schemaOk } from "./schema.ts";
+import { encodeRefusalCode, h, schemaFailed, schemaOk } from "./schema.ts";
+import type { JsonValue } from "../api/types.ts";
 import type { SchemaFailure, SchemaResult } from "./schema.ts";
 import { serializeDatabaseConfig, serializeDefinitions } from "./serialize.ts";
 import { readSourceFile } from "./source_text.ts";
@@ -295,7 +299,7 @@ import type {
   AttemptEndedByHorsies,
   AttemptFacts,
   AttemptFailed,
-  AttemptsReason,
+  AttemptsReadReason,
   BuiltInCode,
   CallName,
   ChangeToken,
@@ -305,7 +309,7 @@ import type {
   ConfigProblem,
   Database,
   DatabaseStepTaskDefinition,
-  Deadline,
+  StartBy,
   DeadlineCause,
   DedupedSignalOrStartOptions,
   Definitions,
@@ -361,13 +365,13 @@ import type {
   AnyDurableRunRef,
   CancelScope,
   CommandOptions,
-  DeferredCall,
+  HeldCall,
   Err,
   DurableRunRef as DurableRunRefOf,
   GraphRunRef as GraphRunRefOf,
   InvalidCall,
   InvalidCallCode,
-  KeyedSendBatchOutcome,
+  KeyedBatchSendOutcome,
   KeyedSendItem,
   KeyedSendOptions,
   QuarantineId,
@@ -376,7 +380,7 @@ import type {
   KeyedStartOptions,
   Repeatable,
   RunningSteps,
-  SendBatchOutcome,
+  BatchSendOutcome,
   SendItem,
   SendOptions,
   SendOutcome,
@@ -842,11 +846,28 @@ export function check(definitions: Definitions): Ok<CheckPassed> | Err<InvalidCo
 /** A body end that the client refuses to encode: the body gave a value that does not fit. No value is stored. */
 interface WireFailure {
   readonly ok: false;
+  readonly kind: "NOT_ENCODED";
   readonly message: string;
 }
 
+/** The data of the declared error `code` is over the stored value bound: the body ends `RESULT_TOO_LARGE`. */
+interface ErrorDataTooLarge {
+  readonly ok: false;
+  readonly kind: "DATA_TOO_LARGE";
+  readonly code: string;
+}
+
 function wireFailure(message: string): WireFailure {
-  return { ok: false, message };
+  return { ok: false, kind: "NOT_ENCODED", message };
+}
+
+/** The end of an attempt whose result or error data is over the stored value bound: nothing of it is sent. */
+function resultTooLargeAnswer(message: string): NativeTaskAnswer {
+  return { kind: "DECLARED_ERROR", errorCode: "RESULT_TOO_LARGE", errorMessage: message };
+}
+
+function errorDataTooLarge(code: string): ErrorDataTooLarge {
+  return { ok: false, kind: "DATA_TOO_LARGE", code };
 }
 
 /** The end of an attempt whose stored input does not decode into the input type. No body runs. */
@@ -868,6 +889,21 @@ function returnNotATaskResultAnswer(message: string): NativeTaskAnswer {
   return { kind: "DECLARED_ERROR", errorCode: "RETURN_NOT_A_TASK_RESULT", errorMessage: message };
 }
 
+/** The bytes of error data that has no schema. `JSON.stringify` gives a `RangeError` for a text past the longest string of the
+ * runtime, and for a value that is nested too deep. The walk of a JSON value then tells which of the two it is. */
+function undeclaredErrorData(fields: Record<string, unknown>): SchemaResult<Uint8Array> {
+  try {
+    return { ok: true, value: UTF8_ENCODER.encode(JSON.stringify(fields)) };
+  } catch (error) {
+    if (error instanceof RangeError) {
+      // SAFETY: `encodeInPieces` checks that each part of the fields is a JSON value, and refuses another one.
+      return atOnce(encodeInPieces(h.json(), fields as JsonValue, new WalkWork(STORED_VALUE_MAXIMUM)));
+    }
+
+    throw error;
+  }
+}
+
 /** The JSON kind of a return value, for a failed declared-type check. */
 function returnValueKind(value: unknown): string {
   if (value === null) {
@@ -877,17 +913,25 @@ function returnValueKind(value: unknown): string {
   return Array.isArray(value) ? "array" : typeof value;
 }
 
-function extractDeclaredErrorForWire(
+/** Whether a value did not encode because its text is too long, and not because it does not fit. */
+function isTooLarge(failure: SchemaFailure): boolean {
+  return failure.kind === "VALUE_TOO_LARGE" || failure.kind === "TEXT_ABOVE_LIMIT";
+}
+
+function* declaredErrorInPieces(
   errorValue: unknown,
   declaredErrors: readonly AnyErrorDefinition[],
-):
+  textLimitBytes: number,
+): Pieces<
   | {
       readonly ok: true;
       readonly errorCode: string;
       readonly errorMessage: string | null;
       readonly errorData: Uint8Array | null;
     }
-  | WireFailure {
+  | WireFailure
+  | ErrorDataTooLarge
+> {
   if (errorValue === null || typeof errorValue !== "object") {
     return wireFailure("declared error value must be an object with a string `kind`");
   }
@@ -918,15 +962,25 @@ function extractDeclaredErrorForWire(
   let errorData: Uint8Array | null = null;
 
   if (matched?._dataSchema !== undefined) {
-    const encoded = encodeSchemaBytes(matched._dataSchema, payloadFields);
+    const encoded = yield* encodeInPieces(matched._dataSchema, payloadFields, new WalkWork(textLimitBytes));
 
     if (!encoded.ok) {
-      return wireFailure(`the data of the declared error ${code} does not fit its schema: ${encoded.error.message}`);
+      return isTooLarge(encoded.error)
+        ? errorDataTooLarge(code)
+        : wireFailure(`the data of the declared error ${code} does not fit its schema: ${encoded.error.message}`);
     }
 
     errorData = encoded.value;
   } else if (hasExtraFields) {
-    errorData = UTF8_ENCODER.encode(JSON.stringify(payloadFields));
+    const data = undeclaredErrorData(payloadFields);
+
+    if (!data.ok) {
+      return isTooLarge(data.error)
+        ? errorDataTooLarge(code)
+        : wireFailure(`the data of the error ${code} cannot be encoded: ${data.error.message}`);
+    }
+
+    errorData = data.value;
   }
 
   const msg = typeof record["message"] === "string" ? record["message"] : null;
@@ -934,19 +988,31 @@ function extractDeclaredErrorForWire(
   return { ok: true, errorCode: code, errorMessage: msg, errorData };
 }
 
-/** Encode a `TaskResult` returned by a task body, DB step body, or test stand-in into `NativeTaskAnswer`. */
+/** Encode a `TaskResult` returned by a task body, DB step body, or test stand-in into `NativeTaskAnswer`. `textLimitBytes`: the most
+ * bytes of the JSON text. It is not the limit that the app declares: the limit that the cluster registered judges the value,
+ * and only the core knows it. */
 export function encodeTaskResultToNativeAnswer(
   result: unknown,
   outputSchema: Schema<unknown>,
   declaredErrors: readonly AnyErrorDefinition[],
   ledger: OutcomeLedger,
+  textLimitBytes?: number,
 ): NativeTaskAnswer {
+  return atOnce(taskResultInPieces(result, outputSchema, declaredErrors, ledger, textLimitBytes));
+}
+
+/** `encodeTaskResultToNativeAnswer` in pieces. */
+export function* taskResultInPieces(
+  result: unknown,
+  outputSchema: Schema<unknown>,
+  declaredErrors: readonly AnyErrorDefinition[],
+  ledger: OutcomeLedger,
+  textLimitBytes: number = STORED_VALUE_MAXIMUM,
+): Pieces<NativeTaskAnswer> {
   const verdict = judgeBodyEnd(result, ledger);
 
   if (verdict.kind === "RETURNED_FAILED_OUTCOME") {
-    const errorData = encodeReturnedFailedOutcomeCause(result);
-
-    return { ...bodyOutcomeEndAnswer(verdict), ...(errorData !== null ? { errorData } : {}) };
+    return returnedOutcomeAnswer(result, verdict);
   }
 
   if (verdict.kind !== "CLEAN") {
@@ -961,20 +1027,28 @@ export function encodeTaskResultToNativeAnswer(
   const rec = result as Record<string, unknown>;
 
   if (rec["kind"] === "OK") {
-    const outBytes = encodeSchemaBytes(outputSchema, rec["value"]);
+    const outBytes = yield* encodeInPieces(outputSchema, rec["value"], new WalkWork(textLimitBytes));
+
+    if (!outBytes.ok && outBytes.error.kind === "TEXT_ABOVE_LIMIT") {
+      return { kind: "DECLARED_ERROR", errorCode: "RESULT_TOO_LARGE", errorMessage: outBytes.error.message };
+    }
 
     if (!outBytes.ok) {
-      return returnTypeMismatchAnswer(`the return value does not fit the declared type: ${outBytes.error.message}, got ${returnValueKind(rec["value"])}`);
+      return outBytes.error.kind === "VALUE_TOO_LARGE"
+        ? resultTooLargeAnswer(`the return value is not stored: ${outBytes.error.message}`)
+        : returnTypeMismatchAnswer(`the return value does not fit the declared type: ${outBytes.error.message}, got ${returnValueKind(rec["value"])}`);
     }
 
     return { kind: "OK", output: outBytes.value };
   }
 
   if (rec["kind"] === "ERR" && "error" in rec) {
-    const declared = extractDeclaredErrorForWire(rec["error"], declaredErrors);
+    const declared = yield* declaredErrorInPieces(rec["error"], declaredErrors, textLimitBytes);
 
     if (!declared.ok) {
-      return returnTypeMismatchAnswer(declared.message);
+      return declared.kind === "DATA_TOO_LARGE"
+        ? resultTooLargeAnswer(`the data of the declared error ${declared.code} is above the stored value limit`)
+        : returnTypeMismatchAnswer(declared.message);
     }
 
     const { errorCode, errorMessage, errorData } = declared;
@@ -1015,13 +1089,23 @@ export function encodeDurableResultToNativeAnswer(
   outputSchema: Schema<unknown>,
   declaredErrors: readonly AnyErrorDefinition[],
   ledger: OutcomeLedger,
+  textLimitBytes?: number,
 ): NativeDurableAnswer {
+  return atOnce(durableResultInPieces(result, outputSchema, declaredErrors, ledger, textLimitBytes));
+}
+
+/** `encodeDurableResultToNativeAnswer` in pieces. `textLimitBytes`: as in `encodeTaskResultToNativeAnswer`. */
+export function* durableResultInPieces(
+  result: unknown,
+  outputSchema: Schema<unknown>,
+  declaredErrors: readonly AnyErrorDefinition[],
+  ledger: OutcomeLedger,
+  textLimitBytes: number = STORED_VALUE_MAXIMUM,
+): Pieces<NativeDurableAnswer> {
   const verdict = judgeBodyEnd(result, ledger);
 
   if (verdict.kind === "RETURNED_FAILED_OUTCOME") {
-    const errorData = encodeReturnedFailedOutcomeCause(result);
-
-    return { ...bodyOutcomeEndAnswer(verdict), ...(errorData !== null ? { errorData } : {}) };
+    return returnedOutcomeAnswer(result, verdict);
   }
 
   if (verdict.kind !== "CLEAN") {
@@ -1073,7 +1157,11 @@ export function encodeDurableResultToNativeAnswer(
   }
 
   if (rec["kind"] === "OK") {
-    const output = encodeSchemaBytes(outputSchema, rec["value"]);
+    const output = yield* encodeInPieces(outputSchema, rec["value"], new WalkWork(textLimitBytes));
+
+    if (!output.ok && isTooLarge(output.error)) {
+      return { kind: "OUTPUT_ABOVE_STORED_MAXIMUM" };
+    }
 
     if (!output.ok) {
       throw new HorsiesDefect("durable body", `the return value does not fit the declared type: ${output.error.message}, got ${returnValueKind(rec["value"])}`);
@@ -1083,7 +1171,11 @@ export function encodeDurableResultToNativeAnswer(
   }
 
   if (rec["kind"] === "ERR" && "error" in rec) {
-    const declared = extractDeclaredErrorForWire(rec["error"], declaredErrors);
+    const declared = yield* declaredErrorInPieces(rec["error"], declaredErrors, textLimitBytes);
+
+    if (!declared.ok && declared.kind === "DATA_TOO_LARGE") {
+      return { kind: "ERROR_DATA_ABOVE_STORED_MAXIMUM", errorCode: declared.code };
+    }
 
     if (!declared.ok) {
       throw new HorsiesDefect("durable body", declared.message);
@@ -1233,7 +1325,7 @@ export async function runTaskBodyAttempt(options: {
   const taskRunId = unwrapSync("attemptMetadata", () => nativeAttempt.metadata()).taskRunId;
 
   try {
-    const decodedInput = decodeSchemaBytes(def._signature.input, input);
+    const decodedInput = await inTurns(decodeInPieces(def._signature.input, input));
 
     if (!decodedInput.ok) {
       return storedInputUnreadableAnswer(decodedInput.error);
@@ -1249,12 +1341,12 @@ export async function runTaskBodyAttempt(options: {
       }
     }
 
-    return encodeTaskResultToNativeAnswer(
-      result,
-      def._signature.output,
-      def._signature.errors ?? [],
-      ledger,
-    );
+    const pieces = taskResultInPieces(result, def._signature.output, def._signature.errors ?? [], ledger);
+
+    // The core counts each piece: a run whose body returned must show progress until its end is written.
+    return await inTurns(pieces, () => {
+      unwrapSync("CoreAttempt.endPathStep", () => nativeAttempt.endPathStep());
+    });
   } catch (err) {
     logThrown(`the body of the task ${JSON.stringify(def.name)} (task run ${attempt.run.toText()}, attempt ${attempt.number})`, err);
 
@@ -1369,7 +1461,7 @@ export function createHostCallbacks(
           const ledger = new OutcomeLedger();
 
           try {
-            const decodedInput = decodeSchemaBytes(def._signature.input, inv.input);
+            const decodedInput = await inTurns(decodeInPieces(def._signature.input, inv.input));
 
             if (!decodedInput.ok) {
               return storedInputUnreadableAnswer(decodedInput.error);
@@ -1379,11 +1471,8 @@ export function createHostCallbacks(
             const callBody = bodyCallerAt(inv.place, loopMarks, false);
             const result = await inDatabaseStep(inv.tx, { valueCodec, ledger }, (tx) => callBody(() => bodyOfTask(impl)(tx, decodedInput.value)));
 
-            return encodeTaskResultToNativeAnswer(
-              result,
-              def._signature.output,
-              def._signature.errors ?? [],
-              ledger,
+            return await inTurns(
+              taskResultInPieces(result, def._signature.output, def._signature.errors ?? [], ledger),
             );
           } catch (err) {
             logThrown(`the body of the database step ${JSON.stringify(def.name)} (${runOfOccupant(inv.place.occupant)})`, err);
@@ -1422,7 +1511,7 @@ export function createHostCallbacks(
 
           return durableBodyAnswer(ledger, code, async () => {
             const meta = unwrapSync("CoreDurableContext.metadata", () => inv.context.metadata());
-            const decodedInput = decodeSchemaBytes(def._signature.input, meta.input);
+            const decodedInput = await inTurns(decodeInPieces(def._signature.input, meta.input));
 
             if (!decodedInput.ok) {
               return unreadableRecordAnswer(new UnreadableRecordSignal("RUN_INPUT", schemaTypeText(def._signature.input), decodedInput.error.message));
@@ -1430,12 +1519,7 @@ export function createHostCallbacks(
 
             const result = await callBody(() => body(ctx, decodedInput.value));
 
-            return encodeDurableResultToNativeAnswer(
-              result,
-              def._signature.output,
-              def._signature.errors ?? [],
-              ledger,
-            );
+            return await inTurns(durableResultInPieces(result, def._signature.output, def._signature.errors ?? [], ledger));
           });
         })
       : null;
@@ -1455,7 +1539,7 @@ export function createHostCallbacks(
           const def = impl._definition as GraphDefinitionInternal<unknown, unknown>;
 
           try {
-            const decodedInput = decodeSchemaBytes(def._signature.input, inv.input);
+            const decodedInput = await inTurns(decodeInPieces(def._signature.input, inv.input));
 
             if (!decodedInput.ok) {
               return {
@@ -1646,19 +1730,19 @@ function encodeDueOption(delay: Duration | Date | Instant | undefined): SendTask
   return { kind: "after", delay: durationToMicros(delay, "delay") };
 }
 
-export function encodeTaskDeadlineOption(deadline: Deadline | undefined): SendTaskReqItemDeadline | null {
-  if (deadline === undefined) {
+export function encodeTaskDeadlineOption(startBy: StartBy | undefined): SendTaskReqItemDeadline | null {
+  if (startBy === undefined) {
     return null;
   }
 
-  const fact = deadlineFact(deadline);
+  const fact = startByFact(startBy);
   const scope = fact.scope === "BEFORE_EVERY_ATTEMPT" ? "every_attempt" : "first_attempt";
 
   if (fact.kind === "AT") {
     return { kind: "at", at: timeToMicros(fact.instant), scope };
   }
 
-  return { kind: "after_due", after: durationToMicros(fact.duration, "deadline"), scope };
+  return { kind: "after_due", after: durationToMicros(fact.duration, "startBy"), scope };
 }
 
 function encodeWorkflowDeadlineOption(
@@ -1685,13 +1769,6 @@ export function encodeOnceOption(key: Once | undefined): SendTaskReqItemKey | nu
   return fact.keep.kind === "FOREVER"
     ? { key: fact.key, keep: { kind: "forever" } }
     : { key: fact.key, keep: { kind: "window", keep: durationToMicros(fact.keep.duration, "key.keep") } };
-}
-
-function encodeRunLimitOption(
-  limit: RunLimitInternal | undefined,
-  input: unknown,
-): SendTaskReqItemRunLimit | null {
-  return limit === undefined ? null : runLimitWireOf(limit, input, "send");
 }
 
 type WireOriginLike =
@@ -1781,7 +1858,7 @@ function decodeTaskStateAnswerRecord(ans: ReadTaskStateAns): TaskRunFacts {
     origin: decodeWireOriginStruct(run.origin),
     sentAt: microsToInstant(run.sentAt),
     dueAt: microsToInstant(run.dueAt),
-    ...(run.deadline !== null ? { deadline: microsToInstant(run.deadline) } : {}),
+    ...(run.deadline !== null ? { startBy: microsToInstant(run.deadline) } : {}),
     ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
     operationKey: run.operationKey,
     priority: run.priority,
@@ -1884,7 +1961,7 @@ function notReadOfTextNotUtf8(refused: TextNotUtf8, call: CallName, subject: str
 }
 
 /** The check that a batch item fails while its arguments are encoded: a length with a part below one microsecond, else
- * its input (its schema, or the key function of the run limit). Pure. */
+ * its input (its schema, or the key field of the run limit). Pure. */
 function refusedByEncoder(call: CallName, cause: unknown): InvalidCall {
   return cause instanceof DurationNotWholeMicroseconds
     ? makeInvalidCall(cause.code, call, cause.message, cause.field)
@@ -2550,7 +2627,7 @@ function decodeSignalOrStartAnswerObject<R>(
   };
 }
 
-function maybeKindOfVerb(verb: DeferredVerb): MaybeWrittenKind {
+function maybeKindOfVerb(verb: HeldVerb): MaybeWrittenKind {
   switch (verb) {
     case "SEND":
     case "SEND_KEYED":
@@ -2575,7 +2652,7 @@ function maybeKindOfVerb(verb: DeferredVerb): MaybeWrittenKind {
 }
 
 /** The held verbs that name an earlier run under the key of the call: their apply can answer `KEY_CONFLICT`. */
-function verbHasKeyConflict(verb: DeferredVerb): boolean {
+function verbHasKeyConflict(verb: HeldVerb): boolean {
   switch (verb) {
     case "SEND_KEYED":
     case "START_KEYED":
@@ -2600,13 +2677,13 @@ function verbHasKeyConflict(verb: DeferredVerb): boolean {
  * workflow and the version that the call records: a rerun makes a run of the version of its source run, and the
  * definition of the target can be of another version.
  */
-function refsOfHeldCall(call: DeferredCallInternal): WriteRefs {
-  // SAFETY: a deferred call keeps the definition of its target and of its signal as internal fields.
+function refsOfHeldCall(call: HeldCallInternal): WriteRefs {
+  // SAFETY: a held call keeps the definition of its target and of its signal as internal fields.
   const target = call._targetDef as
     | { readonly kind?: string; ref?(id: TaskRunId | WorkflowRunId): unknown }
     | undefined;
 
-  // SAFETY: a deferred call keeps the definition of its signal as an internal field.
+  // SAFETY: a held call keeps the definition of its signal as an internal field.
   const replySchema = (call._signalDef as { readonly _replySchema?: Schema<unknown> } | undefined)?._replySchema;
 
   const runsOf = call._runsOf;
@@ -2681,7 +2758,7 @@ function refsOfHeldCall(call: DeferredCallInternal): WriteRefs {
  * record that retention swept, or the `NOT_...` of the reason.
  */
 function heldRefusalOutcome(
-  call: DeferredCallInternal,
+  call: HeldCallInternal,
   wire: WireRefusal,
   refs: WriteRefs,
   ledger: LedgerSlot,
@@ -2756,7 +2833,7 @@ function parsedRepeatPlan(maybe: ParsedLostWrite<unknown>, ledger: LedgerSlot): 
 }
 
 /** The applied outcomes that the apply of a held verb makes. The answer of a verb reads only these. */
-function appliedKindsOfVerb(verb: DeferredVerb): readonly CallAnswerAnsAppliedOutcome["kind"][] {
+function appliedKindsOfVerb(verb: HeldVerb): readonly CallAnswerAnsAppliedOutcome["kind"][] {
   switch (verb) {
     case "SEND":
       return ["task_sent"];
@@ -2790,11 +2867,11 @@ function appliedKindsOfVerb(verb: DeferredVerb): readonly CallAnswerAnsAppliedOu
 }
 
 /**
- * The v10 outcome of an applied held call (the wire answer of `app.callAnswer`). A caller transaction gives its
- * deferred calls the decode of their verb with the refs of their definitions; a parsed call has encoded refs.
+ * The v10 outcome of an applied held call (the wire answer of `app.heldAnswer`). A caller transaction gives its
+ * held calls the decode of their verb with the refs of their definitions; a parsed call has encoded refs.
  */
-export function decodeAppliedHeldOutcome(verb: DeferredVerb, outcome: CallAnswerAnsAppliedOutcome, refs: WriteRefs): object {
-  const subject = "app.callAnswer";
+export function decodeAppliedHeldOutcome(verb: HeldVerb, outcome: CallAnswerAnsAppliedOutcome, refs: WriteRefs): object {
+  const subject = "app.heldAnswer";
   const taskRef = (uuid: string): AnyTaskRunRef => refs.task(makeTaskRunIdFromUuid(uuid));
 
   const workflowRef = (uuid: string, form?: "GRAPH" | "DURABLE_FUNCTION"): AnyWorkflowRunRef =>
@@ -3363,19 +3440,23 @@ export function createHorsiesApp(
     }
 
     let inputBytes: Uint8Array;
-    let runLimit: SendTaskReqItemRunLimit | null;
 
     try {
       const encodedInputBytes = encodeSchemaBytes(def._signature.input, input);
 
       if (!encodedInputBytes.ok) {
-        return record(notWritten(spec, "INPUT_REFUSED", "SEND", encodedInputBytes.error.message, "input"));
+        return record(notWritten(spec, encodeRefusalCode(encodedInputBytes.error, "INPUT_REFUSED"), "SEND", encodedInputBytes.error.message, "input"));
       }
 
       inputBytes = encodedInputBytes.value;
-      runLimit = encodeRunLimitOption(def._runLimit, input);
     } catch (err) {
       return record(notWritten(spec, "INPUT_REFUSED", "SEND", err, "input"));
+    }
+
+    const runLimit = runLimitOrRefusal(def._runLimit, input, "send");
+
+    if (!runLimit.ok) {
+      return record(notWritten(spec, "INPUT_REFUSED", "SEND", runLimit.error.message, "input"));
     }
 
     const encoded = encodingDurations(() =>
@@ -3388,9 +3469,9 @@ export function createHorsiesApp(
           queue: sendOptions?.queue?.name ?? null,
           retention: encodeRetentionOption(sendOptions?.retention),
           due: encodeDueOption(sendOptions?.delay),
-          deadline: encodeTaskDeadlineOption(sendOptions?.deadline),
+          deadline: encodeTaskDeadlineOption(sendOptions?.startBy),
           key: encodeOnceOption(key),
-          runLimit,
+          runLimit: runLimit.value,
         },
       }),
     );
@@ -3461,19 +3542,23 @@ export function createHorsiesApp(
     }
 
     let inputBytes: Uint8Array;
-    let runLimit: SendTaskReqItemRunLimit | null;
 
     try {
       const encodedInputBytes = encodeSchemaBytes(def._signature.input, input);
 
       if (!encodedInputBytes.ok) {
-        return record(notWritten(spec, "INPUT_REFUSED", "START", encodedInputBytes.error.message, "input"));
+        return record(notWritten(spec, encodeRefusalCode(encodedInputBytes.error, "INPUT_REFUSED"), "START", encodedInputBytes.error.message, "input"));
       }
 
       inputBytes = encodedInputBytes.value;
-      runLimit = encodeRunLimitOption(def._runLimit, input);
     } catch (err) {
       return record(notWritten(spec, "INPUT_REFUSED", "START", err, "input"));
+    }
+
+    const runLimit = runLimitOrRefusal(def._runLimit, input, "send");
+
+    if (!runLimit.ok) {
+      return record(notWritten(spec, "INPUT_REFUSED", "START", runLimit.error.message, "input"));
     }
 
     const encoded = encodingDurations(() =>
@@ -3487,7 +3572,7 @@ export function createHorsiesApp(
           due: encodeDueOption(startOptions?.delay),
           deadline: encodeWorkflowDeadlineOption(startOptions?.deadline),
           key: encodeOnceOption(key),
-          runLimit,
+          runLimit: runLimit.value,
         },
       }),
     );
@@ -3569,15 +3654,20 @@ export function createHorsiesApp(
         return record(itemNotWritten(spec, index, makeInvalidCall(refused.code, "SEND_BATCH", refused.message, refused.field)));
       }
 
+      const runLimit = runLimitOrRefusal(def._runLimit, item.input, "send");
+
       try {
         const encodedInputBytes = encodeSchemaBytes(def._signature.input, item.input);
 
         if (!encodedInputBytes.ok) {
-          return record(itemNotWritten(spec, index, makeInvalidCall("INPUT_REFUSED", "SEND_BATCH", encodedInputBytes.error.message, "input")));
+          return record(itemNotWritten(spec, index, makeInvalidCall(encodeRefusalCode(encodedInputBytes.error, "INPUT_REFUSED"), "SEND_BATCH", encodedInputBytes.error.message, "input")));
+        }
+
+        if (!runLimit.ok) {
+          return record(itemNotWritten(spec, index, makeInvalidCall("INPUT_REFUSED", "SEND_BATCH", runLimit.error.message, "input")));
         }
 
         const inputBytes = encodedInputBytes.value;
-        const runLimit = encodeRunLimitOption(def._runLimit, item.input);
 
         wireItems.push({
           input: inputBytes,
@@ -3585,9 +3675,9 @@ export function createHorsiesApp(
           queue: item.queue?.name ?? null,
           retention: encodeRetentionOption(item.retention),
           due: encodeDueOption(item.delay),
-          deadline: encodeTaskDeadlineOption(item.deadline),
+          deadline: encodeTaskDeadlineOption(item.startBy),
           key: encodeOnceOption("key" in item ? item.key : undefined),
-          runLimit,
+          runLimit: runLimit.value,
         });
       } catch (err) {
         return record(itemNotWritten(spec, index, refusedByEncoder("SEND_BATCH", err)));
@@ -3653,15 +3743,20 @@ export function createHorsiesApp(
         return record(itemNotWritten(spec, index, makeInvalidCall(refused.code, "START_BATCH", refused.message, refused.field)));
       }
 
+      const runLimit = runLimitOrRefusal(def._runLimit, item.input, "send");
+
       try {
         const encodedInputBytes = encodeSchemaBytes(def._signature.input, item.input);
 
         if (!encodedInputBytes.ok) {
-          return record(itemNotWritten(spec, index, makeInvalidCall("INPUT_REFUSED", "START_BATCH", encodedInputBytes.error.message, "input")));
+          return record(itemNotWritten(spec, index, makeInvalidCall(encodeRefusalCode(encodedInputBytes.error, "INPUT_REFUSED"), "START_BATCH", encodedInputBytes.error.message, "input")));
+        }
+
+        if (!runLimit.ok) {
+          return record(itemNotWritten(spec, index, makeInvalidCall("INPUT_REFUSED", "START_BATCH", runLimit.error.message, "input")));
         }
 
         const inputBytes = encodedInputBytes.value;
-        const runLimit = encodeRunLimitOption(def._runLimit, item.input);
 
         wireItems.push({
           input: inputBytes,
@@ -3670,7 +3765,7 @@ export function createHorsiesApp(
           due: encodeDueOption(item.delay),
           deadline: encodeWorkflowDeadlineOption(item.deadline),
           key: encodeOnceOption("key" in item ? item.key : undefined),
-          runLimit,
+          runLimit: runLimit.value,
         });
       } catch (err) {
         return record(itemNotWritten(spec, index, refusedByEncoder("START_BATCH", err)));
@@ -3750,7 +3845,7 @@ export function createHorsiesApp(
       const encodedPayloadBytes = encodeSchemaBytes(sigInternal._payloadSchema, payload);
 
       if (!encodedPayloadBytes.ok) {
-        return notWritten(spec, "PAYLOAD_REFUSED", "SIGNAL", encodedPayloadBytes.error.message, "payload");
+        return notWritten(spec, encodeRefusalCode(encodedPayloadBytes.error, "PAYLOAD_REFUSED"), "SIGNAL", encodedPayloadBytes.error.message, "payload");
       }
 
       payloadBytes = encodedPayloadBytes.value;
@@ -3828,26 +3923,30 @@ export function createHorsiesApp(
 
     let inputBytes: Uint8Array;
     let payloadBytes: Uint8Array;
-    let runLimit: SendTaskReqItemRunLimit | null;
 
     try {
       const encodedInputBytes = encodeSchemaBytes(wfDef._signature.input, input);
 
       if (!encodedInputBytes.ok) {
-        return notWritten(spec, "INPUT_REFUSED", "SIGNAL_OR_START", encodedInputBytes.error.message, "input");
+        return notWritten(spec, encodeRefusalCode(encodedInputBytes.error, "INPUT_REFUSED"), "SIGNAL_OR_START", encodedInputBytes.error.message, "input");
       }
 
       inputBytes = encodedInputBytes.value;
-      runLimit = encodeRunLimitOption(wfDef._runLimit, input);
     } catch (err) {
       return notWritten(spec, "INPUT_REFUSED", "SIGNAL_OR_START", err, "input");
+    }
+
+    const runLimit = runLimitOrRefusal(wfDef._runLimit, input, "send");
+
+    if (!runLimit.ok) {
+      return notWritten(spec, "INPUT_REFUSED", "SIGNAL_OR_START", runLimit.error.message, "input");
     }
 
     try {
       const encodedPayloadBytes = encodeSchemaBytes(sigInternal._payloadSchema, payload);
 
       if (!encodedPayloadBytes.ok) {
-        return notWritten(spec, "PAYLOAD_REFUSED", "SIGNAL_OR_START", encodedPayloadBytes.error.message, "payload");
+        return notWritten(spec, encodeRefusalCode(encodedPayloadBytes.error, "PAYLOAD_REFUSED"), "SIGNAL_OR_START", encodedPayloadBytes.error.message, "payload");
       }
 
       payloadBytes = encodedPayloadBytes.value;
@@ -3866,7 +3965,7 @@ export function createHorsiesApp(
           due: encodeDueOption(sosOptions.delay),
           deadline: encodeWorkflowDeadlineOption(sosOptions.deadline),
           key: encodeOnceOption(sosOptions.key),
-          runLimit,
+          runLimit: runLimit.value,
         },
         signal: {
           name: signalDef.name,
@@ -4092,17 +4191,17 @@ export function createHorsiesApp(
     },
 
     async sendBatch<I, O, E>(task: TaskDefinition<I, O, E>, items: readonly SendItem<NoInfer<I>>[]) {
-      // SAFETY: the result is the exact `SendBatchOutcome` of the call.
-      return (await writeTaskBatch(task, items, false)) as SendBatchOutcome<TaskRunRef<I, O, E>>;
+      // SAFETY: the result is the exact `BatchSendOutcome` of the call.
+      return (await writeTaskBatch(task, items, false)) as BatchSendOutcome<TaskRunRef<I, O, E>>;
     },
 
     async sendBatchKeyed<I, O, E>(task: TaskDefinition<I, O, E>, items: readonly KeyedSendItem<NoInfer<I>>[]) {
-      // SAFETY: the result is the exact `KeyedSendBatchOutcome` of the call.
-      return (await writeTaskBatch(task, items, true)) as KeyedSendBatchOutcome<TaskRunRef<I, O, E>>;
+      // SAFETY: the result is the exact `KeyedBatchSendOutcome` of the call.
+      return (await writeTaskBatch(task, items, true)) as KeyedBatchSendOutcome<TaskRunRef<I, O, E>>;
     },
 
     async startBatch<I, O, E>(workflow: WorkflowDefinition<I, O, E>, items: readonly StartItem<NoInfer<I>>[]) {
-      // SAFETY: the result is the exact `StartBatchOutcome` of the call.
+      // SAFETY: the result is the exact `BatchStartOutcome` of the call.
       return (await writeWorkflowBatch(workflow, items, false)) as never;
     },
 
@@ -4110,7 +4209,7 @@ export function createHorsiesApp(
       workflow: WorkflowDefinition<I, O, E>,
       items: readonly KeyedStartItem<NoInfer<I>>[],
     ) {
-      // SAFETY: the result is the exact `KeyedStartBatchOutcome` of the call.
+      // SAFETY: the result is the exact `KeyedBatchStartOutcome` of the call.
       return (await writeWorkflowBatch(workflow, items, true)) as never;
     },
 
@@ -4211,10 +4310,10 @@ export function createHorsiesApp(
     // SAFETY: `createInTransaction` builds the overloaded `inTransaction` of the public type.
     inTransaction: createInTransaction(client, definitions, { valueCodec: options.valueCodec }) as never,
 
-    async callAnswer(callRef: DeferredCall): Promise<never> {
-      const subject = "app.callAnswer";
-      // SAFETY: every deferred call (made by this client or parsed from a text) is a `DeferredCallInternal`.
-      const call = callRef as unknown as DeferredCallInternal;
+    async heldAnswer(callRef: HeldCall): Promise<never> {
+      const subject = "app.heldAnswer";
+      // SAFETY: every held call (made by this client or parsed from a text) is a `HeldCallInternal`.
+      const call = callRef as unknown as HeldCallInternal;
       const wireCall = encodeCallAnswer({ call: callRef.toText() });
       const reply = await unwrapAsync(subject, () => client.runWire(wireCall.meta, wireCall.values));
 
@@ -4232,7 +4331,7 @@ export function createHorsiesApp(
 
       const ans = decodeCallAnswerAnswer(reply.meta, reply.values);
 
-      // SAFETY: the three pending answers belong to every verb's answer type; the overloads of `callAnswer` give each
+      // SAFETY: the three pending answers belong to every verb's answer type; the overloads of `heldAnswer` give each
       // verb its own, so the implementation returns them through `never`.
       const pending = (kind: "CALL_NOT_COMMITTED_YET" | "CALL_NOT_YET_APPLIED" | "CALL_NOT_COMMITTED"): never =>
         makeOutcome(kind, {}, ledger, subject) as never;
@@ -4245,7 +4344,7 @@ export function createHorsiesApp(
         case "not_committed":
           return pending("CALL_NOT_COMMITTED");
         case "applied":
-          // SAFETY: the held outcome is decoded with the refs of the deferred call, so its type is the answer of its verb.
+          // SAFETY: the held outcome is decoded with the refs of the held call, so its type is the answer of its verb.
           return decodeAppliedHeldOutcome(call.kind, ans.outcome, refsOfHeldCall(call)) as never;
       }
     },
@@ -4728,7 +4827,7 @@ export function createHorsiesApp(
       return finish(decodeReadWorkflowPublishedAnswer(reply.meta, reply.values));
     },
 
-    async attempts(run: AnyTaskRunRef): Promise<Found<readonly AttemptFacts[]> | NotRead<AttemptsReason>> {
+    async attempts(run: AnyTaskRunRef): Promise<Found<readonly AttemptFacts[]> | NotRead<AttemptsReadReason>> {
       const meta = getTaskRefMeta(run);
 
       const call = encodeReadAttempts({

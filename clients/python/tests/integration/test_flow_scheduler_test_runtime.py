@@ -40,10 +40,6 @@ class Tenant:
 _LIMIT = horsies.RunLimit('tr_refused_limit', initial_max_open=2, when_full=horsies.WhenFull.WAIT)
 
 
-def _tenant_key(value: Tenant) -> str:
-    return value.tenant
-
-
 @horsies.task(
     'tr_keyed_ok',
     execution=horsies.Execution.SHARED,
@@ -51,7 +47,7 @@ def _tenant_key(value: Tenant) -> str:
     cancel_grace=timedelta(seconds=1),
     retry=horsies.Retry.none(),
     retention=horsies.Retention.days(7),
-    run_limit=_LIMIT.per_key(_tenant_key, field='tenant'),
+    run_limit=_LIMIT.per_key(field='tenant'),
 )
 async def keyed_ok_task(attempt: horsies.AsyncAttempt, value: Tenant) -> horsies.TaskResult[int, FlowError]:
     _ = attempt
@@ -97,7 +93,7 @@ async def _refused_fire_reads_code_without_defect(
         assert isinstance(await runtime.clock.advance(timedelta(minutes=2)), horsies.Ok)
         await run_idle(runtime)
         listed = await runtime.app.schedules.fires(schedule_name, page_size=10)
-        read = await runtime.app.feed.read('tr_refused_fire_reader', after=registered.position, max_wait=timedelta(seconds=2))
+        read = await runtime.app.feed.acknowledge_and_read('tr_refused_fire_reader', acknowledge_to=registered.position, max_wait=timedelta(seconds=2))
     assert isinstance(listed, horsies.Found), listed
     refused = [item for item in listed.value.items if isinstance(item, horsies.FireRefused)]
     assert len(refused) >= 1, listed.value.items

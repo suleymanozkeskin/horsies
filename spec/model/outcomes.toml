@@ -2,7 +2,7 @@
 # `fact`:
 #   happened  the write happened (one per verb)
 #   not       nothing was written, and nothing will be; carries a reason of the call's reason set
-#   maybe     the write may have happened; carries LostReply (or OutcomeUnknowable from repeat and call_answer)
+#   maybe     the write may have happened; carries LostReply (or OutcomeUnknowable from repeat and held_answer)
 #   other     a second fact of a write that is not a failure (KeyConflict, AlreadyInTargetState, ...)
 #   held      a write in a caller transaction that horsies applies after the commit
 #   answer    an answer of a read, a wait, a test or a durable wait (not a failure)
@@ -209,63 +209,63 @@ meaning = "The rerun is written in the caller transaction; the run exists if and
 verb = "send_keyed (caller transaction)"
 fact = "held"
 params = ["R", "D"]
-fields = { run = "R (pre-assigned)", call = "D: DeferredSend[R] or DeferredSendKeyed[R]" }
-meaning = "The send is held in the caller transaction; after the commit horsies applies it. app.call_answer(call) reads its answer. A held call names its verb and carries its pre-assigned run."
+fields = { run = "R (pre-assigned)", call = "D: HeldSend[R] or HeldKeyedSend[R]" }
+meaning = "The send is held in the caller transaction; after the commit horsies applies it. app.held_answer(call) reads its answer. A held call names its verb and carries its pre-assigned run."
 
 [outcome.StartHeld]
 verb = "start_keyed (caller transaction)"
 fact = "held"
 params = ["R", "D"]
-fields = { run = "R (pre-assigned)", call = "D: DeferredStart[R] or DeferredStartKeyed[R]" }
+fields = { run = "R (pre-assigned)", call = "D: HeldStart[R] or HeldKeyedStart[R]" }
 meaning = "The start is held in the caller transaction; after the commit horsies applies it."
 
 [outcome.SendBatchHeld]
 verb = "send_batch_keyed (caller transaction)"
 fact = "held"
 params = ["R", "D"]
-fields = { runs = "list of R (pre-assigned)", call = "D: DeferredSendBatch[R] or DeferredSendBatchKeyed[R]" }
+fields = { runs = "list of R (pre-assigned)", call = "D: HeldBatchSend[R] or HeldKeyedBatchSend[R]" }
 meaning = "The batch is held in the caller transaction; after the commit horsies applies it."
 
 [outcome.StartBatchHeld]
 verb = "start_batch_keyed (caller transaction)"
 fact = "held"
 params = ["R", "D"]
-fields = { runs = "list of R (pre-assigned)", call = "D: DeferredStartBatch[R] or DeferredStartBatchKeyed[R]" }
+fields = { runs = "list of R (pre-assigned)", call = "D: HeldBatchStart[R] or HeldKeyedBatchStart[R]" }
 meaning = "The batch is held in the caller transaction; after the commit horsies applies it."
 
 [outcome.SignalHeld]
 verb = "signal (caller transaction)"
 fact = "held"
 params = ["S"]
-fields = { call = "DeferredSignal[S]" }
+fields = { call = "HeldSignal[S]" }
 meaning = "The signal is held in the caller transaction; after the commit horsies applies it and finds its run then."
 
 [outcome.SignalOrStartHeld]
 verb = "signal_or_start (caller transaction)"
 fact = "held"
 params = ["R", "S"]
-fields = { run = "R (pre-assigned for a start)", call = "DeferredSignalOrStart[R, S]" }
+fields = { run = "R (pre-assigned for a start)", call = "HeldSignalOrStart[R, S]" }
 meaning = "The call is held in the caller transaction; after the commit horsies applies it."
 
 [outcome.RerunHeld]
 verb = "rerun_keyed (caller transaction)"
 fact = "held"
 params = ["R", "D"]
-fields = { run = "R (pre-assigned)", call = "D: DeferredRerun[R] or DeferredRerunKeyed[R]" }
+fields = { run = "R (pre-assigned)", call = "D: HeldRerun[R] or HeldKeyedRerun[R]" }
 meaning = "The rerun is held in the caller transaction; after the commit horsies applies it."
 
 [outcome.CallNotCommittedYet]
-verb = "call_answer"
+verb = "held_answer"
 fact = "answer"
 meaning = "No record yet and the id window is open: the caller transaction may still be open."
 
 [outcome.CallNotYetApplied]
-verb = "call_answer"
+verb = "held_answer"
 fact = "answer"
 meaning = "The caller transaction committed; horsies has not applied the held call yet."
 
 [outcome.CallNotCommitted]
-verb = "call_answer"
+verb = "held_answer"
 fact = "answer"
 meaning = "The caller transaction rolled back, or was lost by a failover before it reached the new primary; the held call never applies."
 
@@ -426,23 +426,23 @@ fields = { reason = "LostReply (SAME_CALL_AGAIN)" }
 meaning = "The remove may have committed. The same call again is safe."
 
 [outcome.FeedWindow]
-verb = "feed.read"
+verb = "feed.acknowledge_and_read"
 fact = "answer"
 fields = { events = "list of EventAtPosition (at most 1,000)", last_position = "FeedPosition" }
 meaning = "Events after the position of the reader, in feed order."
 
 [outcome.FeedEmpty]
-verb = "feed.read"
+verb = "feed.acknowledge_and_read"
 fact = "answer"
 fields = { position = "FeedPosition" }
 meaning = "No event came within max_wait."
 
 [outcome.MaybeAcknowledged]
-verb = "feed.read"
+verb = "feed.acknowledge_and_read"
 fact = "maybe"
 params = ["Reason"]
 fields = { reason = "LostReply (SAME_CALL_AGAIN)" }
-meaning = "feed.read acknowledges `after`; its reply was lost, so the acknowledgment may have happened and no events came back. The same call again is safe."
+meaning = "feed.acknowledge_and_read acknowledges acknowledge_to; its reply was lost, so the acknowledgment may have happened and no events came back. The same call again is safe."
 
 [outcome.Completed]
 verb = "step, wait"
@@ -671,58 +671,16 @@ meaning = "No stop request reached this attempt. No stop request is a named fact
 [outcome.First]
 verb = "ctx.wait_first"
 fact = "answer"
-params = ["A"]
-fields = { value = "A (the answer of member 1)" }
-meaning = "Member 1 of the wait came first; `value` is its answer. A wait_first answer names its member (Rust FirstOfN::First; Python and TypeScript a typed answer per member position)."
+params = ["K", "A"]
+fields = { member = "K (the name of the member)", answer = "A (the answer of that member)" }
+meaning = "The member `member` of the wait came first; `answer` is its answer. The caller gives the names in the call."
 
-[outcome.Second]
-verb = "ctx.wait_first"
+[outcome.FirstOfList]
+verb = "ctx.wait_first_list"
 fact = "answer"
 params = ["A"]
-fields = { value = "A (the answer of member 2)" }
-meaning = "Member 2 of the wait came first; `value` is its answer. A wait_first answer names its member (Rust FirstOfN::Second; Python and TypeScript a typed answer per member position)."
-
-[outcome.Third]
-verb = "ctx.wait_first"
-fact = "answer"
-params = ["A"]
-fields = { value = "A (the answer of member 3)" }
-meaning = "Member 3 of the wait came first; `value` is its answer. A wait_first answer names its member (Rust FirstOfN::Third; Python and TypeScript a typed answer per member position)."
-
-[outcome.Fourth]
-verb = "ctx.wait_first"
-fact = "answer"
-params = ["A"]
-fields = { value = "A (the answer of member 4)" }
-meaning = "Member 4 of the wait came first; `value` is its answer. A wait_first answer names its member (Rust FirstOfN::Fourth; Python and TypeScript a typed answer per member position)."
-
-[outcome.Fifth]
-verb = "ctx.wait_first"
-fact = "answer"
-params = ["A"]
-fields = { value = "A (the answer of member 5)" }
-meaning = "Member 5 of the wait came first; `value` is its answer. A wait_first answer names its member (Rust FirstOfN::Fifth; Python and TypeScript a typed answer per member position)."
-
-[outcome.Sixth]
-verb = "ctx.wait_first"
-fact = "answer"
-params = ["A"]
-fields = { value = "A (the answer of member 6)" }
-meaning = "Member 6 of the wait came first; `value` is its answer. A wait_first answer names its member (Rust FirstOfN::Sixth; Python and TypeScript a typed answer per member position)."
-
-[outcome.Seventh]
-verb = "ctx.wait_first"
-fact = "answer"
-params = ["A"]
-fields = { value = "A (the answer of member 7)" }
-meaning = "Member 7 of the wait came first; `value` is its answer. A wait_first answer names its member (Rust FirstOfN::Seventh; Python and TypeScript a typed answer per member position)."
-
-[outcome.Eighth]
-verb = "ctx.wait_first"
-fact = "answer"
-params = ["A"]
-fields = { value = "A (the answer of member 8)" }
-meaning = "Member 8 of the wait came first; `value` is its answer. A wait_first answer names its member (Rust FirstOfN::Eighth; Python and TypeScript a typed answer per member position)."
+fields = { index = "count", answer = "A (the answer of that member)" }
+meaning = "The member at `index` of the list of the caller came first (0 is the first member); `answer` is its answer."
 
 [outcome.Committed]
 verb = "in_transaction (TypeScript)"

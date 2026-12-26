@@ -26,7 +26,7 @@ import {
 } from "../../horsies/src/index.ts";
 import type {
   CallerConnection,
-  DeferredSend,
+  HeldSend,
   Horsies as HorsiesApp,
   Repeatable,
   SignalAwaitingReply,
@@ -35,7 +35,7 @@ import { createHorsiesApp } from "../../horsies/src/engine/app.ts";
 import type { NativeCoreClient, NativeWireReply } from "../../horsies/src/engine/bridge.ts";
 import {
   makeChangeToken,
-  makeDeferredCall,
+  makeHeldCall,
   makeFeedPosition,
   makePageCursor,
   makeQuarantineIdFromParts,
@@ -43,7 +43,7 @@ import {
   makeWorkerId,
   makeWorkflowRunIdFromUuid,
 } from "../../horsies/src/engine/ids.ts";
-import type { DeferredVerb, HeldRunsOf } from "../../horsies/src/engine/ids.ts";
+import type { HeldVerb, HeldRunsOf } from "../../horsies/src/engine/ids.ts";
 
 const QUEUE = Queue("sample_queue", { priority: 1 });
 export const PRICE = definePublishedValue({ name: "sample_price", value: h.int() });
@@ -215,13 +215,13 @@ const RUNS_OF_FLOW: HeldRunsOf = {
   form: "DURABLE_FUNCTION",
 };
 
-function held(kind: DeferredVerb, runsOf: HeldRunsOf): Call {
+function held(kind: HeldVerb, runsOf: HeldRunsOf): Call {
   const target = runsOf.kind === "TASK" ? SampleTask : SampleFlow;
   const signal = kind === "SIGNAL" || kind === "SIGNAL_OR_START" ? SampleQuestion : undefined;
-  const call = makeDeferredCall("sample held text", kind, runsOf, target, signal);
+  const call = makeHeldCall("sample held text", kind, runsOf, target, signal);
 
-  // SAFETY: a held call of any verb; each overload of `callAnswer` takes one.
-  return (app) => app.callAnswer(call as DeferredSend<unknown>);
+  // SAFETY: a held call of any verb; each overload of `heldAnswer` takes one.
+  return (app) => app.heldAnswer(call as HeldSend<unknown>);
 }
 
 /** The core answer of a signal with a reply type that a run took. */
@@ -295,20 +295,20 @@ export const CALLS: Readonly<Record<string, Readonly<Record<string, Call>>>> = {
   task_run_for_key: { "app.run_for_key": (app) => app.runForKey(SampleTask, "k") },
   workflow_run_for_key: { "app.run_for_key": (app) => app.runForKey(SampleFlow, "k") },
   call_answer: {
-    "app.call_answer send": held("SEND", RUNS_OF_TASK),
-    "app.call_answer send_keyed": held("SEND_KEYED", RUNS_OF_TASK),
-    "app.call_answer send_batch": held("SEND_BATCH", RUNS_OF_TASK),
-    "app.call_answer send_batch_keyed": held("SEND_BATCH_KEYED", RUNS_OF_TASK),
-    "app.call_answer rerun (task)": held("RERUN", RUNS_OF_TASK),
-    "app.call_answer rerun_keyed (task)": held("RERUN_KEYED", RUNS_OF_TASK),
-    "app.call_answer start": held("START", RUNS_OF_FLOW),
-    "app.call_answer start_keyed": held("START_KEYED", RUNS_OF_FLOW),
-    "app.call_answer start_batch": held("START_BATCH", RUNS_OF_FLOW),
-    "app.call_answer start_batch_keyed": held("START_BATCH_KEYED", RUNS_OF_FLOW),
-    "app.call_answer rerun (workflow)": held("RERUN", RUNS_OF_FLOW),
-    "app.call_answer rerun_keyed (workflow)": held("RERUN_KEYED", RUNS_OF_FLOW),
-    "app.call_answer signal": held("SIGNAL", RUNS_OF_FLOW),
-    "app.call_answer signal_or_start": held("SIGNAL_OR_START", RUNS_OF_FLOW),
+    "app.held_answer send": held("SEND", RUNS_OF_TASK),
+    "app.held_answer send_keyed": held("SEND_KEYED", RUNS_OF_TASK),
+    "app.held_answer send_batch": held("SEND_BATCH", RUNS_OF_TASK),
+    "app.held_answer send_batch_keyed": held("SEND_BATCH_KEYED", RUNS_OF_TASK),
+    "app.held_answer rerun (task)": held("RERUN", RUNS_OF_TASK),
+    "app.held_answer rerun_keyed (task)": held("RERUN_KEYED", RUNS_OF_TASK),
+    "app.held_answer start": held("START", RUNS_OF_FLOW),
+    "app.held_answer start_keyed": held("START_KEYED", RUNS_OF_FLOW),
+    "app.held_answer start_batch": held("START_BATCH", RUNS_OF_FLOW),
+    "app.held_answer start_batch_keyed": held("START_BATCH_KEYED", RUNS_OF_FLOW),
+    "app.held_answer rerun (workflow)": held("RERUN", RUNS_OF_FLOW),
+    "app.held_answer rerun_keyed (workflow)": held("RERUN_KEYED", RUNS_OF_FLOW),
+    "app.held_answer signal": held("SIGNAL", RUNS_OF_FLOW),
+    "app.held_answer signal_or_start": held("SIGNAL_OR_START", RUNS_OF_FLOW),
   },
   send_task_in_caller: inBothTransactions({
     send: (calls) => calls.send(SampleTask, 1),
@@ -441,7 +441,7 @@ export const CALLS: Readonly<Record<string, Readonly<Record<string, Call>>>> = {
     "feed.register": (app) => app.feed.register("sample_reader", { start: "NOW", maxLag: Duration.minutes(5) }),
   },
   unregister_feed_reader: { "feed.unregister": (app) => app.feed.unregister("sample_reader") },
-  read_feed: { "feed.read": (app) => app.feed.read("sample_reader", { after: POSITION, maxWait: WAIT }) },
+  read_feed: { "feed.acknowledge_and_read": (app) => app.feed.acknowledgeAndRead("sample_reader", { acknowledgeTo: POSITION, maxWait: WAIT }) },
   read_feed_position: { "feed.current_position": (app) => app.feed.currentPosition() },
   list_runs: { "ops.list_runs": (app) => app.ops.listRuns(RunFilter.openTaskRuns(), { pageSize: 5 }) },
   read_health: { "ops.health": (app) => app.ops.health() },

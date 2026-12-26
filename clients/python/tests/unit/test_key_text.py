@@ -71,7 +71,7 @@ def _item_refusal(built: object, *, item: int, field: str) -> None:
 
 def test_a_send_key_that_utf8_cannot_encode_is_refused() -> None:
     built = wire_sends.build_send_task_call(
-        _task, 1, key=_once(_BAD), deadline=None, delay=None, priority=None, retention=None, queue=None
+        _task, 1, key=_once(_BAD), start_by=None, delay=None, priority=None, retention=None, queue=None
     )
     _refusal(built, 'key')
 
@@ -108,7 +108,7 @@ def test_a_signal_key_that_utf8_cannot_encode_is_refused(field: str) -> None:
 
 def test_a_key_that_utf8_can_encode_is_not_refused() -> None:
     built = wire_sends.build_send_task_call(
-        _task, 1, key=_once('café-ключ-🔑'), deadline=None, delay=None, priority=None, retention=None, queue=None
+        _task, 1, key=_once('café-ключ-🔑'), start_by=None, delay=None, priority=None, retention=None, queue=None
     )
     assert isinstance(built, tuple)
 
@@ -151,7 +151,7 @@ def test_the_caller_transaction_builders_refuse_a_key_that_utf8_cannot_encode() 
     items: list[Any] = [horsies.KeyedSendItem(1, key=_once(_BAD))]
     _refusal(
         wire_sends.build_send_in_caller_call(
-            None, _task, 1, key=_once(_BAD), deadline=None, delay=None, priority=None, retention=None, queue=None
+            None, _task, 1, key=_once(_BAD), start_by=None, delay=None, priority=None, retention=None, queue=None
         ),
         'key',
     )
@@ -214,7 +214,7 @@ def _name_calls(app: horsies.Horsies) -> list[tuple[str, Callable[[], object], t
         ('limits.list_runs', lambda: app.limits.list_runs(_BAD, page_size=5), horsies.NotRead, 'name'),
         ('feed.unregister', lambda: app.feed.unregister(_BAD), horsies.ReaderNotRemoved, 'name'),
         ('ops.registered_workflow', lambda: app.ops.registered_workflow(_BAD), horsies.NotRead, 'name'),
-        ('feed.read', lambda: app.feed.read(_BAD, after=position, max_wait=timedelta(seconds=1)), horsies.NotRead, 'name'),
+        ('feed.acknowledge_and_read', lambda: app.feed.acknowledge_and_read(_BAD, acknowledge_to=position, max_wait=timedelta(seconds=1)), horsies.NotRead, 'name'),
     ]
 
 

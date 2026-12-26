@@ -6,7 +6,7 @@
 use std::collections::BTreeSet;
 
 use horsies::{
-    CallAnswer, Client, HeldCall, HorsiesError, Reason, ReasonCode, RunRef, TaskRunEndReason,
+    Client, HeldAnswer, HeldCall, HorsiesError, Reason, ReasonCode, RunRef, TaskRunEndReason,
     TaskRunRef, WaitAnswer, WaitError,
 };
 use sysinfo::{Pid, ProcessesToUpdate, System};
@@ -171,10 +171,10 @@ pub fn direct_child_pids(worker_pid: u32) -> BTreeSet<u32> {
 pub async fn answer_of<D: HeldCall>(
     app: &Client,
     call: &D,
-    matches: impl Fn(&CallAnswer<D::ApplyOutcome>) -> bool,
+    matches: impl Fn(&HeldAnswer<D::ApplyOutcome>) -> bool,
     what: &str,
-) -> CallAnswer<D::ApplyOutcome> {
-    let read = async || match app.call_answer(call).await {
+) -> HeldAnswer<D::ApplyOutcome> {
+    let read = async || match app.held_answer(call).await {
         Ok(answer) if matches(&answer) => Some(answer),
         Ok(_answer) => None,
         Err(reason) => panic!("{what}: the answer could not be read: {reason}"),
@@ -187,10 +187,10 @@ pub async fn assert_call_not_committed<D: HeldCall>(app: &Client, call: &D, subj
 where
     D::ApplyOutcome: std::fmt::Debug,
 {
-    match app.call_answer(call).await {
-        Ok(CallAnswer::CallNotCommitted) => {}
+    match app.held_answer(call).await {
+        Ok(HeldAnswer::CallNotCommitted) => {}
         Ok(other) => panic!("{subject}: not CallNotCommitted: {other:?}"),
-        Err(reason) => panic!("{subject}: call_answer failed: {reason}"),
+        Err(reason) => panic!("{subject}: held_answer failed: {reason}"),
     }
 }
 
@@ -199,10 +199,10 @@ pub async fn assert_call_not_yet_applied<D: HeldCall>(app: &Client, call: &D, su
 where
     D::ApplyOutcome: std::fmt::Debug,
 {
-    match app.call_answer(call).await {
-        Ok(CallAnswer::CallNotYetApplied) => {}
+    match app.held_answer(call).await {
+        Ok(HeldAnswer::CallNotYetApplied) => {}
         Ok(other) => panic!("{subject}: not CallNotYetApplied: {other:?}"),
-        Err(reason) => panic!("{subject}: call_answer failed: {reason}"),
+        Err(reason) => panic!("{subject}: held_answer failed: {reason}"),
     }
 }
 

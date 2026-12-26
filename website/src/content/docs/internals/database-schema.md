@@ -373,7 +373,7 @@ CHECK constraints: 1.
 | `workflow_version_id` | `integer` | yes | kind 2 |
 | `deadline_length` | `interval` | yes | deadline kind 1: the hook task run's deadline is its subject's end time plus this length |
 | `kind` | `smallint` | no | 1 a queued task, 2 a workflow version |
-| `deadline_kind` | `smallint` | yes | kind 1: 1 after a length (`EndHook.task(target, deadline=)`), 2 none |
+| `deadline_kind` | `smallint` | yes | kind 1: 1 after a length (`EndHook.task(target, start_within=)`), 2 none |
 
 Foreign keys: `FOREIGN KEY (task_name_id) REFERENCES horsies.horsies_task_names(task_name_id)`; `FOREIGN KEY (workflow_version_id) REFERENCES horsies.horsies_workflow_versions(workflow_version_id)`.
 
@@ -792,7 +792,7 @@ Small rows that change and that are deleted when the work ends.
 
 One entry for the next attempt of a live task run. The claim, lease, begin, stop and park states of an attempt live here.
 
-Fillfactor: 80. CHECK constraints: 15.
+Fillfactor: 80. CHECK constraints: 16.
 
 | Column | Type | Null | Meaning |
 |---|---|---|---|
@@ -813,6 +813,7 @@ Fillfactor: 80. CHECK constraints: 15.
 | `worker_id` | `integer` | yes | claimed, begun and stop requested |
 | `task_name_id` | `integer` | no | the claim filters the task names that the worker knows it lacks, and returns it; a worker that claims a task name it did not register releases the claim with a delay |
 | `run_limit_id` | `integer` | yes | the run limit of a limited task run, with limit_key_digest; the claim returns both |
+| `step_seq` | `integer` | yes | origin 4: the step of the task run, copied from it; never changed. The end of an attempt tells the workflow run which step ended |
 | `priority` | `smallint` | no |  |
 | `state` | `smallint` | no | 1 waiting, 2 claimed, 3 begun, 4 parked, 5 stop requested, 6 waits for a limit place, 7 arrives when due |
 | `attempt` | `smallint` | no | the attempt number |
@@ -1541,6 +1542,7 @@ Indexes:
 
 - `horsies_caller_commands_applied`: `(applied_at)` where `(applied_at IS NOT NULL)`
 - `horsies_caller_commands_queued`: `(queued_at)` where `(applied_at IS NULL)`
+- `horsies_caller_commands_refused`: `(applied_at)` where `(answer = 3)`
 
 #### `horsies_operator_commands`
 

@@ -340,7 +340,7 @@ impl<In, T, E> RunRef for TaskRunRef<In, T, E> {
     type RerunReason = TaskRerunReason;
     type KeyedRerunReason = KeyedTaskRerunReason;
     type RepeatRerunReason = RepeatTaskRerunReason;
-    type TransactionRerunReason = TransactionTaskRerunReason;
+    type TransactionRerunReason = TxTaskRerunReason;
     type ChangeOfEndReason = ChangeOfTaskEndReason;
     type StepOutcome = Result<T, StepError<E, NodeEndReason>>;
     fn id(&self) -> &TaskRunId {
@@ -365,7 +365,7 @@ impl<In, T, E> RunRef for DurableRunRef<In, T, E> {
     type RerunReason = WorkflowRerunReason;
     type KeyedRerunReason = KeyedWorkflowRerunReason;
     type RepeatRerunReason = RepeatWorkflowRerunReason;
-    type TransactionRerunReason = TransactionWorkflowRerunReason;
+    type TransactionRerunReason = TxWorkflowRerunReason;
     type ChangeOfEndReason = ChangeOfWorkflowEndReason;
     type StepOutcome = Result<T, StepError<E, ChildStepEndReason>>;
     fn id(&self) -> &WorkflowRunId {
@@ -390,7 +390,7 @@ impl<In, T> RunRef for GraphRunRef<In, T> {
     type RerunReason = WorkflowRerunReason;
     type KeyedRerunReason = KeyedWorkflowRerunReason;
     type RepeatRerunReason = RepeatWorkflowRerunReason;
-    type TransactionRerunReason = TransactionWorkflowRerunReason;
+    type TransactionRerunReason = TxWorkflowRerunReason;
     type ChangeOfEndReason = ChangeOfWorkflowEndReason;
     type StepOutcome = Result<T, StepError<NoError, GraphChildStepEndReason>>;
     fn id(&self) -> &WorkflowRunId {
@@ -601,7 +601,8 @@ pub struct TaskRunFacts {
     pub origin: Origin,
     pub sent_at: Timestamp,
     pub due_at: Timestamp,
-    pub deadline: Option<Timestamp>,
+    /// The latest time at which the first attempt, or every attempt, may begin; `None`: no bound.
+    pub start_by: Option<Timestamp>,
     pub idempotency_key: RunKey,
     pub operation_key: String,
     pub priority: u8,
@@ -1452,7 +1453,7 @@ pub struct RunLimitState {
 pub enum FeedStart {
     Now,
     Oldest,
-    /// After this position (exclusive, as `read(after)`).
+    /// After this position (exclusive): the first event that the reader gets is the next one.
     After(FeedPosition),
 }
 
@@ -1505,7 +1506,7 @@ pub struct DrainClockRunning {
 #[non_exhaustive]
 pub struct ChildProcessFacts {
     pub pid: u32,
-    pub mode: ExecutionKind,
+    pub execution: ExecutionKind,
     pub state: ChildProcessState,
     pub occupants: u32,
     /// The number of occupants that are stuck.
@@ -1592,11 +1593,31 @@ pub struct HealthCheck {
     pub detail: String,
 }
 
+/// The refused held calls of one refusal code, as the event of a refused held call names it.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct RefusedHeldCallCount {
+    pub code: HeldCallRefusalCode,
+    pub calls: u64,
+}
+
+/// Held calls that were refused at their apply: the transaction of the caller committed, and the run was not made.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct RefusedHeldCalls {
+    /// How far back the counts go: 24 hours, or less when that time has more than 10,000 refusals.
+    pub window: std::time::Duration,
+    /// Each code that refused a call, the most frequent first.
+    pub by_code: Vec<RefusedHeldCallCount>,
+}
+
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct HealthReport {
     pub workers: Vec<WorkerEntry>,
     pub checks: Vec<HealthCheck>,
+    /// A fact for an operator: no check fails for it.
+    pub refused_held_calls: RefusedHeldCalls,
 }
 
 #[derive(Debug, Clone)]
@@ -1969,7 +1990,7 @@ pub enum HeldCallDefinition {
     CallNotReadable,
 }
 
-/// Why the apply refused a held call: the code of the reason that `call_answer` gives.
+/// Why the apply refused a held call: the code of the reason that `held_answer` gives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HeldCallReason {
     KeyConflict,
@@ -2015,7 +2036,7 @@ pub enum FeedEvent {
     ChildProcessIncident {
         incident_id: i64,
         worker: WorkerId,
-        execution_mode: ExecutionKind,
+        execution: ExecutionKind,
         exit_kind: ChildProcessExitKind,
         exit_value: Option<i32>,
         suspect_count: u16,
@@ -2039,7 +2060,7 @@ pub enum FeedEvent {
     },
 }
 
-/// An event with its own feed position and commit time. Pass `position` as `after` to resume at the next event.
+/// An event with its own feed position and commit time. Pass `position` as `acknowledge_to` to resume at the next event.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct EventAtPosition<E> {

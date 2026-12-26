@@ -16,6 +16,7 @@ import pytest
 
 import horsies
 import horsies._core as _core
+from horsies import sets
 from horsies._catalog import catalog as cat
 from horsies._catalog import defaults as cat_defaults
 from horsies._catalog import events as cat_events
@@ -95,8 +96,9 @@ _IN_CORE_NOT_IN_SPEC: dict[str, set[str]] = {
 
 
 def test_public_surface_exact_match() -> None:
-    """Every public name of the v10 stubs is exported by `horsies`, with zero missing and zero extra names."""
-    expected = _extract_spec_exported_names()
+    """Every public name of the v10 stubs is exported by `horsies` or by `horsies.sets`, with zero missing and zero extra
+    names in the root."""
+    expected = _extract_spec_exported_names() - set(sets.__all__)
     assert len(expected) > 800
     actual = set(horsies.__all__) - {'__version__'}
     assert expected - actual == set(), f'missing names: {sorted(expected - actual)}'

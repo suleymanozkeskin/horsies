@@ -9,15 +9,13 @@ from horsies import (
     Completed,
     EndHook,
     EndRequest,
-    EndRequested,
     Err,
     Execution,
     First,
+    Named,
     NotCompleted,
     Ok,
     Retention,
-    Second,
-    SignalReceived,
     TimeReached,
     WorkflowResult,
     ignore,
@@ -56,7 +54,7 @@ from billing.tasks.payments import (
     send_invoice_email,
 )
 
-ON_INVOICE_END = EndHook.task(emit_invoice_metrics, deadline=timedelta(hours=1))
+ON_INVOICE_END = EndHook.task(emit_invoice_metrics, start_within=timedelta(hours=1))
 APPROVAL_THRESHOLD_CENTS = 100_000
 APPROVAL_WINDOW = timedelta(hours=24)
 # The customer gets notice this long before the card is charged.
@@ -80,16 +78,16 @@ async def invoice_lifecycle(
     if input.amount_cents >= APPROVAL_THRESHOLD_CENTS:
         await ctx.publish(INVOICE_STAGE, InvoiceStage.AWAITING_FINANCE_APPROVAL)
         match await ctx.wait_first(
-            FinanceApproval.arrival(match_key=input.invoice_id),
-            EndRequest.arrival(),
+            Named("approval", FinanceApproval.arrival(match_key=input.invoice_id)),
+            Named("end_request", EndRequest.arrival()),
             until=APPROVAL_WINDOW,
         ):
-            case First(SignalReceived(payload=FinanceApproval(approved=approved, reviewer=reviewer)) as approval):
-                await ctx.reply(approval, ApprovalAck(accepted=True, recorded_by="invoice_lifecycle"))
-                if not approved:
+            case First("approval", received):
+                await ctx.reply(received, ApprovalAck(accepted=True, recorded_by="invoice_lifecycle"))
+                if not received.payload.approved:
                     await ctx.publish(INVOICE_STAGE, InvoiceStage.DENIED)
-                    return Err(ApprovalDenied(by=reviewer))
-            case Second(EndRequested() as request):
+                    return Err(ApprovalDenied(by=received.payload.reviewer))
+            case First("end_request", request):
                 await ctx.publish(INVOICE_STAGE, InvoiceStage.CANCELLED)
                 return request.end_run_cancelled()
             case TimeReached():

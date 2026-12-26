@@ -35,15 +35,15 @@ pub async fn describe(app: &Client, run: &TaskRunRef<String, (), horsies::NoErro
 
 | Call | Gives |
 |---|---|
-| `app.state(&run)` | `Ok(TaskRunFacts)` or `Ok(WorkflowRunFacts)`: state, origin, times, deadline, idempotency key, limit place and trace id. A task state adds the queue, the operation key and the priority. A workflow state adds `allowed_commands`, version, form and pending version move. |
+| `app.state(&run)` | `Ok(TaskRunFacts)` or `Ok(WorkflowRunFacts)`: state, origin, times, idempotency key, limit place and trace id. A task state adds the start bound, the queue, the operation key and the priority. A workflow state adds the deadline, `allowed_commands`, version, form and pending version move. |
 | `app.input(&run)` | `Ok(input)`, typed from the run ref. |
 | `app.attempts(&task_run)` | `Ok(Vec<AttemptFacts>)`: `Open`, `ReleasedAtDrain` or `Ended`, with the end and exit facts. |
 | `app.steps(&workflow_run, PageRequest::first(n))` | `Ok(Page<StepFacts>)` of step facts: `Open`, `Ended`, `Skipped`, `Released`. |
 | `app.step(&workflow_run, step, Definition::definition())` | One step of a durable function by 1-based number, or one node of a graph by id. A step of another definition, or of none, gives `InvalidCall` with the code `StepOfAnotherDefinition`. A send step and a start step run no definition: `app.steps` gives the run that they made. |
 | `app.step(&graph_run, node, SIGNAL)` | One signal wait node of a graph: `Ok(payload)`, or `NotCompleted` with `SignalWaitTimedOut`, `CancelledByWorkflowEnding` or `NodeSkipped`. |
 | `app.history(&workflow_run, PageRequest::first(n))` | The events of a workflow run with UTC times, in order. |
-| `app.end_hooks(&workflow_run)` | `EndHooksAnswer::Found(runs)` or `SubjectNotEnded`. |
-| `app.published(&run, VALUE)` | `PublishedAnswer::Published(value)` or `NotPublishedYet`. |
+| `app.end_hooks(&workflow_run)` | `EndHooksReadAnswer::Found(runs)` or `SubjectNotEnded`. |
+| `app.published(&run, VALUE)` | `PublishedReadAnswer::Published(value)` or `NotPublishedYet`. |
 | `app.workflow_run(&id)` | `EncodedWorkflowRunRef::DurableFunction(..)` or `Graph(..)`: a workflow ref from its id alone. |
 | `app.run_for_key(Definition::definition(), "key")` | `RunForKeyAnswer::Found(KeyedRun::Open(..) \| KeyedRun::Ended(..))` or `NoRunForKey`. |
 
@@ -95,23 +95,24 @@ pub async fn list_not_completed(app: &Client) -> Result<Vec<RunSummary>, String>
 
 The feed is a sequenced, durable stream of events: task run sent and ended, workflow run started, ended, state changed,
 quarantined, signals, step records, schedule fire refusals, refused held calls and child process incidents. A registered reader keeps its
-unread events for `max_lag` (at least 1 minute). The position passed as `after` acknowledges the events before it.
+unread events for `max_lag` (at least 1 minute). The position passed as `acknowledge_to`
+acknowledges every event up to it, and retention may drop those events.
 
 ```rust
 use std::time::Duration;
 
 use horsies::Reason;
-use horsies::{Client, FeedEvent, FeedPosition, FeedReadOutcome, FeedStart, RegisterOutcome, TaskRunEvent};
+use horsies::{Client, FeedEvent, FeedPosition, FeedReadOutcome, FeedStart, FeedRegisterOutcome, TaskRunEvent};
 
 pub async fn drain_feed(app: &Client, after: Option<FeedPosition>) -> Result<FeedPosition, String> {
     let registered = app.feed().register("audit", FeedStart::Oldest, Duration::from_secs(6 * 3_600)).await;
     let start = match registered {
-        RegisterOutcome::ReaderRegistered { position } | RegisterOutcome::ReaderAlreadyRegistered { position } => position,
-        RegisterOutcome::ReaderNotRegistered(reason) => return Err(format!("not registered: {}", reason.code())),
-        RegisterOutcome::MaybeReaderRegistered(maybe) => return Err(format!("not confirmed, register again: {}", maybe.reason)),
+        FeedRegisterOutcome::ReaderRegistered { position } | FeedRegisterOutcome::ReaderAlreadyRegistered { position } => position,
+        FeedRegisterOutcome::ReaderNotRegistered(reason) => return Err(format!("not registered: {}", reason.code())),
+        FeedRegisterOutcome::MaybeReaderRegistered(maybe) => return Err(format!("not confirmed, register again: {}", maybe.reason)),
     };
     let current = after.unwrap_or(start);
-    match app.feed().read("audit", &current, Duration::from_secs(1)).await {
+    match app.feed().acknowledge_and_read("audit", &current, Duration::from_secs(1)).await {
         FeedReadOutcome::FeedWindow { events, last_position } => {
             for item in &events {
                 if let FeedEvent::TaskRun(TaskRunEvent::Ended { run, end, .. }) = &item.event {
@@ -134,7 +135,7 @@ pub async fn drain_feed(app: &Client, after: Option<FeedPosition>) -> Result<Fee
 ## Queues, Limits and Schedules
 
 - `app.queues().state("name")` gives `Ok(QueueState { state, waiting, claimed })` with `QueueStateCode::Claiming` or `Paused`. `app.queues().pause("name", reason)` stops new claims; running attempts go on; `resume` reverses it. A run that waits in a paused queue can pass its deadline (`DEADLINE_PASSED_WHILE_QUEUE_PAUSED`).
-- `app.limits().state("name")` gives the live and initial `max_open`. `app.limits().set_max_open("name", n, reason)` sets the live bound (1 to 10,000) and gives `SetMaxOpenOutcome::MaxOpenChanged(..)`, `NotApplied(..)` or `MaybeApplied(..)`.
+- `app.limits().state("name")` gives the live and initial `max_open`. `app.limits().set_max_open("name", n, reason)` sets the live bound (1 to 10,000) and gives `LimitSetMaxOpenOutcome::MaxOpenChanged(..)`, `NotApplied(..)` or `MaybeApplied(..)`.
 - `app.limits().list_runs("name", LimitKey::All, Some(LimitRole::WaitsForPlace), PageRequest::first(n))` lists runs that hold or wait for a place.
 - `app.schedules().state("name")`, `pause`, `resume`, `fire` and `fires(name, from, to, page)` work on schedules. See [Schedule Config](/horsies/rust/scheduling/schedule-config/).
 

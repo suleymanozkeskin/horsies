@@ -18,7 +18,7 @@ from zoneinfo import ZoneInfo
 
 import horsies
 from horsies.core.caller_tx import AsyncDriverRunner
-from horsies.core.held_calls import HeldApply, HeldVerb, deferred_call_of
+from horsies.core.held_calls import HeldApply, HeldVerb, held_call_of
 from tests.wire_answer_samples import WireReplyBytes
 
 QUEUE: Final = horsies.Queue('sample_queue', priority=1)
@@ -210,7 +210,7 @@ _HELD_VERBS: Final[dict[str, HeldVerb]] = {
 """The held verbs by the name that the spec gives their answer (`[held_answer.<name>]`)."""
 
 
-def _held(verb: HeldVerb) -> horsies.DeferredCall:
+def _held(verb: HeldVerb) -> horsies.HeldCall:
     """The held call of `verb`, as the call that held it gave it."""
     of_task = verb.name.startswith('TASK')
     run_ids = (TASK_UUID,) if of_task else (WORKFLOW_UUID,)
@@ -221,7 +221,7 @@ def _held(verb: HeldVerb) -> horsies.DeferredCall:
         return sample_flow.ref(horsies.WorkflowRunId(run))
 
     reply_type = int if verb in (HeldVerb.SIGNAL, HeldVerb.SIGNAL_OR_START) else Never
-    return deferred_call_of(verb, 'sample held text', HeldApply(verb, ref, run_ids, reply_type))
+    return held_call_of(verb, 'sample held text', HeldApply(verb, ref, run_ids, reply_type))
 
 
 class _HeldCall(Protocol):
@@ -297,11 +297,11 @@ def _repeat_of(lost_call: Call, call: horsies.CallName, runs: Literal['task', 'w
     return repeat
 
 
-def _call_answer_of(held: horsies.DeferredCall) -> Call:
+def _call_answer_of(held: horsies.HeldCall) -> Call:
     def call(surface: Surface) -> Awaitable[object]:
-        # SAFETY: `held` is a held call of one of the verbs, and `call_answer` has one overload for each verb
-        call_answer = cast('Callable[[object], Awaitable[object]]', surface.app.call_answer)
-        return call_answer(held)
+        # SAFETY: `held` is a held call of one of the verbs, and `held_answer` has one overload for each verb
+        held_answer = cast('Callable[[object], Awaitable[object]]', surface.app.held_answer)
+        return held_answer(held)
 
     return call
 
@@ -337,7 +337,7 @@ CALLS: Final[dict[str, dict[str, Call]]] = {
     },
     'task_run_for_key': {'app.run_for_key': lambda s: s.app.run_for_key(sample_task, 'k')},
     'workflow_run_for_key': {'app.run_for_key': lambda s: s.app.run_for_key(sample_flow, 'k')},
-    'call_answer': {f'app.call_answer {name}': _call_answer_of(_held(verb)) for name, verb in _HELD_VERBS.items()},
+    'call_answer': {f'app.held_answer {name}': _call_answer_of(_held(verb)) for name, verb in _HELD_VERBS.items()},
     'send_task_in_caller': _in_transaction(
         now={'send': lambda calls: calls.send(sample_task, 1)},
         after_commit={'send_keyed': lambda calls: calls.send_keyed(sample_task, 1, key=_KEY)},
@@ -522,7 +522,7 @@ CALLS: Final[dict[str, dict[str, Call]]] = {
         )
     },
     'unregister_feed_reader': {'feed.unregister': lambda s: s.app.feed.unregister('sample_reader')},
-    'read_feed': {'feed.read': lambda s: s.app.feed.read('sample_reader', after=_POSITION, max_wait=_WAIT)},
+    'read_feed': {'feed.acknowledge_and_read': lambda s: s.app.feed.acknowledge_and_read('sample_reader', acknowledge_to=_POSITION, max_wait=_WAIT)},
     'read_feed_position': {'feed.current_position': lambda s: s.app.feed.current_position()},
     'list_runs': {'ops.list_runs': lambda s: s.app.ops.list_runs(horsies.RunFilter.open_task_runs(), page_size=5)},
     'read_health': {'ops.health': lambda s: s.app.ops.health()},

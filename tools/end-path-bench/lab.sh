@@ -4,8 +4,8 @@
 #
 #   lab.sh hold      Take the lab lock in a background holder, and keep it until `lab.sh release`.
 #                    Every other step refuses to run without the hold.
-#   lab.sh build     Check the free disk, then build (one CPU, one cargo job, release): the Python
-#                    wheel, the TypeScript addon and the Rust bench binary; then the three images.
+#   lab.sh build     Check the free disk, then build (one CPU, one cargo job, release) the Rust bench
+#                    binary, then its image.
 #   lab.sh run ARGS  Run `bench.py run --out $BENCH_HOME/results ARGS`.
 #   lab.sh bisect ARGS  Run `bench.py bisect --out $BENCH_HOME/results ARGS` (the lowest cap of one container).
 #   lab.sh clean     Remove the bench containers, network, images and the cargo target directory.
@@ -20,7 +20,6 @@ HOLDER_PID="$BENCH_HOME/lock-holder-pid"
 RELEASE="$BENCH_HOME/lock-release"
 MIN_FREE_KB=$((9 * 1024 * 1024))
 BUILD_IMAGE=docker.io/library/rust:1.95-bookworm
-UV_VERSION=0.11.14
 
 # The marker files alone do not prove the hold: after a reboot they stay. The hold
 # is proved by the flock process whose pid the holder wrote: it must be alive and
@@ -80,7 +79,6 @@ in_build_container() {
         -v "$BENCH_HOME:/work" -w /work/repo \
         -e CARGO_TARGET_DIR=/work/target -e CARGO_HOME=/work/cargo-home \
         -e CARGO_BUILD_JOBS=1 -e CARGO_INCREMENTAL=0 -e CARGO_PROFILE_DEV_DEBUG=0 \
-        -e UV_PYTHON_INSTALL_DIR=/work/uv-python -e UV_CACHE_DIR=/work/uv-cache \
         --entrypoint bash "$BUILD_IMAGE" -c "$1"
 }
 
@@ -88,31 +86,13 @@ build() {
     require_hold
     check_disk
     mkdir -p "$BENCH_HOME/cargo-home"
-    echo "wheel $(date -u +%T)"
-    in_build_container "
-        set -euo pipefail
-        mkdir -p /work/uv-bin
-        curl -LsSf https://github.com/astral-sh/uv/releases/download/$UV_VERSION/uv-x86_64-unknown-linux-gnu.tar.gz \
-            | tar -xz -C /work/uv-bin --strip-components=1
-        rm -rf /work/dist && /work/uv-bin/uv build clients/python --wheel --python 3.13 --out-dir /work/dist
-    "
-    echo "addon $(date -u +%T)"
-    in_build_container "cargo build --release -p horsies-typescript"
     echo "bench binary $(date -u +%T)"
     in_build_container "cargo build --release --manifest-path tools/end-path-bench/rust/Cargo.toml"
-    echo "images $(date -u +%T)"
+    echo "image $(date -u +%T)"
     local bench="$REPO/tools/end-path-bench" ctx="$BENCH_HOME/ctx"
-    rm -rf "$ctx" && mkdir -p "$ctx/py/dist" "$ctx/rs" "$ctx/ts/horsies"
-    cp "$BENCH_HOME"/dist/horsies-*.whl "$ctx/py/dist/"
-    cp "$bench/python/bench_app.py" "$bench/python/Dockerfile" "$ctx/py/"
+    rm -rf "$ctx" && mkdir -p "$ctx/rs"
     cp "$BENCH_HOME/target/release/end-path-bench" "$bench/rust/Dockerfile" "$ctx/rs/"
-    cp -R "$REPO/clients/typescript/horsies/src" "$ctx/ts/horsies/src"
-    cp "$REPO/clients/typescript/horsies/package.json" "$ctx/ts/horsies/package.json"
-    cp "$BENCH_HOME/target/release/libhorsies_native.so" "$ctx/ts/horsies.linux-x64-gnu.node"
-    cp "$bench/typescript/bench.ts" "$bench/typescript/package.json" "$bench/typescript/Dockerfile" "$ctx/ts/"
-    docker build -q -t end-path-bench-py:bench "$ctx/py"
     docker build -q -t end-path-bench-rs:bench "$ctx/rs"
-    docker build -q -t end-path-bench-ts:bench "$ctx/ts"
     check_disk
     echo "build done $(date -u +%T)"
 }
@@ -133,9 +113,8 @@ clean() {
     require_hold
     docker rm -f -v end-path-bench-worker end-path-bench-burn end-path-bench-sender end-path-bench-pg end-path-bench-build 2>/dev/null || true
     docker network rm end-path-bench-net 2>/dev/null || true
-    docker image rm end-path-bench-py:bench end-path-bench-rs:bench end-path-bench-ts:bench 2>/dev/null || true
-    rm -rf "$BENCH_HOME/target" "$BENCH_HOME/ctx" "$BENCH_HOME/cargo-home" "$BENCH_HOME/uv-cache" \
-        "$BENCH_HOME/uv-python" "$BENCH_HOME/uv-bin" "$BENCH_HOME/dist"
+    docker image rm end-path-bench-rs:bench 2>/dev/null || true
+    rm -rf "$BENCH_HOME/target" "$BENCH_HOME/ctx" "$BENCH_HOME/cargo-home"
     df -h / | tail -1
 }
 

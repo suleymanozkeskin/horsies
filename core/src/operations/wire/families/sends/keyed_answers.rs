@@ -1,5 +1,5 @@
 //! The answers of `run_for_key` and `call_answer` on the wire, and the
-//! deferred call record that the calls in a caller's transaction answer.
+//! held call record that the calls in a caller's transaction answer.
 //!
 //! v9 reads them as `KeyedRun` and `NoKeyRow`; `CallNotCommittedYet`,
 //! `CallNotYetApplied`, `CallNotCommitted` and the applied answer of the
@@ -111,7 +111,7 @@ wire_union_rw!(RunDefinition, "kind", {
     } => RunDefinition::WorkflowById { form },
 });
 
-/// The text form of a deferred call record. A record that an operation
+/// The text form of a held call record. A record that an operation
 /// answers always holds 1 to `BATCH_ITEM_MAXIMUM` runs, so its text form
 /// writes.
 fn deferred_text(call: &DeferredCallRecord) -> Text<TEXT_FORM_MAX_DEFERRED_CALL> {

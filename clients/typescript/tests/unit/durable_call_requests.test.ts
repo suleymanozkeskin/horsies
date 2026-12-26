@@ -70,11 +70,11 @@ const CALLS_ON_ANOTHER_RUN: readonly (readonly [string, Call])[] = [
   ["moveToVersion", (ctx) => ctx.moveToVersion(flowRun, { ...REASON, version: 2 })],
   ["cancel of a task run", (ctx) => ctx.cancel(taskRun, { ...REASON, scope: "STOP_IF_RUNNING" })],
   ["requestEnd", (ctx) => ctx.requestEnd(flowRun, { ...REASON, window: Duration.minutes(1) })],
-  ["ChangeOf.end of a task run", (ctx) => ctx.waitFirst([ChangeOf.end(taskRun)], BOUND)],
+  ["ChangeOf.end of a task run", (ctx) => ctx.wait(ChangeOf.end(taskRun), BOUND)],
   ["ChangeOf.end of a workflow run", (ctx) => ctx.waitAll([ChangeOf.end(flowRun)], BOUND)],
-  ["ChangeOf.state", (ctx) => ctx.waitFirst([ChangeOf.state(flowRun)], BOUND)],
-  ["ChangeOf.published of a task run", (ctx) => ctx.waitFirst([ChangeOf.published(taskRun, STAGE)], BOUND)],
-  ["ChangeOf.published of a workflow run", (ctx) => ctx.waitFirst([ChangeOf.published(flowRun, STAGE)], BOUND)],
+  ["ChangeOf.state", (ctx) => ctx.wait(ChangeOf.state(flowRun), BOUND)],
+  ["ChangeOf.published of a task run", (ctx) => ctx.wait(ChangeOf.published(taskRun, STAGE), BOUND)],
+  ["ChangeOf.published of a workflow run", (ctx) => ctx.wait(ChangeOf.published(flowRun, STAGE), BOUND)],
 ];
 
 /** Every member `retention` of the metadata of a call, at any depth. */
@@ -165,7 +165,7 @@ describe("the priority of a send", () => {
 describe("the time of a wait and of a sleep", () => {
   for (const [name, wait] of [
     ["sleep", (ctx: WorkflowContext, until: Date) => ctx.sleep(until)],
-    ["waitFirst", (ctx: WorkflowContext, until: Date) => ctx.waitFirst([GO.arrival()], { until })],
+    ["wait", (ctx: WorkflowContext, until: Date) => ctx.wait(GO.arrival(), { until })],
   ] as const) {
     test(`${name} until a time after the year 2255 waits until the last time that the wire carries`, async () => {
       const last = JSON.stringify(await lastCallOf((ctx) => wait(ctx, new Date("9999-12-31T00:00:00Z"))));

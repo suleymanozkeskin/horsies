@@ -285,7 +285,11 @@ pub async fn read_all(
     let mut events = Vec::new();
     let mut position = after.clone();
     loop {
-        match app.feed().read(name, &position, max_wait).await {
+        match app
+            .feed()
+            .acknowledge_and_read(name, &position, max_wait)
+            .await
+        {
             FeedReadOutcome::FeedEmpty { .. } => return events,
             FeedReadOutcome::FeedWindow {
                 events: window,
@@ -310,7 +314,7 @@ pub async fn watch_feed(app: &Client, name: &str) -> FeedPosition {
         .register(name, horsies::FeedStart::Now, lag)
         .await
     {
-        horsies::RegisterOutcome::ReaderRegistered { position } => position,
+        horsies::FeedRegisterOutcome::ReaderRegistered { position } => position,
         other => panic!("register reader {name}: {other:?}"),
     }
 }
@@ -340,7 +344,10 @@ pub async fn read_in_pages(
     let mut position = start.clone();
     let mut pages = 0;
     loop {
-        let window = app.feed().read(name, &position, max_wait).await;
+        let window = app
+            .feed()
+            .acknowledge_and_read(name, &position, max_wait)
+            .await;
         let window_events = match window {
             FeedReadOutcome::FeedEmpty { .. } => return events,
             FeedReadOutcome::FeedWindow { events, .. } => events,

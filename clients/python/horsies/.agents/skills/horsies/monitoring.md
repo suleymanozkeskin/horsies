@@ -43,7 +43,7 @@ async def describe(app: AsyncHorsies, run: TaskRunRef[Job, int, Rejected]) -> st
 
 | Call | Gives |
 |---|---|
-| `app.state(run)` | `Found(TaskRunFacts)` or `Found(WorkflowRunFacts)`: state, origin, times, deadline, idempotency key, limit place, trace id; a task adds the queue, the operation key and the priority; a workflow adds `allowed_commands`, version, form, pending version move. |
+| `app.state(run)` | `Found(TaskRunFacts)` or `Found(WorkflowRunFacts)`: state, origin, times, idempotency key, limit place, trace id; a task adds the start bound, the queue, the operation key and the priority; a workflow adds the deadline, `allowed_commands`, version, form, pending version move. |
 | `app.input(run)` | `Found(input)`, typed from the ref. |
 | `app.attempts(task_run)` | `Found(tuple[AttemptFacts])`: `AttemptOpen`, `AttemptReleasedAtDrain` or `AttemptEnded` (`end`, `ended_how`, exit facts). |
 | `app.steps(workflow_run, page_size=n)` | `Found(Page)` of step facts: `StepOpen`, `StepEnded`, `StepSkipped`, `StepReleased`. |
@@ -97,8 +97,8 @@ def run_text(summary: RunSummary) -> str:
 ## Event feed
 
 The feed is a sequenced, durable stream of events (task run sent and ended, workflow run started, ended, state changed, quarantined, signals, step records, schedule fire refusals, child process incidents).
-A registered reader keeps its unread events for `max_lag` (at least 1 minute). The position that you pass as `after` acknowledges the events before it.
-The first read uses the `position` that `register` gives (`ReaderRegistered` or `ReaderAlreadyRegistered`). A first read with `after=` set to `app.feed.current_position()` skips every unread event.
+A registered reader keeps its unread events for `max_lag` (at least 1 minute). The position that you pass as `acknowledge_to` acknowledges every event up to it. Retention may drop every event up to `acknowledge_to`: pass only the position of the last event that you processed.
+The first read uses the `position` that `register` gives (`ReaderRegistered` or `ReaderAlreadyRegistered`). A first read with `acknowledge_to=` set to `app.feed.current_position()` skips every unread event.
 
 ```python
 from datetime import timedelta
@@ -113,7 +113,7 @@ async def drain_feed(app: AsyncHorsies, position: FeedPosition | None) -> FeedPo
         case other:
             raise RuntimeError(f'feed reader not registered: {other}')
     current = position if position is not None else start
-    match await app.feed.read('audit', after=current, max_wait=timedelta(seconds=1)):
+    match await app.feed.acknowledge_and_read('audit', acknowledge_to=current, max_wait=timedelta(seconds=1)):
         case FeedWindow(events=events, last_position=last):
             for item in events:
                 if isinstance(item.event, TaskRunEndedEvent):
@@ -142,6 +142,7 @@ async def drain_feed(app: AsyncHorsies, position: FeedPosition | None) -> FeedPo
 
 - `app.ops.health()` gives `Found(HealthReport)`: one entry per worker (`WorkerFacts` with its snapshot, or `WorkerWithoutSnapshot`) and a list of named checks
   (`SCHEMA`, `FUTURE_ID_RANGES`, `FEED_READER_LAG`, ...), each `PASSING` or not, with a detail.
+  `refused_held_calls` counts the held calls that were refused at their apply in the last 24 hours, by code. It is a fact, and no check fails for it. `check --live` lists the same counts as the finding `HELD_CALLS_REFUSED`.
 - Worker states: `LIVE`, `DRAIN_REQUESTED`, `STOPPED`, `DECLARED_DEAD`.
 - `app.ops.drain_worker(worker_id, reason=)` asks a worker to finish its running work and claim nothing new. A run that it claimed and did not begin goes back to the queue. An attempt is released with no failure and no retry only when its body returns the `WORKER_DRAINING` stop request.
 - `app.ops.check_live()` runs the live checks (see `configs.md`). `app.ops.registered_workflow(name)` lists the registered versions of a workflow.

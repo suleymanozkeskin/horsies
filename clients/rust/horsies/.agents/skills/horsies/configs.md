@@ -70,7 +70,7 @@ pub fn build_app(database_url: &str) -> Result<Client, InvalidConfig> {
 - `Database::new(url)` has builder calls: `.pool_size(15)`, `.acquire_timeout(30 s)`, `.recycle_after(30 min)`, `.tcp_user_timeout(30 s)`, `.pooler_session_url(url)`, `.log_statements(bool)` (default false: log each SQL statement of the client as one INFO record on the `horsies.sql` logger).
   Behind a transaction pooler, give `pooler_session_url`: a direct session URL for listeners.
 - Other `Config` calls: `.scheduler(..)`, `.app_database(..)` (once for each database), `.telemetry(..)`, `.value_codec(..)`, `.refuse_sends_and_starts()` (a rolling deploy), `.give_up_after(5 s)`.
-- `app.close().await` closes the connections. There is no close on drop. A call after it, or in flight, is a defect, also on a client made from this one.
+- `app.close().await` closes the connections. There is no close on drop. A call after it is a defect, also on a client made from this one. The close waits up to 5 seconds for the calls in flight that write, so each of them ends with its answer. A write that takes longer can end with a defect, and what it wrote may be stored. A read or a wait in flight can end with a defect.
 - `app.with_give_up_after(bound)` is the same client with another `give_up_after` for its calls. It shares the connections.
 - `horsies::blocking::Client::create(..)` is the blocking twin with the same arguments (`client.close()`, `client.serve()`).
 
@@ -205,7 +205,7 @@ pub fn schedule_definitions() -> Definitions {
 - `catch_up` (the last argument of `Schedule::new`, 1 to 2,147,483,647): after downtime, the newest `catch_up` missed fires run once each, oldest first. Older ones are skipped and counted. A missed fire of a UTC day that is over and closed is refused (`ID_RANGE_CLOSED`), and the schedule goes on.
 - A schedule fires a task, a durable function or a graph (`Schedule::new(name, Target::call(input), pattern, zone, catch_up)`).
   A workflow target starts the version of its type.
-  Set the options on the schedule: `Schedule::new(..).priority(n).deadline_after(duration)` (task targets only) and `.retention(..)`.
+  Set the options on the schedule: `Schedule::new(..).priority(n).start_within(duration)` (task targets only) and `.retention(..)`.
   An option on the target call (a `delay`, a `priority`) is refused (`SCHEDULE_OPTION_NOT_FOR_TARGET`).
   A refused pattern or input gives one of `TEXT_FORM_MALFORMED`, `CRON_EXPRESSION_MALFORMED`, `DURATION_NOT_WHOLE_SECONDS`, `SCHEDULE_INPUT_DOES_NOT_FIT`, `SCHEDULE_LIMIT_KEY_INVALID`.
   A data schedule whose target no worker registered gives a `DeployError` with `SCHEDULE_TARGET_NOT_REGISTERED`: start the worker first.

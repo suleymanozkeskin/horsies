@@ -6,16 +6,17 @@
 use std::fmt::Debug;
 use std::time::Duration;
 
+use horsies::sets::OutboxCallReason;
 use horsies::{
-    AttemptEnd, AttemptEndCode, AttemptFacts, BuiltInCode, CallAnswer, CheckProblemCode, Client,
-    CodecContext, CodecFailure, CommandOutcome, Config, Database, Decoded, DurableFunction,
-    DurableFunctionCall, DurableRunEndReason, DurableRunRef, EndHooksAnswer, EndRequestOutcome,
-    FireOutcome, Graph, LimitPlace, LiveCheckAnswer, NoError, NodeEndReason, OutboxCallReason,
-    OutboxInstallOutcome, PublishedWaitAnswer, QuarantineReason, Reason, ReasonCode, RefFact,
-    RunningSteps, Schedule, ScheduleCreateOutcome, ScheduleCreateReason, SchedulePattern,
-    SendOutcome, SendReason, SignalOutcome, StartOutcome, StartReason, StepError, StepFacts,
-    StepKind, Task, TaskRunEndReason, TaskRunId, ValueCodec, WaitError, WaitReadReason,
-    WorkflowRunOpenCode, WorkflowRunState,
+    AttemptEnd, AttemptEndCode, AttemptFacts, BuiltInCode, CheckProblemCode, Client, CodecContext,
+    CodecFailure, CommandOutcome, Config, Database, Decoded, DurableFunction, DurableFunctionCall,
+    DurableRunEndReason, DurableRunRef, EndHooksReadAnswer, Graph, HeldAnswer, LimitPlace,
+    LiveCheckAnswer, NoError, NodeEndReason, OutboxInstallOutcome, PublishedWaitAnswer,
+    QuarantineReason, Reason, ReasonCode, RefFact, RequestEndOutcome, RunningSteps, Schedule,
+    ScheduleCreateOutcome, ScheduleCreateReason, ScheduleFireOutcome, SchedulePattern, SendOutcome,
+    SendReason, SignalOutcome, StartOutcome, StartReason, StepError, StepFacts, StepKind, Task,
+    TaskRunEndReason, TaskRunId, ValueCodec, WaitError, WaitReadReason, WorkflowRunOpenCode,
+    WorkflowRunState,
 };
 use horsies_core::text_forms::TaskRunIdText;
 use horsies_e2e::flt_helpers::start_run;
@@ -506,7 +507,7 @@ async fn check_schedule_options(app: &Client, url: &str) {
     )
     .retention(program::SCHEDULE_RETENTION)
     .priority(program::SCHEDULE_PRIORITY)
-    .deadline_after(program::SCHEDULE_DEADLINE_AFTER);
+    .start_within(program::SCHEDULE_DEADLINE_AFTER);
     let created = app.schedules().create(schedule, "test").await;
     assert!(
         matches!(created, ScheduleCreateOutcome::ScheduleCreated { .. }),
@@ -516,7 +517,7 @@ async fn check_schedule_options(app: &Client, url: &str) {
     let next = state.next_fire_at.expect("the next fire time");
     let fired = app.schedules().fire(name, next, "test").await;
     let (fire_time, run) = match fired {
-        FireOutcome::Fired { fire_time, run, .. } => (fire_time, run),
+        ScheduleFireOutcome::Fired { fire_time, run, .. } => (fire_time, run),
         other => panic!("the fire made no run: {other:?}"),
     };
     let scheduled = match run {
@@ -532,13 +533,9 @@ async fn check_schedule_options(app: &Client, url: &str) {
     };
     let state = app.state(&scheduled).await.expect("the scheduled run");
     assert_eq!(state.priority, program::SCHEDULE_PRIORITY, "{state:?}");
-    let deadline_after =
+    let start_within =
         chrono::Duration::from_std(program::SCHEDULE_DEADLINE_AFTER).expect("the deadline fits");
-    assert_eq!(
-        state.deadline,
-        Some(fire_time + deadline_after),
-        "{state:?}"
-    );
+    assert_eq!(state.start_by, Some(fire_time + start_within), "{state:?}");
     let uuid = TaskRunIdText::parse(&scheduled.id().to_string())
         .expect("the task run id text")
         .0;
@@ -572,7 +569,7 @@ async fn check_end_hook_deadline(app: &Client) {
     assert!(matches!(&end, Ok(done) if done.label == "hook"), "{end:?}");
     let found = app.end_hooks(&run).await.expect("the end hooks");
     let hook_id = match &found {
-        EndHooksAnswer::Found(runs) if runs.len() == 1 => runs[0].clone(),
+        EndHooksReadAnswer::Found(runs) if runs.len() == 1 => runs[0].clone(),
         other => panic!("not one end hook run: {other:?}"),
     };
     let hook = program::HookTask::ref_of(invariants::task_id(hook_id, "the end hook run"));
@@ -581,7 +578,7 @@ async fn check_end_hook_deadline(app: &Client) {
     let state = app.state(&hook).await.expect("the hook run");
     let deadline = chrono::Duration::from_std(program::HOOK_DEADLINE).expect("the deadline fits");
     assert_eq!(
-        state.deadline,
+        state.start_by,
         Some(state.due_at + deadline),
         "deadline of the end hook run: {state:?}"
     );
@@ -828,7 +825,7 @@ async fn surface_codes_serialization_and_paused_timer_causes() {
         .request_end(&sleeper, Duration::from_secs(2), "shutdown")
         .await;
     assert!(
-        matches!(requested, EndRequestOutcome::EndRequestRecorded { .. }),
+        matches!(requested, RequestEndOutcome::EndRequestRecorded { .. }),
         "{requested:?}"
     );
     wait_ending(&app, &sleeper, "the end window entered ending").await;
@@ -879,7 +876,7 @@ async fn surface_codes_serialization_and_paused_timer_causes() {
         .request_end(&waiter, Duration::from_secs(2), "end the waiter")
         .await;
     assert!(
-        matches!(requested, EndRequestOutcome::EndRequestRecorded { .. }),
+        matches!(requested, RequestEndOutcome::EndRequestRecorded { .. }),
         "{requested:?}"
     );
     let end = wait_for_end(&app, &waiter, STEP_BOUND).await;
@@ -1166,12 +1163,12 @@ async fn check_relayed_send(app: &Client, app_url: &str) {
     let answer = answer_of(
         app,
         &held.call,
-        |answer| matches!(answer, CallAnswer::Resolved(SendOutcome::Sent(_))),
+        |answer| matches!(answer, HeldAnswer::Resolved(SendOutcome::Sent(_))),
         "the custom-schema outbox send relayed",
     )
     .await;
     let run = match answer {
-        CallAnswer::Resolved(SendOutcome::Sent(sent)) => sent.run,
+        HeldAnswer::Resolved(SendOutcome::Sent(sent)) => sent.run,
         other => panic!("the outbox send was not relayed: {other:?}"),
     };
     let end = wait_for_task_end(app, &run, STEP_BOUND).await;

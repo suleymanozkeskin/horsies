@@ -6,9 +6,9 @@ use std::time::Duration;
 
 use chrono::{Duration as ChronoDuration, Utc};
 use horsies::{
-    Client, EventAtPosition, FeedEvent, FeedPosition, FeedReadOutcome, FeedStart, PageRequest,
-    RegisterOutcome, RunEndKind, RunFilter, RunSummary, SendOutcome, SignalOutcome, StepFacts,
-    StepKind, StepRun, StepStateCode, TaskRunEvent, TaskRunId, Timestamp, UnregisterOutcome,
+    Client, EventAtPosition, FeedEvent, FeedPosition, FeedReadOutcome, FeedRegisterOutcome,
+    FeedStart, FeedUnregisterOutcome, PageRequest, RunEndKind, RunFilter, RunSummary, SendOutcome,
+    SignalOutcome, StepFacts, StepKind, StepRun, StepStateCode, TaskRunEvent, TaskRunId, Timestamp,
     VersionMoveOutcome, WaitAnswer, WaitError, WorkflowRef, WorkflowRunEvent, WorkflowRunId,
 };
 use horsies_e2e::flt_helpers::start_run;
@@ -415,7 +415,7 @@ async fn scenario(_mode: Mode) {
     let mut starts: BTreeMap<String, FeedPosition> = BTreeMap::new();
     for name in ["paged", "whole"] {
         match app.feed().register(name, FeedStart::Now, READER_LAG).await {
-            RegisterOutcome::ReaderRegistered { position } => {
+            FeedRegisterOutcome::ReaderRegistered { position } => {
                 let _previous = starts.insert(name.to_owned(), position);
             }
             other => panic!("register reader {name}: {other:?}"),
@@ -1111,17 +1111,17 @@ async fn scenario(_mode: Mode) {
     for name in ["paged", "whole"] {
         let removed = app.feed().unregister(name).await;
         assert!(
-            matches!(&removed, UnregisterOutcome::ReaderRemoved),
+            matches!(&removed, FeedUnregisterOutcome::ReaderRemoved),
             "{name}: {removed:?}"
         );
         let again = app.feed().unregister(name).await;
         assert!(
-            matches!(&again, UnregisterOutcome::ReaderAlreadyAbsent),
+            matches!(&again, FeedUnregisterOutcome::ReaderAlreadyAbsent),
             "{name}: {again:?}"
         );
         let gone = app
             .feed()
-            .read(name, starts.get(name).expect("reader start"), FEED_WAIT)
+            .acknowledge_and_read(name, starts.get(name).expect("reader start"), FEED_WAIT)
             .await;
         match gone {
             FeedReadOutcome::NotRead(reason) => {
@@ -1176,7 +1176,11 @@ async fn read_to_sent_event(
     let bound = chrono::Duration::from_std(END_BOUND).expect("the bound fits");
     let deadline = database_time(app).await + bound;
     while database_time(app).await < deadline {
-        match app.feed().read(name, &after, FEED_WAIT).await {
+        match app
+            .feed()
+            .acknowledge_and_read(name, &after, FEED_WAIT)
+            .await
+        {
             FeedReadOutcome::FeedEmpty { .. } => {}
             FeedReadOutcome::FeedWindow {
                 events,
@@ -1236,7 +1240,7 @@ async fn obs_01_a_reader_never_skips_an_event_that_commits_after_a_later_one() {
         .register("order", FeedStart::Now, READER_LAG)
         .await
     {
-        RegisterOutcome::ReaderRegistered { position } => position,
+        FeedRegisterOutcome::ReaderRegistered { position } => position,
         other => panic!("register reader order: {other:?}"),
     };
     let pack = |order_id: &str, item: &str| {

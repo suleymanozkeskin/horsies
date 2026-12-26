@@ -13,8 +13,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use horsies::{
-    AllOf, AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec, ChangeOf,
-    Definitions, DurableFunction, DurableFunctionSpec, EndHook, Execution, FirstOf1, Graph,
+    AllOf, AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec, BoundedWaitAnswer,
+    ChangeOf, Definitions, DurableFunction, DurableFunctionSpec, EndHook, Execution, Graph,
     GraphBuilder, GraphEnd, GraphSpec, HorsiesError, NoError, NodeOutcome, NodeOutcomeValue,
     PublishedValue, RunDeadline, RunEndHookInput, RunStop, Signal, StartOutcome, StepError, Task,
     TaskSpec, TestRuntime, TestRuntimeReason, TestSettings, WaitAnswer, WorkflowContext,
@@ -146,6 +146,39 @@ impl Task for FailsWithALongError {
     }
 }
 
+/// What the body of `EndsWithALongValue` returns: a text or a declared error with a text, of so many bytes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+enum LongEnd {
+    Output(usize),
+    Error(usize),
+}
+
+/// A durable function that ends with a value of the length that its input names.
+struct EndsWithALongValue;
+
+#[horsies::workflow]
+impl DurableFunction for EndsWithALongValue {
+    const NAME: &'static str = "values_ends_with_a_long_value";
+    const VERSION: u16 = 1;
+    type Input = LongEnd;
+    type Output = String;
+    type Error = OutOfStock;
+
+    fn spec() -> DurableFunctionSpec<Self> {
+        DurableFunctionSpec::new(Execution::Shared, RunDeadline::After(HOUR))
+    }
+
+    async fn run(_ctx: WorkflowContext, input: LongEnd) -> Result<String, RunStop<OutOfStock>> {
+        match input {
+            LongEnd::Output(bytes) => Ok("x".repeat(bytes)),
+            LongEnd::Error(bytes) => Err(OutOfStock::OutOfStock {
+                item: "x".repeat(bytes),
+            }
+            .into()),
+        }
+    }
+}
+
 /// The task `Packs` in the next version of the code. No worker runs it here: only its run ref is used.
 struct PacksOfTheNextVersion;
 
@@ -272,8 +305,8 @@ fn unless_it_panics<T>(call: impl FnOnce() -> T) -> Option<T> {
 async fn published_of(ctx: &WorkflowContext, id: &str) -> Result<i64, RunStop<NoError>> {
     let run = Publisher::ref_of(id.parse().expect("a workflow run id"));
     match ctx.published(&run, DRIFTING).await? {
-        horsies::PublishedAnswer::Published(value) => Ok(value.0),
-        horsies::PublishedAnswer::NotPublishedYet => Ok(-1),
+        horsies::PublishedReadAnswer::Published(value) => Ok(value.0),
+        horsies::PublishedReadAnswer::NotPublishedYet => Ok(-1),
     }
 }
 
@@ -313,18 +346,17 @@ impl DurableFunction for Reads {
             }
             Reading::WaitForPublished(id) => {
                 let run = Publisher::ref_of(id.parse().expect("a workflow run id"));
-                match ctx
-                    .wait_first((ChangeOf::published(&run, DRIFTING),), HOUR)
-                    .await
-                {
-                    FirstOf1::First(seen) => seen?.value.0,
-                    FirstOf1::TimeReached(_) => -1,
+                match ctx.wait(ChangeOf::published(&run, DRIFTING), HOUR).await {
+                    BoundedWaitAnswer::Member(seen) => seen?.value.0,
+                    BoundedWaitAnswer::TimeReached(_) => -1,
                 }
             }
             Reading::WaitForEnd(id) => {
                 let run = Publisher::ref_of(id.parse().expect("a workflow run id"));
-                match ctx.wait_first((ChangeOf::end(&run),), HOUR).await {
-                    FirstOf1::First(Ok(horsies::RunEndAnswer::Ended(Ok(value)))) => value.0,
+                match ctx.wait(ChangeOf::end(&run), HOUR).await {
+                    BoundedWaitAnswer::Member(Ok(horsies::RunEndAnswer::Ended(Ok(value)))) => {
+                        value.0
+                    }
                     _ => -1,
                 }
             }
@@ -563,6 +595,7 @@ fn definitions() -> Definitions {
         .task::<Decides>()
         .task::<SeesTheEnd>()
         .durable_function::<Writes>()
+        .durable_function::<EndsWithALongValue>()
         .durable_function::<Publisher>()
         .durable_function::<Reads>()
         .blocking_durable_function::<ReadsInABlockingBody>()
@@ -784,6 +817,37 @@ async fn a_declared_error_whose_data_was_over_the_stored_limit_is_a_reason_of_th
     );
 }
 
+/// The start of the text of the end of a durable run whose body returned `end`.
+async fn end_of_a_long_value(runtime: &TestRuntime, end: LongEnd) -> String {
+    let run = started(runtime.app().start(EndsWithALongValue::call(end)).await);
+    idle(runtime).await;
+    let read = runtime.app().wait(&run, Duration::from_secs(1)).await;
+    format!("{read:?}").chars().take(400).collect()
+}
+
+/// A durable body whose output or error data is over the stored value limit (8 MiB) ends its run with a built-in code,
+/// and the detail names the error whose data was left out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_durable_body_whose_value_was_over_the_stored_limit_ends_result_too_large() {
+    let database = TestDatabase::create().await;
+    let answer: Result<(String, String), TestRuntimeReason> = TestRuntime::run(
+        definitions(),
+        TestSettings::new(database.url().to_owned()),
+        async |runtime| {
+            let output = end_of_a_long_value(runtime, LongEnd::Output(9 << 20)).await;
+            let error = end_of_a_long_value(runtime, LongEnd::Error(9 << 20)).await;
+            Ok((output, error))
+        },
+    )
+    .await;
+    let (output, error) = answer.expect("scope");
+    assert!(output.contains("ResultTooLarge"), "{output}");
+    assert!(
+        error.contains("ResultTooLarge") && error.contains("OUT_OF_STOCK"),
+        "{error}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_published_value_that_does_not_read_as_its_type_is_a_reason_in_an_attempt() {
     let database = TestDatabase::create().await;
@@ -939,11 +1003,11 @@ async fn the_end_hook_of_a_run_with_no_value_reads_that_the_run_completed() {
             let run = started(runtime.app().start(NoValue::call(1)).await);
             idle(runtime).await;
             let hook = match runtime.app().end_hooks(&run).await.expect("the hooks") {
-                horsies::EndHooksAnswer::Found(runs) => match runs.as_slice() {
+                horsies::EndHooksReadAnswer::Found(runs) => match runs.as_slice() {
                     [horsies::RunId::Task(id)] => SeesTheEnd::ref_of(id.clone()),
                     other => panic!("one hook run: {other:?}"),
                 },
-                horsies::EndHooksAnswer::SubjectNotEnded => panic!("the run has not ended"),
+                horsies::EndHooksReadAnswer::SubjectNotEnded => panic!("the run has not ended"),
             };
             match runtime.app().wait(&hook, Duration::from_secs(1)).await {
                 Ok(WaitAnswer::Completed(text)) => Ok(text),

@@ -354,7 +354,7 @@ export function decodeTaskRunFacts(ans: ReadTaskStateAns): TaskRunFacts {
     origin: convertOpsOrigin(run.origin),
     sentAt: microsToInstant(run.sentAt),
     dueAt: microsToInstant(run.dueAt),
-    ...(run.deadline !== null ? { deadline: microsToInstant(run.deadline) } : {}),
+    ...(run.deadline !== null ? { startBy: microsToInstant(run.deadline) } : {}),
     ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
     operationKey: run.operationKey,
     priority: run.priority,
@@ -815,7 +815,7 @@ export function convertFeedEventNotice(notice: FeedEventNotice): FeedEvent {
         kind: "CHILD_PROCESS_INCIDENT_EVENT",
         incidentId: Number(notice.incidentId),
         worker: makeWorkerId(notice.workerId),
-        executionMode: notice.executionMode,
+        execution: notice.executionMode,
         exitKind: notice.exitKind,
         ...(notice.exitValue.tag === "Present" ? { exitValue: notice.exitValue.value } : {}),
         suspectCount: notice.suspectCount,
@@ -878,7 +878,7 @@ function heldCallDefinitionOf(definition: HeldCallDefinitionNotice): HeldCallDef
   }
 }
 
-/** Decode a JSON-encoded wire event (from `onNotice` or `feed.read`) into v9 `FeedEvent`. */
+/** Decode a JSON-encoded wire event (from `onNotice` or `feed.acknowledgeAndRead`) into v9 `FeedEvent`. */
 export function decodeFeedEventFromJson(jsonText: string): FeedEvent | null {
   // SAFETY: runtime check and wire contract guarantee this narrowed type.
   const raw = parseExactJson(jsonText) as EventWireValue;

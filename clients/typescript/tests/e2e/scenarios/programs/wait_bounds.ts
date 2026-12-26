@@ -172,9 +172,9 @@ export function program(mode: Mode): Program {
         const answers: string[] = [];
 
         for (const until of [SHORT_BOUND, FAR_BOUND]) {
-          const answer = await ctx.waitFirst([Call.arrival()], { until });
+          const answer = await ctx.wait(Call.arrival(), { until });
 
-          answers.push(answer.kind === "TIME_REACHED" ? "TIME_REACHED" : `CALL ${answer.value.payload.note}`);
+          answers.push(answer.kind === "TIME_REACHED" ? "TIME_REACHED" : `CALL ${answer.payload.note}`);
         }
 
         return ok({ awaited: value.awaited, firstWait: String(answers[0]), secondWait: String(answers[1]) });
@@ -185,9 +185,13 @@ export function program(mode: Mode): Program {
         const answers: string[] = [];
 
         for (const until of [SHORT_BOUND, FAR_BOUND]) {
-          const answer = await ctx.waitFirst([EndRequest.arrival(), openStep], { until });
+          const answer = await ctx.waitFirst({ endRequest: EndRequest.arrival(), openStep }, { until });
 
-          answers.push(answer.kind === "FIRST" ? "END_REQUESTED" : answer.kind);
+          if (answer.kind === "TIME_REACHED") {
+            answers.push(answer.kind);
+          } else {
+            answers.push(answer.member === "endRequest" ? "END_REQUESTED" : answer.member);
+          }
         }
 
         return ok({ awaited: value.awaited, firstWait: String(answers[0]), secondWait: String(answers[1]) });
@@ -200,13 +204,13 @@ export function program(mode: Mode): Program {
           throw new Error(`send refused: ${JSON.stringify(sent)}`);
         }
 
-        const first = await ctx.waitFirst([ChangeOf.published(sent.run, POSITION)], { until: SHORT_BOUND });
-        const second = await ctx.waitFirst([Call.arrival()], { until: FAR_BOUND });
+        const first = await ctx.wait(ChangeOf.published(sent.run, POSITION), { until: SHORT_BOUND });
+        const second = await ctx.wait(Call.arrival(), { until: FAR_BOUND });
 
         return ok({
           awaited: value.awaited,
           firstWait: first.kind,
-          secondWait: second.kind === "TIME_REACHED" ? second.kind : `CALL ${second.value.payload.note}`,
+          secondWait: second.kind === "TIME_REACHED" ? second.kind : `CALL ${second.payload.note}`,
         });
       }
     }

@@ -110,7 +110,7 @@ async def read_node(
 ) -> horsies.StepState[object, object, object]:
     # SAFETY: the definition is a task, durable function or graph; each overload of app.step returns the step state of that definition kind, and all step states carry facts and an outcome
     found = cast(
-        'horsies.NodeReadOutcome[horsies.StepState[object, object, object]] | horsies.StepReadOutcome[horsies.StepState[object, object, object]]',
+        'horsies.GraphStepReadOutcome[horsies.StepState[object, object, object]] | horsies.DurableStepReadOutcome[horsies.StepState[object, object, object]]',
         await app.step(run, node, definition),  # pyright: ignore[reportCallIssue, reportArgumentType]  # SAFETY: the definition is a task, durable function or graph; each overload of app.step returns the step state of that definition kind, and all step states carry facts and an outcome
     )
     # guarantee: G1

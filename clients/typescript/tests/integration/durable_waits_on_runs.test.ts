@@ -29,7 +29,7 @@ import {
   ok,
 } from "../../horsies/src/index.ts";
 import type { NotRead, Reason, Seen, WaitMember } from "../../horsies/src/index.ts";
-import { assertDone, assertKind, assertOk, quarantineOf, stateCodeText } from "../support/outcomes.ts";
+import { assertCame, assertDone, assertKind, assertOk, quarantineOf, stateCodeText } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
 /** The bound of a test that creates a test runtime on a fresh database (the default of bun is 5 s). */
@@ -219,7 +219,7 @@ const DEFINITIONS = Definitions({
     }),
     implement(watchEnd, async (ctx, input) => {
       const byTypedRef = input.by === "TYPED_REF";
-      let member: WaitMember<unknown, "ChangeOf">;
+      let member: WaitMember<object, "ChangeOf">;
 
       switch (input.of) {
         case "TASK": {
@@ -244,20 +244,20 @@ const DEFINITIONS = Definitions({
         }
       }
 
-      return ok(endFactsOf(assertKind(await ctx.waitFirst([member], BOUND), "FIRST").value));
+      return ok(endFactsOf(assertCame(await ctx.wait(member, BOUND))));
     }),
     implement(watched, async (ctx) => {
       let stage = 1;
 
       for (;;) {
         await ctx.publish(STAGE, stage);
-        const next = await ctx.waitFirst([ADVANCE.arrival()], { until: Duration.hours(4) });
+        const next = await ctx.wait(ADVANCE.arrival(), { until: Duration.hours(4) });
 
         if (next.kind === "TIME_REACHED") {
           return ok(stage);
         }
 
-        stage = next.value.payload.stage;
+        stage = next.payload.stage;
       }
     }),
     implement(watchChange, async (ctx, input) => {
@@ -268,7 +268,7 @@ const DEFINITIONS = Definitions({
       const member: WaitMember<Seen<unknown> | NotRead<Reason>, "ChangeOf"> =
         input.of === "STATE" ? ChangeOf.state(run, token) : ChangeOf.published(run, STAGE, token);
 
-      const answer = assertKind(await ctx.waitFirst([member], BOUND), "FIRST").value;
+      const answer = assertCame(await ctx.wait(member, BOUND));
 
       if (answer.kind === "NOT_READ") {
         return ok({ ...NO_CHANGE_FACTS, kind: answer.kind, reason: answer.reason.kind, segments: input.segments });

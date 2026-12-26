@@ -6,7 +6,7 @@
 #   transaction commits, and a refusal comes before the commit. Nothing of the run executes at the call: a worker takes
 #   it after the commit.
 # - `after_commit`: every other call, and every call on an app database. The call gives ...Held: horsies applies it
-#   after the commit, and app.call_answer(call) reads the answer of the apply ([[held_answer]] below). The apply can
+#   after the commit, and app.held_answer(call) reads the answer of the apply ([[held_answer]] below). The apply can
 #   refuse the call.
 # A held call names the held fact per verb and carries the pre-assigned run, so a handler can answer with the run id
 # at once.
@@ -17,9 +17,17 @@
 # known answers OutcomeUnknowable. A rerun of a database step carries the step lineage (parent run and step) like the
 # other held verbs.
 
-[input_group.tx_options]
+[input_group.tx_send_options]
 inputs = [
-  { name = "deadline", type = "Deadline (a task) or duration (a workflow)", default = "none" },
+  { name = "start_by", type = "StartBy", default = "none" },
+  { name = "delay", type = "duration or time", default = "none" },
+  { name = "priority", type = "count", default = "the queue's", bound = "1..100" },
+  { name = "retention", type = "Retention", default = "the definition's" },
+]
+
+[input_group.tx_start_options]
+inputs = [
+  { name = "deadline", type = "duration", default = "none" },
   { name = "delay", type = "duration or time", default = "none" },
   { name = "priority", type = "count", default = "the queue's", bound = "1..100" },
   { name = "retention", type = "Retention", default = "the definition's" },
@@ -100,7 +108,7 @@ surfaces = ["calls_now"]
 name = "send"
 family = "write"
 blocking = true
-inputs = [{ name = "task", type = "Task[In, T, E]" }, { name = "input", type = "In" }, "@tx_options", { name = "queue", type = "Queue", default = "the task's" }]
+inputs = [{ name = "task", type = "Task[In, T, E]" }, { name = "input", type = "In" }, "@tx_send_options", { name = "queue", type = "Queue", default = "the task's" }]
 outcomes = ["SentOnCommit", { name = "NotSent", reasons = ["CallerTransactionFailed", "InvalidCall", "DeployError"] }]
 codes = ["tx_send"]
 
@@ -111,10 +119,10 @@ surfaces = ["calls_after_commit"]
 name = "send_keyed"
 family = "write"
 blocking = true
-inputs = [{ name = "task", type = "Task[In, T, E]" }, { name = "input", type = "In" }, { name = "key", type = "Once" }, "@tx_options", { name = "queue", type = "Queue", default = "the task's" }]
+inputs = [{ name = "task", type = "Task[In, T, E]" }, { name = "input", type = "In" }, { name = "key", type = "Once" }, "@tx_send_options", { name = "queue", type = "Queue", default = "the task's" }]
 outcomes = ["SendHeld", { name = "NotSent", reasons = ["CallerTransactionFailed", "InvalidCall", "DeployError"] }]
 held_answer = "send_keyed"
-codes = ["tx_send_keyed"]
+codes = ["tx_keyed_send"]
 
 [[call]]
 id = "calls_now.send_batch"
@@ -125,7 +133,7 @@ family = "write"
 blocking = true
 inputs = [{ name = "task", type = "Task[In, T, E]" }, { name = "items", type = "list of SendItem[In]", bound = "1..1,000 items" }]
 outcomes = ["BatchSentOnCommit", { name = "NotSent", reasons = ["BatchItemRefused", "CallerTransactionFailed", "InvalidCall", "DeployError"] }]
-codes = ["tx_send_batch"]
+codes = ["tx_batch_send"]
 
 [[call]]
 id = "calls_after_commit.send_batch_keyed"
@@ -137,7 +145,7 @@ blocking = true
 inputs = [{ name = "task", type = "Task[In, T, E]" }, { name = "items", type = "list of KeyedSendItem[In]", bound = "1..1,000 items" }]
 outcomes = ["SendBatchHeld", { name = "NotSent", reasons = ["BatchItemRefused", "CallerTransactionFailed", "InvalidCall", "DeployError"] }]
 held_answer = "send_batch_keyed"
-codes = ["tx_send_batch_keyed"]
+codes = ["tx_keyed_batch_send"]
 
 [[call]]
 id = "calls_now.start"
@@ -147,7 +155,7 @@ name = "start"
 family = "write"
 targets = ["durable", "graph"]
 blocking = true
-inputs = [{ name = "workflow", type = "DurableFunction or Graph" }, { name = "input", type = "In" }, "@tx_options"]
+inputs = [{ name = "workflow", type = "DurableFunction or Graph" }, { name = "input", type = "In" }, "@tx_start_options"]
 outcomes = ["StartedOnCommit", { name = "NotStarted", reasons = ["CallerTransactionFailed", "InvalidCall", "DeployError"] }]
 codes = ["tx_start"]
 
@@ -159,10 +167,10 @@ name = "start_keyed"
 family = "write"
 targets = ["durable", "graph"]
 blocking = true
-inputs = [{ name = "workflow", type = "DurableFunction or Graph" }, { name = "input", type = "In" }, { name = "key", type = "Once" }, "@tx_options"]
+inputs = [{ name = "workflow", type = "DurableFunction or Graph" }, { name = "input", type = "In" }, { name = "key", type = "Once" }, "@tx_start_options"]
 outcomes = ["StartHeld", { name = "NotStarted", reasons = ["CallerTransactionFailed", "InvalidCall", "DeployError"] }]
 held_answer = "start_keyed"
-codes = ["tx_start_keyed"]
+codes = ["tx_keyed_start"]
 
 [[call]]
 id = "calls_now.start_batch"
@@ -174,7 +182,7 @@ targets = ["durable", "graph"]
 blocking = true
 inputs = [{ name = "workflow", type = "DurableFunction or Graph" }, { name = "items", type = "list of StartItem[In]", bound = "1..1,000 items" }]
 outcomes = ["BatchStartedOnCommit", { name = "NotStarted", reasons = ["BatchItemRefused", "CallerTransactionFailed", "InvalidCall", "DeployError"] }]
-codes = ["tx_start_batch"]
+codes = ["tx_batch_start"]
 
 [[call]]
 id = "calls_after_commit.start_batch_keyed"
@@ -187,7 +195,7 @@ blocking = true
 inputs = [{ name = "workflow", type = "DurableFunction or Graph" }, { name = "items", type = "list of KeyedStartItem[In]", bound = "1..1,000 items" }]
 outcomes = ["StartBatchHeld", { name = "NotStarted", reasons = ["BatchItemRefused", "CallerTransactionFailed", "InvalidCall", "DeployError"] }]
 held_answer = "start_batch_keyed"
-codes = ["tx_start_batch"]
+codes = ["tx_batch_start"]
 
 [[call]]
 id = "calls_after_commit.signal"
@@ -202,7 +210,7 @@ outcomes = ["SignalHeld", { name = "NotSignaled", reasons = ["CallerTransactionF
 held_answer = "signal"
 codes = ["tx_signal"]
 
-# The dedup key is optional in a caller transaction: the commit decides whether the call exists, and app.call_answer reads it.
+# The dedup key is optional in a caller transaction: the commit decides whether the call exists, and app.held_answer reads it.
 [[call]]
 id = "calls_after_commit.signal_or_start"
 capability = ["CTX-5"]
@@ -251,7 +259,7 @@ blocking = true
 inputs = [{ name = "source", type = "a run ref" }, { name = "reason", type = "text" }, { name = "key", type = "Once" }]
 outcomes = ["RerunHeld", { name = "NotRerun", reasons = ["RerunRefusedSourceCompleted", "RerunRefusedSourceNotEnded", "RerunSourceIsChild", "RunNotFound", "RunDroppedByRetention", "RunNotFoundMayStillCommit", "RunOfAnotherDefinition", "CallerTransactionFailed", "InvalidCall", "DeployError"] }]
 held_answer = "rerun_keyed"
-codes = ["tx_rerun_keyed"]
+codes = ["tx_keyed_rerun"]
 
 # On a separate app database every call is held: it writes one outbox row in the caller transaction.
 
@@ -262,7 +270,7 @@ surfaces = ["outbox_calls_after_commit"]
 name = "send"
 family = "write"
 blocking = true
-inputs = [{ name = "task", type = "Task[In, T, E]" }, { name = "input", type = "In" }, "@tx_options", { name = "queue", type = "Queue", default = "the task's" }]
+inputs = [{ name = "task", type = "Task[In, T, E]" }, { name = "input", type = "In" }, "@tx_send_options", { name = "queue", type = "Queue", default = "the task's" }]
 outcomes = ["SendHeld", { name = "NotSent", reasons = ["CallerTransactionFailed", "InvalidCall", "DeployError"] }]
 held_answer = "send"
 codes = ["outbox_call"]
@@ -274,7 +282,7 @@ surfaces = ["outbox_calls_after_commit"]
 name = "send_keyed"
 family = "write"
 blocking = true
-inputs = [{ name = "task", type = "Task[In, T, E]" }, { name = "input", type = "In" }, { name = "key", type = "Once" }, "@tx_options", { name = "queue", type = "Queue", default = "the task's" }]
+inputs = [{ name = "task", type = "Task[In, T, E]" }, { name = "input", type = "In" }, { name = "key", type = "Once" }, "@tx_send_options", { name = "queue", type = "Queue", default = "the task's" }]
 outcomes = ["SendHeld", { name = "NotSent", reasons = ["CallerTransactionFailed", "InvalidCall", "DeployError"] }]
 held_answer = "send_keyed"
 codes = ["outbox_call"]
@@ -311,7 +319,7 @@ name = "start"
 family = "write"
 targets = ["durable", "graph"]
 blocking = true
-inputs = [{ name = "workflow", type = "DurableFunction or Graph" }, { name = "input", type = "In" }, "@tx_options"]
+inputs = [{ name = "workflow", type = "DurableFunction or Graph" }, { name = "input", type = "In" }, "@tx_start_options"]
 outcomes = ["StartHeld", { name = "NotStarted", reasons = ["CallerTransactionFailed", "InvalidCall", "DeployError"] }]
 held_answer = "start"
 codes = ["outbox_call"]
@@ -324,7 +332,7 @@ name = "start_keyed"
 family = "write"
 targets = ["durable", "graph"]
 blocking = true
-inputs = [{ name = "workflow", type = "DurableFunction or Graph" }, { name = "input", type = "In" }, { name = "key", type = "Once" }, "@tx_options"]
+inputs = [{ name = "workflow", type = "DurableFunction or Graph" }, { name = "input", type = "In" }, { name = "key", type = "Once" }, "@tx_start_options"]
 outcomes = ["StartHeld", { name = "NotStarted", reasons = ["CallerTransactionFailed", "InvalidCall", "DeployError"] }]
 held_answer = "start_keyed"
 codes = ["outbox_call"]
@@ -408,61 +416,61 @@ held_answer = "rerun_keyed"
 codes = ["outbox_call"]
 
 [[call]]
-id = "app.call_answer"
+id = "app.held_answer"
 capability = ["CTX-8"]
 surfaces = ["app"]
-name = "call_answer"
+name = "held_answer"
 family = "read"
 blocking = true
 per_verb = true
-inputs = [{ name = "call", type = "one per-verb deferred call (Deferred<Verb>, from a ...Held outcome or a narrowed DeferredCall.parse answer)" }]
+inputs = [{ name = "call", type = "one per-verb held call (Held<Verb>, from a ...Held outcome or a narrowed HeldCall.parse answer)" }]
 outcomes = [
   "@held_answer", "CallNotCommittedYet", "CallNotYetApplied", "CallNotCommitted",
   { name = "NotRead", reasons = ["InvalidCall", "DeployError", "TransientError"] },
 ]
-codes = ["call_answer"]
-note = "One form per held verb ([deferred_call.*]); `@held_answer` is the [held_answer] of that verb. TypeScript and Rust refuse the parsed union here (the program narrows it first); Python's overloads expand a union argument into the union of the answers, so Python narrows by match."
+codes = ["held_answer"]
+note = "One form per held verb ([held_call.*]); `@held_answer` is the [held_answer] of that verb. TypeScript and Rust refuse the parsed union here (the program narrows it first); Python's overloads expand a union argument into the union of the answers, so Python narrows by match."
 
 [[call]]
-id = "deferred_call.parse"
+id = "held_call.parse"
 capability = ["CTX-9"]
-surfaces = ["deferred_call"]
+surfaces = ["held_call"]
 name = "parse"
 family = "work_or_fail"
-inputs = [{ name = "text", type = "text", bound = "a to_text() of a deferred call" }]
+inputs = [{ name = "text", type = "text", bound = "a to_text() of a held call" }]
 outcomes = ["Ok", { name = "Err", reasons = ["InvalidCall"] }]
-ok_value = "DeferredCall (the closed union [union.DeferredCall], values left encoded)"
-codes = ["parse_deferred"]
+ok_value = "HeldCall (the closed union [union.HeldCall], values left encoded)"
+codes = ["parse_held_call"]
 
-# The per-verb deferred calls. A ...Held outcome carries the deferred call of
-# its verb; app.call_answer on it gives that verb's [held_answer] and the pending answers; to_text() stores it and
-# DeferredCall.parse reads it back as the closed union of these types. The type name of each is `type`.
-[deferred_call.send]
-type = "DeferredSend"
-[deferred_call.send_keyed]
-type = "DeferredSendKeyed"
-[deferred_call.send_batch]
-type = "DeferredSendBatch"
-[deferred_call.send_batch_keyed]
-type = "DeferredSendBatchKeyed"
-[deferred_call.start]
-type = "DeferredStart"
-[deferred_call.start_keyed]
-type = "DeferredStartKeyed"
-[deferred_call.start_batch]
-type = "DeferredStartBatch"
-[deferred_call.start_batch_keyed]
-type = "DeferredStartBatchKeyed"
-[deferred_call.signal]
-type = "DeferredSignal"
-[deferred_call.signal_or_start]
-type = "DeferredSignalOrStart"
-[deferred_call.rerun]
-type = "DeferredRerun"
-[deferred_call.rerun_keyed]
-type = "DeferredRerunKeyed"
+# The per-verb held calls. A ...Held outcome carries the held call of
+# its verb; app.held_answer on it gives that verb's [held_answer] and the pending answers; to_text() stores it and
+# HeldCall.parse reads it back as the closed union of these types. The type name of each is `type`.
+[held_call.send]
+type = "HeldSend"
+[held_call.send_keyed]
+type = "HeldKeyedSend"
+[held_call.send_batch]
+type = "HeldBatchSend"
+[held_call.send_batch_keyed]
+type = "HeldKeyedBatchSend"
+[held_call.start]
+type = "HeldStart"
+[held_call.start_keyed]
+type = "HeldKeyedStart"
+[held_call.start_batch]
+type = "HeldBatchStart"
+[held_call.start_batch_keyed]
+type = "HeldKeyedBatchStart"
+[held_call.signal]
+type = "HeldSignal"
+[held_call.signal_or_start]
+type = "HeldSignalOrStart"
+[held_call.rerun]
+type = "HeldRerun"
+[held_call.rerun_keyed]
+type = "HeldKeyedRerun"
 
-# The answer of the apply of each held call: what app.call_answer gives beyond the pending answers. The reasons
+# The answer of the apply of each held call: what app.held_answer gives beyond the pending answers. The reasons
 # carry no call-time codes (the call was checked when it was held); ApplyRefused.cause uses the profile apply_refused.
 
 [held_answer.send]

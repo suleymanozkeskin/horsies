@@ -388,7 +388,7 @@ class CallName(Enum):
     RERUN = "RERUN"
     REPEAT = "REPEAT"
     RUN_FOR_KEY = "RUN_FOR_KEY"
-    CALL_ANSWER = "CALL_ANSWER"
+    HELD_ANSWER = "HELD_ANSWER"
     WAIT = "WAIT"
     WAIT_CHANGE = "WAIT_CHANGE"
     WAIT_PUBLISHED = "WAIT_PUBLISHED"
@@ -604,7 +604,7 @@ type LostReplyCallAgain = LostReply[Literal[RetryCondition.SAME_CALL_AGAIN]]
 
 @final
 class OutcomeUnknowable(_RetryReconcileByIds):
-    """Only from `app.repeat` and `app.call_answer`: retention removed the record of the first call, so no call can
+    """Only from `app.repeat` and `app.held_answer`: retention removed the record of the first call, so no call can
     tell whether it committed. Reconcile by `run_ids`."""
     @property
     def code(self) -> Literal[ReasonCode.OUTCOME_UNKNOWABLE]: ...
@@ -925,7 +925,7 @@ class GraphNotBuiltYet(_RetryAfterTargetStateChange):
 
 @final
 class FeedGap(_RetryNever):
-    """`feed.read`: retention dropped unread events; resume from `lowest_position`."""
+    """`feed.acknowledge_and_read`: retention dropped unread events; resume from `lowest_position`."""
     @property
     def code(self) -> Literal[ReasonCode.FEED_GAP]: ...
     @property
@@ -939,7 +939,7 @@ class FeedReaderNotRegistered(_RetryAfterTargetStateChange):
 
 @final
 class FeedPositionAheadOfReader(_RetryAfterCallChange):
-    """`feed.read`: `after` is a position that the feed does not have: past its last event, or past the last event of
+    """`feed.acknowledge_and_read`: `acknowledge_to` is a position that the feed does not have: past its last event, or past the last event of
     its group (a position of another database, or one saved before a restore)."""
     @property
     def code(self) -> Literal[ReasonCode.FEED_POSITION_AHEAD_OF_READER]: ...

@@ -9,9 +9,9 @@ Graphs of tasks, each built from a label (every effect is keyed `<label>:<node>`
   must be required by the end join, so the AnyOf stands beside it).
 - `end_quorum_graph`: a raises, b, c and `out` complete; the graph completes when AllOf(out, QuorumOf(2, a, b, c)) holds.
 - `late_graph`: `blocker` (queue `grf02_first`, priority 1) holds the only seat for `BLOCKER_HOLD`; `late` has
-  `Deadline.first_attempt(LATE_START_BY)`: its deadline passes before a seat is free. The graph ends FAILED.
+  `FirstAttempt(LATE_START_BY)`: its deadline passes before a seat is free. The graph ends FAILED.
 - `retry_graph`: `flaky` returns the declared error `Late` and retries after `RETRY_AFTER`, but its
-  `Deadline.every_attempt(RETRY_START_BY)` ends before the retry would begin; `after` is skipped.
+  `EveryAttempt(RETRY_START_BY)` ends before the retry would begin; `after` is skipped.
 - `fan_graph`: 50 parents into one join node `fan`, then `final`. The graph completes.
 
 `app_<mode>` is the worker app of the mode (locator `tests.e2e.scenarios.programs.joins:app_<mode>`); `app_one_seat_<mode>`
@@ -207,14 +207,14 @@ def program(mode: Mode) -> Program:
     def late_graph(g: horsies.GraphBuilder, value: GraphIn) -> horsies.GraphEnd[NodeOut]:
         blocker = g.task('blocker', blocker_node, node_in(value, 'blocker'))
         late = g.task(
-            'late', late_node, node_in(value, 'late'), deadline=horsies.Deadline.first_attempt(LATE_START_BY)
+            'late', late_node, node_in(value, 'late'), start_by=horsies.FirstAttempt(LATE_START_BY)
         )
         return g.end(output=blocker, completes_when=horsies.AllOf(blocker, late))
 
     @horsies.graph('grf02_retry_graph', **graph_options)
     def retry_graph(g: horsies.GraphBuilder, value: GraphIn) -> horsies.GraphEnd[NodeOut]:
         flaky = g.task(
-            'flaky', flaky_node, node_in(value, 'flaky'), deadline=horsies.Deadline.every_attempt(RETRY_START_BY)
+            'flaky', flaky_node, node_in(value, 'flaky'), start_by=horsies.EveryAttempt(RETRY_START_BY)
         )
         after = g.task('after', ok_node, node_in(value, 'after'), waits_for=horsies.AllOf(flaky))
         return g.end(output=after, completes_when=horsies.AllOf(after))

@@ -66,7 +66,7 @@ import {
   UTF8_ENCODER,
   workflowRunIdToUuid,
 } from "./ids.ts";
-import { heldRunsOfWire, makeHeldDeferredCall } from "./ids.ts";
+import { heldRunsOfWire, heldCallOfAnswer } from "./ids.ts";
 import type {
   HeldRunsOf,
   WireHeldCall,
@@ -76,7 +76,7 @@ import { makeOutcome } from "../api/outcomes.ts";
 import type { LedgerSlot } from "../api/outcomes.ts";
 import { DatabaseStatementFailed } from "../statement_failure.ts";
 import { HorsiesDefect, makeBatchItemRefused, makeInvalidCall, refusalFromWireMeta } from "./results.ts";
-import { encodeSchemaBytes, schemaOk } from "./schema.ts";
+import { encodeRefusalCode, encodeSchemaBytes, schemaOk } from "./schema.ts";
 import type { SchemaResult } from "./schema.ts";
 import type {
   AnyRunRef,
@@ -93,7 +93,7 @@ import type {
   CallsAfterCommit,
   CallsNow,
   CommandOptions,
-  Deadline,
+  StartBy,
   Definitions,
   DurableRunRef,
   Duration,
@@ -127,7 +127,7 @@ import { callRefusedHere } from "./call_arguments.ts";
 import { firstItemRefusal, firstSendOptionRefusal } from "./send_option_checks.ts";
 import { runLimitOrRefusal } from "./run_limit_key.ts";
 import { firstTextNotUtf8, onceKeyText } from "./text_utf8.ts";
-import { deadlineFact, matchKeyOnWire, onceFact, retentionFact } from "./definitions.ts";
+import { startByFact, matchKeyOnWire, onceFact, retentionFact } from "./definitions.ts";
 import { DurationNotWholeMicroseconds, durationToMicros } from "./units.ts";
 import { Instant, instantText, isTime, timeToMicros } from "./value_kinds.ts";
 import { workflowFormOnWire } from "./wire_convert.ts";
@@ -280,19 +280,19 @@ function encodeDue(delay: Date | Instant | Duration | undefined): SendTaskInCall
   return { kind: "after", delay: durationToMicros(delay, "delay") };
 }
 
-function encodeTaskDeadline(deadline: Deadline | undefined): SendTaskInCallerReqCallItemDeadline | null {
-  if (deadline === undefined) {
+function encodeTaskDeadline(startBy: StartBy | undefined): SendTaskInCallerReqCallItemDeadline | null {
+  if (startBy === undefined) {
     return null;
   }
 
-  const fact = deadlineFact(deadline);
+  const fact = startByFact(startBy);
   const scope = fact.scope === "BEFORE_EVERY_ATTEMPT" ? "every_attempt" : "first_attempt";
 
   if (fact.kind === "AT") {
     return { kind: "at", at: timeToMicros(fact.instant), scope };
   }
 
-  return { kind: "after_due", after: durationToMicros(fact.duration, "deadline"), scope };
+  return { kind: "after_due", after: durationToMicros(fact.duration, "startBy"), scope };
 }
 
 function encodeWorkflowDeadline(deadline: Duration | Date | Instant | undefined): StartWorkflowInCallerReqCallItemDeadline {
@@ -1155,7 +1155,7 @@ class TransactionCalls {
       queue: options?.queue?.name ?? null,
       retention: encodeRetention(options?.retention),
       due: encodeDue(options?.delay),
-      deadline: encodeTaskDeadline(options?.deadline),
+      deadline: encodeTaskDeadline(options?.startBy),
       key: encodeOnce(options?.key),
       runLimit: runLimit.value,
       sentAt: null,
@@ -1335,7 +1335,7 @@ class TransactionCalls {
     }
 
     if (!built.ok) {
-      return this.#refusedHere("NOT_SENT", subject, makeInvalidCall("INPUT_REFUSED", "SEND", built.error.message, "input"));
+      return this.#refusedHere("NOT_SENT", subject, makeInvalidCall(encodeRefusalCode(built.error, "INPUT_REFUSED"), "SEND", built.error.message, "input"));
     }
 
     const item = built.value;
@@ -1365,7 +1365,7 @@ class TransactionCalls {
 
     const run = this.#taskRun(task, onlyRun(preAssignedRuns(call, subject), subject));
 
-    const held = makeHeldDeferredCall(call, { verb: keyed ? "SEND_KEYED" : "SEND", runsOf: runsOfTask(def.name) }, subject, task);
+    const held = heldCallOfAnswer(call, { verb: keyed ? "SEND_KEYED" : "SEND", runsOf: runsOfTask(def.name) }, subject, task);
 
     return makeOutcome("SEND_HELD", { run, call: held }, this.#env.ledger, subject);
   }
@@ -1404,7 +1404,7 @@ class TransactionCalls {
     }
 
     if (!built.ok) {
-      return this.#refusedHere("NOT_STARTED", subject, makeInvalidCall("INPUT_REFUSED", "START", built.error.message, "input"));
+      return this.#refusedHere("NOT_STARTED", subject, makeInvalidCall(encodeRefusalCode(built.error, "INPUT_REFUSED"), "START", built.error.message, "input"));
     }
 
     const item = built.value;
@@ -1432,7 +1432,7 @@ class TransactionCalls {
 
     const run = this.#workflowRun(workflow, onlyRun(preAssignedRuns(ans.call, subject), subject));
 
-    const held = makeHeldDeferredCall(
+    const held = heldCallOfAnswer(
       ans.call,
       { verb: keyed ? "START_KEYED" : "START", runsOf: runsOfWorkflowDefinition(def) },
       subject,
@@ -1464,7 +1464,7 @@ class TransactionCalls {
     const encodedPayload = encodeSchemaBytes(sigDef._payloadSchema, payload);
 
     if (!encodedPayload.ok) {
-      return this.#refusedHere("NOT_SIGNALED", subject, makeInvalidCall("PAYLOAD_REFUSED", "SIGNAL", encodedPayload.error.message, "payload"));
+      return this.#refusedHere("NOT_SIGNALED", subject, makeInvalidCall(encodeRefusalCode(encodedPayload.error, "PAYLOAD_REFUSED"), "SIGNAL", encodedPayload.error.message, "payload"));
     }
 
     const payloadBytes = encodedPayload.value;
@@ -1492,7 +1492,7 @@ class TransactionCalls {
 
     const ans = decodeSignalWorkflowInCallerAnswer(reply.meta, reply.values);
 
-    const held = makeHeldDeferredCall(ans.call, { verb: "SIGNAL", runsOf: RUNS_OF_SIGNAL_TARGET }, subject, undefined, signal);
+    const held = heldCallOfAnswer(ans.call, { verb: "SIGNAL", runsOf: RUNS_OF_SIGNAL_TARGET }, subject, undefined, signal);
 
     return makeOutcome("SIGNAL_HELD", { call: held }, this.#env.ledger, subject);
   }
@@ -1542,7 +1542,7 @@ class TransactionCalls {
       return this.#refusedHere(
         "NOT_SIGNALED_OR_STARTED",
         subject,
-        makeInvalidCall("INPUT_REFUSED", "SIGNAL_OR_START", built.error.message, "input"),
+        makeInvalidCall(encodeRefusalCode(built.error, "INPUT_REFUSED"), "SIGNAL_OR_START", built.error.message, "input"),
       );
     }
 
@@ -1552,7 +1552,7 @@ class TransactionCalls {
       return this.#refusedHere(
         "NOT_SIGNALED_OR_STARTED",
         subject,
-        makeInvalidCall("PAYLOAD_REFUSED", "SIGNAL_OR_START", encodedPayload.error.message, "payload"),
+        makeInvalidCall(encodeRefusalCode(encodedPayload.error, "PAYLOAD_REFUSED"), "SIGNAL_OR_START", encodedPayload.error.message, "payload"),
       );
     }
 
@@ -1587,7 +1587,7 @@ class TransactionCalls {
       "SIGNAL_OR_START_HELD",
       {
         run,
-        call: makeHeldDeferredCall(
+        call: heldCallOfAnswer(
           ans.call,
           { verb: "SIGNAL_OR_START", runsOf: runsOfWorkflowDefinition(def) },
           subject,
@@ -1686,7 +1686,7 @@ class TransactionCalls {
         "RERUN_HELD",
         {
           run,
-          call: makeHeldDeferredCall(
+          call: heldCallOfAnswer(
             ans.call,
             {
               verb: keyed ? "RERUN_KEYED" : "RERUN",
@@ -1750,7 +1750,7 @@ class TransactionCalls {
       "RERUN_HELD",
       {
         run,
-        call: makeHeldDeferredCall(
+        call: heldCallOfAnswer(
           call,
           { verb: keyed ? "RERUN_KEYED" : "RERUN", runsOf: taskName !== undefined ? runsOfTask(taskName) : undefined },
           subject,
@@ -1802,7 +1802,7 @@ class TransactionCalls {
       }
 
       if (!built.ok) {
-        return this.#itemRefusedHere("NOT_SENT", subject, i, makeInvalidCall("INPUT_REFUSED", "SEND_BATCH", built.error.message, "input"));
+        return this.#itemRefusedHere("NOT_SENT", subject, i, makeInvalidCall(encodeRefusalCode(built.error, "INPUT_REFUSED"), "SEND_BATCH", built.error.message, "input"));
       }
 
       encodedItems.push(built.value);
@@ -1830,7 +1830,7 @@ class TransactionCalls {
     const call = ans.kind === "queued" ? ans.call : ans.outcome.call;
     const runs = preAssignedRuns(call, subject).map((uuid) => this.#taskRun(task, uuid));
 
-    const held = makeHeldDeferredCall(
+    const held = heldCallOfAnswer(
       call,
       { verb: keyed ? "SEND_BATCH_KEYED" : "SEND_BATCH", runsOf: runsOfTask(def.name) },
       subject,
@@ -1880,7 +1880,7 @@ class TransactionCalls {
       }
 
       if (!built.ok) {
-        return this.#itemRefusedHere("NOT_STARTED", subject, i, makeInvalidCall("INPUT_REFUSED", "START_BATCH", built.error.message, "input"));
+        return this.#itemRefusedHere("NOT_STARTED", subject, i, makeInvalidCall(encodeRefusalCode(built.error, "INPUT_REFUSED"), "START_BATCH", built.error.message, "input"));
       }
 
       encodedItems.push(built.value);
@@ -1915,7 +1915,7 @@ class TransactionCalls {
       "START_BATCH_HELD",
       {
         runs,
-        call: makeHeldDeferredCall(
+        call: heldCallOfAnswer(
           ans.call,
           { verb: keyed ? "START_BATCH_KEYED" : "START_BATCH", runsOf: runsOfWorkflowDefinition(def) },
           subject,

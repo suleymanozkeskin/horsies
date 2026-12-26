@@ -60,7 +60,7 @@ BUILT_IN = {
     "RETURN_NOT_A_TASK_RESULT": "The body returned a value that is not a `TaskResult`.",
     "STORED_INPUT_UNREADABLE": "The stored input is not valid JSON, or it could not be decoded into the input type. The body did not run, and no policy can retry it: each attempt reads the same input.",
     "TASK_RUN_RECORD_UNREADABLE": "The stored record of the task run (its row, its options, its input, or the row of an earlier attempt) could not be read. No attempt began. The message names the broken part.",
-    "RESULT_TOO_LARGE": "The result, or the data of a returned error, is over the size limit of a stored value. The message names the error. The policy does not retry it.",
+    "RESULT_TOO_LARGE": "The result, or the data of a returned error, is over the size limit of a stored value. The message names the error. The policy does not retry it. The limit is the one that the last worker start registered. A worker that still runs with a higher limit keeps its own until it stops.",
     "TASK_TIMEOUT": "The attempt ran longer than the `timeout` of the task.",
     "TASK_STUCK": "The body did not stop after its cancel rounds, and its child process was killed. The task is blamed.",
     "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT": "An inline step on the seat of a wake-up was stopped because the time limit of the wake-up passed before the timeout of the step.",
@@ -306,7 +306,7 @@ The Rust client gives three more codes of a configuration problem:
 
 | Code | Meaning |
 |------|---------|
-| `SCHEDULE_OPTION_NOT_FOR_TARGET` | A schedule names an option that its target does not take: an option of the target call, or `priority` or `deadline_after` on a workflow target. |
+| `SCHEDULE_OPTION_NOT_FOR_TARGET` | A schedule names an option that its target does not take: an option of the target call, or `priority` or `start_within` on a workflow target. |
 | `PANIC_STRATEGY_IS_ABORT` | The program is built with a panic strategy that does not unwind (`panic = "abort"`). A test build always unwinds, so a check in a `#[test]` does not report it. |
 | `BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND` | The definitions hold a blocking durable function, and the program is built with a panic strategy that does not unwind (`panic = "abort"`). |
 """

@@ -115,8 +115,8 @@ def program(mode: Mode, *, cooperative: bool = True) -> Program:
             'ctl05_idle_wait', version=1, execution=execution, deadline=None, signals=(Evidence,),
         )
         def idle_wait(ctx: horsies.WorkflowContext, value: Label) -> horsies.WorkflowResult[Done, Any]:
-            match ctx.wait_first(Evidence.arrival(match_key=value.label), until=EVIDENCE_WINDOW):
-                case horsies.First():
+            match ctx.wait(Evidence.arrival(match_key=value.label), until=EVIDENCE_WINDOW):
+                case horsies.SignalReceived():
                     return horsies.Ok(Done(stage='idle', label=value.label))
                 case horsies.TimeReached():
                     raise RuntimeError(f'{value.label}: no Evidence within the bound')
@@ -131,8 +131,8 @@ def program(mode: Mode, *, cooperative: bool = True) -> Program:
                     pass
                 case other:
                     raise AssertionError(f'watch send refused: {other!r}')
-            match ctx.wait_first(horsies.ChangeOf.end(target), until=EVIDENCE_WINDOW):
-                case horsies.First(value=horsies.Completed(value=done)):
+            match ctx.wait(horsies.ChangeOf.end(target), until=EVIDENCE_WINDOW):
+                case horsies.Completed(value=done):
                     return horsies.Ok(done)
                 case other:
                     raise AssertionError(f'watch wait ended unexpectedly: {other!r}')
@@ -172,8 +172,8 @@ def program(mode: Mode, *, cooperative: bool = True) -> Program:
             assessing = ctx.start_step(assess, label)
             verifying = ctx.start_child(verify, label, when_parent_ends=horsies.ChildAtParentEnd.CANCEL)
             ctx.sleep(timedelta(seconds=value.sleep_seconds))
-            match ctx.wait_first(Evidence.arrival(match_key=value.label), until=EVIDENCE_WINDOW):
-                case horsies.First(horsies.SignalReceived(payload=Evidence(note=note))):
+            match ctx.wait(Evidence.arrival(match_key=value.label), until=EVIDENCE_WINDOW):
+                case horsies.SignalReceived(payload=Evidence(note=note)):
                     pass
                 case horsies.TimeReached():
                     raise RuntimeError(f'{value.label}: no Evidence within the bound')
@@ -194,8 +194,8 @@ def program(mode: Mode, *, cooperative: bool = True) -> Program:
             'ctl05_idle_wait', version=1, execution=execution, deadline=None, signals=(Evidence,),
         )
         async def idle_wait(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done, Any]:
-            match await ctx.wait_first(Evidence.arrival(match_key=value.label), until=EVIDENCE_WINDOW):
-                case horsies.First():
+            match await ctx.wait(Evidence.arrival(match_key=value.label), until=EVIDENCE_WINDOW):
+                case horsies.SignalReceived():
                     return horsies.Ok(Done(stage='idle', label=value.label))
                 case horsies.TimeReached():
                     raise RuntimeError(f'{value.label}: no Evidence within the bound')
@@ -210,8 +210,8 @@ def program(mode: Mode, *, cooperative: bool = True) -> Program:
                     pass
                 case other:
                     raise AssertionError(f'watch send refused: {other!r}')
-            match await ctx.wait_first(horsies.ChangeOf.end(target), until=EVIDENCE_WINDOW):
-                case horsies.First(value=horsies.Completed(value=done)):
+            match await ctx.wait(horsies.ChangeOf.end(target), until=EVIDENCE_WINDOW):
+                case horsies.Completed(value=done):
                     return horsies.Ok(done)
                 case other:
                     raise AssertionError(f'watch wait ended unexpectedly: {other!r}')
@@ -253,8 +253,8 @@ def program(mode: Mode, *, cooperative: bool = True) -> Program:
             assessing = await ctx.start_step(assess, label)
             verifying = await ctx.start_child(verify, label, when_parent_ends=horsies.ChildAtParentEnd.CANCEL)
             await ctx.sleep(timedelta(seconds=value.sleep_seconds))
-            match await ctx.wait_first(Evidence.arrival(match_key=value.label), until=EVIDENCE_WINDOW):
-                case horsies.First(horsies.SignalReceived(payload=Evidence(note=note))):
+            match await ctx.wait(Evidence.arrival(match_key=value.label), until=EVIDENCE_WINDOW):
+                case horsies.SignalReceived(payload=Evidence(note=note)):
                     pass
                 case horsies.TimeReached():
                     raise RuntimeError(f'{value.label}: no Evidence within the bound')

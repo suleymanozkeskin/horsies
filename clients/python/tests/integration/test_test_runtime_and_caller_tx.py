@@ -210,8 +210,8 @@ async def _parent_flow(ctx: horsies.AsyncWorkflowContext, x: int) -> horsies.Wor
     patched = await ctx.patch_applies(horsies.Patch('v1-extra'))
     child_res = await ctx.run_child(_child_flow, x, deadline=timedelta(minutes=5))
     assert isinstance(child_res, horsies.Completed), child_res
-    match await ctx.wait_first(_ApproveSignal.arrival(match_key=f'k-{x}'), until=timedelta(hours=2)):
-        case horsies.First(horsies.SignalReceived(payload=_ApproveSignal(reviewer=rev)) as sig):
+    match await ctx.wait(_ApproveSignal.arrival(match_key=f'k-{x}'), until=timedelta(hours=2)):
+        case horsies.SignalReceived(payload=_ApproveSignal(reviewer=rev)) as sig:
             await ctx.reply(sig, f'ack:{rev}')
         case _:
             return horsies.Ok('timed-out')
@@ -235,7 +235,7 @@ def _fanout_graph(b: horsies.GraphBuilder, data: _SumIn) -> horsies.GraphEnd[int
             f'item_{i}',
             _double_task,
             v,
-            deadline=horsies.Deadline.first_attempt(timedelta(minutes=5)),
+            start_by=horsies.FirstAttempt(timedelta(minutes=5)),
         )
         for i, v in enumerate(data.values)
     ]
@@ -315,13 +315,13 @@ async def _observer_flow(ctx: horsies.AsyncWorkflowContext, tag: str) -> horsies
     sent = await ctx.send(_echo_task, tag, retention=horsies.Retention.days(7))
     assert isinstance(sent, horsies.Sent), f'ctx.send failed: {sent}'
     run_ref = sent.run
-    ended = await ctx.wait_first(horsies.ChangeOf.end(run_ref), until=timedelta(minutes=5))
-    assert isinstance(ended, horsies.First) and isinstance(ended.value, horsies.Completed), f'ChangeOf.end failed: {ended}'
+    ended = await ctx.wait(horsies.ChangeOf.end(run_ref), until=timedelta(minutes=5))
+    assert isinstance(ended, horsies.Completed), f'ChangeOf.end failed: {ended}'
     st = await ctx.state(run_ref)
     assert isinstance(st, horsies.Found) and isinstance(st.value.state, horsies.RunEnded)
     pub = await ctx.published(run_ref, PROGRESS)
     assert isinstance(pub, horsies.Published) and pub.value == 100
-    return horsies.Ok(f'obs={ended.value.value}:pub={pub.value}')
+    return horsies.Ok(f'obs={ended.value}:pub={pub.value}')
 
 
 @horsies.graph(
@@ -489,7 +489,7 @@ async def test_task_retries_deadlines_and_limits(db_url: str) -> None:
         dl_sent = await rt.app.send(
             _double_task,
             5,
-            deadline=horsies.Deadline.first_attempt(timedelta(seconds=10)),
+            start_by=horsies.FirstAttempt(timedelta(seconds=10)),
         )
         assert isinstance(dl_sent, horsies.Sent)
         assert isinstance(await rt.clock.advance(timedelta(seconds=20)), horsies.Ok)
@@ -644,7 +644,7 @@ async def test_ops_queues_limits_schedules_and_feed(db_url: str) -> None:
         pos = await rt.app.feed.current_position()
         assert isinstance(pos, horsies.Found)
 
-        win = await rt.app.feed.read('reader-1', after=reg.position, max_wait=timedelta(seconds=2))
+        win = await rt.app.feed.acknowledge_and_read('reader-1', acknowledge_to=reg.position, max_wait=timedelta(seconds=2))
         assert isinstance(win, (horsies.FeedWindow, horsies.FeedEmpty))
         if isinstance(win, horsies.FeedWindow):
             assert len(win.events) >= 1
@@ -818,7 +818,7 @@ async def test_an_unkeyed_start_in_a_caller_transaction_exists_at_the_commit_and
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_a_keyed_start_in_a_caller_transaction_is_held_then_applied_after_commit_and_never_after_rollback(db_url: str) -> None:
-    """A keyed start in a caller transaction is `StartHeld`; `call_answer` reads `Started` after a commit and `CallNotCommitted` after a rollback."""
+    """A keyed start in a caller transaction is `StartHeld`; `held_answer` reads `Started` after a commit and `CallNotCommitted` after a rollback."""
     async with await _open_rt(db_url) as rt:
         async with await psycopg.AsyncConnection.connect(db_url) as conn:
             async with conn.transaction():
@@ -826,7 +826,7 @@ async def test_a_keyed_start_in_a_caller_transaction_is_held_then_applied_after_
                 assert isinstance(held, horsies.StartHeld)
                 committed = held
         await _idle(rt)
-        answer = await rt.app.call_answer(committed.call)
+        answer = await rt.app.held_answer(committed.call)
         assert isinstance(answer, horsies.Started), answer
         end = await rt.app.wait(answer.run, max_wait=timedelta(seconds=5))
         assert isinstance(end, horsies.Completed) and end.value == 13
@@ -842,7 +842,7 @@ async def test_a_keyed_start_in_a_caller_transaction_is_held_then_applied_after_
         assert rolled_back is not None
         await _idle(rt)
         # SAFETY: the held call of the rolled-back transaction is the held start answer that `StartHeld` carries
-        answer2 = await rt.app.call_answer(cast('horsies.StartHeld[horsies.GraphRunRef[int, int]]', rolled_back).call)
+        answer2 = await rt.app.held_answer(cast('horsies.StartHeld[horsies.GraphRunRef[int, int]]', rolled_back).call)
         assert isinstance(answer2, (horsies.CallNotCommitted, horsies.CallNotCommittedYet)), answer2
 
 
@@ -1000,8 +1000,8 @@ async def test_database_step_tx_signal_is_delivered_after_the_commit_and_never_a
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_a_stored_held_call_text_parses_back_to_the_call_of_its_verb_and_gives_the_same_answer(db_url: str) -> None:
-    """`DeferredCall.parse(call.to_text())` of a held keyed start and a held keyed send gives the deferred call of the same verb;
-    `call_answer` of the parsed call reads the same answer, with refs that carry the recorded definition."""
+    """`HeldCall.parse(call.to_text())` of a held keyed start and a held keyed send gives the held call of the same verb;
+    `held_answer` of the parsed call reads the same answer, with refs that carry the recorded definition."""
     async with await _open_rt(db_url) as rt:
         async with await psycopg.AsyncConnection.connect(db_url) as conn:
             async with conn.transaction():
@@ -1009,18 +1009,18 @@ async def test_a_stored_held_call_text_parses_back_to_the_call_of_its_verb_and_g
                 started = await tx.after_commit.start_keyed(_child_flow, 4, key=horsies.Once('parse-start', keep=timedelta(days=1)))
                 sent = await tx.after_commit.send_keyed(_double_task, 5, key=horsies.Once('parse-key', keep=timedelta(days=1)))
                 assert isinstance(started, horsies.StartHeld) and isinstance(sent, horsies.SendHeld)
-        parsed_start = horsies.DeferredCall.parse(started.call.to_text())
-        parsed_send = horsies.DeferredCall.parse(sent.call.to_text())
+        parsed_start = horsies.HeldCall.parse(started.call.to_text())
+        parsed_send = horsies.HeldCall.parse(sent.call.to_text())
         assert isinstance(parsed_start, horsies.Ok) and isinstance(parsed_send, horsies.Ok)
-        assert isinstance(parsed_start.value, horsies.DeferredStartKeyed)
-        assert isinstance(parsed_send.value, horsies.DeferredSendKeyed)
+        assert isinstance(parsed_start.value, horsies.HeldKeyedStart)
+        assert isinstance(parsed_send.value, horsies.HeldKeyedSend)
         assert parsed_start.value == started.call and parsed_send.value == sent.call
         await _idle(rt)
-        start_answer = await rt.app.call_answer(parsed_start.value)
+        start_answer = await rt.app.held_answer(parsed_start.value)
         assert isinstance(start_answer, horsies.Started), start_answer
         assert isinstance(start_answer.run, horsies.DurableRunRef)
         assert (start_answer.run.workflow_name, start_answer.run.workflow_version) == ('child_flow', 1)
         assert start_answer.run.id == started.run.id
-        send_answer = await rt.app.call_answer(parsed_send.value)
+        send_answer = await rt.app.held_answer(parsed_send.value)
         assert isinstance(send_answer, horsies.Sent), send_answer
         assert send_answer.run.task_name == 'double_task' and send_answer.run.id == sent.run.id

@@ -155,8 +155,8 @@ def program(build: int) -> Program:
                 return failure
             case horsies.Completed():
                 pass
-        match await ctx.wait_first(Verdict.arrival(match_key=value.permit_id), until=VERDICT_WINDOW):
-            case horsies.First(horsies.SignalReceived(payload=Verdict(officer=officer))):
+        match await ctx.wait(Verdict.arrival(match_key=value.permit_id), until=VERDICT_WINDOW):
+            case horsies.SignalReceived(payload=Verdict(officer=officer)):
                 pass
             case horsies.TimeReached():
                 raise RuntimeError(f'permit {value.permit_id}: no verdict within the window')
@@ -181,8 +181,8 @@ def other_service_definitions() -> horsies.Definitions:
         PERMIT_WORKFLOW, version=2, execution=horsies.Execution.SHARED, deadline=WORKFLOW_DEADLINE, signals=(VerdictWithNoKey,)
     )
     async def permit_review(ctx: horsies.AsyncWorkflowContext, value: Permit) -> horsies.WorkflowResult[Filed]:
-        match await ctx.wait_first(VerdictWithNoKey.arrival(), until=VERDICT_WINDOW):
-            case horsies.First(horsies.SignalReceived(payload=VerdictWithNoKey(officer=officer))):
+        match await ctx.wait(VerdictWithNoKey.arrival(), until=VERDICT_WINDOW):
+            case horsies.SignalReceived(payload=VerdictWithNoKey(officer=officer)):
                 return horsies.Ok(Filed(permit_id=value.permit_id, officer=officer))
             case horsies.TimeReached():
                 raise RuntimeError(f'permit {value.permit_id}: no verdict within the window')

@@ -8,7 +8,7 @@ import pickle
 from collections.abc import Callable
 from contextvars import Token
 from datetime import datetime, timezone
-from typing import Final, cast
+from typing import Final, LiteralString, cast
 
 import pytest
 
@@ -266,13 +266,11 @@ def test_a_declared_error_that_the_body_returns_in_an_err_counts_as_looked_at() 
         end_ledger(token)
 
 
-@pytest.mark.parametrize('answer', [horsies.First, horsies.Second, horsies.Eighth])
-def test_ignore_of_a_numbered_answer_discards_the_failed_outcome_in_it(
-    answer: type[horsies.First[_Declined]] | type[horsies.Second[_Declined]] | type[horsies.Eighth[_Declined]],
-) -> None:
+@pytest.mark.parametrize('answer', [horsies.First('payment', _Declined(reason='no funds')), horsies.FirstOfList(0, _Declined(reason='no funds'))])
+def test_ignore_of_the_answer_of_a_first_member_discards_the_failed_outcome_in_it(answer: horsies.First[LiteralString, _Declined] | horsies.FirstOfList[_Declined]) -> None:
     ledger, token = begin_ledger()
     try:
-        came_first = track_if_failed(answer(_Declined(reason='no funds')), 'WAIT')
+        came_first = track_if_failed(answer, 'WAIT')
         assert isinstance(judge_body_end(None, ledger), UnhandledFailedOutcome)
         horsies.ignore(came_first)
         assert isinstance(judge_body_end(None, ledger), BodyEndClean)
@@ -432,14 +430,16 @@ def test_a_returned_failed_outcome_ends_as_returned_with_its_call_class_and_reas
 
 
 def test_the_end_of_a_task_body_names_the_core_end_kinds() -> None:
-    # SAFETY: the test pins the private `_encode_task_end`; no public name reaches the end kinds of a task body
-    from horsies.core.compile import _encode_task_end  # pyright: ignore[reportPrivateUsage]
+    # SAFETY: the test pins the private `_task_end_in_pieces`; no public name reaches the end kinds of a task body
+    from horsies.core.codec import WalkWork
+    from horsies.core.compile import _task_end_in_pieces  # pyright: ignore[reportPrivateUsage]  # SAFETY: the comment above says why
+    from horsies.core.pieces import at_once
 
     ledger, token = begin_ledger()
     try:
         # SAFETY: the reason is the class `NotCompleted` itself on purpose: the test needs an outcome of that class, not a real run end reason
         _ = track_failed_outcome(horsies.NotCompleted(horsies.NotCompleted), 'WAIT')  # type: ignore[arg-type]
-        assert _encode_task_end(None, ledger, object) == {
+        assert at_once(_task_end_in_pieces(None, ledger, object, WalkWork(limit=None)), None) == {
             'kind': 'UNHANDLED_FAILED_OUTCOME',
             'call': 'WAIT',
             'outcome': 'NotCompleted',

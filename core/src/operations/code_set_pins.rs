@@ -30,6 +30,7 @@ use std::sync::LazyLock;
 
 use crate::broker::outbox::DeferredVerb;
 use crate::catalog::{CodeEnum, DeployCode, InvalidCallCode, TransientCode};
+use crate::feed::refusal_codes::{DEPLOY_CODES, INVALID_CALL_CODES};
 use crate::operations::list::OPERATION_SCHEMAS;
 use crate::operations::sends::keyed::call_answer::held_refusals;
 use crate::operations::wire::schema::WireEntry;
@@ -106,7 +107,7 @@ const CALLS_OF_OPERATION: &[(&str, &[&str])] = &[
     ),
     ("task_run_for_key", &["app.run_for_key"]),
     ("workflow_run_for_key", &["app.run_for_key"]),
-    ("call_answer", &["app.call_answer"]),
+    ("call_answer", &["app.held_answer"]),
     (
         "repeat",
         &[
@@ -263,7 +264,7 @@ const CALLS_OF_OPERATION: &[(&str, &[&str])] = &[
     ("list_limit_runs", &["limits.list_runs"]),
     ("register_feed_reader", &["feed.register"]),
     ("unregister_feed_reader", &["feed.unregister"]),
-    ("read_feed", &["feed.read"]),
+    ("read_feed", &["feed.acknowledge_and_read"]),
     ("read_feed_position", &["feed.current_position"]),
     ("list_runs", &["ops.list_runs"]),
     ("read_health", &["ops.health"]),
@@ -283,9 +284,9 @@ const CALLS_OF_OPERATION: &[(&str, &[&str])] = &[
 /// client (text forms, fire times, the test runtime).
 const SURFACES_WITHOUT_OPERATION: [&str; 12] = [
     "change_of",
-    "deferred_call",
     "durable_function",
     "graph_child_node",
+    "held_call",
     "module",
     "schedule_pattern",
     "task",
@@ -351,7 +352,7 @@ const REASON_OF_A_COMMAND_ID_FROM_THE_CALLER: &str = "COMMAND_ID_REUSED";
 
 /// Codes that the core gives only to a request that no client writes, by
 /// operation. A client reads a text form (a change token, a feed position, a
-/// quarantine id, a deferred call) before the call, and refuses a wrong text
+/// quarantine id, a held call) before the call, and refuses a wrong text
 /// there.
 const CODES_OF_A_HAND_MADE_REQUEST: &[(&str, &str)] = &[
     ("call_answer", "TEXT_FORM_MALFORMED"),
@@ -613,6 +614,27 @@ fn every_code_of_the_model_is_in_the_catalog_of_its_class_and_every_member_has_a
             "the members of {class:?} that no call lists"
         );
     }
+}
+
+/// The closed list of the refusals of an apply holds the codes that the model
+/// gives to `ApplyRefused`. `TEXT_NOT_UTF8` is none of the core: a client gives
+/// it before it sends the call.
+#[test]
+fn the_list_of_the_apply_refusals_is_the_one_of_the_model() {
+    let of_model = |key: &str| -> BTreeSet<&str> {
+        let listed = texts(&MODEL.apply_refused, key);
+        listed
+            .into_iter()
+            .filter(|code| *code != "TEXT_NOT_UTF8")
+            .collect()
+    };
+    let deploys: BTreeSet<&str> = DEPLOY_CODES.iter().map(|code| code.as_str()).collect();
+    let invalid: BTreeSet<&str> = INVALID_CALL_CODES
+        .iter()
+        .map(|code| code.as_str())
+        .collect();
+    assert_eq!(deploys, of_model(CodeClass::Deploy.model_key()));
+    assert_eq!(invalid, of_model(CodeClass::InvalidCall.model_key()));
 }
 
 #[test]

@@ -425,6 +425,9 @@ export interface NativeCoreAttempt {
   endStopWait(): NativeEnvelope<undefined>;
   /** The body returned a value or an error. The answer comes later in a seat worker, which asks its main thread. */
   enterEndPath(): NativeEnvelope<NativeEndPathAnswer> | Promise<NativeEnvelope<NativeEndPathAnswer>>;
+  /** One piece of the encode of the result is done, after `enterEndPath` answered `ENTERED`. A run that shows no progress
+   * after its return is ended. */
+  endPathStep(): NativeEnvelope<undefined>;
   runWire(meta: Uint8Array, values: Uint8Array): Promise<NativeEnvelope<NativeWireReply>>;
 }
 
@@ -702,7 +705,7 @@ export interface BridgeAddon {
   parsePageCursor(text: string): NativeEnvelope<NativeTextOutcome>;
   parseTraceLink(text: string): NativeEnvelope<NativeTextOutcome>;
   parseDeferredCall(text: string): NativeEnvelope<NativeDeferredCallOutcome>;
-  deferredCallId(text: string): NativeEnvelope<NativeTextOutcome>;
+  heldCallId(text: string): NativeEnvelope<NativeTextOutcome>;
   lostCallSubtag(text: string): NativeEnvelope<NativeTextOutcome>;
   lostCallRuns(text: string): NativeEnvelope<NativeLostCallRunsOutcome>;
   scheduleFireTimes(

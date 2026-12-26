@@ -203,9 +203,9 @@ export function program(): Program {
   const keyedFlowBody = implement(keyedFlow, flowBody);
 
   const holdBody = implement(hold, async (ctx, value) => {
-    const wait = await ctx.waitFirst([Go.arrival({ matchKey: value.label })], { until: HOLD_WINDOW });
+    const wait = await ctx.wait(Go.arrival({ matchKey: value.label }), { until: HOLD_WINDOW });
 
-    if (wait.kind === "FIRST" && wait.value.kind === "SIGNAL_RECEIVED") {
+    if (wait.kind === "SIGNAL_RECEIVED") {
       return ok({ label: value.label });
     }
 

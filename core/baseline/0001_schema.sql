@@ -935,6 +935,8 @@ CREATE TABLE horsies_attempt_queue (
                                           -- the claim with a delay
     run_limit_id integer NULL,            -- the run limit of a limited task run, with limit_key_digest; the claim
                                           -- returns both
+    step_seq integer NULL,                -- origin 4: the step of the task run, copied from it; never changed. The end
+                                          -- of an attempt tells the workflow run which step ended
     priority smallint NOT NULL,
     state smallint NOT NULL,              -- 1 waiting, 2 claimed, 3 begun, 4 parked, 5 stop requested, 6 waits for a
                                           -- limit place, 7 arrives when due
@@ -1002,6 +1004,8 @@ CREATE TABLE horsies_attempt_queue (
         AND (origin IN (4, 5, 6)) = (workflow_run_id IS NOT NULL)
     ),
     CONSTRAINT horsies_attempt_queue_failed_begins_range CHECK (failed_begins >= 0),
+    -- the entry of a workflow step names the step, and no other entry does
+    CONSTRAINT horsies_attempt_queue_step_by_origin CHECK ((origin = 4) = (step_seq IS NOT NULL)),
     CONSTRAINT horsies_attempt_queue_priority_range CHECK (priority BETWEEN 1 AND 100),
     CONSTRAINT horsies_attempt_queue_permits_only_when_claimed_or_begun CHECK (
         state IN (2, 3, 5) OR (queue_stripe IS NULL AND cluster_stripe IS NULL)
@@ -2788,6 +2792,9 @@ CREATE TABLE horsies_caller_commands (
 CREATE INDEX horsies_caller_commands_queued ON horsies_caller_commands (queued_at) WHERE applied_at IS NULL;
 -- The sweep deletes applied commands past the answer window, oldest first, in bounded batches.
 CREATE INDEX horsies_caller_commands_applied ON horsies_caller_commands (applied_at) WHERE applied_at IS NOT NULL;
+-- The refused calls of a recent window, newest first, for the health report and the live check. Only a refusal
+-- (answer 3) has an entry, so an applied call writes none here, and the read passes no applied call.
+CREATE INDEX horsies_caller_commands_refused ON horsies_caller_commands (applied_at) WHERE answer = 3;
 
 -- One operator command that changed a state or created a rerun. The command's transaction inserts it after its
 -- compare-and-swap, under the locks that the command already holds, so the row commits exactly when the command did.

@@ -2,7 +2,7 @@
 title: Event Handlers
 summary: React to the lifecycle events of runs, workflows, child processes and schedules with a feed reader - register a durable reader, read events in order, save the position, and match each event kind.
 related: [monitoring-queries, health-reads, ../workers/worker-setup, ../observability/tracing-setup, ../../observability/events, ../../workers/worker-architecture]
-tags: [typescript, events, feed, feed.read, feed.register, FeedEvent, TASK_RUN_ENDED_EVENT, reader]
+tags: [typescript, events, feed, feed.acknowledgeAndRead, feed.register, FeedEvent, TASK_RUN_ENDED_EVENT, reader]
 ---
 
 # Event Handlers
@@ -101,7 +101,7 @@ try {
   let position: FeedPosition = registered.position;
   const stopAt = Date.now() + RUN_FOR.microseconds / 1000;
   while (Date.now() < stopAt) {
-    const read = await app.feed.read(READER, { after: position, maxWait: Duration.seconds(1) });
+    const read = await app.feed.acknowledgeAndRead(READER, { acknowledgeTo: position, maxWait: Duration.seconds(1) });
     switch (read.kind) {
       case "FEED_WINDOW":
         for (const item of read.events) {
@@ -187,8 +187,8 @@ event: ended FAILED
 ## How the Reader Works
 
 - `feed.register(name, { start, maxLag })` creates the reader. `start: "NOW"` reads the events after the call. `start: "OLDEST"` reads from the oldest kept event. `maxLag` is at least 1 minute. A reader of the same name that exists keeps its position and the call answers `READER_ALREADY_REGISTERED`.
-- `feed.read(name, { after, maxWait })` returns up to 1,000 events after `after`, or waits up to `maxWait` for the first one. The call acknowledges every event up to `after`.
-- A `FEED_WINDOW` holds `events` and `lastPosition`. Each item has `event`, `position` and `at`. Save `lastPosition` or the `position` of an item, and pass it as `after` in the next read.
+- `feed.acknowledgeAndRead(name, { acknowledgeTo, maxWait })` acknowledges every event up to `acknowledgeTo`. Then it returns up to 1,000 events after it, or waits up to `maxWait` for the first one. Retention may drop every event up to `acknowledgeTo`: pass only the position of the last event that you processed.
+- A `FEED_WINDOW` holds `events` and `lastPosition`. Each item has `event`, `position` and `at`. Save `lastPosition` or the `position` of an item, and pass it as `acknowledgeTo` in the next read.
 - A `FEED_EMPTY` holds the `position` to pass in the next read.
 - A `MAYBE_ACKNOWLEDGED` means that the acknowledgment may have happened and no events came back. The same call again is safe.
 - A `NOT_READ` has a `reason`. The reason `FEED_GAP` means that the reader was behind by more than its `maxLag` and the feed dropped events. The reason `FEED_READER_NOT_REGISTERED` means that the reader was removed.
@@ -219,7 +219,7 @@ The health check `FEED_READER_LAG` of `app.ops.health()` fails before a reader r
 | `DUPLICATE_INBOX_ITEM_DROPPED_EVENT` | A duplicate delivery to a workflow run was dropped. |
 | `CHILD_PROCESS_INCIDENT_EVENT` | A shared child process died with no known culprit. Has the exit facts and the suspects. |
 | `SCHEDULE_FIRE_REFUSED_EVENT` | A schedule fire was refused. |
-| `HELD_CALL_REFUSED_EVENT` | The apply of a call of `tx.afterCommit` refused it. Has `callId` (the `id` of the held call), `verb`, `run`, `definition`, `item` (the refused item of a batch, from 0), `code` and `refusedAt`. `code` is the code of the reason that `app.callAnswer` gives, and for `APPLY_REFUSED` the code of its cause. |
+| `HELD_CALL_REFUSED_EVENT` | The apply of a call of `tx.afterCommit` refused it. Has `callId` (the `id` of the held call), `verb`, `run`, `definition`, `item` (the refused item of a batch, from 0), `code` and `refusedAt`. `code` is the code of the reason that `app.heldAnswer` gives, and for `APPLY_REFUSED` the code of its cause. |
 
 ## Local Notices
 
@@ -240,4 +240,4 @@ app.ops.onNotice((event) => {
 
 ## At Least Once
 
-A reader that crashes after it handled an event and before its next `read` sees the event again. horsies saves the position of a reader at most every 10 seconds, so a reader that starts again from the position of `feed.register` can also see the events of the last seconds again. Make the handler safe to run twice for one event. The feed position of an event is a stable name for it.
+A reader that crashes after it handled an event and before its next `acknowledgeAndRead` sees the event again. horsies saves the position of a reader at most every 10 seconds, so a reader that starts again from the position of `feed.register` can also see the events of the last seconds again. Make the handler safe to run twice for one event. The feed position of an event is a stable name for it.

@@ -1,40 +1,24 @@
 # clients/python/examples/acme/settings.py
-"""Database URL resolution for the Acme Clothing showcase.
+"""The database URL of the Acme Clothing showcase.
 
-Acme Clothing owns its own database (``acme_demo`` by default) so a demo run
-never shares rows with the horsies development database. Both the horsies
-tables and the ``acme_*`` tables live in that one database.
-
-Resolution order, first match wins:
-
-1. ``ACME_DATABASE_URL`` in the environment, used as it is.
-2. ``ACME_DATABASE_URL`` in the repository ``.env``, used as it is.
-3. ``DATABASE_URL`` in the environment, with its database name replaced by
-   ``acme_demo``. This reuses the local credentials already configured for
-   horsies development without touching that database.
-4. ``DATABASE_URL`` in the repository ``.env``, same replacement.
-5. :data:`DEFAULT_DATABASE_URL`.
-
-Rules 3 and 4 only ever rewrite the database name; host, port, credentials,
-and query parameters are carried over untouched.
+``ACME_DATABASE_URL`` in the environment names the database. It has no default: a
+missing or a blank value stops the program at its start. The horsies tables and the
+``acme_*`` tables live in that one database, so give it a name of its own
+(``acme_demo``).
 """
 
 from __future__ import annotations
 
 import os
+from collections.abc import Mapping
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Final
 from urllib.parse import urlsplit, urlunsplit
 
 ACME_URL_VARIABLE: Final[str] = 'ACME_DATABASE_URL'
-SHARED_URL_VARIABLE: Final[str] = 'DATABASE_URL'
 ACME_DATABASE_NAME: Final[str] = 'acme_demo'
 MAINTENANCE_DATABASE_NAME: Final[str] = 'postgres'
 PSYCOPG_SCHEME: Final[str] = 'postgresql'
-DEFAULT_DATABASE_URL: Final[str] = (
-    f'{PSYCOPG_SCHEME}://postgres:postgres@localhost:5432/{ACME_DATABASE_NAME}'
-)
 
 
 class SettingsError(RuntimeError):
@@ -57,50 +41,6 @@ class DatabaseSettings:
     database_name: str
     """Database the showcase writes to."""
 
-    source: str
-    """Which resolution rule produced :attr:`url`, printed by the scenarios."""
-
-
-def _repository_root() -> Path | None:
-    """Return the nearest ancestor directory holding ``pyproject.toml``."""
-    for candidate in Path(__file__).resolve().parents:
-        if (candidate / 'pyproject.toml').is_file():
-            return candidate
-    return None
-
-
-def _read_env_file(path: Path) -> dict[str, str]:
-    """Parse ``KEY=value`` lines. Comments, blanks, and bare keys are skipped."""
-    try:
-        content = path.read_text(encoding='utf-8')
-    except OSError as error:
-        raise SettingsError(
-            f'cannot read {path}: {error}. '
-            f'Set {ACME_URL_VARIABLE} in the environment instead.',
-        ) from error
-
-    values: dict[str, str] = {}
-    for raw_line in content.splitlines():
-        line = raw_line.strip().removeprefix('export ').strip()
-        if not line or line.startswith('#'):
-            continue
-        key, separator, value = line.partition('=')
-        if not separator:
-            continue
-        values[key.strip()] = value.strip().strip('"').strip("'")
-    return values
-
-
-def _env_file_values() -> dict[str, str]:
-    """Values from the repository ``.env``; empty when there is no such file."""
-    root = _repository_root()
-    if root is None:
-        return {}
-    env_path = root / '.env'
-    if not env_path.is_file():
-        return {}
-    return _read_env_file(env_path)
-
 
 def _with_database_name(url: str, database_name: str) -> str:
     """Return ``url`` pointing at ``database_name`` on the same server."""
@@ -114,73 +54,37 @@ def _with_database_name(url: str, database_name: str) -> str:
     ))
 
 
-def _with_scheme(url: str, scheme: str) -> str:
-    """Return ``url`` with its scheme replaced."""
-    parts = urlsplit(url)
-    return urlunsplit((
-        scheme,
-        parts.netloc,
-        parts.path,
-        parts.query,
-        parts.fragment,
-    ))
-
-
-def _select_url(env_file: dict[str, str]) -> tuple[str, str]:
-    """Return ``(url, source)`` for the first resolution rule that matches."""
-    direct_environment = os.environ.get(ACME_URL_VARIABLE, '').strip()
-    if direct_environment:
-        return direct_environment, f'environment {ACME_URL_VARIABLE}'
-
-    direct_env_file = env_file.get(ACME_URL_VARIABLE, '').strip()
-    if direct_env_file:
-        return direct_env_file, f'.env {ACME_URL_VARIABLE}'
-
-    shared_environment = os.environ.get(SHARED_URL_VARIABLE, '').strip()
-    if shared_environment:
-        return (
-            _with_database_name(shared_environment, ACME_DATABASE_NAME),
-            f'environment {SHARED_URL_VARIABLE} (database -> {ACME_DATABASE_NAME})',
-        )
-
-    shared_env_file = env_file.get(SHARED_URL_VARIABLE, '').strip()
-    if shared_env_file:
-        return (
-            _with_database_name(shared_env_file, ACME_DATABASE_NAME),
-            f'.env {SHARED_URL_VARIABLE} (database -> {ACME_DATABASE_NAME})',
-        )
-
-    return DEFAULT_DATABASE_URL, 'built-in default'
-
-
-def _validate_url(url: str, source: str) -> str:
+def _database_name_of(url: str) -> str:
     """Return the database name, rejecting URLs horsies cannot use."""
     if not url.startswith(f'{PSYCOPG_SCHEME}://'):
         raise SettingsError(
-            f'{source} must start with "{PSYCOPG_SCHEME}://": got "{url}". '
+            f'{ACME_URL_VARIABLE} must start with "{PSYCOPG_SCHEME}://". '
             'horsies takes a postgresql:// URL that names no driver.',
         )
     database_name = urlsplit(url).path.lstrip('/')
     if not database_name:
         raise SettingsError(
-            f'{source} has no database name: "{url}". '
+            f'{ACME_URL_VARIABLE} has no database name. '
             f'Append "/{ACME_DATABASE_NAME}".',
         )
     return database_name
 
 
-def resolve_database_settings() -> DatabaseSettings:
-    """Resolve every connection string from the first rule that matches."""
-    url, source = _select_url(_env_file_values())
-    database_name = _validate_url(url, source)
-    psycopg_dsn = _with_scheme(url, PSYCOPG_SCHEME)
+def resolve_database_settings(environment: Mapping[str, str]) -> DatabaseSettings:
+    """Derive every connection string from ``ACME_DATABASE_URL`` of ``environment``."""
+    url = environment.get(ACME_URL_VARIABLE, '').strip()
+    if not url:
+        raise SettingsError(
+            f'{ACME_URL_VARIABLE} is not set or it is blank. Set it to the URL of the '
+            f'showcase database: postgresql://USER:PASSWORD@HOST:5432/{ACME_DATABASE_NAME}',
+        )
+    database_name = _database_name_of(url)
     return DatabaseSettings(
         url=url,
-        psycopg_dsn=psycopg_dsn,
-        maintenance_dsn=_with_database_name(psycopg_dsn, MAINTENANCE_DATABASE_NAME),
+        psycopg_dsn=url,
+        maintenance_dsn=_with_database_name(url, MAINTENANCE_DATABASE_NAME),
         database_name=database_name,
-        source=source,
     )
 
 
-DATABASE: Final[DatabaseSettings] = resolve_database_settings()
+DATABASE: Final[DatabaseSettings] = resolve_database_settings(os.environ)
