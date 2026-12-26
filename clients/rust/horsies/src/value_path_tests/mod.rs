@@ -2,9 +2,10 @@
 //! gets, and from the bytes of the core back to the value.
 //!
 //! `the_costs_of_the_value_path` is a measure, not a check: it prints the time, the allocations and the peak memory of
-//! each step for values of four sizes.
+//! each step for the values of the shared corpus. The other tests count allocations.
 
 use std::hint::black_box;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use horsies_core::operations::wire::scalars::UserJson;
@@ -18,7 +19,6 @@ mod corpus;
 
 use allocations::{HeapUse, measured};
 
-const KIB: usize = 1 << 10;
 const MIB: usize = 1 << 20;
 
 /// The rounds of a step stop after this time. Engine tuning of the measure: more rounds make the median steadier.
@@ -91,22 +91,65 @@ fn print_steps<T: Serialize + DeserializeOwned + PartialEq>(name: &str, value: &
     );
 }
 
-/// Run it in release, with the largest size in MiB in `HORSIES_VALUE_PATH_MIB` (default 8):
+/// Measures the file `name` of the corpus in the folder `folder`, when the folder has it.
+fn print_file<T: Serialize + DeserializeOwned + PartialEq>(folder: &Path, name: &str) {
+    match std::fs::read(folder.join(format!("{name}.json"))) {
+        Ok(stored) => {
+            let value = value_of_json::<T>(&stored).expect("the file of the corpus reads");
+            print_steps(name, &value);
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => panic!("{name}: {error}"),
+    }
+}
+
+/// Run it in release, with the folder that `crossclient/bench_corpus/generate.py` wrote in `HORSIES_VALUE_CORPUS`:
 /// `cargo test --release -p horsies --lib -- --ignored --nocapture the_costs_of_the_value_path`.
 #[test]
 #[ignore = "a measure, not a check"]
 fn the_costs_of_the_value_path() {
-    let largest = std::env::var("HORSIES_VALUE_PATH_MIB")
-        .map_or(8, |mib| mib.parse::<usize>().expect("a number of MiB"));
+    let folder = std::env::var_os("HORSIES_VALUE_CORPUS").expect("the folder of the corpus");
+    let folder = Path::new(&folder);
     println!(
         "| value | stored bytes | step | ms | MiB/s | allocations | allocated / stored | peak / stored |"
     );
     println!("|---|---|---|---|---|---|---|---|");
-    for bytes in [KIB, 100 * KIB, 8 * MIB, 256 * MIB] {
-        if bytes <= largest * MIB {
-            print_steps("orders", &corpus::orders(bytes));
-            print_steps("documents", &corpus::documents(bytes));
-            print_steps("events", &corpus::events(bytes));
-        }
+    for size in ["1kb", "100kb", "8mib", "256mib"] {
+        print_file::<corpus::OrderBatch>(folder, &format!("order_batch_{size}"));
+        print_file::<corpus::Document>(folder, &format!("document_{size}"));
+        print_file::<corpus::EventBatch>(folder, &format!("event_batch_{size}"));
     }
+}
+
+/// The text of a value grows in one buffer: the number of allocations follows the doublings of the buffer, not the
+/// number of the records.
+#[test]
+fn an_encode_allocates_for_its_buffer_only() {
+    for orders in [1, 100, 1_000] {
+        let value = corpus::order_batch(orders);
+        let (stored, heap) = measured(|| json_bytes_of(&value).expect("encodes"));
+        assert_eq!(value_of_json::<corpus::OrderBatch>(&stored), Ok(value));
+        // One for each doubling, and a few for the owner of the text and the hashes of the open keys.
+        let allowed = u64::from(stored.len().ilog2()) + 4;
+        assert!(
+            heap.allocations <= allowed,
+            "{orders} orders: {heap:?}, allowed {allowed}"
+        );
+    }
+}
+
+/// The value that a body returns goes to the child host, and an input goes into its request, with no copy of the text.
+#[test]
+fn a_text_goes_on_without_a_copy() {
+    let value = corpus::order_batch(100);
+    let encoded = json_text_of(&value).expect("encodes");
+    let (_encoded, of_encode) = measured(|| json_text_of(&value).expect("encodes"));
+
+    let (_result, of_body_end) = measured(|| crate::bodies::result_of_output(&value));
+    // Less than one more text: only small owners.
+    let more = of_body_end.allocated_bytes - of_encode.allocated_bytes;
+    assert!(more < 1_024, "{more} bytes more than the encode");
+
+    let (_sent, of_request) = measured(|| UserJson::of_text(&encoded).expect("a user value"));
+    assert!(of_request.allocated_bytes < 1_024, "{of_request:?}");
 }

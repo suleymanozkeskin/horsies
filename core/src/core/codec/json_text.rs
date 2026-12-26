@@ -8,7 +8,7 @@ use serde::ser::SerializeStruct;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::value::RawValue;
 
-use super::proven_write::{proven_text_of, ProvenText, RAW_VALUE_TOKEN};
+use super::strict::{strict_text_of, RAW_VALUE_TOKEN};
 use super::strict_read::{text_shape, StrictJsonError, TextShape};
 
 /// A JSON value as the text that it was read or written with: a value that
@@ -65,25 +65,16 @@ impl JsonText {
     /// ([`super::to_json_string`]): compact, each float as Python writes it,
     /// an integer of any width with all its digits.
     ///
-    /// The value is written one time, and its text is not read again. Only a
-    /// value whose text the writer does not prove (among them each value that
-    /// is refused) is written a second time, and that text is checked.
+    /// The writer keeps the strict read rule while it writes, so the text is
+    /// not read again.
     ///
     /// Errors: [`JsonTextRefused`]. Pure.
     pub fn of<T: Serialize>(value: &T) -> Result<Self, JsonTextRefused> {
-        match proven_text_of(value) {
-            Ok(ProvenText { text, deepest }) => Ok(Self {
-                text: Arc::new(into_trimmed(text)),
-                shape: TextShape {
-                    deepest,
-                    engine_key: None,
-                },
-            }),
-            Err(_gave_up) => {
-                let text = super::to_json_string(value).map_err(JsonTextRefused::NotJsonNative)?;
-                Self::parse_owned(text).map_err(JsonTextRefused::NotStrictJson)
-            }
-        }
+        let (text, shape) = strict_text_of(value)?;
+        Ok(Self {
+            text: Arc::new(into_trimmed(text)),
+            shape,
+        })
     }
 
     /// The text of a value that the engine builds with `serde_json::json!`
