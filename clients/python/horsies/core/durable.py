@@ -127,7 +127,7 @@ from horsies.core.codec_failures import AboveStoredMaximum, DecodeFailure, Encod
 from horsies.core.start_by import bounds_first_attempt_only
 from horsies.core.declared_members import encode_as_declared, encode_as_declared_in_pieces
 from horsies.core.pieces import Pieces, at_once, in_turns
-from horsies.core.retry_wire import stored_step_options
+from horsies.core.retry_wire import stored_step_options_bytes
 from horsies.core.text_refusal import key_refusal, text_refusal
 from horsies.core.end_kind import run_end_kind_of
 from horsies.core.body_log import durable_body, log_raised
@@ -1472,18 +1472,18 @@ def _names_of(
 
 def _inline_step_retry(task: Task[Any, Any, Any]) -> wc.CtxRunInlineStepReqConfigRetry:
     """The retry of an inline step: by the stored options of its task, none when the task has no policy."""
-    options = stored_step_options(task._retry, task._timeout)
+    options = stored_step_options_bytes(task._retry, task._timeout)
     if options is None:
         return wc.CtxRunInlineStepReqConfigRetryNoRetry()
-    return wc.CtxRunInlineStepReqConfigRetryByTaskOptions(options=options.encode('utf-8'))
+    return wc.CtxRunInlineStepReqConfigRetryByTaskOptions(options=options)
 
 
 def _database_step_retry(task: DatabaseStepTask[Any, Any, Any]) -> wc.CtxRunDatabaseStepReqConfigRetry:
     """The retry of a database step: by the stored options of its task, none when the task has no policy."""
-    options = stored_step_options(task._retry, task._timeout)
+    options = stored_step_options_bytes(task._retry, task._timeout)
     if options is None:
         return wc.CtxRunDatabaseStepReqConfigRetryNoRetry()
-    return wc.CtxRunDatabaseStepReqConfigRetryByTaskOptions(options=options.encode('utf-8'))
+    return wc.CtxRunDatabaseStepReqConfigRetryByTaskOptions(options=options)
 
 
 type _MemberCame = (

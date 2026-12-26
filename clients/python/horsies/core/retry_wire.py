@@ -5,8 +5,10 @@ step's task."""
 from __future__ import annotations
 
 from datetime import timedelta
+from functools import lru_cache
 from typing import TYPE_CHECKING
 
+import horsies._core as _core
 from horsies._reasons import BuiltInCode, HorsiesDefect
 from horsies._class_markers import error_code_of
 from horsies.core.bridge_dict import BridgeDict
@@ -100,12 +102,45 @@ def retry_code_strings(retry: Retry) -> list[str]:
     return [retry_entry_code(item) for item in retry._on]
 
 
+@lru_cache(maxsize=256)
+def _cached_stored_step_options_bytes(
+    kind: str,
+    max_attempts: int,
+    base: timedelta | None,
+    max_delay: timedelta | None,
+    delay: timedelta | None,
+    jitter_pct: int,
+    on: tuple[object, ...],
+    timeout: timedelta | None,
+    retry_ref: Retry,
+) -> bytes | None:
+    _ = (kind, max_attempts, base, max_delay, delay, jitter_pct, on)
+    declaration = retry_declaration(retry_ref)
+    if declaration is None:
+        return None
+    text = _core.stored_step_options(declaration, None if timeout is None else td_us(timeout))
+    return None if text is None else text.encode('utf-8')
+
+
+def stored_step_options_bytes(retry: Retry | None, timeout: timedelta | None) -> bytes | None:
+    """UTF-8 bytes of the stored `task_options` text for an inline or database step, cached by policy and timeout."""
+    if retry is None or retry._kind == 'NONE':
+        return None
+    return _cached_stored_step_options_bytes(
+        retry._kind,
+        retry._max_attempts,
+        retry._base,
+        retry._max_delay,
+        retry._delay,
+        retry._jitter_pct,
+        retry._on,
+        timeout,
+        retry,
+    )
+
+
 def stored_step_options(retry: Retry | None, timeout: timedelta | None) -> str | None:
     """The stored `task_options` text that the core writes for the retry of an inline or database step, from the
     typed retry declaration and timeout. `None` when the task has no retry policy. Pure."""
-    import horsies._core as _core
-
-    declaration = retry_declaration(retry)
-    if declaration is None:
-        return None
-    return _core.stored_step_options(declaration, None if timeout is None else td_us(timeout))
+    encoded = stored_step_options_bytes(retry, timeout)
+    return None if encoded is None else encoded.decode('utf-8')
