@@ -165,7 +165,11 @@
     },
     {
       "code": 23,
-      "name": "RESULT_REFUSED_BY_STORAGE"
+      "name": "RETURN_TEXT_NOT_JSON"
+    },
+    {
+      "code": 25,
+      "name": "RESULT_REFUSED_BY_VALUE_CODEC"
     }
   ],
   "run_states": [

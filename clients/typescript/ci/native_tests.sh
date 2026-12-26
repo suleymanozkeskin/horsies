@@ -11,7 +11,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 2
 # The call that xargs makes for one file: `native_tests.sh --file <file> <folder of the outputs>`.
 if [ "${1:-}" = "--file" ]; then
   file="$2"
-  output="$3/$(basename "$file")"
+  output="$3/${file//\//__}" # the whole path: two folders can hold files of one name
   code=0
   bun test --timeout 120000 "./$file" >"$output.log" 2>&1 || code=$?
   # `bun test` ends with 0 when a file holds no test.
@@ -19,7 +19,7 @@ if [ "${1:-}" = "--file" ]; then
     echo "the file passed no test" >>"$output.log"
     code=125
   fi
-  [ "$code" -eq 0 ] || touch "$output.red"
+  [ "$code" -eq 0 ] || printf '%s\n' "$file" >"$output.red"
   printf '== %s: exit code %s\n%s\n' "$file" "$code" "$(cat "$output.log")"
   exit 0
 fi
@@ -36,5 +36,5 @@ printf '%s\n' "${files[@]}" | xargs -P "$at_once" -I '{}' ci/native_tests.sh --f
 ended=("$outputs"/*.log)
 red=("$outputs"/*.red)
 echo "${#files[@]} native test files, ${#ended[@]} ran, ${#red[@]} red"
-for file in "${red[@]+"${red[@]}"}"; do basename "$file" .red; done
+for file in "${red[@]+"${red[@]}"}"; do cat "$file"; done
 [ "${#red[@]}" -eq 0 ] && [ "${#ended[@]}" -eq "${#files[@]}" ]

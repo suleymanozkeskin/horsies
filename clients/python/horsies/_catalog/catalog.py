@@ -574,6 +574,9 @@ class RefusalCode(Enum):
     DATABASE_AUTHENTICATION_FAILED_IN_CLIENT = 'DATABASE_AUTHENTICATION_FAILED_IN_CLIENT'
     """The client could not complete the login exchange the server asked for. `detail` names what to check."""
 
+    DATABASE_PARTITION_MISSING = 'DATABASE_PARTITION_MISSING'
+    """A required partition of a live run's window is missing and partition maintenance does not cover that window."""
+
     INPUT_REFUSED = 'INPUT_REFUSED'
     """Two workflow declarations have the same name. A workflow is declared once.
     The code of an `InvalidCall` refusal: a call argument failed its boundary check.
@@ -1587,6 +1590,8 @@ class BuiltInCode(Enum):
 
     RETURN_VALUE_NOT_STORABLE = 'RETURN_VALUE_NOT_STORABLE'
 
+    RETURN_TEXT_NOT_JSON = 'RETURN_TEXT_NOT_JSON'
+
     STORED_INPUT_UNREADABLE = 'STORED_INPUT_UNREADABLE'
 
     TASK_RUN_RECORD_UNREADABLE = 'TASK_RUN_RECORD_UNREADABLE'
@@ -1639,7 +1644,9 @@ class BuiltInCode(Enum):
 
     WORKER_RESOLUTION_ERROR = 'WORKER_RESOLUTION_ERROR'
 
-    RESULT_REFUSED_BY_STORAGE = 'RESULT_REFUSED_BY_STORAGE'
+    RESULT_REFUSED_BY_VALUE_CODEC = 'RESULT_REFUSED_BY_VALUE_CODEC'
+
+    RESULT_REFUSED_BY_DATABASE = 'RESULT_REFUSED_BY_DATABASE'
 
     TASK_CANCELLED = 'TASK_CANCELLED'
 
@@ -1859,6 +1866,8 @@ class DeployCode(Enum):
 
     DATABASE_AUTHENTICATION_FAILED_IN_CLIENT = 'DATABASE_AUTHENTICATION_FAILED_IN_CLIENT'
 
+    DATABASE_PARTITION_MISSING = 'DATABASE_PARTITION_MISSING'
+
 
 class InvalidCallCode(Enum):
     """Why a call is not valid."""
@@ -2013,7 +2022,9 @@ class QuarantineReason(Enum):
 
     RETURN_VALUE_NOT_STORABLE = 'RETURN_VALUE_NOT_STORABLE'
 
-    RESULT_REFUSED_BY_STORAGE = 'RESULT_REFUSED_BY_STORAGE'
+    RETURN_TEXT_NOT_JSON = 'RETURN_TEXT_NOT_JSON'
+
+    RESULT_REFUSED_BY_VALUE_CODEC = 'RESULT_REFUSED_BY_VALUE_CODEC'
 
 
 class RetryCondition(Enum):
@@ -2197,6 +2208,8 @@ class SeatEndCode(Enum):
 
     RECORD_UNREADABLE = 'RECORD_UNREADABLE'
 
+    RESULT_REFUSED_BY_VALUE_CODEC = 'RESULT_REFUSED_BY_VALUE_CODEC'
+
 
 class WakeUpEndCode(Enum):
     """How a workflow wake-up ended."""
@@ -2272,6 +2285,9 @@ class WakeUpEndCode(Enum):
 
     RECORD_UNREADABLE = 'RECORD_UNREADABLE'
     """A stored record of the run, or an answer of the database, broke the contract of its reader. The transaction that met it writes nothing. The run is due again after a delay that grows with each failure in a row. This end counts toward `wake_up_crash_limit`. At the limit the run is quarantined with this reason."""
+
+    RESULT_REFUSED_BY_VALUE_CODEC = 'RESULT_REFUSED_BY_VALUE_CODEC'
+    """The value codec of the app failed on the value that ends the run: its output, or the data of its error. The run is due again after 30 seconds. This end counts toward `wake_up_crash_limit`. At the limit the run is quarantined with this reason."""
 
 
 class StateChangeCause(Enum):

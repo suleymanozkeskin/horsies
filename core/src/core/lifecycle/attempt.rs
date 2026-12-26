@@ -448,6 +448,7 @@ pub const fn decide_solo_probation(
         | SeatEndCode::DatabaseCallFailed
         | SeatEndCode::DatabaseStatementRefused
         | SeatEndCode::RecordUnreadable
+        | SeatEndCode::ResultRefusedByValueCodec
         | SeatEndCode::InlineStepStoppedByDatabaseFailure => {
             if clamped >= MAX_SUSPECT_COUNT {
                 SoloProbationDecision::IsolatedForLife {

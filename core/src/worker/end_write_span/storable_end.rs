@@ -6,13 +6,13 @@
 //!
 //! | What is refused | The end that takes the place |
 //! |---|---|
-//! | the result, by the value codec | failed with `RESULT_REFUSED_BY_STORAGE`; the retry policy decides on another attempt |
+//! | the result, by the value codec | failed with `RESULT_REFUSED_BY_VALUE_CODEC`; the retry policy decides on another attempt |
 //! | the error data, by the value codec | the reported failure with no error data |
 //! | the error code: no definition registers it | failed with `RETURN_TYPE_MISMATCH`: the message holds the code and the message of the reported failure, and its retry stays |
-//! | another field | failed with `RESULT_REFUSED_BY_STORAGE`, no error data, no exit facts; the retry policy decides on another attempt |
+//! | another field, by the database | failed with `RESULT_REFUSED_BY_DATABASE`, no error data, no exit facts; the retry policy decides on another attempt |
 //! | the end of the last row, again | the same end with no retry |
 //!
-//! Every worker registers the two codes, so no replacement meets the refusal
+//! Every worker registers the three codes, so no replacement meets the refusal
 //! of an unregistered code.
 #![deny(
     clippy::too_many_lines,
@@ -32,13 +32,16 @@ use crate::worker::finalize_batch::RowFault;
 /// definition.
 const CODE_OF_UNREGISTERED_CODE: &str = BuiltInCode::ReturnTypeMismatch.as_str();
 
-/// The code of an end whose reported content cannot be stored.
-const CODE_OF_REFUSED_CONTENT: &str = BuiltInCode::ResultRefusedByStorage.as_str();
+/// The code of an end whose reported result was refused by the value codec.
+const CODE_OF_VALUE_CODEC_REFUSAL: &str = BuiltInCode::ResultRefusedByValueCodec.as_str();
+
+/// The code of an end whose reported content was refused by the database.
+const CODE_OF_DATABASE_REFUSAL: &str = BuiltInCode::ResultRefusedByDatabase.as_str();
 
 /// The end that takes the place of `item`, an attempt end of its worker that
 /// cannot be stored for `fault`; `detail` is the text of the refusal, and
-/// `retry` is the retry that the policy admits after
-/// `RESULT_REFUSED_BY_STORAGE`. `None`
+/// `retry` is the retry that the policy admits after the replacement code
+/// (`RESULT_REFUSED_BY_VALUE_CODEC` or `RESULT_REFUSED_BY_DATABASE`). `None`
 /// when `item` holds nothing of what `fault` names, or is no end of an
 /// attempt by its worker. A replacement that is refused in its turn can have
 /// one of its own: each of them leaves out more of the reported end, up to
@@ -74,7 +77,7 @@ fn without_refused_value(
 ) -> Option<EndTaskRunItem> {
     let kind = match item.kind {
         EndTaskRunKind::Completed { result: Some(_) } => EndTaskRunKind::Failed {
-            error_code: CODE_OF_REFUSED_CONTENT.to_owned(),
+            error_code: CODE_OF_VALUE_CODEC_REFUSAL.to_owned(),
             error_message: Some(StorageRefusedBy::ValueCodec.message(detail)),
             error_data: None,
             retry: retry_after_refusal,
@@ -101,7 +104,7 @@ fn without_refused_value(
 }
 
 /// The failure `item` under a code that every worker registers. `None` for a
-/// failure under one of the two codes of this module. Pure.
+/// failure under one of the replacement codes of this module. Pure.
 fn with_registered_code(item: EndTaskRunItem) -> Option<EndTaskRunItem> {
     let kind = match item.kind {
         EndTaskRunKind::Failed {
@@ -109,7 +112,10 @@ fn with_registered_code(item: EndTaskRunItem) -> Option<EndTaskRunItem> {
             error_message,
             error_data: _,
             retry,
-        } if error_code != CODE_OF_UNREGISTERED_CODE && error_code != CODE_OF_REFUSED_CONTENT => {
+        } if error_code != CODE_OF_UNREGISTERED_CODE
+            && error_code != CODE_OF_VALUE_CODEC_REFUSAL
+            && error_code != CODE_OF_DATABASE_REFUSAL =>
+        {
             let reported = match error_message {
                 Some(message) => format!("; its message: {message}"),
                 None => String::new(),
@@ -132,9 +138,9 @@ fn with_registered_code(item: EndTaskRunItem) -> Option<EndTaskRunItem> {
     Some(EndTaskRunItem { kind, ..item })
 }
 
-/// The end that holds only that the attempt of `item` ended, why its reported
-/// end cannot be stored, and `retry`. When `item` is such an end already, its
-/// retry is left out too; `None` when it has none. Pure.
+/// The end that holds only that the attempt of `item` ended, why the database
+/// refused its reported end, and `retry`. When `item` is already a bare
+/// replacement end, its retry is left out too; `None` when it has none. Pure.
 fn without_details(
     item: &EndTaskRunItem,
     detail: &str,
@@ -147,7 +153,10 @@ fn without_details(
             error_data: None,
             retry: kept,
             ..
-        } if has_no_details && error_code == CODE_OF_REFUSED_CONTENT => {
+        } if has_no_details
+            && (error_code == CODE_OF_DATABASE_REFUSAL
+                || error_code == CODE_OF_VALUE_CODEC_REFUSAL) =>
+        {
             // The end has no other part to leave out.
             (*kept)?;
             None
@@ -161,7 +170,7 @@ fn without_details(
         seat_end: Some(SeatEndCode::BodyEnded),
         exit_facts: None,
         kind: EndTaskRunKind::Failed {
-            error_code: CODE_OF_REFUSED_CONTENT.to_owned(),
+            error_code: CODE_OF_DATABASE_REFUSAL.to_owned(),
             error_message: Some(StorageRefusedBy::Database.message(detail)),
             error_data: None,
             retry,

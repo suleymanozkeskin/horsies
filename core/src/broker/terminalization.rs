@@ -64,7 +64,7 @@ use crate::core::value_codec::{
 };
 use crate::db::{
     BoundStatement, CheckoutClass, CorePool, IsolationLevel, NotSentCause, ParameterType,
-    PooledConnection, StatementFailure, ToSql, Transaction, TypedStatement, WorkDeadline,
+    PooledConnection, SizedValue, StatementFailure, Transaction, TypedStatement, WorkDeadline,
 };
 use crate::workflow_engine::engine_clock::stored_value_limit_bytes;
 
@@ -1565,7 +1565,7 @@ pub(crate) struct WritesWithTheEnd<'a> {
     /// the end function has the 26 parameters before them.
     pub(crate) parameter_types: &'a [ParameterType],
     /// One value for each of `parameter_types`.
-    pub(crate) values: &'a [&'a (dyn ToSql + Sync)],
+    pub(crate) values: &'a [&'a dyn SizedValue],
 }
 
 /// As [`end_direct_step_task_in_tx`], with the writes `writes` in the same
@@ -1598,6 +1598,39 @@ pub(crate) async fn end_direct_step_task_with_writes_in_tx(
         tx,
         log,
         writes.statement,
+        &sql,
+        &parameter_types,
+        &values,
+        deadline,
+    )
+    .await?;
+    direct_end_outcome(item.task_run_id, &rows)
+}
+
+/// As [`end_direct_step_task_with_writes_in_tx`], sent as an unnamed statement
+/// so a rare fallback path (such as lost-reply classification) does not hold a
+/// second prepared leaf plan on the connection.
+pub(crate) async fn end_direct_step_task_with_writes_unnamed_in_tx(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    item: &DirectStepTaskEnd,
+    statement: &'static str,
+    (writes_sql, write_types, write_values): (&str, &[ParameterType], &[&dyn SizedValue]),
+    deadline: WorkDeadline,
+) -> Result<EndTaskRunItemOutcome, TerminalizationError> {
+    let columns = DirectEndColumns::of(item)?;
+    let end = columns.statement();
+    let sql = format!(
+        "WITH ended AS MATERIALIZED ( {call} ), {writes_sql} \
+         SELECT task_run_id, write_status, ended_at, next_attempt, retry_due_at FROM ended",
+        call = end.statement().sql(),
+    );
+    let parameter_types = [end.statement().parameter_types(), write_types].concat();
+    let values = [end.values(), write_values].concat();
+    let rows = crate::broker::core_rows::query_unnamed_in(
+        tx,
+        log,
+        statement,
         &sql,
         &parameter_types,
         &values,

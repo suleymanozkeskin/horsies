@@ -42,11 +42,13 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from enum import Enum
-from typing import Any, Final, Protocol
+from typing import Any, Final, Never, Protocol
 
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 from sqlalchemy.sql.elements import TextClause
+
+from horsies import Attempt, Execution, Ok, Retention, TaskResult, task
 
 from crossclient.perf.public_calls import (
     INPUT_TEXT_BYTES,
@@ -60,7 +62,6 @@ from crossclient.perf.telemetry_levels import AppTelemetry, WorkerTelemetry
 from crossclient.perf.worker_drain import (
     DRAIN_COUNT_INTERVAL,
     DRAIN_ISOLATED_CHILDREN,
-    DRAIN_PROFILE_NAME,
     DRAIN_TASK_COUNT,
     DRAIN_TIMEOUT,
     WORKER_STOP_TIMEOUT,
@@ -89,64 +90,97 @@ MAX_SEEDED_INDEX: Final = 16**ID_INDEX_HEX_DIGITS - 1
 """The largest row index a seeded id can hold."""
 
 
-# Every insert names every column of the table, as the product's writers do
-# (the baseline schema has no column defaults). The retention class is
-# `forever`: the install creates its one static history leaf, while a period
-# class has leaves only after a maintenance pass, which a measurement database
-# does not run. The id of row g is the role's prefix followed by g in
-# ID_INDEX_HEX_DIGITS hex digits, the form `SeedIds.id_at` computes.
-_TASK_COLUMNS: Final = """
-        id, task_name, queue_name, priority, input, task_options, execution,
-        retention_class_key, sent_at, created_at, command_fingerprint_version,
-        command_fingerprint, idempotency_key_digest, status, enqueued_at,
-        claimed_at, claimed_by_worker_id, claim_expires_at, started_at,
-        finalizing_at, finalizing_by_worker_id, worker_pid, worker_hostname,
-        worker_process_name, retry_count, max_retries, next_retry_at,
-        good_until, is_workflow_task, updated_at, retain_rerun_input,
-        rerun_of_task_id, rerun_root_task_id
-"""
+BALLAST_TASK_NAME: Final = 'perf.task'
+"""The task name of the seeded ballast rows (registered by ``prepare_app.py``)."""
 
-_SEEDED_IDS: Final = """
-    FROM generate_series(1, CAST(:count AS integer)) AS g,
-        LATERAL (
-            SELECT CAST(:id_prefix || lpad(to_hex(g), 10, '0') AS uuid) AS id
-        ) AS s
-"""
 
-# A RUNNING row as the claim and the start of an attempt leave it: owned by
-# WORKER_ID at the claim generation CLAIMED_AT, started 30 s ago. A plain task
-# carries the 32-byte command fingerprint of a send; a workflow task carries
-# none (CHECK horsies_tasks_command_fingerprint_by_origin).
-_INSERT_RUNNING_SQL = text(f"""
-    INSERT INTO horsies_tasks ({_TASK_COLUMNS})
+@task(
+    BALLAST_TASK_NAME,
+    execution=Execution.ISOLATED,
+    timeout=timedelta(seconds=30),
+    retention=Retention.forever(),
+)
+def perf_ballast_task(_attempt: Attempt, _inp: None) -> TaskResult[None, Never]:
+    return Ok(None)
+
+
+_BALLAST_LOOKUP_SQL = text("""
     SELECT
-        s.id, 'perf.task', 'default', 100, '{{}}', NULL, 'ISOLATED',
-        'forever', NOW(), NOW(),
-        CASE WHEN CAST(:is_workflow_task AS boolean) THEN NULL ELSE 1 END,
-        CASE WHEN CAST(:is_workflow_task AS boolean) THEN NULL
-             ELSE sha256(uuid_send(s.id)) END,
-        NULL, 'RUNNING', NOW(),
-        CAST(:claimed_at AS timestamptz), :worker_id, NULL,
-        NOW() - INTERVAL '30 seconds',
-        NULL, NULL, :worker_pid, :worker_hostname,
-        :worker_process_name, 0, 0, NULL,
-        NULL, CAST(:is_workflow_task AS boolean), NOW(), FALSE,
-        NULL, NULL
-    {_SEEDED_IDS}
+        t.task_name_id,
+        t.options_id,
+        t.retention_class_id,
+        t.registered_by,
+        r.route_id
+    FROM horsies.horsies_task_names t
+    JOIN horsies.horsies_claim_routes r ON r.queue_id = t.queue_id AND r.kind = 1
+    WHERE t.name = :task_name
+    LIMIT 1
 """)
 
+_INSERT_BALLAST_RUNS_SQL = text("""
+    INSERT INTO horsies.horsies_task_runs (
+        id, request_digest, sent_at, due_at, task_name_id, route_id,
+        options_id, priority, max_attempts, retention_class_id,
+        origin, invocation, input
+    )
+    SELECT
+        CAST(:id_prefix || lpad(to_hex(g), 10, '0') AS uuid),
+        CAST(:id_prefix || lpad(to_hex(g), 10, '0') AS uuid),
+        CAST(:claimed_at AS timestamptz),
+        CAST(:claimed_at AS timestamptz),
+        :task_name_id,
+        :route_id,
+        :options_id,
+        100,
+        1,
+        :retention_class_id,
+        1,
+        1,
+        convert_to('null', 'UTF8')
+    FROM generate_series(1, CAST(:count AS integer)) AS g
+""")
 
-# A seeded task ends either live or, after a terminal write, in history. The
-# terminal writes delete the task's attempt rows with the live row, and no
-# scenario writes a retry, so no attempt row outlives a measured operation.
-_DELETE_LIVE_TASKS_SQL = text("""
-    DELETE FROM horsies_tasks
+# Seat end code 19 = BodyEnded, outcome 1 = COMPLETED, ended_by 1 = worker.
+_INSERT_BALLAST_ENDS_SQL = text("""
+    INSERT INTO horsies.horsies_task_run_ends (
+        task_run_id, xact_id, ended_at, claimed_at, began_at,
+        claim_generation, worker_id, task_name_id, final_attempt,
+        claims, ended_how, outcome, ended_by, retention_class_id,
+        origin, result
+    )
+    SELECT
+        CAST(:id_prefix || lpad(to_hex(g), 10, '0') AS uuid),
+        pg_current_xact_id()::text::bigint,
+        CAST(:claimed_at AS timestamptz) + INTERVAL '1 millisecond',
+        CAST(:claimed_at AS timestamptz),
+        CAST(:claimed_at AS timestamptz),
+        1,
+        :worker_id,
+        :task_name_id,
+        1,
+        1,
+        19,
+        1,
+        1,
+        :retention_class_id,
+        1,
+        convert_to(:payload, 'UTF8')
+    FROM generate_series(1, CAST(:count AS integer)) AS g
+""")
+
+_DELETE_BALLAST_QUEUE_SQL = text("""
+    DELETE FROM horsies.horsies_attempt_queue
+    WHERE task_run_id BETWEEN CAST(:lower AS uuid) AND CAST(:upper AS uuid)
+""")
+
+_DELETE_BALLAST_ENDS_SQL = text("""
+    DELETE FROM horsies.horsies_task_run_ends
+    WHERE task_run_id BETWEEN CAST(:lower AS uuid) AND CAST(:upper AS uuid)
+""")
+
+_DELETE_BALLAST_RUNS_SQL = text("""
+    DELETE FROM horsies.horsies_task_runs
     WHERE id BETWEEN CAST(:lower AS uuid) AND CAST(:upper AS uuid)
-""")
-
-_DELETE_HISTORY_TASKS_SQL = text("""
-    DELETE FROM horsies_task_history
-    WHERE task_id BETWEEN CAST(:lower AS uuid) AND CAST(:upper AS uuid)
 """)
 
 
@@ -418,47 +452,6 @@ def _seed_parameters(ids: SeedIds, count: int) -> dict[str, Any]:
     return {'id_prefix': ids.prefix, 'count': count}
 
 
-def seed_running_tasks(
-    connection: Connection,
-    rows: SeedRows,
-    count: int,
-    *,
-    is_workflow_task: bool = False,
-) -> None:
-    connection.execute(
-        _INSERT_RUNNING_SQL,
-        {
-            **_seed_parameters(rows.tasks, count),
-            'is_workflow_task': is_workflow_task,
-            'claimed_at': CLAIMED_AT,
-            'worker_id': WORKER_ID,
-            'worker_pid': WORKER_PID,
-            'worker_hostname': WORKER_HOSTNAME,
-            'worker_process_name': WORKER_PROCESS_NAME,
-        },
-    )
-    connection.commit()
-
-
-FUSED_BATCH_MAX_ROWS: Final = 64
-"""The most rows of one batched plain-success statement of the product."""
-
-_COMPLETE_TASKS_FUSED_SQL = text("""
-    SELECT outcome FROM horsies_complete_tasks_fused(
-        CAST(:task_ids AS uuid[]), CAST(:claimed_ats AS timestamptz[]),
-        CAST(:results AS text[]), CAST(:worker_id AS text), TRUE,
-        CAST(:placement_kinds AS text[]), CAST(:slot_waits_us AS bigint[])
-    )
-    ORDER BY ordinality
-""")
-"""The batch of plain successes of the product: one completion per row, each
-under its own fence (``horsies_complete_tasks_fused``), each attempt with no
-observed placement."""
-
-_NOT_OBSERVED: Final = 'NOT_OBSERVED'
-"""The placement kind of an attempt row whose writer observed no child."""
-
-
 def seed_terminal_ballast(
     connection: Connection,
     *,
@@ -466,56 +459,54 @@ def seed_terminal_ballast(
     count: int,
     payload_bytes: int,
 ) -> None:
-    """Terminal rows in history, written by the product's terminal write.
+    """Completed task runs in the ``forever`` retention class partitions.
 
     A heap where every row is fresh is not the heap this runs against in
-    production, and a scan over one answers a question nobody asked. The
-    live table holds live rows only (CHECK horsies_tasks_status_live), so
-    each ballast row is seeded RUNNING and completed by the statement of a
-    batch of plain successes (``horsies_complete_tasks_fused``), at most
-    ``FUSED_BATCH_MAX_ROWS`` rows per statement and one transaction each. The measured statements then meet a
-    history leaf with rows in it and a live table with their dead tuples.
+    production. Inserts ``count`` completed task run rows into
+    ``horsies.horsies_task_runs`` and ``horsies.horsies_task_run_ends`` using
+    the ids registered for ``BALLAST_TASK_NAME`` during ``--apply-schema``.
 
     Raises:
-        RuntimeError: a completion did not apply.
+        RuntimeError: ``BALLAST_TASK_NAME`` is not registered in the database.
     """
-    seed_running_tasks(connection, rows, count)
-    payload = payload_of(payload_bytes)
-    task_ids = list(rows.tasks.ids(count))
-    for start in range(0, count, FUSED_BATCH_MAX_ROWS):
-        batch = task_ids[start : start + FUSED_BATCH_MAX_ROWS]
-        outcomes = connection.execute(
-            _COMPLETE_TASKS_FUSED_SQL,
-            {
-                'task_ids': batch,
-                'claimed_ats': [CLAIMED_AT] * len(batch),
-                'results': [payload] * len(batch),
-                'worker_id': WORKER_ID,
-                'placement_kinds': [_NOT_OBSERVED] * len(batch),
-                'slot_waits_us': [None] * len(batch),
-            },
-        ).scalars().all()
-        refused = [outcome for outcome in outcomes if outcome != 'APPLIED']
-        if len(outcomes) != len(batch) or refused:
-            connection.rollback()
-            raise RuntimeError(
-                f'ballast completion applied {len(outcomes) - len(refused)} of '
-                f'{len(batch)} rows; first refusal: {refused[:1]!r}'
-            )
-        connection.commit()
+    meta = connection.execute(
+        _BALLAST_LOOKUP_SQL, {'task_name': BALLAST_TASK_NAME}
+    ).mappings().first()
+    if meta is None:
+        raise RuntimeError(
+            f'ballast task {BALLAST_TASK_NAME!r} is not registered: '
+            'run --apply-schema first'
+        )
+    params = {
+        **_seed_parameters(rows.tasks, count),
+        'claimed_at': CLAIMED_AT,
+        'task_name_id': meta['task_name_id'],
+        'route_id': meta['route_id'],
+        'options_id': meta['options_id'],
+        'retention_class_id': meta['retention_class_id'],
+        'worker_id': meta['registered_by'],
+        'payload': payload_of(payload_bytes),
+    }
+    connection.execute(_INSERT_BALLAST_RUNS_SQL, params)
+    connection.execute(_INSERT_BALLAST_ENDS_SQL, params)
+    connection.commit()
 
 
 def delete_seeded(connection: Connection, rows: SeedRows) -> None:
-    """Delete the task rows of ``rows``, live and in history."""
-    connection.execute(_DELETE_LIVE_TASKS_SQL, rows.tasks.bounds())
-    connection.execute(_DELETE_HISTORY_TASKS_SQL, rows.tasks.bounds())
+    """Delete the task rows of ``rows`` from queue, ends and runs."""
+    bounds = rows.tasks.bounds()
+    connection.execute(_DELETE_BALLAST_QUEUE_SQL, bounds)
+    connection.execute(_DELETE_BALLAST_ENDS_SQL, bounds)
+    connection.execute(_DELETE_BALLAST_RUNS_SQL, bounds)
     connection.commit()
 
 
 def analyze(connection: Connection) -> None:
     """Statistics must describe the seeded tables, not the empty ones."""
-    connection.execute(text('ANALYZE horsies_tasks'))
-    connection.execute(text('ANALYZE horsies_task_history'))
+    connection.execute(text('ANALYZE horsies.horsies_task_runs'))
+    connection.execute(text('ANALYZE horsies.horsies_task_run_ends'))
+    connection.execute(text('ANALYZE horsies.horsies_attempt_queue'))
+    connection.execute(text('ANALYZE horsies.horsies_workflow_runs'))
     connection.commit()
 
 
@@ -553,11 +544,11 @@ SCENARIOS: tuple[Scenario, ...] = (
         name='claim-finish',
         description=(
             f'claim, run and finish of {DRAIN_TASK_COUNT} sent no-op tasks by '
-            f'one worker that `horsies worker --profile {DRAIN_PROFILE_NAME}` '
-            f'starts ({DRAIN_ISOLATED_CHILDREN} isolated children, not '
-            'recycled). One operation is one drain: the time from the start '
-            'of the worker process until every task is COMPLETED or FAILED, '
-            'read by a count every '
+            f'one worker that `horsies worker` starts '
+            f'({DRAIN_ISOLATED_CHILDREN} isolated children, not recycled). '
+            'One operation is one drain: the time from the start of the '
+            'worker process until every task is COMPLETED or FAILED, read by '
+            'a count every '
             f'{DRAIN_COUNT_INTERVAL // timedelta(milliseconds=1)} ms'
         ),
         minimum_throughput_ratio=MINIMUM_DRAIN_THROUGHPUT_RATIO,
