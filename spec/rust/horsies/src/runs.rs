@@ -56,6 +56,8 @@ opaque_id! {
     QuarantineId;
     /// The id of a worker.
     WorkerId;
+    /// The id of one incident of a shared child process that died without a known culprit.
+    ChildProcessIncidentId;
     /// A token of one seen change of a state or a published value; a later wait gives the next change after it.
     ChangeToken;
     /// The cursor of the next page of a list.
@@ -94,8 +96,8 @@ pub enum AttemptWorker {
 }
 
 /// The position of one event in the event feed: the user never builds or reads it, only saves it and passes it back.
-/// Positions order the events of the feed, one position per event.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+/// It marks the place to resume from, one position per event.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct FeedPosition {
     text: String,
 }
@@ -779,6 +781,16 @@ pub enum QuarantineReason {
     DatabaseStatementRefused,
     NewSegmentDropsBufferedSignal,
     NewSegmentChangesRunLimit,
+    /// The function returned a value that is not of its declared type. The types of this client rule it out.
+    ReturnTypeMismatch,
+    /// The function returned something that is no result of a workflow. The types of this client rule it out.
+    ReturnNotATaskResult,
+    /// The function returned a value, or the data of a declared error, that has no stored form. A corrected build and
+    /// `unblock` complete the run.
+    ReturnValueNotStorable,
+    /// The text of the returned value is no JSON, so no row can hold it. The detail names the fault of the text. A corrected
+    /// build and `unblock` complete the run.
+    ResultRefusedByStorage,
 }
 
 code_text!(QuarantineReason);
@@ -2034,7 +2046,7 @@ pub enum FeedEvent {
     /// `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`; it runs again, alone in an isolated child process, only if its retry
     /// policy lists that code.
     ChildProcessIncident {
-        incident_id: i64,
+        incident_id: ChildProcessIncidentId,
         worker: WorkerId,
         execution: ExecutionKind,
         exit_kind: ChildProcessExitKind,

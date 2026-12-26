@@ -166,7 +166,7 @@ async def test_dur_06_type_failures_of_a_return_value_reach_the_durable_body_typ
                 too_large_run = run
         assert problems == [], problems
         assert too_large_run is not None
-        # Even though too_large names RESULT_TOO_LARGE in its retry policy, the worker never retries it:
+        # too_large has a retry policy, and no policy can name RESULT_TOO_LARGE, so the worker never retries it:
         # exactly one attempt ends AttemptEndedByHorsies with RESULT_TOO_LARGE and one body start is recorded.
         too_large_starts = await check_steps(app, prog, too_large_run, ('too_large',), mode)
         # guarantee: T04p

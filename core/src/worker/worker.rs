@@ -37,7 +37,7 @@ use crate::events::SpanEndState;
 use crate::worker::cancel_router::LiveWakeUps;
 use crate::worker::claim_pass::{
     begin_claimed_ahead, run_claim_and_begin_pass, run_wake_up_claim_and_begin_pass,
-    AttemptConfirmation, BeginRoom, ClaimPassEnd, ClaimPassOutcome, ClaimPassScope,
+    AttemptConfirmation, BeginRoom, BegunForChild, ClaimPassEnd, ClaimPassOutcome, ClaimPassScope,
     ClaimedAheadAttempt, DroppedClaim, PreparedBegunAttempt, PreparedBegunWakeUp,
     RegisteredTaskBodies, RegisteredWorkflowVersions, UnbegunClaim,
 };
@@ -174,6 +174,8 @@ enum GiveBackEnd {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DispatchableAttempt {
     pub attempt: PreparedBegunAttempt,
+    /// The decoded input, for the child.
+    pub input: Vec<u8>,
     /// True when the attempt must run alone in a fresh isolated child
     /// (`occupants_done == 0`), e.g. code-16 fresh confirmation or final try.
     pub requires_fresh_isolated_process: bool,
@@ -949,7 +951,7 @@ impl WorkerCoordinator {
     /// are in `begin_unanswered` or in `unbegun`.
     pub async fn begin_claimed_ahead(
         &self,
-        attempts: &[ClaimedAheadAttempt],
+        attempts: Vec<ClaimedAheadAttempt>,
         stop: &CancellationToken,
     ) -> WorkerClaimTurn {
         let pass = begin_claimed_ahead(
@@ -1026,9 +1028,10 @@ impl WorkerCoordinator {
         let ready_to_dispatch = pass
             .ready_to_dispatch
             .into_iter()
-            .map(|attempt| DispatchableAttempt {
+            .map(|BegunForChild { attempt, input }| DispatchableAttempt {
                 requires_fresh_isolated_process: attempt.needs_fresh_isolated_child(),
                 attempt,
+                input,
             })
             .collect();
 

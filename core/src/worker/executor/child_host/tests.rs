@@ -17,10 +17,13 @@ use super::seats::{
     InFlightRuns, PollWatch, RunGate,
 };
 use super::*;
+use crate::core::codec::user_value::MAX_VALUE_JSON_DEPTH;
+use crate::core::codec::{JsonText, MAX_JSON_DEPTH};
 use crate::core::task::error::{OperationalCode, TaskError};
 use crate::core::task::fn_trait::RawTaskResult;
 use crate::core::task::result::TaskResult;
 use crate::core::task::{result_over_bound_message, ResultBlocks, MAX_RESULT_VALUE_BYTES};
+use crate::core::value_codec::VALUE_CODEC_HEADER_LENGTH;
 use crate::events::AttemptStart;
 use crate::process_exit::{ExitDrain, ProcessExit};
 use crate::test_support::allocator::{
@@ -28,7 +31,7 @@ use crate::test_support::allocator::{
 };
 use crate::worker::executor::protocol::{
     encode_parent_frame, CancelRunCause, ChildAfterFrame, ChildFrame, DispatchNumber, FrameReader,
-    LoopCulprit, ParentFrame, RefusalReason, RssReading, RunEnd, RunRef, SeatEnd,
+    LoopCulprit, ParentFrame, RefusalReason, ReportedError, RssReading, RunEnd, RunRef, SeatEnd,
     SharedResultFrame, StoredOptionsRefusal, BAD_PARENT_FRAME_EXIT_CODE, LOOP_BLOCK_LIMIT,
     MAX_BODY_BYTES, PARENT_GONE_EXIT_CODE,
 };
@@ -111,7 +114,7 @@ const RESULT_TASK_NAME: &str = "app.tasks.work";
 
 fn envelope_of(end: RunEnd) -> String {
     match end {
-        RunEnd::Result(envelope) => envelope.into_string(),
+        RunEnd::Result(envelope) => envelope.to_envelope_text(),
         other => panic!("expected a result envelope, got {other:?}"),
     }
 }
@@ -140,7 +143,7 @@ fn a_value_becomes_the_ok_envelope_with_its_text_kept() {
 }
 
 #[test]
-fn a_value_that_is_not_json_is_a_serialization_error() {
+fn a_value_that_is_not_json_is_refused_by_storage() {
     let envelope = envelope_of(result_end(
         RESULT_TASK_NAME,
         RawTaskResult::Ok(ResultBlocks::from_vec(b"{not json".to_vec())),
@@ -148,7 +151,7 @@ fn a_value_that_is_not_json_is_a_serialization_error() {
     let parsed: TaskResult<serde_json::Value> = serde_json::from_str(&envelope).unwrap();
     match parsed {
         TaskResult::Err(error) => {
-            assert_eq!(error.error_code.to_string(), "WORKER_SERIALIZATION_ERROR");
+            assert_eq!(error.error_code.to_string(), "RESULT_REFUSED_BY_STORAGE");
         }
         TaskResult::Ok(_) => panic!("expected an error envelope"),
     }
@@ -186,9 +189,10 @@ fn result_end_copies_no_byte_of_the_result() {
     );
     match end {
         RunEnd::Result(envelope) => {
-            assert_eq!(envelope.block_count(), 3);
-            let wrapping = r#"{"__h_task_result__":true,"ok":"#.len() + r#","err":null}"#.len();
-            assert_eq!(envelope.byte_len(), RESULT_BYTES + wrapping);
+            assert_eq!(
+                envelope.byte_len(),
+                RESULT_BYTES + VALUE_CODEC_HEADER_LENGTH
+            );
         }
         other => panic!("expected a result envelope, got {other:?}"),
     }
@@ -215,7 +219,7 @@ fn over_bound_parts(envelope: &str) -> (serde_json::Value, String) {
     let parsed: TaskResult<serde_json::Value> = serde_json::from_str(envelope).unwrap();
     match parsed {
         TaskResult::Err(error) => {
-            assert_eq!(error.error_code.to_string(), "WORKER_SERIALIZATION_ERROR");
+            assert_eq!(error.error_code.to_string(), "RESULT_TOO_LARGE");
             let message = error.message.expect("the error has a message");
             let data: serde_json::Value = error
                 .data
@@ -229,7 +233,7 @@ fn over_bound_parts(envelope: &str) -> (serde_json::Value, String) {
 }
 
 /// A value text above `MAX_RESULT_VALUE_BYTES` and still within the frame
-/// body bound (its envelope is 1 byte over) ends `WORKER_SERIALIZATION_ERROR`
+/// body bound (its envelope is 1 byte over) ends `RESULT_TOO_LARGE`
 /// with the bound of the host in its data and its message. The bytes are
 /// zeros, which are not JSON: the length decides before a byte is read.
 #[test]
@@ -321,17 +325,53 @@ fn an_error_within_the_bound_is_stored_whole() {
     assert_eq!(kept, whole);
 }
 
+/// Each error that a body can end with reads in the worker, so no mistake of a
+/// task author makes a bad frame of the child: data that no value may have,
+/// data at the depth bound, the longest code, and texts with every kind of
+/// character.
+#[test]
+fn every_error_that_a_body_can_end_with_reads_in_the_worker() {
+    let nested = |levels: usize| format!("{}{}", "[".repeat(levels), "]".repeat(levels));
+    let data = [
+        nested(MAX_VALUE_JSON_DEPTH),
+        nested(MAX_VALUE_JSON_DEPTH + 1),
+        nested(MAX_JSON_DEPTH),
+        r#"{"__h_task_result__":true}"#.to_owned(),
+        "340282366920938463463374607431768211455".to_owned(),
+        "null".to_owned(),
+    ];
+    let mut errors: Vec<TaskError> = data
+        .iter()
+        .map(|text| {
+            let mut error = TaskError::custom("DECLARED", "with data").expect("a custom code");
+            error.data = Some(JsonText::parse(text).expect("strict JSON"));
+            error
+        })
+        .collect();
+    errors.push(TaskError::custom("C".repeat(64), "\0\u{1f}\"\\ é \u{2028}").expect("a code"));
+    errors.push(TaskError::built_in(OperationalCode::UnhandledException, ""));
+
+    for error in errors {
+        let envelope = envelope_of(result_end(
+            RESULT_TASK_NAME,
+            RawTaskResult::Err(error.clone()),
+        ));
+        let read = ReportedError::read(envelope);
+        assert!(read.is_ok(), "{error:?}: {read:?}");
+    }
+}
+
 /// The error envelope of a run is above its bound, and only for an error: the
-/// stored code of the over-bound error is `WORKER_SERIALIZATION_ERROR`, so
+/// stored code of the over-bound error is `RESULT_TOO_LARGE`, so
 /// no retry rule that lists the refused code applies.
 #[test]
-fn the_over_bound_error_of_an_error_is_stored_under_the_serialization_code() {
+fn the_over_bound_error_of_an_error_is_stored_as_a_result_too_large() {
     let error = TaskError::built_in(OperationalCode::UnhandledException, "x".repeat(4096));
     let envelope = envelope_of(error_end_under(RESULT_TASK_NAME, error, 1024));
     let parsed: TaskResult<serde_json::Value> = serde_json::from_str(&envelope).unwrap();
     match parsed {
         TaskResult::Err(stored) => {
-            assert_eq!(stored.error_code.to_string(), "WORKER_SERIALIZATION_ERROR");
+            assert_eq!(stored.error_code.to_string(), "RESULT_TOO_LARGE");
         }
         TaskResult::Ok(_) => panic!("expected an error envelope"),
     }
@@ -391,7 +431,7 @@ fn a_refusal_fails_the_task_with_its_reason() {
         )),
     ));
     assert!(
-        envelope.contains("WORKER_SERIALIZATION_ERROR"),
+        envelope.contains("TASK_RUN_RECORD_UNREADABLE"),
         "{envelope}"
     );
     assert!(

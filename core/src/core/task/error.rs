@@ -26,7 +26,7 @@ pub enum OperationalCode {
     /// The task panicked or raised an error that no exception mapper turned into a task error.
     UnhandledException,
     WorkerResolutionError,
-    WorkerSerializationError,
+    ResultRefusedByStorage,
     /// Another task held the event loop of this task's shared async child past the block limit, before
     /// this task's `timeout_micros`. The worker killed the child. A retry runs only when `retry_for`
     /// names this code.
@@ -37,7 +37,7 @@ impl OperationalCode {
     pub const ALL: [Self; 4] = [
         Self::UnhandledException,
         Self::WorkerResolutionError,
-        Self::WorkerSerializationError,
+        Self::ResultRefusedByStorage,
         Self::NeighbourBlockedLoop,
     ];
 }
@@ -52,10 +52,11 @@ impl OperationalCode {
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ContractCode {
     ReturnTypeMismatch,
+    ReturnValueNotStorable,
 }
 
 impl ContractCode {
-    pub const ALL: [Self; 1] = [Self::ReturnTypeMismatch];
+    pub const ALL: [Self; 2] = [Self::ReturnTypeMismatch, Self::ReturnValueNotStorable];
 }
 
 /// A non-bug execution outcome or control-flow result.
@@ -882,7 +883,7 @@ mod tests {
 
     /// The text of a JSON value, as the `data` of an error.
     fn text(value: &serde_json::Value) -> JsonText {
-        JsonText::of(value).unwrap()
+        JsonText::of(value, crate::core::codec::TextRule::Stored).unwrap()
     }
 
     fn failed_summary() -> SubWorkflowSummary {
@@ -949,11 +950,11 @@ mod tests {
 
     #[test]
     fn task_error_code_builtin_serde() {
-        let code = TaskErrorCode::BuiltIn(OperationalCode::WorkerSerializationError.into());
+        let code = TaskErrorCode::BuiltIn(OperationalCode::ResultRefusedByStorage.into());
         let json = serde_json::to_string(&code).unwrap();
         assert_eq!(
             json,
-            r#"{"__builtin_task_code__":"WORKER_SERIALIZATION_ERROR"}"#
+            r#"{"__builtin_task_code__":"RESULT_REFUSED_BY_STORAGE"}"#
         );
         let back: TaskErrorCode = serde_json::from_str(&json).unwrap();
         assert_eq!(back, code);
@@ -1313,7 +1314,13 @@ mod tests {
         .unwrap();
         assert_eq!(wide.data.unwrap().decode::<u128>().unwrap(), u128::MAX);
         let written = TaskError {
-            data: Some(JsonText::of(&(i128::from(i64::MIN) - 1)).unwrap()),
+            data: Some(
+                JsonText::of(
+                    &(i128::from(i64::MIN) - 1),
+                    crate::core::codec::TextRule::Stored,
+                )
+                .unwrap(),
+            ),
             ..TaskError::custom("RATE_LIMITED", "m").unwrap()
         };
         let envelope =

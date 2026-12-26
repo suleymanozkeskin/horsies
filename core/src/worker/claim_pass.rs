@@ -252,11 +252,19 @@ pub struct PreparedBegunAttempt {
     pub tree_root: CodecRoot,
     /// The idempotency key of the task run, for its end.
     pub key: RunKey,
-    /// Plain decoded input bytes (`None` when `ValueCodec` reported `ValueErased`).
-    pub decoded_input: Option<Vec<u8>>,
     pub options_encoded: Vec<u8>,
     /// Present when `AlreadyBegun` observed `state = 5` before launch.
     pub stop_requested_before_launch: Option<StopRequestFacts>,
+}
+
+/// A begun attempt for a child, and its input. The input stands beside the
+/// attempt: the worker keeps the facts of a begun attempt until its end is
+/// written, and gives the input to its child once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BegunForChild {
+    pub attempt: PreparedBegunAttempt,
+    /// The decoded input.
+    pub input: Vec<u8>,
 }
 
 impl PreparedBegunAttempt {
@@ -548,8 +556,8 @@ pub struct DroppedClaim {
 /// Complete outcome of one [`run_claim_and_begin_pass`] call.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ClaimPassOutcome {
-    /// Begun attempts with decoded input ready for Protocol v11 child dispatch.
-    pub ready_to_dispatch: Vec<PreparedBegunAttempt>,
+    /// Begun attempts with their decoded input, ready for their child.
+    pub ready_to_dispatch: Vec<BegunForChild>,
     /// The claimed fresh-process confirmations, not begun: each begins only
     /// once its fresh isolated child is ready.
     pub confirmations: Vec<AttemptConfirmation>,
@@ -1377,16 +1385,17 @@ impl ClaimPassOutcome {
             || !self.stopped_before_launch.is_empty()
     }
 
-    /// Puts the begun attempt `prepared` into the list that says what comes
+    /// Puts the begun attempt `attempt` into the list that says what comes
     /// next: its immediate end when a stop request reached it or its input was
     /// erased, else its dispatch.
-    fn begun(&mut self, prepared: PreparedBegunAttempt) {
-        let stopped = prepared.stop_requested_before_launch.is_some();
-        let erased = prepared.decoded_input.is_none();
-        match (stopped, erased) {
-            (true, _) => self.stopped_before_launch.push(prepared),
-            (false, true) => self.erased_input_begun.push(prepared),
-            (false, false) => self.ready_to_dispatch.push(prepared),
+    fn begun(&mut self, attempt: PreparedBegunAttempt, decoded_input: Option<Vec<u8>>) {
+        let stopped = attempt.stop_requested_before_launch.is_some();
+        match (stopped, decoded_input) {
+            (true, _) => self.stopped_before_launch.push(attempt),
+            (false, None) => self.erased_input_begun.push(attempt),
+            (false, Some(input)) => self
+                .ready_to_dispatch
+                .push(BegunForChild { attempt, input }),
         }
     }
 
@@ -1869,12 +1878,10 @@ fn route_begin_outcome(
                 effective_deadline: *effective_deadline,
                 stop_requested_before_launch: None,
             };
-            outcome.begun(build_prepared(
-                worker_id,
-                item.read,
-                begin,
+            outcome.begun(
+                build_prepared(worker_id, item.read, begin),
                 item.decoded_input,
-            ));
+            );
         }
         BeginAttemptOutcome::AlreadyBegun {
             begun_at,
@@ -1886,12 +1893,10 @@ fn route_begin_outcome(
                 effective_deadline: *effective_deadline,
                 stop_requested_before_launch: *stop_requested,
             };
-            outcome.begun(build_prepared(
-                worker_id,
-                item.read,
-                begin,
+            outcome.begun(
+                build_prepared(worker_id, item.read, begin),
                 item.decoded_input,
-            ));
+            );
         }
         BeginAttemptOutcome::MissingLeaf { leaf_name } => {
             outcome
@@ -1938,20 +1943,21 @@ pub(crate) async fn begin_claimed_ahead(
     pool: &CorePool,
     log: StatementLog,
     worker_id: i32,
-    attempts: &[ClaimedAheadAttempt],
+    attempts: Vec<ClaimedAheadAttempt>,
     drain: NoticeDrain<'_>,
     stop: &CancellationToken,
 ) -> ClaimPassOutcome {
+    let claimed_count = attempts.len();
     let ready = attempts
-        .iter()
+        .into_iter()
         .map(|attempt| ReadyForBegin {
-            read: attempt.read.clone(),
-            decoded_input: Some(attempt.input.clone()),
+            read: attempt.read,
+            decoded_input: Some(attempt.input),
         })
         .collect();
     let mut outcome = ClaimPassOutcome {
         worker_live: true,
-        claimed_count: attempts.len(),
+        claimed_count,
         ..Default::default()
     };
     let begins = Begins {
@@ -2116,13 +2122,8 @@ struct BeginFacts {
 }
 
 /// The begun attempt of `read` that the worker `worker_id` began with
-/// `begin`, with its decoded input `decoded_input`. Pure.
-fn build_prepared(
-    worker_id: i32,
-    read: ReadAttempt,
-    begin: BeginFacts,
-    decoded_input: Option<Vec<u8>>,
-) -> PreparedBegunAttempt {
+/// `begin`. Pure.
+fn build_prepared(worker_id: i32, read: ReadAttempt, begin: BeginFacts) -> PreparedBegunAttempt {
     let ReadAttempt {
         claimed,
         hold,
@@ -2174,13 +2175,12 @@ fn build_prepared(
         lineage,
         tree_root,
         key,
-        decoded_input,
         options_encoded,
         stop_requested_before_launch,
     }
 }
 
-/// Begins the claimed task confirmation `confirmation` of the worker
+/// Begins the claimed attempt `read`, a fresh-process confirmation, of the worker
 /// `worker_id` in its own begin transaction: the isolated slot calls it once
 /// the fresh child of the confirmation is ready. Sent again after a begin that
 /// committed, it answers with the begun attempt.
@@ -2196,10 +2196,9 @@ pub(crate) async fn begin_attempt_confirmation(
     pool: &CorePool,
     log: StatementLog,
     worker_id: i32,
-    confirmation: &AttemptConfirmation,
+    read: &ReadAttempt,
     drain: NoticeDrain<'_>,
 ) -> Result<AttemptConfirmationBegun, BrokerError> {
-    let read = &confirmation.read;
     let item = BeginAttemptItem::from_claimed(&read.claimed, read.deadline_scope);
     let id = read.claimed.task_run_id;
     let batch =
@@ -2212,8 +2211,7 @@ pub(crate) async fn begin_attempt_confirmation(
     let Some(outcome) = batch.outcomes.get(&id) else {
         panic!("the begin of the task confirmation of task run {id} gave no outcome for it");
     };
-    let input = Some(confirmation.input.clone().into_bytes());
-    let begun = |begin: BeginFacts| build_prepared(worker_id, read.clone(), begin, input.clone());
+    let begun = |begin: BeginFacts| build_prepared(worker_id, read.clone(), begin);
     Ok(match outcome {
         BeginAttemptOutcome::Begun {
             begun_at,

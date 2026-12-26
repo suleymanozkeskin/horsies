@@ -77,6 +77,9 @@ describe("a value over the stored value bound", () => {
       const connection = new Client({ connectionString: url });
 
       await connection.connect();
+      // The body of the transaction below encodes up to the stored value bound, and the event loop does not turn meanwhile. On a
+      // slow machine that takes longer than the idle limit of the test databases, and the server would end the session.
+      await connection.query("SET idle_in_transaction_session_timeout = 0");
 
       try {
         assert.equal(codeOf(await runtime.app.send(Takes, OVER_BOUND)), "NOT_SENT/VALUE_TOO_LARGE");
