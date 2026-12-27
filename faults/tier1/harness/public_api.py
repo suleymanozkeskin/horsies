@@ -543,7 +543,8 @@ async def _wait_for_terminal_ref(app: AsyncHorsies, ref: TaskRunRef[Any, Any, An
         last_error = read
         detail = await read_task_detail(app, ref)
         if detail is not None and detail.task_row.status in TERMINAL_TASK_STATUSES:
-            return read
+            # The run ended after the last read of the wait: `read` still says open, and the next wait has the end.
+            continue
         await asyncio.sleep(min(TRANSIENT_READ_RETRY_S, max(0.0, deadline - time.monotonic())))
 
 
@@ -741,7 +742,8 @@ async def wait_workflow_handle_detail(
         last_error = read
         detail = await read_workflow_detail(app, handle)
         if detail is not None and detail.run.status in TERMINAL_WORKFLOW_STATUSES:
-            return read, detail
+            # The run ended after the last read of the wait: `read` still says open, and the next wait has the end.
+            continue
         await asyncio.sleep(min(TRANSIENT_READ_RETRY_S, max(0.0, deadline - time.monotonic())))
 
 
