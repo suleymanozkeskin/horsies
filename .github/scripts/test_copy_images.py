@@ -71,14 +71,29 @@ def test_the_list_pins_each_image() -> None:
         assert image['copy'].startswith('ghcr.io/suleymanozkeskin/horsies/')
 
 
-def test_the_workflow_starts_by_hand_or_once_a_week_and_has_no_secret_of_its_own() -> None:
+def test_the_workflow_starts_by_hand_once_a_week_or_when_its_own_file_changes_and_has_no_secret_of_its_own() -> None:
     text = (GITHUB / 'workflows/copy-images.yml').read_text(encoding='utf-8')
     document: dict[Any, Any] = yaml.safe_load(text)
     # YAML 1.1 reads the key `on` as true.
-    assert document[True].keys() == {'workflow_dispatch', 'schedule'}
+    assert document[True].keys() == {'workflow_dispatch', 'schedule', 'push'}
+    assert document[True]['push'] == {'branches': ['program/durable-execution'], 'paths': ['.github/workflows/copy-images.yml']}
     crons = [entry['cron'].split() for entry in document[True]['schedule']]
     # One minute, one hour, any day of the month, any month, one day of the week.
     assert len(crons) == 1 and all(crons[0][at].isdigit() for at in (0, 1, 4)) and crons[0][2:4] == ['*', '*']
     assert 'secrets.' not in text
     assert document['permissions'] == {}
     assert [job['permissions'] for job in document['jobs'].values()] == [{'contents': 'read', 'packages': 'write'}]
+
+
+def test_the_note_of_the_workflow_names_each_image_of_the_list() -> None:
+    # A push starts the copy only when the workflow file changes, so a change of the list has to reach it.
+    note = (GITHUB / 'workflows/copy-images.yml').read_text(encoding='utf-8').partition('\non:\n')[0]
+    for image in json.loads((GITHUB / 'image-copies.json').read_text(encoding='utf-8'))['images']:
+        assert image['copy'].rpartition('/')[2] in note and image['tag'] in note, image
+
+
+def test_the_postgres_images_of_the_workflows_are_in_the_list() -> None:
+    text = '\n'.join(file.read_text(encoding='utf-8') for file in sorted((GITHUB / 'workflows').glob('*.yml')))
+    images = json.loads((GITHUB / 'image-copies.json').read_text(encoding='utf-8'))['images']
+    listed = {f'{image["tag"]}@{image["digest"]}' for image in images if image['copy'].endswith('/postgres')}
+    assert set(re.findall(r'\d\d@sha256:[0-9a-f]{64}', text)) == listed
