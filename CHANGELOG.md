@@ -526,10 +526,11 @@ before you upgrade a 0.8 deployment.
   its sends and waits give a match key (`MatchKey.REQUIRED`).
   `app.signal_or_start` signals the open run of a key or starts it. Its dedup
   key is optional: with one, the same call again repairs a lost reply, and
-  without one `app.repeat` does. A signal to an ended run is refused with
-  `RUN_ALREADY_ENDED`. `app.wait_reply` reads the reply, or says why none
-  comes. For a run that is not in the database it answers like every other
-  read, for example with `RUN_NOT_FOUND`.
+  without one `app.repeat` does. It compares no input with the open run and
+  gives no `KeyConflict`: the open run gets the signal. A signal to an ended
+  run is refused with `RUN_ALREADY_ENDED`. `app.wait_reply` reads the reply,
+  or says why none comes. For a run that is not in the database it answers
+  like every other read, for example with `RUN_NOT_FOUND`.
 - **Published values and live output.** A body publishes named values and
   writes output chunks of 1 to 65,536 bytes while it runs. `app.published`,
   `app.wait_published` and `app.wait_output` read them. These writes give no
@@ -602,8 +603,11 @@ before you upgrade a 0.8 deployment.
   example `attempt.run_id` in a body.
 - **Schedules as data.** `app.schedules.create`, `change` and `remove` own
   schedules in the database; `pause`, `resume`, `fire`, `state` and `fires`
-  work on every schedule. A fire that the database refuses is recorded once
-  with its cause, and the schedule moves on.
+  work on every schedule. A `change` writes also the values that the schedule
+  holds already: `change` and `remove` never answer `AlreadyInTargetState`, as
+  `pause` and `resume` can. In Rust they give a `ScheduleChangeOutcome`. A
+  fire that the database refuses is recorded once with its cause, and the
+  schedule moves on.
 - **`value_codec`.** A `ValueCodec` with `encode` and `decode` encrypts or
   compresses stored values. A value whose key was destroyed reads as
   `ValueErased`.
@@ -714,7 +718,8 @@ before you upgrade a 0.8 deployment.
   your entry file runs in that thread later, and the first run waits for it.
   The start does not count against the timeout of the task. A thread that does
   not start in 30 seconds ends the attempt with
-  `ATTEMPT_LOST_SEAT_START_TIMED_OUT`, which is in `PROCESS_LOSS_CODES`.
+  `ATTEMPT_LOST_SEAT_START_TIMED_OUT`, and one that cannot start ends it with
+  `ATTEMPT_LOST_SEAT_START_FAILED`. `PROCESS_LOSS_CODES` holds both.
 - **TypeScript logs.** A worker process writes INFO and above, as its children
   do. `configureLogging` sets other thresholds. `record.time` of a sink is an
   `Instant` (it was a `Temporal.Instant`).
