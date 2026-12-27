@@ -14,6 +14,7 @@ use horsies_core::client::{
     SharedProcessesSettings, TelemetrySettings, WorkerChoice, WorkerSettings,
     WorkflowPolicySettings,
 };
+use horsies_core::db::IdleClose;
 use horsies_core::host::{AppCodec, ChildCommand};
 use horsies_core::manifest::core_database_url;
 use horsies_core::telemetry::listen::{ListenHost, ListenPort};
@@ -43,9 +44,18 @@ pub struct DatabaseDto {
     pub pool_size: u32,
     pub acquire_timeout_us: u64,
     pub recycle_after_us: u64,
+    pub close_idle_after: IdleCloseDto,
     pub tcp_user_timeout_us: u64,
     #[serde(default)]
     pub log_statements: bool,
+}
+
+/// When a pool closes an idle connection.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum IdleCloseDto {
+    Never,
+    After { wait_us: u64 },
 }
 
 #[derive(Debug, Deserialize)]
@@ -218,6 +228,10 @@ fn convert_database_settings(dto: DatabaseDto) -> DatabaseSettings {
         pool_size: dto.pool_size,
         acquire_timeout: Duration::from_micros(dto.acquire_timeout_us),
         recycle_after: Duration::from_micros(dto.recycle_after_us),
+        close_idle_after: match dto.close_idle_after {
+            IdleCloseDto::Never => IdleClose::Never,
+            IdleCloseDto::After { wait_us } => IdleClose::After(Duration::from_micros(wait_us)),
+        },
         tcp_user_timeout: Duration::from_micros(dto.tcp_user_timeout_us),
         log_statements: dto.log_statements,
     }
@@ -418,6 +432,7 @@ mod tests {
                 "pool_size": 10,
                 "acquire_timeout_us": 5000000,
                 "recycle_after_us": 1800000000,
+                "close_idle_after": { "kind": "NEVER" },
                 "tcp_user_timeout_us": 30000000
             },
             "app_databases": {},
@@ -430,6 +445,7 @@ mod tests {
         let parsed =
             parse_client_config_json(json, AppCodec::PlainValues).expect("minimal config parses");
         assert!(matches!(parsed.worker, WorkerChoice::NoWorker));
+        assert_eq!(parsed.database.close_idle_after, IdleClose::Never);
         assert!(matches!(parsed.scheduler, SchedulerSettings::NoScheduler));
         assert!(matches!(parsed.sends_and_starts, SendsAndStarts::Allowed));
         assert_eq!(
@@ -454,6 +470,7 @@ mod tests {
                     "pool_size": 10,
                     "acquire_timeout_us": 5000000,
                     "recycle_after_us": 1800000000,
+                    "close_idle_after": {{ "kind": "AFTER", "wait_us": 600000000 }},
                     "tcp_user_timeout_us": 30000000
                 }},
                 "app_databases": {{}},

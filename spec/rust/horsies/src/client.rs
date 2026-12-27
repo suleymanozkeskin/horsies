@@ -42,9 +42,16 @@ use crate::sql_values::{DatabaseStatementFailed, SqlValue, StatementAnswer};
 // Configuration. `Client::create` checks every value; a bad value is a config problem, not a panic.
 // ---------------------------------------------------------------------------------------------------------------------
 
+/// When a pool closes a connection that no call takes: never, or after a wait.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum IdleClose {
+    Never,
+    After(Duration),
+}
+
 /// The horsies database; horsies never logs `url`. Defaults: `pool_size` 15 (the most connections of the pool of the
-/// process); `acquire_timeout` 30 s; `recycle_after` 30 minutes; `tcp_user_timeout` 30 s; no transaction pooler; no
-/// statement log.
+/// process); `acquire_timeout` 30 s; `recycle_after` 30 minutes; `close_idle_after` 10 minutes;
+/// `tcp_user_timeout` 30 s; no transaction pooler; no statement log.
 #[derive(Debug, Clone)]
 pub struct Database {
     url: String,
@@ -61,6 +68,10 @@ impl Database {
         unimplemented!("API design crate")
     }
     pub fn recycle_after(self, age: Duration) -> Database {
+        unimplemented!("API design crate")
+    }
+    /// When the pool closes a connection that no call takes.
+    pub fn close_idle_after(self, idle_close: IdleClose) -> Database {
         unimplemented!("API design crate")
     }
     pub fn tcp_user_timeout(self, timeout: Duration) -> Database {

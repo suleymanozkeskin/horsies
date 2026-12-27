@@ -18,6 +18,7 @@ A worker and a database on different machines add a network round trip to each s
 | The same check as a call | `app.ops.check_live()` | `app.ops.checkLive()` | `app.ops().check_live()` |
 | Time limit for lost data on a connection | `Database(tcp_user_timeout=)` | `database: { tcpUserTimeout }` | `Database::new(url).tcp_user_timeout(..)` |
 | Age of a pooled connection | `Database(recycle_after=)` | `database: { recycleAfter }` | `Database::new(url).recycle_after(..)` |
+| Wait of an unused pooled connection | `Database(close_idle_after=)` | `database: { closeIdleAfter }` | `Database::new(url).close_idle_after(..)` |
 | Direct URL behind a pooler | `Database(pooler_session_url=)` | `database: { poolerSessionUrl }` | `Database::new(url).pooler_session_url(..)` |
 | Prefetch buffer | `Worker(prefetch_buffer=n)` | `worker: { prefetchBuffer: n }` | `Worker::new(name).prefetch_buffer(n)` |
 | Cluster cap | `Cluster(cluster_cap=)` | `Definitions({ cluster: { clusterCap } })` | `Cluster::new().cluster_cap(..)` |

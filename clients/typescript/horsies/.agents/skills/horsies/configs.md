@@ -67,7 +67,7 @@ function buildApp(): Ok<Horsies> | Err<InvalidConfig> {
 - `create` reads the source files that declare the definitions, and no database. It checks the settings and the definitions and gives `OK` with the app, or `ERR` with `InvalidConfig` and every problem at once (`error.problems`), each with its place in the code.
   Switch on `kind`: `created.kind === "OK"` gives `created.value`.
 - An app with no `worker` only sends, reads and commands. An app with a `worker` can also `await app.serve()`.
-- `database`: `{ url, poolSize: 15, acquireTimeout: 30 s, recycleAfter: 30 min, tcpUserTimeout: 30 s, poolerSessionUrl, logStatements: false }`. Only `url` is required.
+- `database`: `{ url, poolSize: 15, acquireTimeout: 30 s, recycleAfter: 30 min, closeIdleAfter: IdleClose.after(10 min), tcpUserTimeout: 30 s, poolerSessionUrl, logStatements: false }`. Only `url` is required.
   `logStatements: true` makes one INFO record for each SQL statement of the client on the `horsies.sql` logger. A process that only sends writes these records only with the threshold INFO on `horsies.sql` (`configureLogging`; see `monitoring.md`, `Telemetry`).
   Behind a transaction pooler, give `poolerSessionUrl`: a direct session URL for listeners.
 - Other `create` options: `scheduler`, `appDatabases`, `telemetry`, `valueCodec`, `refuseSendsAndStarts` (a rolling deploy), `giveUpAfter` (5 s).

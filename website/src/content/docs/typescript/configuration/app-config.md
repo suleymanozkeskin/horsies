@@ -158,6 +158,7 @@ The check reads the source files that declare the definitions, and no database. 
 | `poolSize` | The most connections of the pool for the calls of your own code: 1 or more. The default is 15. A worker has its own pools: see [Connections of a Worker](/horsies/workers/worker-architecture/#connections-of-a-worker). |
 | `acquireTimeout` | The longest wait for a pooled connection. The default is 30 seconds. It is above zero: zero is refused with `DURATION_NOT_ABOVE_ZERO`. It does not limit the statements of the call: they have at least 30 s. |
 | `recycleAfter` | The longest age of a pooled connection. The default is 30 minutes. |
+| `closeIdleAfter` | When the pool closes a connection that no call takes: `IdleClose.after(duration)` or `IdleClose.NEVER`. The default is 10 minutes. |
 | `tcpUserTimeout` | The TCP retransmit timeout of the database sockets. The default is 30 seconds. |
 | `poolerSessionUrl` | A direct session-mode URL for advisory locks and notices, when a transaction pooler sits in front of PostgreSQL. It must differ from `url` (`POOLER_SESSION_URL_EQUALS_DATABASE_URL`). |
 | `logStatements` | `true` makes one INFO record for each SQL statement of the client on the `horsies.sql` logger. The default is `false`. A process that only sends writes these records only with the threshold INFO on `horsies.sql` (`configureLogging`): see [Logs](/horsies/observability/logs/#the-lines-of-the-worker). |

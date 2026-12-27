@@ -78,6 +78,7 @@ if TYPE_CHECKING:
         ConfigProblem,
         Database,
         DefinitionDefaults,
+        IdleClose,
         InvalidConfig,
         ProblemLocation,
         Scheduler,
@@ -1000,6 +1001,14 @@ def compile_app_code(
     }
 
 
+def _idle_close(idle_close: IdleClose) -> BridgeDict:
+    match idle_close._wait:
+        case None:
+            return {'kind': 'NEVER'}
+        case wait:
+            return {'kind': 'AFTER', 'wait_us': td_us(wait)}
+
+
 def compile_database_config(db: Database) -> BridgeDict:
     return {
         'url': db._url,
@@ -1007,6 +1016,7 @@ def compile_database_config(db: Database) -> BridgeDict:
         'pool_size': db._pool_size,
         'acquire_timeout_us': td_us(db._acquire_timeout),
         'recycle_after_us': td_us(db._recycle_after),
+        'close_idle_after': _idle_close(db._close_idle_after),
         'tcp_user_timeout_us': td_us(db._tcp_user_timeout),
         'log_statements': db._log_statements,
     }

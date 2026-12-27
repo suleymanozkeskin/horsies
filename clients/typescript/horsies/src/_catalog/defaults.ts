@@ -5,6 +5,7 @@ export const CLIENT_DEFAULTS = {
     poolSize: 15,
     acquireTimeoutSeconds: 30,
     recycleAfterSeconds: 1800,
+    closeIdleAfterSeconds: 600,
     tcpUserTimeoutSeconds: 30,
   },
   cluster: {
@@ -43,6 +44,8 @@ export const DATABASE_POOL_SIZE = 15;
 export const DATABASE_ACQUIRE_TIMEOUT_SECONDS = 30;
 
 export const DATABASE_RECYCLE_AFTER_SECONDS = 1800;
+
+export const DATABASE_CLOSE_IDLE_AFTER_SECONDS = 600;
 
 export const DATABASE_TCP_USER_TIMEOUT_SECONDS = 30;
 
@@ -128,4 +131,4 @@ export const RUN_UNTIL_IDLE_ITEMS_MAXIMUM = 1_000_000;
 
 export const EVENT_CONTRACT_VERSION = 28;
 
-export const PROTOCOL_VERSION = 24;
+export const PROTOCOL_VERSION = 25;

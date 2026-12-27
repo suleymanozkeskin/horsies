@@ -12,13 +12,14 @@ tags: [configuration, database, url, pool, pgbouncer]
 
 ```python
 from datetime import timedelta
-from horsies import Database
+from horsies import Database, IdleClose
 
 database = Database(
     url="postgresql://horsies:secret@db.example.com:5432/horsies",
     pool_size=15,
     acquire_timeout=timedelta(seconds=30),
     recycle_after=timedelta(minutes=30),
+    close_idle_after=IdleClose.after(timedelta(minutes=10)),
     tcp_user_timeout=timedelta(seconds=30),
     pooler_session_url=None,
 )
@@ -30,6 +31,7 @@ database = Database(
 | `pool_size` | 15 | The most connections of the pool for the calls of your own code: 1 or more. A worker has its own pools: see [Connections of a Worker](/horsies/workers/worker-architecture/#connections-of-a-worker). |
 | `acquire_timeout` | 30 s | How long a call waits for a free connection of the pool. It is above zero: zero is refused with `DURATION_NOT_ABOVE_ZERO`. It does not limit the statements of the call: they have at least 30 s. |
 | `recycle_after` | 30 min | The age after which the pool replaces a connection. |
+| `close_idle_after` | `IdleClose.after(timedelta(minutes=10))` | How long a connection may wait in the pool with no call before the pool closes it. The close frees the memory that the session holds on the server. A child process of a worker keeps the `min_size` connections of its pool open. `IdleClose.NEVER` closes no idle connection. |
 | `tcp_user_timeout` | 30 s | How long unacknowledged data may stay on a connection before the operating system closes it. It ends a connection to a database that vanished. |
 | `pooler_session_url` | none | The direct, session-capable URL, for a `url` that goes through a transaction pooler. |
 | `log_statements` | `False` | Each SQL statement as one INFO record on the logger `horsies.sql`, with its name and its SQL text, never its bound values. |

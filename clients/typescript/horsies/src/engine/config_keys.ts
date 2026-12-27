@@ -37,8 +37,8 @@ const TOP: OptionKeys<Parameters<HorsiesApi["create"]>[1]> = {
 };
 
 const DATABASE: OptionKeys<Database> = {
-  url: true, poolSize: true, acquireTimeout: true, recycleAfter: true, tcpUserTimeout: true, poolerSessionUrl: true,
-  logStatements: true,
+  url: true, poolSize: true, acquireTimeout: true, recycleAfter: true, closeIdleAfter: true, tcpUserTimeout: true,
+  poolerSessionUrl: true, logStatements: true,
 };
 
 const APP_DATABASE: OptionKeys<AppDatabase> = { name: true, url: true, relayWake: true, schema: true };

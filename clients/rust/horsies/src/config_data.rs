@@ -18,8 +18,8 @@ use horsies_core::telemetry::listen::{ListenHost, ListenPort};
 use horsies_core::worker_manifest::{ChildProgram, WorkerLogLevel};
 
 use crate::client::{
-    AppDatabase, CheckProblemCode, Config, Database, LogFormat, MetricsEndpoint, ParentCpu,
-    RelayWake, Worker,
+    AppDatabase, CheckProblemCode, Config, Database, IdleClose, LogFormat, MetricsEndpoint,
+    ParentCpu, RelayWake, Worker,
 };
 
 /// Why a config value is refused: the text that names the field and the cause.
@@ -65,6 +65,12 @@ fn database_settings(database: &Database) -> Result<DatabaseSettings, ConfigRefu
     }
     if let Some(age) = database.recycle_after {
         settings.recycle_after = age;
+    }
+    if let Some(idle_close) = database.close_idle_after {
+        settings.close_idle_after = match idle_close {
+            IdleClose::Never => horsies_core::db::IdleClose::Never,
+            IdleClose::After(wait) => horsies_core::db::IdleClose::After(wait),
+        };
     }
     if let Some(timeout) = database.tcp_user_timeout {
         settings.tcp_user_timeout = timeout;
@@ -377,6 +383,7 @@ mod tests {
                 .pool_size(11)
                 .acquire_timeout(Duration::from_secs(3))
                 .recycle_after(Duration::from_secs(600))
+                .close_idle_after(IdleClose::Never)
                 .tcp_user_timeout(Duration::from_secs(9)),
         ))
         .database;
@@ -392,6 +399,11 @@ mod tests {
         assert_ne!(
             format!("{:?}", data.recycle_after),
             format!("{:?}", default.recycle_after)
+        );
+        assert_eq!(data.close_idle_after, horsies_core::db::IdleClose::Never);
+        assert_eq!(
+            default.close_idle_after,
+            horsies_core::db::IdleClose::After(Duration::from_secs(600))
         );
         assert_ne!(
             format!("{:?}", data.tcp_user_timeout),

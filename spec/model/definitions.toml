@@ -180,6 +180,7 @@ capability = ["CFG-2", "CFG-3"]
 inputs = [
   { name = "url", type = "text (never logged)" }, { name = "pool_size", type = "count (the most connections of the pool)", default = "15" },
   { name = "acquire_timeout", type = "duration", default = "30 s" }, { name = "recycle_after", type = "duration", default = "30 min" },
+  { name = "close_idle_after", type = "IdleClose", default = "IdleClose.after 10 min" },
   { name = "tcp_user_timeout", type = "duration", default = "30 s" }, { name = "pooler_session_url", type = "text", default = "none" },
   { name = "log_statements", type = "bool", default = "false" },
 ]

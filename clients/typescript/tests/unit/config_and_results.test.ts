@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 
 import {
   Cap,
+  IdleClose,
   ChangeOf,
   check,
   defineDurableFunction,
@@ -115,6 +116,7 @@ describe("Horsies.create pure configuration validation", () => {
         poolSize: 10,
         acquireTimeout: Duration.seconds(15),
         recycleAfter: Duration.minutes(30),
+        closeIdleAfter: IdleClose.after(Duration.minutes(5)),
         tcpUserTimeout: Duration.seconds(20),
       },
       worker: {

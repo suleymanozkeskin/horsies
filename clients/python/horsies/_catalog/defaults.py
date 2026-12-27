@@ -10,6 +10,7 @@ __all__ = [
     'DATABASE_POOL_SIZE',
     'DATABASE_ACQUIRE_TIMEOUT',
     'DATABASE_RECYCLE_AFTER',
+    'DATABASE_CLOSE_IDLE_AFTER',
     'DATABASE_TCP_USER_TIMEOUT',
     'CLUSTER_STORED_VALUE_LIMIT_BYTES',
     'CLUSTER_REPEAT_RECORDS',
@@ -54,6 +55,7 @@ __all__ = [
 DATABASE_POOL_SIZE: Final[int] = 15
 DATABASE_ACQUIRE_TIMEOUT: Final[timedelta] = timedelta(seconds=30)
 DATABASE_RECYCLE_AFTER: Final[timedelta] = timedelta(seconds=1800)
+DATABASE_CLOSE_IDLE_AFTER: Final[timedelta] = timedelta(seconds=600)
 DATABASE_TCP_USER_TIMEOUT: Final[timedelta] = timedelta(seconds=30)
 CLUSTER_STORED_VALUE_LIMIT_BYTES: Final[int] = 8388608
 CLUSTER_REPEAT_RECORDS: Final[timedelta] = timedelta(seconds=86400)

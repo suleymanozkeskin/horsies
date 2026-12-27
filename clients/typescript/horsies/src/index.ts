@@ -20,6 +20,7 @@ export {
   GraphRunRef,
   Horsies,
   HorsiesDefect,
+  IdleClose,
   Instant,
   NOT_COMPLETED_ENDS,
   NOT_KNOWN,
