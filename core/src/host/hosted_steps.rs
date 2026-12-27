@@ -240,10 +240,10 @@ pub(crate) async fn run_hosted_inline_step(
         let connected = connected.get_or_insert_with(|| {
             Arc::new(Connected::new(
                 ConnectedScope::WakeUpChild {
-                    pools: pools.clone(),
+                    pools: Arc::clone(&pools),
                     log,
                 },
-                codec.clone(),
+                Arc::clone(&codec),
                 0,
             ))
         });
