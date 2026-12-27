@@ -214,7 +214,13 @@ describe("CMP-01 a graph of durable orders packing through child graphs survives
             `${String(gatedBeforeKill.length)} pack bodies are in the killed tree, expected at least ${String(GATED_BODIES_AT_KILL)}: ${JSON.stringify(gatedBeforeKill)}`,
           );
           await first.killTree();
-          const gatedAtKill = new Set(gatedBeforeKill.map((start) => start.key));
+
+          // A free seat of the first worker can start one more pack body between the read above and the kill. The read
+          // after the kill holds every body that started in the killed tree.
+          const startedAtKill = new Set(
+            (await ledger.bodyStarts(url, "pack")).filter((start) => killedPids.has(start.pid)).map((start) => start.key),
+          );
+
           const second = workers.start(locator, { name: "w2" });
 
           await helpersH.liveWorkerId(app, second.pid);
@@ -441,13 +447,15 @@ describe("CMP-01 a graph of durable orders packing through child graphs survives
               lastCompleted: !damaged,
             });
 
-            assert.equal(
-              lost,
-              gatedAtKill.has(key) ? 1 : 0,
-              `pack ${key}: ${String(lost)} lost attempts, ${JSON.stringify(facts)}`,
+            const started = startedAtKill.has(key);
+
+            // A claim of the killed worker whose body did not start yet is lost too, and its body starts once.
+            assert.ok(
+              lost === 1 || (lost === 0 && !started),
+              `pack ${key}: ${String(lost)} lost attempts, body started before the kill: ${String(started)}: ${JSON.stringify(facts)}`,
             );
 
-            starts[invariants.pairKey("pack", key)] = 1 + (gatedAtKill.has(key) ? 1 : 0);
+            starts[invariants.pairKey("pack", key)] = 1 + (started ? 1 : 0);
           }
 
           await invariants.checkBodyStarts(url, starts);
