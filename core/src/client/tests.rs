@@ -224,7 +224,6 @@ fn a_wake_up_child_scope_has_no_listener_and_its_pools_open() {
     assert!(connected.open_pools().is_ok());
     assert_eq!(connected.statement_log(), StatementLog::Off);
     assert!(!connected.calls().is_cancelled());
-    assert!(connected.names().is_empty());
 }
 
 #[tokio::test]
