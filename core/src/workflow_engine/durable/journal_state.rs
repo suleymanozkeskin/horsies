@@ -2438,11 +2438,11 @@ mod pure_tests {
         let decoded = StoredRecordedWaitAnswer::decode(&encoded).expect("decode wait answer");
         let decode_allocs = alloc_count_of_this_thread() - before_decode;
         assert_eq!(decoded, answer);
-        // Previously parsed into serde_json::Value DOM (4+ allocs).
-        // Now deserializes directly with 0 heap allocs (0 slots).
+        // Previously parsed into serde_json::Value DOM before from_value (5+ allocs).
+        // Now deserializes directly (1 alloc for serde's internally tagged enum buffer).
         assert_eq!(
-            decode_allocs, 0,
-            "direct framed decode of StepEnded must make 0 heap allocs, got {decode_allocs}"
+            decode_allocs, 1,
+            "direct framed decode of StepEnded must make 1 heap alloc (no Value DOM), got {decode_allocs}"
         );
     }
 }
