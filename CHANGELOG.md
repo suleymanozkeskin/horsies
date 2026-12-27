@@ -118,6 +118,14 @@ before you upgrade a 0.8 deployment.
   place of the exception classes of the core. Migration: match the outcomes.
   The TypeScript lint rule `horsies/no-dropped-result` flags a dropped
   outcome. In Python, set pyright `reportUnusedCallResult = "error"`.
+- **A keyed send is a call of its own.** `app.send_keyed(task, input,
+  key=Once(key, keep=))` replaces `with_options(idempotency_key=)`. `keep`
+  says how long the key holds after the end of the run; 0.8.2 had one window
+  of 24 hours by default. The same call again gives `AlreadySent(run)` and
+  writes nothing: 0.8.2 gave the same answer as for the first send. Another
+  input or option under the key gives `KeyConflict(run)`. Keyed starts and
+  reruns give `AlreadyStarted` and `AlreadyRerun`. Migration: match
+  `AlreadySent` beside `Sent`.
 - **A wait goes on while a workflow run is paused.** `app.wait(run)` gives
   `StillOpen` with the state `PAUSED` only when `max_wait` has passed. In
   0.8.2 `handle.get()` on a paused workflow answered at once, with
@@ -193,6 +201,7 @@ before you upgrade a 0.8 deployment.
   a length from the due time of the run. TypeScript has `startBy`, Rust
   `.start_by(StartBy::EveryAttempt(t))`. A schedule and an end hook task take
   a length, `start_within`. `deadline` is the latest end of a workflow run.
+  A time after the year 2255 is refused with `DUE_TIME_OVER_MAXIMUM`.
   Migration: write `start_by=EveryAttempt(t)` for `good_until=t`.
 - **A stop comes as a request first.** At a cancel, at a drain, and at its
   timeout, a body gets a stop request and runs on. When `cancel_grace` (5 s
@@ -593,7 +602,8 @@ before you upgrade a 0.8 deployment.
   the same run id, for 5 s by default. It replaces
   `resend_on_transient_error`. `app.with_give_up_after(bound)` (TypeScript
   `app.withGiveUpAfter(bound)`) gives the same app with another bound for its
-  calls.
+  calls. The bound ends the repeats. A try that has started goes on, so a call
+  can take longer than the bound.
 - **The report of `horsies check`.** Each problem is three lines: the code
   with its subject and detail, the place in the code (`--> file:line:column`,
   or `--> no source:` with the cause), and a suggested fix. `ConfigProblem`
@@ -685,6 +695,12 @@ before you upgrade a 0.8 deployment.
   `RESULT_REFUSED_BY_VALUE_CODEC`, and its steps stay.
 
 ### Changed
+- **TypeScript: a thread of a `SHARED_THREAD` child starts with the first run
+  that needs it.** 0.8.2 started every thread with the child. So the code of
+  your entry file runs in that thread later, and the first run waits for it.
+  The start does not count against the timeout of the task. A thread that does
+  not start in 30 seconds ends the attempt with
+  `ATTEMPT_LOST_SEAT_START_TIMED_OUT`, which is in `PROCESS_LOSS_CODES`.
 - **TypeScript logs.** A worker process writes INFO and above, as its children
   do. `configureLogging` sets other thresholds. `record.time` of a sink is an
   `Instant` (it was a `Temporal.Instant`).
