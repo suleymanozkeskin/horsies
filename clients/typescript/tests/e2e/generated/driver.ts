@@ -416,7 +416,7 @@ export async function repeatStart(app: any, pal: Palette, case_: Case, index: nu
     outcome = "replayed";
   } else if (answerKind === "KEY_CONFLICT") {
     outcome = "key_conflict";
-  } else if (answerKind === "MAYBE_STARTED") {
+  } else if (answerKind === "MAYBE_KEYED_STARTED") {
     outcome = "maybe_started";
   }
 
@@ -424,7 +424,7 @@ export async function repeatStart(app: any, pal: Palette, case_: Case, index: nu
     STARTED: "Started",
     KEY_CONFLICT: "KeyConflict",
     NOT_STARTED: "NotStarted",
-    MAYBE_STARTED: "MaybeStarted",
+    MAYBE_KEYED_STARTED: "MaybeKeyedStarted",
   };
 
   return { index, window: event.window, outcome, answer: answerName[answerKind] ?? answerKind };
@@ -718,7 +718,7 @@ async function startRootSend(
     return kind === "ALREADY_SENT" ? "replayed" : "sent";
   }
 
-  if (kind === "MAYBE_SENT") {
+  if (kind === "MAYBE_KEYED_SENT") {
     return "maybe_started";
   }
 
@@ -748,7 +748,7 @@ export async function drive(case_: Case, pal: Palette, runtime: any): Promise<Dr
     startedHow = "started";
   } else if (startedKind === "ALREADY_STARTED") {
     startedHow = "replayed";
-  } else if (startedKind === "MAYBE_STARTED") {
+  } else if (startedKind === "MAYBE_STARTED" || startedKind === "MAYBE_KEYED_STARTED") {
     startedHow = "maybe_started";
   } else {
     return engineFailure("app.start", JSON.stringify(started));
