@@ -561,10 +561,8 @@
 {"operation":"create_schedule","answer":{"kind":"created","first_fire_at":1700003367037068,"effect":"ALREADY_IN_TARGET_STATE"},"values":"","outcomes":[{"calls":["schedules.create"],"outcome":{"kind":"SCHEDULE_CREATED","first_fire_at":1700003367037,"name":"sample_schedule"}}]}
 {"operation":"create_schedule","answer":{"kind":"already_created","next_fire_at":1700001471488678},"values":"","outcomes":[{"calls":["schedules.create"],"outcome":{"kind":"SCHEDULE_ALREADY_CREATED","name":"sample_schedule","next_fire_at":1700001471488}}]}
 {"operation":"create_schedule","answer":{"kind":"already_created"},"values":"","outcomes":[{"calls":["schedules.create"],"outcome":{"kind":"SCHEDULE_ALREADY_CREATED","name":"sample_schedule"}}]}
-{"operation":"change_schedule","answer":{"kind":"applied","applied_at":1700000205689259,"effect":"ALREADY_APPLIED"},"values":"","outcomes":[{"calls":["schedules.change"],"outcome":{"kind":"APPLIED","applied_at":1700000205689}}]}
-{"operation":"change_schedule","answer":{"kind":"already_in_target_state"},"values":"","outcomes":[{"calls":["schedules.change"],"outcome":{"kind":"ALREADY_IN_TARGET_STATE"}}]}
-{"operation":"remove_schedule","answer":{"kind":"applied","applied_at":1700000205689259,"effect":"APPLIED"},"values":"","outcomes":[{"calls":["schedules.remove"],"outcome":{"kind":"APPLIED","applied_at":1700000205689}}]}
-{"operation":"remove_schedule","answer":{"kind":"already_in_target_state"},"values":"","outcomes":[{"calls":["schedules.remove"],"outcome":{"kind":"ALREADY_IN_TARGET_STATE"}}]}
+{"operation":"change_schedule","answer":{"applied_at":1700003077079724,"effect":"APPLIED"},"values":"","outcomes":[{"calls":["schedules.change"],"outcome":{"kind":"APPLIED","applied_at":1700003077079}}]}
+{"operation":"remove_schedule","answer":{"applied_at":1700003077079724,"effect":"APPLIED"},"values":"","outcomes":[{"calls":["schedules.remove"],"outcome":{"kind":"APPLIED","applied_at":1700003077079}}]}
 {"operation":"pause_schedule","answer":{"kind":"applied","applied_at":1700000205689259,"effect":"APPLIED"},"values":"","outcomes":[{"calls":["schedules.pause"],"outcome":{"kind":"APPLIED","applied_at":1700000205689}}]}
 {"operation":"pause_schedule","answer":{"kind":"already_in_target_state"},"values":"","outcomes":[{"calls":["schedules.pause"],"outcome":{"kind":"ALREADY_IN_TARGET_STATE"}}]}
 {"operation":"resume_schedule","answer":{"kind":"applied","applied_at":1700000205689259,"effect":"ALREADY_APPLIED"},"values":"","outcomes":[{"calls":["schedules.resume"],"outcome":{"kind":"APPLIED","applied_at":1700000205689}}]}

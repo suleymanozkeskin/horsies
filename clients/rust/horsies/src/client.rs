@@ -28,10 +28,10 @@ use crate::outcomes::{
     KeyedRerunOutcome, KeyedSendOutcome, KeyedStartOutcome, LimitSetMaxOpenOutcome,
     LiveCheckAnswer, OutboxInstallOutcome, OutputWaitAnswer, PublishedReadAnswer,
     PublishedWaitAnswer, Repeatable, ReplayAnswer, ReplyWaitAnswer, RequestEndOutcome, RerunHeld,
-    RerunOnCommit, RerunOutcome, RunForKeyAnswer, ScheduleCreateOutcome, ScheduleFireOutcome,
-    SendBatchHeld, SendHeld, SendOutcome, SentOnCommit, SignalHeld, SignalOrStartHeld,
-    SignalOrStartOutcome, SignalOutcome, Signaled, StartBatchHeld, StartHeld, StartOutcome,
-    StartedOnCommit, VersionMoveOutcome, WaitAnswer, WaitError, WorkerStopped,
+    RerunOnCommit, RerunOutcome, RunForKeyAnswer, ScheduleChangeOutcome, ScheduleCreateOutcome,
+    ScheduleFireOutcome, SendBatchHeld, SendHeld, SendOutcome, SentOnCommit, SignalHeld,
+    SignalOrStartHeld, SignalOrStartOutcome, SignalOutcome, Signaled, StartBatchHeld, StartHeld,
+    StartOutcome, StartedOnCommit, VersionMoveOutcome, WaitAnswer, WaitError, WorkerStopped,
 };
 use crate::reasons::*;
 use crate::run_filters::RunFilter;
@@ -1918,10 +1918,14 @@ impl Schedules {
         &self,
         schedule: Schedule,
         reason: &str,
-    ) -> CommandOutcome<ScheduleChangeReason> {
+    ) -> ScheduleChangeOutcome<ScheduleChangeReason> {
         crate::surfaces::schedule_change(&self.shared, schedule, reason).await
     }
-    pub async fn remove(&self, name: &str, reason: &str) -> CommandOutcome<ScheduleRemoveReason> {
+    pub async fn remove(
+        &self,
+        name: &str,
+        reason: &str,
+    ) -> ScheduleChangeOutcome<ScheduleRemoveReason> {
         crate::surfaces::schedule_remove(&self.shared, name, reason).await
     }
     /// Pauses the schedule: it fires no run until `resume`.

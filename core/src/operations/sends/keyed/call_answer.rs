@@ -243,7 +243,6 @@ const SIGNAL_REFUSALS: &[RefusalCode] = &[
 ];
 
 const SIGNAL_OR_START_REFUSALS: &[RefusalCode] = &[
-    RefusalCode::KeyConflict,
     RefusalCode::KeyRunEnding,
     RefusalCode::KeyRunEndedInsideWindow,
     RefusalCode::KeyRunEndedKeyKeptForever,
