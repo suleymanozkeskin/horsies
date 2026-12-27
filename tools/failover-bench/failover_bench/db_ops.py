@@ -21,6 +21,7 @@ import psycopg
 from psycopg import sql as pg_sql
 
 import horsies
+from faults.tier1.harness.db import ensure_external_tables
 from faults.tier1.harness.invariants import check_all_invariants
 from faults.tier2.harness.replication import (
     REQUIRED_SYNC_STANDBY_NAMES,
@@ -351,6 +352,7 @@ async def _run_invariants(
     acked_durable: list[str],
     acked_task: list[str],
 ) -> tuple[bool, list[str]]:
+    ensure_external_tables(db_url)
     app = build_client_app(db_url=db_url, pool_size=4)
     try:
         report = await check_all_invariants(

@@ -114,7 +114,8 @@ def _wait_pg_ready(container: str, *, timeout_s: float = POSTGRES_READY_TIMEOUT_
         if done.returncode == 0:
             return
         time.sleep(0.5)
-    logs = _docker(['logs', '--tail', '60', container], check=False).stdout
+    logs_done = _docker(['logs', '--tail', '60', container], check=False)
+    logs = (logs_done.stdout + logs_done.stderr).strip()
     raise TimeoutError(f'{container} did not pass pg_isready within {timeout_s}s:\n{logs}')
 
 
@@ -297,7 +298,6 @@ def run_failover_experiment(spec: RunSpec) -> RunReport:
                 '-c', f'max_connections={PG_MAX_CONNECTIONS}',
                 '-c', 'fsync=on',
                 '-c', 'synchronous_commit=on',
-                '-c', 'synchronous_standby_names=',
                 '-c', 'wal_level=replica',
                 '-c', 'max_wal_senders=10',
                 '-c', 'max_replication_slots=10',
@@ -509,7 +509,6 @@ def run_failover_experiment(spec: RunSpec) -> RunReport:
                         '-c', f'max_connections={PG_MAX_CONNECTIONS}',
                         '-c', 'fsync=on',
                         '-c', 'synchronous_commit=on',
-                        '-c', 'synchronous_standby_names=',
                         '-c', 'wal_level=replica',
                         '-c', 'max_wal_senders=10',
                         '-c', 'max_replication_slots=10',
