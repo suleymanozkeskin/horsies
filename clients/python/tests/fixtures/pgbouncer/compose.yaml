@@ -3,7 +3,7 @@ name: horsies-pgbouncer-tests
 services:
   postgres:
     # Postgres 18.4 amd64 manifest. The tag documents the major; the digest pins it.
-    image: public.ecr.aws/docker/library/postgres:18@sha256:bfae840554bdbd4e9f8d097d8e23ffda8aac82866e04ea0d6bc09647234dd359
+    image: docker.io/library/postgres:18@sha256:bfae840554bdbd4e9f8d097d8e23ffda8aac82866e04ea0d6bc09647234dd359
     platform: linux/amd64
     environment:
       POSTGRES_USER: postgres
