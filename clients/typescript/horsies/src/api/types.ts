@@ -2144,9 +2144,9 @@ export interface EventAtPosition<E> {
 // =====================================================================================================================
 
 /** The `MAYBE_…` of a send, start, signal or rerun. `app.repeat` repairs it, because it keeps the run id. The same call
- * again repairs a `MAYBE_KEYED_…` too
- * (`MAYBE_APPLIED`, `MAYBE_SCHEDULE_CREATED`, `MAYBE_FIRED` and `MAYBE_SIGNALED_OR_STARTED` are not `Repeatable`). `O`: the
- * outcome that the repeat gives. `toText()` stores it (it holds the input of the call: store it as private data).
+ * again repairs a `MAYBE_KEYED_…` too. `MAYBE_APPLIED`, `MAYBE_SCHEDULE_CREATED`, `MAYBE_FIRED` and the
+ * `MAYBE_SIGNALED_OR_STARTED` of a call with a `dedupKey` are not `Repeatable`. `O`: the outcome that the repeat gives.
+ * `toText()` stores it (it holds the input of the call: store it as private data).
  * Each repeatable `MAYBE_…` carries the outcome type of its repeat as a phantom, so one `app.repeat`
  * signature gives the exact outcome of each verb. */
 export interface Repeatable<O> {
@@ -4685,7 +4685,8 @@ export interface WriteCalls<Self extends WriteCaller> {
     input: NoInfer<I>,
     options?: SendOptions,
   ): Promise<SendOutcome<TaskRunRef<I, O, E>> | LostClaimOf<Self, NotSent<AttemptLostClaim>>>;
-  /** Sends a task run with a key: `KEY_CONFLICT` is one more outcome, and a lost reply is repaired by the same call. */
+  /** Sends a task run with a key: `KEY_CONFLICT` is one more outcome, and the same call again or `repeat` repairs a lost
+   * reply. */
   sendKeyed<I, O, E>(
     task: TaskDefinition<I, O, E>,
     input: NoInfer<I>,
@@ -4779,10 +4780,11 @@ export interface WriteCalls<Self extends WriteCaller> {
   workflowRun(id: WorkflowRunId): Promise<Found<EncodedWorkflowRunRef> | NotRead<WorkflowRunReadReason>>;
   /** One read of the latest value that another run published under this name. */
   published<V>(run: AnyRunRef, published: PublishedValue<V>): Promise<PublishedReadOutcome<V>>;
-  /** Repairs a lost send, start, signal or rerun that had no key, and a lost `signalOrStart` that had no `dedupKey`
-   * (`LostReply<"ONLY_AS_REPEAT">`): it gives the first call if it committed, else it applies the same request now, with
-   * the same run id. A lost write with a key, or with a `dedupKey`, is repaired by the same call again, so the type
-   * refuses it here; so is the `MAYBE_…` of a command, a schedule create and a schedule fire (see each outcome). */
+  /** Repairs a lost send, start, signal or rerun, and a lost `signalOrStart` that had no `dedupKey`: it gives the first
+   * call if it committed, else it applies the same request now, with the same run id. The same call again repairs a
+   * `MAYBE_KEYED_…` too, and the repeat of one can name the run of another call. The type refuses a lost
+   * `signalOrStart` with a `dedupKey` and the `MAYBE_…` of a command, a schedule create and a schedule fire: the same
+   * call again repairs them (see each outcome). */
   repeat<O extends RepeatOutcomeFor<Self>>(maybe: Repeatable<O>): Promise<O | LostClaimOf<Self, LostClaimOfRepeat<O>>>;
 }
 
@@ -6231,7 +6233,8 @@ export interface Horsies extends WriteCalls<"APP">, RunCommands<"APP"> {
     options: CommandOptions,
   ): Promise<WorkflowRerunOutcome<DurableRunRef<I, O, E>>>;
   rerun<I, O>(source: GraphRunRef<I, O>, options: CommandOptions): Promise<WorkflowRerunOutcome<GraphRunRef<I, O>>>;
-  /** A rerun with a key: `KEY_CONFLICT` is one more outcome, and a lost reply is repaired by the same call. */
+  /** A rerun with a key: `KEY_CONFLICT` is one more outcome, and the same call again or `repeat` repairs a lost
+   * reply. */
   rerunKeyed<I, O, E>(
     source: TaskRunRef<I, O, E>,
     options: CommandOptions & { readonly key: Once },
