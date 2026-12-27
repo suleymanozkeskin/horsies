@@ -21,6 +21,16 @@ from horsies._catalog.catalog import (
     WorkflowCommand as WorkflowCommand,
     WorkflowRunStateCode as WorkflowRunStateCode,
 )
+from horsies._codes import (
+    ChildEndCancel,
+    ChildEndDeadline,
+    ChildEndFailure,
+    NodeEndCancel,
+    NodeEndDeadline,
+    NodeEndFailure,
+    SignalWaitEndCancel,
+    SignalWaitEndFailure,
+)
 from horsies._outcomes import Completed, Err, NotCompleted, Ok, SubjectNotEnded
 from horsies._reasons import (
     BuiltInCode as BuiltInCode,
@@ -45,17 +55,7 @@ from horsies.core.text_refusal import stored_text_refusal
 
 if TYPE_CHECKING:
     from horsies._definitions import Retention, Task, WorkflowDefinition
-    from horsies._codes import (
-        ChildEndCancel,
-        ChildEndDeadline,
-        ChildEndFailure,
-        NodeEndCancel,
-        NodeEndDeadline,
-        NodeEndFailure,
-        ParseInvalid,
-        SignalWaitEndCancel,
-        SignalWaitEndFailure,
-    )
+    from horsies._codes import ParseInvalid
     from horsies._reasons import ValueErased
 
 
