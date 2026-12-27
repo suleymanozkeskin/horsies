@@ -110,6 +110,10 @@ pub(crate) struct WebState {
     pub fleet: Arc<FleetReads>,
     /// The due work of the last 15 minutes. It counts from the first request on.
     pub due_history: Arc<DueHistory>,
+    /// Weak cache of the connected handle after the first successful connect,
+    /// avoiding a `tokio::spawn` per HTTP request while never extending the
+    /// lifetime of `Connected` across `client.close()`.
+    pub connected_cache: Arc<std::sync::OnceLock<std::sync::Weak<Connected>>>,
 }
 
 /// The call whose refusals are the refusals of a connect (`DeployError |
@@ -125,6 +129,15 @@ impl WebState {
     /// A defect of the connect unwinds, except a ledger row that does not
     /// read back, which is [`Err`] with the answer for it.
     pub(crate) async fn connect_refusal(&self) -> Result<Arc<Connected>, GateRefusal> {
+        if !self.client.is_closed() {
+            if let Some(connected) = self
+                .connected_cache
+                .get()
+                .and_then(std::sync::Weak::upgrade)
+            {
+                return Ok(connected);
+            }
+        }
         let client = Arc::clone(&self.client);
         let joined = tokio::spawn(async move {
             client
@@ -139,7 +152,10 @@ impl WebState {
         })
         .await;
         match joined {
-            Ok(Ok(connected)) => Ok(connected),
+            Ok(Ok(connected)) => {
+                let _ = self.connected_cache.set(Arc::downgrade(&connected));
+                Ok(connected)
+            }
             Ok(Err(refusal)) => Err(GateRefusal::Refused(refusal)),
             Err(failed) => Err(GateRefusal::Defect(gate_failure(failed))),
         }

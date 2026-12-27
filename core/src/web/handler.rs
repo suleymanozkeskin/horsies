@@ -292,6 +292,7 @@ impl WebHandler {
             sequencer_watch: Arc::default(),
             fleet: Arc::default(),
             due_history: Arc::default(),
+            connected_cache: Arc::default(),
         }
     }
 
