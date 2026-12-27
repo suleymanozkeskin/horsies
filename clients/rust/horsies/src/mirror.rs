@@ -12,6 +12,8 @@ pub const PROCESS_LOSS_CODES: &[BuiltInCode] = &[
     BuiltInCode::AttemptLostAtWorkerShutdown,
     BuiltInCode::AttemptLostSeatLeaseExpired,
     BuiltInCode::AttemptLostSeatDefect,
+    BuiltInCode::AttemptLostSeatStartTimedOut,
+    BuiltInCode::AttemptLostSeatStartFailed,
     BuiltInCode::NeighbourBlockedLoop,
     BuiltInCode::NeighbourStuck,
 ];
@@ -973,6 +975,12 @@ pub(crate) fn built_in_code_to_core(value: BuiltInCode) -> horsies_core::catalog
         BuiltInCode::AttemptLostSeatDefect => {
             horsies_core::catalog::BuiltInCode::AttemptLostSeatDefect
         }
+        BuiltInCode::AttemptLostSeatStartTimedOut => {
+            horsies_core::catalog::BuiltInCode::AttemptLostSeatStartTimedOut
+        }
+        BuiltInCode::AttemptLostSeatStartFailed => {
+            horsies_core::catalog::BuiltInCode::AttemptLostSeatStartFailed
+        }
         BuiltInCode::NeighbourBlockedLoop => {
             horsies_core::catalog::BuiltInCode::NeighbourBlockedLoop
         }
@@ -1070,6 +1078,12 @@ pub(crate) fn built_in_code_of_core(value: horsies_core::catalog::BuiltInCode) -
         }
         horsies_core::catalog::BuiltInCode::AttemptLostSeatDefect => {
             BuiltInCode::AttemptLostSeatDefect
+        }
+        horsies_core::catalog::BuiltInCode::AttemptLostSeatStartTimedOut => {
+            BuiltInCode::AttemptLostSeatStartTimedOut
+        }
+        horsies_core::catalog::BuiltInCode::AttemptLostSeatStartFailed => {
+            BuiltInCode::AttemptLostSeatStartFailed
         }
         horsies_core::catalog::BuiltInCode::NeighbourBlockedLoop => {
             BuiltInCode::NeighbourBlockedLoop
@@ -3274,6 +3288,8 @@ pub(crate) fn reason_code_to_core(value: ReasonCode) -> Option<horsies_core::ref
         ReasonCode::AttemptLostAtWorkerShutdown => None,
         ReasonCode::AttemptLostSeatLeaseExpired => None,
         ReasonCode::AttemptLostSeatDefect => None,
+        ReasonCode::AttemptLostSeatStartTimedOut => None,
+        ReasonCode::AttemptLostSeatStartFailed => None,
         ReasonCode::NeighbourBlockedLoop => None,
         ReasonCode::NeighbourStuck => None,
         ReasonCode::TaskBlockedEventLoop => None,

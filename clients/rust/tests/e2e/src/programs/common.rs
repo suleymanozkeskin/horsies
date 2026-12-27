@@ -18,7 +18,7 @@ use crate::liveness::{
 /// The process-loss codes that a step retries when the scenario says it retries a loss: the whole crash family, as
 /// `horsies check` requires of a policy that retries a crash (a certain crash retry without the loss codes). It is
 /// `PROCESS_LOSS_CODES` and `AttemptCrashedItsChildProcess`, which `PROCESS_LOSS_CODES` does not hold.
-pub const LOSS_CODES: [BuiltInCode; 9] = [
+pub const LOSS_CODES: [BuiltInCode; 11] = [
     BuiltInCode::AttemptLostWithWorker,
     BuiltInCode::AttemptCrashedItsChildProcess,
     BuiltInCode::AttemptLostWithSharedChildProcess,
@@ -26,6 +26,8 @@ pub const LOSS_CODES: [BuiltInCode; 9] = [
     BuiltInCode::AttemptLostAtWorkerShutdown,
     BuiltInCode::AttemptLostSeatLeaseExpired,
     BuiltInCode::AttemptLostSeatDefect,
+    BuiltInCode::AttemptLostSeatStartTimedOut,
+    BuiltInCode::AttemptLostSeatStartFailed,
     BuiltInCode::NeighbourBlockedLoop,
     BuiltInCode::NeighbourStuck,
 ];
