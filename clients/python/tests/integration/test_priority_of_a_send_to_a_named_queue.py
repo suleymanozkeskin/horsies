@@ -35,10 +35,13 @@ async def bulk_work(attempt: horsies.AsyncAttempt, number: int) -> horsies.TaskR
     'named_queue_sender', version=1, execution=horsies.Execution.SHARED, deadline=timedelta(hours=1), retention=WEEK
 )
 async def sender(ctx: horsies.AsyncWorkflowContext, number: int) -> horsies.WorkflowResult[list[str]]:
-    """Sends `work` to `BULK`, with no key and with `KEY`: the ids of the two runs, or the outcome of a send that is not made."""
+    """Sends `work` to `BULK`, with no key and with `KEY`: the id of the run that the plain send made and the id of the run
+    that an equal keyed send made before, or the outcome of a send that answers something else."""
     plain = await ctx.send(work, number, queue=BULK)
     keyed = await ctx.send_keyed(work, number, key=KEY, queue=BULK)
-    return horsies.Ok([outcome.run.id.to_text() if isinstance(outcome, horsies.Sent) else repr(outcome) for outcome in (plain, keyed)])
+    of_plain = plain.run.id.to_text() if isinstance(plain, horsies.Sent) else repr(plain)
+    of_keyed = keyed.run.id.to_text() if isinstance(keyed, horsies.AlreadySent) else repr(keyed)
+    return horsies.Ok([of_plain, of_keyed])
 
 
 DEFINITIONS = horsies.Definitions(tasks=(work, bulk_work), workflows=(sender,))
