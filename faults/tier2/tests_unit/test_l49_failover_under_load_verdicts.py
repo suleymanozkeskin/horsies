@@ -2660,3 +2660,11 @@ def test_count_fill_releases_every_end_in_waves_of_four() -> None:
 def test_ends_that_are_never_held_are_all_released_when_the_time_is_over() -> None:
     released, _ = _release(L49Variant.BYTES_FILL, 8, held_after_samples=1_000_000_000, wait_s=0.05)
     assert len(set(released)) == 16
+
+
+def test_past_span_releases_its_large_ends_through_the_waves_of_bytes_fill() -> None:
+    row = (REPO_ROOT / 'faults/tier2/tests/test_l49_failover_under_load.py').read_text(encoding='utf-8')
+    past_span = row[row.index("@pytest.mark.fault_row('L49-past-span')"):]
+    assert past_span.count('release_waves_when_held(') == 1
+    assert past_span.count('l49_release_waves(\n                        L49Variant.BYTES_FILL') == 1
+    assert past_span.count('str(bounds.bytes_variant_payload_bytes)') == 1, 'no large end is released outside the waves'

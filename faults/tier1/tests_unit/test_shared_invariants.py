@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
+from collections.abc import Iterator
+from typing import Any, cast
+
+import psycopg
 import pytest
 
 from faults.tier1.harness.invariants import (
@@ -11,6 +16,7 @@ from faults.tier1.harness.invariants import (
     TaskAttemptRow,
     WorkerExitObservation,
     WorkflowStateRow,
+    _read_inv7_facts,
     check_worker_exits,
     evaluate_inv1_task_ends,
     evaluate_inv2_attempts,
@@ -280,3 +286,61 @@ def test_inv5_rejects_old_and_newer_undocumented_worker_exit_codes(bad: int) -> 
     assert check_worker_exits(
         (WorkerExitObservation('worker', bad, ExitExpectation.CLEAN_OR_FAIL_CLOSED),),
     )
+
+
+class _FeedDatabase:
+    """A feed to which a sequencer adds the events of one transaction after each statement of the reader.
+
+    As in PostgreSQL, a statement outside a transaction, or under READ COMMITTED, sees the last commit. Under REPEATABLE
+    READ every statement sees what the first one saw.
+    """
+
+    def __init__(self) -> None:
+        self.committed_events = 14
+        self.repeatable_read = False
+        self.snapshot: int | None = None
+        self.rows: list[dict[str, int]] = []
+
+    @property
+    def connection(self) -> _FeedDatabase:
+        return self
+
+    @contextlib.contextmanager
+    def transaction(self) -> Iterator[None]:
+        yield
+        self.repeatable_read = False
+        self.snapshot = None
+
+    def execute(self, sql: str, params: tuple[int, int] | None = None) -> None:
+        if sql.startswith('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ'):
+            self.repeatable_read = True
+            return
+        if self.repeatable_read and self.snapshot is None:
+            self.snapshot = self.committed_events
+        seen = self.committed_events if self.snapshot is None else self.snapshot
+        self.committed_events += 2
+        if 'horsies_feed_counter' in sql:
+            self.rows = [{'dropped_below': 1, 'next_position': seen + 1}]
+        elif 'outside_count' in sql:
+            assert params is not None
+            outside = sum(not params[0] <= position < params[1] for position in range(1, seen + 1))
+            self.rows = [{'total_count': seen, 'min_position': 1, 'max_position': seen, 'outside_count': outside}]
+        elif 'distinct_xacts' in sql:
+            self.rows = [{'distinct_xacts': seen // 2}]
+        else:
+            assert 'AS groups' in sql, sql
+            self.rows = [{'groups': seen // 2}]
+
+    def fetchall(self) -> list[dict[str, int]]:
+        return self.rows
+
+    def fetchone(self) -> dict[str, int] | None:
+        return self.rows[0] if self.rows else None
+
+
+def test_inv7_reads_the_counter_and_the_events_of_one_moment() -> None:
+    database = _FeedDatabase()
+    facts = _read_inv7_facts(cast('psycopg.Cursor[Any]', database))
+    assert evaluate_inv7_feed_density(facts) == []
+    assert facts.position_count == 14
+    assert database.committed_events > 14, 'the sequencer added events between the statements'
