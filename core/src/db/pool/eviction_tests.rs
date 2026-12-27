@@ -110,6 +110,7 @@ fn pool_on(database: &TestDatabase, protocol: StatementProtocol) -> CorePool {
             checkout_wait: CHECKOUT_WAIT,
             idle_ping: IdlePing::Off,
             max_age: ConnectionAge::Unlimited,
+            idle_close: crate::db::IdleClose::Never,
             protocol,
         },
         Arc::new(connect),

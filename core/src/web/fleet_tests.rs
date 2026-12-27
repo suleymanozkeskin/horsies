@@ -301,6 +301,7 @@ async fn a_statement_past_its_timeout_fails_its_query_alone() {
             checkout_wait: Duration::from_secs(2),
             idle_ping: IdlePing::Off,
             max_age: ConnectionAge::Unlimited,
+            idle_close: crate::db::IdleClose::Never,
             protocol: StatementProtocol::PreparedPerConnection,
         },
         Arc::new(connect),

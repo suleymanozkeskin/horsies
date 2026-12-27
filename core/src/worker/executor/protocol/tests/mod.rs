@@ -509,7 +509,7 @@ fn the_init_frame_of_a_host_child() {
                 r#""database":{"database_url":"postgresql://u@h/db","#,
                 r#""connection":{"tcp_keepalives":{"kind":"on","idle_seconds":30,"#,
                 r#""interval_seconds":10,"probes":3},"tcp_user_timeout":{"kind":"after","#,
-                r#""microseconds":30000000},"server_sessions":{"kind":"kept"}}},"#,
+                r#""microseconds":30000000},"pool_idle_close":{"kind":"after","microseconds":600000000},"server_sessions":{"kind":"kept"}}},"#,
                 r#""process_name":"horsies-child","#,
                 r#""child_kind":{"kind":"isolated","pool":{"min_size":0,"max_size":1,"#,
                 r#""check":true}},"#,
@@ -567,7 +567,7 @@ fn the_init_frame_of_a_python_child() {
                 r#""log_level":"warning","database":{"database_url":"postgresql://u@h/db","#,
                 r#""connection":{"tcp_keepalives":{"kind":"on","idle_seconds":30,"#,
                 r#""interval_seconds":10,"probes":3},"tcp_user_timeout":{"kind":"after","#,
-                r#""microseconds":30000000},"server_sessions":{"kind":"kept"}}},"#,
+                r#""microseconds":30000000},"pool_idle_close":{"kind":"after","microseconds":600000000},"server_sessions":{"kind":"kept"}}},"#,
                 r#""process_name":"horsies-child","child_kind":{"kind":"shared_async","#,
                 r#""seats":100,"pool":{"min_size":0,"max_size":1,"check":true},"#,
                 r#""executor_threads":32,"max_drain_time_micros":15000000,"#,
@@ -623,7 +623,7 @@ fn shared_thread_init_bytes(recycle_above: Option<&str>) -> Vec<u8> {
                 r#""database":{{"database_url":"postgresql://u@h/db","#,
                 r#""connection":{{"tcp_keepalives":{{"kind":"on","idle_seconds":30,"#,
                 r#""interval_seconds":10,"probes":3}},"tcp_user_timeout":{{"kind":"after","#,
-                r#""microseconds":30000000}},"server_sessions":{{"kind":"kept"}}}}}},"#,
+                r#""microseconds":30000000}},"pool_idle_close":{{"kind":"after","microseconds":600000000}},"server_sessions":{{"kind":"kept"}}}}}},"#,
                 r#""process_name":"horsies-child","child_kind":{{"kind":"shared_thread","#,
                 r#""seats":4,"pool":{{"min_size":0,"max_size":1,"check":true}}"#,
                 r#"{limit},"max_drain_time_micros":15000000,"#,
@@ -682,6 +682,7 @@ fn transaction_mode_connection() -> ChildConnection {
     ChildConnection {
         tcp_keepalives: TcpKeepalivesConfig::Off,
         tcp_user_timeout: TcpUserTimeoutConfig::SystemDefault,
+        pool_idle_close: crate::manifest::PoolIdleClose::Never,
         server_sessions: ServerSessions::PgBouncerTransactionMode {
             session_database_url: DatabaseUrl::new("postgresql://u@direct/db".to_owned()),
         },
@@ -720,7 +721,7 @@ fn the_init_frame_carries_keepalives_off_and_transaction_mode() {
                 r#""database":{"database_url":"postgresql://u@pooler/db","#,
                 r#""connection":{"tcp_keepalives":{"kind":"off"},"#,
                 r#""tcp_user_timeout":{"kind":"system_default"},"#,
-                r#""server_sessions":{"kind":"pgbouncer_transaction_mode","#,
+                r#""pool_idle_close":{"kind":"never"},"server_sessions":{"kind":"pgbouncer_transaction_mode","#,
                 r#""session_database_url":"postgresql://u@direct/db"}}},"#,
                 r#""process_name":"horsies-child","#,
                 r#""child_kind":{"kind":"isolated","pool":{"min_size":0,"max_size":1,"#,
@@ -743,6 +744,7 @@ fn the_init_frame_carries_keepalive_values_and_a_user_timeout() {
         tcp_user_timeout: TcpUserTimeoutConfig::After {
             microseconds: TcpUserTimeoutMicros::try_from(1_500_000_u64).unwrap(),
         },
+        pool_idle_close: crate::manifest::PoolIdleClose::after_micros(90_000_000),
         server_sessions: ServerSessions::Kept,
     };
     let bytes = encode_parent_frame(&ParentFrame::Init(init_with(connection.clone())))
@@ -753,7 +755,7 @@ fn the_init_frame_carries_keepalive_values_and_a_user_timeout() {
         text.contains(concat!(
             r#""connection":{"tcp_keepalives":{"kind":"on","idle_seconds":45,"#,
             r#""interval_seconds":7,"probes":5},"tcp_user_timeout":{"kind":"after","#,
-            r#""microseconds":1500000},"server_sessions":{"kind":"kept"}}"#,
+            r#""microseconds":1500000},"pool_idle_close":{"kind":"after","microseconds":90000000},"server_sessions":{"kind":"kept"}}"#,
         )),
         "{text}"
     );
@@ -786,19 +788,19 @@ fn a_keepalive_value_outside_its_bounds_is_refused() {
     for (key, connection) in [
         (
             "database.connection.tcp_keepalives.probes",
-            r#"{"tcp_keepalives":{"kind":"on","idle_seconds":30,"interval_seconds":10,"probes":0},"tcp_user_timeout":{"kind":"system_default"},"server_sessions":{"kind":"kept"}}"#,
+            r#"{"tcp_keepalives":{"kind":"on","idle_seconds":30,"interval_seconds":10,"probes":0},"tcp_user_timeout":{"kind":"system_default"},"pool_idle_close":{"kind":"never"},"server_sessions":{"kind":"kept"}}"#,
         ),
         (
             "database.connection.tcp_keepalives.idle_seconds",
-            r#"{"tcp_keepalives":{"kind":"on","idle_seconds":32768,"interval_seconds":10,"probes":3},"tcp_user_timeout":{"kind":"system_default"},"server_sessions":{"kind":"kept"}}"#,
+            r#"{"tcp_keepalives":{"kind":"on","idle_seconds":32768,"interval_seconds":10,"probes":3},"tcp_user_timeout":{"kind":"system_default"},"pool_idle_close":{"kind":"never"},"server_sessions":{"kind":"kept"}}"#,
         ),
         (
             "database.connection.tcp_user_timeout.microseconds",
-            r#"{"tcp_keepalives":{"kind":"off"},"tcp_user_timeout":{"kind":"after","microseconds":0},"server_sessions":{"kind":"kept"}}"#,
+            r#"{"tcp_keepalives":{"kind":"off"},"tcp_user_timeout":{"kind":"after","microseconds":0},"pool_idle_close":{"kind":"never"},"server_sessions":{"kind":"kept"}}"#,
         ),
         (
             "database.connection.tcp_user_timeout.microseconds",
-            r#"{"tcp_keepalives":{"kind":"off"},"tcp_user_timeout":{"kind":"after","microseconds":2147483647001},"server_sessions":{"kind":"kept"}}"#,
+            r#"{"tcp_keepalives":{"kind":"off"},"tcp_user_timeout":{"kind":"after","microseconds":2147483647001},"pool_idle_close":{"kind":"never"},"server_sessions":{"kind":"kept"}}"#,
         ),
     ] {
         assert_eq!(
@@ -835,7 +837,7 @@ fn an_init_frame_without_its_connection_settings_is_refused() {
 fn transaction_mode_without_its_session_url_is_refused() {
     let connection = concat!(
         r#"{"tcp_keepalives":{"kind":"off"},"tcp_user_timeout":{"kind":"system_default"},"#,
-        r#""server_sessions":{"kind":"pgbouncer_transaction_mode"}}"#,
+        r#""pool_idle_close":{"kind":"never"},"server_sessions":{"kind":"pgbouncer_transaction_mode"}}"#,
     );
     assert_eq!(
         malformed_parent(&init_bytes_with_connection(connection)),
@@ -855,6 +857,7 @@ fn the_connection_of_a_config_is_its_tcp_settings_and_server_sessions() {
         PostgresConfig::from_pgbouncer_urls("postgresql://u@pooler/db", "postgresql://u@direct/db");
     config.tcp_keepalives = crate::core::config::TcpKeepalivesConfig::Off;
     config.tcp_user_timeout = crate::core::config::TcpUserTimeoutConfig::SystemDefault;
+    config.pool_idle_close = crate::manifest::PoolIdleClose::Never;
     assert_eq!(
         ChildConnection::of_config(&config),
         Ok(transaction_mode_connection()),

@@ -114,6 +114,7 @@ pub struct DatabaseManifest {
     /// no connection is free.
     pub pool_timeout_micros: WholeMicroseconds,
     pub pool_recycle: PoolRecycle,
+    pub pool_idle_close: PoolIdleClose,
     /// Log every statement through the log bridge.
     pub echo: bool,
     /// TCP keepalives of every core connection.
@@ -296,6 +297,35 @@ impl PoolRecycle {
     }
 }
 
+/// When a pool closes a connection that no checkout takes: never, or after a
+/// wait.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+)]
+#[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
+pub enum PoolIdleClose {
+    /// An idle connection stays open.
+    #[serde(deserialize_with = "no_member_after_the_tag")]
+    Never,
+    /// A connection that waited in the pool for `microseconds` is closed, down
+    /// to the connections that the pool keeps open.
+    AfterMicroseconds { microseconds: WholeMicroseconds },
+}
+
+impl PoolIdleClose {
+    pub const fn after_micros(microseconds: u64) -> Self {
+        Self::AfterMicroseconds {
+            microseconds: WholeMicroseconds::from_micros(microseconds),
+        }
+    }
+
+    pub const fn after_seconds(seconds: u32) -> Self {
+        Self::AfterMicroseconds {
+            microseconds: WholeMicroseconds::from_secs(seconds),
+        }
+    }
+}
+
 impl ManifestValue for WholeMicroseconds {
     const VALUE_TYPE: ValueType = ValueType::Int(IntBound {
         name: "WHOLE_MICROSECONDS",
@@ -340,6 +370,7 @@ impl DatabaseManifest {
             retain_rerun_input_default,
             pool_timeout: self.pool_timeout_micros,
             pool_recycle: self.pool_recycle,
+            pool_idle_close: self.pool_idle_close,
             echo: self.echo,
             tcp_keepalives: self.tcp_keepalives.into(),
             tcp_user_timeout: self.tcp_user_timeout.into(),
@@ -413,6 +444,7 @@ mod tests {
                     "max_overflow": 30,
                     "pool_timeout_micros": 30000000,
                     "pool_recycle": {{"kind": "AFTER_MICROSECONDS", "microseconds": 1800000000}},
+                    "pool_idle_close": {{"kind": "AFTER_MICROSECONDS", "microseconds": 600000000}},
                     "echo": false,
                     "tcp_keepalives": {{
                         "kind": "ON",
@@ -681,6 +713,22 @@ mod tests {
         assert_eq!(
             database_config("pool_recycle", r#"{"kind": "NEVER"}"#).pool_recycle,
             PoolRecycle::Never
+        );
+    }
+
+    #[test]
+    fn the_idle_close_of_a_pool_reaches_the_broker_config() {
+        assert_eq!(
+            database_config("pool_idle_close", r#"{"kind": "NEVER"}"#).pool_idle_close,
+            PoolIdleClose::Never
+        );
+        assert_eq!(
+            database_config(
+                "pool_idle_close",
+                r#"{"kind": "AFTER_MICROSECONDS", "microseconds": 90000000}"#
+            )
+            .pool_idle_close,
+            PoolIdleClose::after_seconds(90)
         );
     }
 

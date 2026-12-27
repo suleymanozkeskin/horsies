@@ -16,9 +16,9 @@ use uuid::Uuid;
 use horsies_core::db::{
     parse_connection_url, ChannelName, CheckoutClass, ConnectPlan, ConnectPurpose, ConnectionAge,
     ConnectionEnvironment, CorePool, DatabasePassword, EnvironmentPassword, HomeDirectory,
-    IdlePing, Listener, ListenerClose, ParameterType, PayloadEvent, PayloadSubscription, PoolPlan,
-    PoolRole, PoolSizing, QueueCapacity, Reserve, StatementProtocol, TypedStatement, WorkDeadline,
-    DEFAULT_SOCKET_SETTINGS,
+    IdleClose, IdlePing, Listener, ListenerClose, ParameterType, PayloadEvent, PayloadSubscription,
+    PoolPlan, PoolRole, PoolSizing, QueueCapacity, Reserve, StatementProtocol, TypedStatement,
+    WorkDeadline, DEFAULT_SOCKET_SETTINGS,
 };
 
 /// The time a test gives one unit of work on a healthy test database.
@@ -101,6 +101,7 @@ impl ListenerDatabase {
                 checkout_wait: Duration::from_millis(500),
                 idle_ping: IdlePing::AfterIdle(Duration::ZERO),
                 max_age: ConnectionAge::Unlimited,
+                idle_close: IdleClose::Never,
                 protocol: StatementProtocol::UnnamedOnly,
             },
             load_plan(&url),

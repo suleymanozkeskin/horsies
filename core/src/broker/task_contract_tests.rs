@@ -137,6 +137,7 @@ fn single_conn_pool(url: &str, checkout_wait: Duration) -> CorePool {
         checkout_wait,
         idle_ping: IdlePing::Off,
         max_age: ConnectionAge::Unlimited,
+        idle_close: crate::db::IdleClose::Never,
         protocol: StatementProtocol::PreparedPerConnection,
     };
     CorePool::on_checkout_runtime(plan, Arc::new(connect))
