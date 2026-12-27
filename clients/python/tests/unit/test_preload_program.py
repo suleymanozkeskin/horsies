@@ -20,7 +20,7 @@ import textwrap
 import time
 from collections.abc import Generator
 from dataclasses import dataclass
-from typing import Final
+from typing import IO, Final
 
 import pytest
 
@@ -44,6 +44,25 @@ from horsies.core.worker import preload_main
 preload_main._read_init_frame = lambda sock: preload_main.InitRead()
 preload_main.main(sys.argv[1:])
 """
+
+# `time.sleep` as Python has it where libfaketime shifts the wall clock: the kernel refuses its end time.
+_PROGRAM_WHOSE_SLEEP_IS_REFUSED: Final = (
+    """
+import errno, os, time
+def refused(seconds):
+    raise OSError(errno.EINVAL, os.strerror(errno.EINVAL))
+time.sleep = refused
+"""
+    + _PROGRAM
+)
+
+# A first step of the forked child that fails, before the child runs its program.
+_PROGRAM_WHOSE_CHILD_CANNOT_START: Final = """
+from horsies.core.worker import preload_main
+def fails(worker_pid):
+    raise OSError('the first step of the child failed')
+preload_main._bind_to_worker = fails
+""" + _PROGRAM
 
 _CHILD_SCRIPT: Final = """
 import ctypes, gc, json, os, pathlib, signal, sys
@@ -105,16 +124,19 @@ def test_a_command_line_that_the_core_does_not_write_is_refused(words: list[str]
 
 
 @contextlib.contextmanager
-def _preload_process(words: list[str], mode: str) -> Generator[tuple[subprocess.Popen[bytes], socket.socket]]:
-    """The running program with `words` as its entry, and the worker's end of its socket. Its end is waited for."""
+def _preload_process(
+    words: list[str], mode: str, *, program: str = _PROGRAM, stderr: IO[bytes] | None = None
+) -> Generator[tuple[subprocess.Popen[bytes], socket.socket]]:
+    """The running `program` with `words` as its entry, and the worker's end of its socket. Its end is waited for."""
     worker_end, preload_end = socket.socketpair()
     with worker_end:
         worker_end.settimeout(WAIT_SECONDS)
         with preload_end:
             process = subprocess.Popen(
-                [sys.executable, '-c', _PROGRAM, *words, str(preload_end.fileno()), str(os.getpid()), mode],
+                [sys.executable, '-c', program, *words, str(preload_end.fileno()), str(os.getpid()), mode],
                 pass_fds=(preload_end.fileno(),),
                 stdin=subprocess.DEVNULL,
+                stderr=stderr,
                 env={**os.environ, APP_LOCATOR_VARIABLE: 'a.locator:of_the_environment'},
                 cwd=_PY_ROOT,
             )
@@ -262,3 +284,43 @@ def test_each_child_holds_its_own_socket_alone_and_runs_the_program_with_its_own
         assert len(facts.sockets) == 1, facts.sockets
         assert facts.argv == forked.argv
         assert facts.locator is None
+
+
+def _exit_code_and_errors_of_a_child(folder: pathlib.Path, program: str) -> tuple[int, str]:
+    """Forks one child of `program` that runs the child script, and gives its exit code and the standard error."""
+    script = folder / 'child.py'
+    script.write_text(_CHILD_SCRIPT.format(variable=APP_LOCATOR_VARIABLE), encoding='utf-8')
+    errors = folder / 'errors.txt'
+    _set_subreaper(True)
+    try:
+        with (
+            errors.open('wb') as stderr,
+            _preload_process(['script', str(script), str(folder)], 'library', program=program, stderr=stderr) as (
+                process,
+                worker_end,
+            ),
+        ):
+            assert worker_end.recv(65536) == _core.encode_preload_ready(process.pid)
+            _fork_one(worker_end)
+        assert process.returncode == 0
+        # The preload process is reaped above, so the one child that is left is the forked one.
+        _, status = os.waitpid(-1, 0)
+    finally:
+        _set_subreaper(False)
+    return os.waitstatus_to_exitcode(status), errors.read_text(encoding='utf-8')
+
+
+@linux_only
+def test_a_child_reaches_its_program_where_time_sleep_is_refused(tmp_path: pathlib.Path) -> None:
+    exit_code, errors = _exit_code_and_errors_of_a_child(tmp_path, _PROGRAM_WHOSE_SLEEP_IS_REFUSED)
+    assert len(list(tmp_path.glob('*.json'))) == 1, errors
+    # The program ends before `app.serve()`, which is a failed boot.
+    assert exit_code == _core.protocol_numbers().boot_failed_exit_code, errors
+
+
+@linux_only
+def test_a_child_that_fails_before_its_program_ends_with_1_and_names_the_cause(tmp_path: pathlib.Path) -> None:
+    exit_code, errors = _exit_code_and_errors_of_a_child(tmp_path, _PROGRAM_WHOSE_CHILD_CANNOT_START)
+    assert exit_code == 1
+    assert 'OSError: the first step of the child failed' in errors
+    assert not list(tmp_path.glob('*.json'))
