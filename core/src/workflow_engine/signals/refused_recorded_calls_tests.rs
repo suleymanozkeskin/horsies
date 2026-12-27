@@ -30,8 +30,8 @@ use crate::core::history::identity::uuid7::mint_workflow_id;
 use crate::core::task::send_types::SendOnce;
 use crate::core::value_codec::{CodecContext, CodecRole};
 use crate::workflow_engine::durable::recorded_calls::{
-    DurableSignalOrStartRequest, RecordedRunRefusal, RecordedSignalOrStart,
-    RecordedSignalOrStartRefusal,
+    DurableSignalOrStartRequest, RecordedSignalOrStart, RecordedSignalOrStartRefusal,
+    RecordedStartWithSignalRefusal,
 };
 use crate::workflow_engine::durable::{
     run_durable_wake_up, DurableBodyError, DurableBodyResult, DurableContext, DurableRunOptions,
@@ -191,7 +191,7 @@ async fn a_recorded_signal_or_start_that_a_full_run_limit_refuses_leaves_its_key
         matches!(
             answer,
             RecordedSignalOrStart::Refused(RecordedSignalOrStartRefusal::Start(
-                RecordedRunRefusal::RunLimitFull { max_open: 1, .. }
+                RecordedStartWithSignalRefusal::RunLimitFull { max_open: 1, .. }
             ))
         ),
         "got {answer:?}"

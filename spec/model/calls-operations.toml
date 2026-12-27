@@ -38,7 +38,7 @@ family = "command"
 targets = ["task", "durable", "graph"]
 blocking = true
 inputs = ["@schedule_body"]
-outcomes = ["Applied", "AlreadyInTargetState", { name = "NotApplied", reasons = ["ScheduleOwnedByCode", "ScheduleWasRemoved", "InvalidCall", "DeployError", "TransientError"] }, { name = "MaybeApplied", reasons = ["LostReply"] }]
+outcomes = ["Applied", { name = "NotApplied", reasons = ["ScheduleOwnedByCode", "ScheduleWasRemoved", "InvalidCall", "DeployError", "TransientError"] }, { name = "MaybeApplied", reasons = ["LostReply"] }]
 lost_reply = "SAME_CALL_READS_THE_STATE"
 called_again = "After an applied first change: Applied (the call writes the same values again). After a first change that wrote nothing: Applied. Either way the schedule holds the values of the call after it."
 codes = ["schedule_change"]
@@ -51,7 +51,7 @@ name = "remove"
 family = "command"
 blocking = true
 inputs = [{ name = "name", type = "text" }, { name = "reason", type = "text" }]
-outcomes = ["Applied", "AlreadyInTargetState", { name = "NotApplied", reasons = ["ScheduleOwnedByCode", "ScheduleWasRemoved", "InvalidCall", "DeployError", "TransientError"] }, { name = "MaybeApplied", reasons = ["LostReply"] }]
+outcomes = ["Applied", { name = "NotApplied", reasons = ["ScheduleOwnedByCode", "ScheduleWasRemoved", "InvalidCall", "DeployError", "TransientError"] }, { name = "MaybeApplied", reasons = ["LostReply"] }]
 lost_reply = "SAME_CALL_READS_THE_STATE"
 called_again = "After an applied first remove: NotApplied(ScheduleWasRemoved). After a first remove that wrote nothing: Applied."
 codes = ["schedule_pause"]

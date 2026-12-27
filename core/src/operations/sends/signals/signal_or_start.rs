@@ -181,13 +181,12 @@ impl NoWaitOperation for SignalOrStartWorkflow {}
 impl CoreOperation for SignalOrStartWorkflow {
     const CALL: CallName = CallName::SignalOrStart;
 
-    /// `SignalOrStartError`: `KeyConflict`, `KeyRunEnding`,
+    /// `SignalOrStartError`: `KeyRunEnding`,
     /// `KeyRunEndedInsideWindow`, `KeyRunEndedKeyKeptForever`, `RunLimitFull`, `SignalBufferFull`,
     /// `SignalDedupKeyConflict`, `OutcomeUnknown`, `InvalidCall`,
     /// `DeployError`, `TransientError`.
     const REFUSALS: &'static [RefusalCode] = refusal_set![
         &[
-            RefusalCode::KeyConflict,
             RefusalCode::KeyRunEnding,
             RefusalCode::KeyRunEndedInsideWindow,
             RefusalCode::KeyRunEndedKeyKeptForever,

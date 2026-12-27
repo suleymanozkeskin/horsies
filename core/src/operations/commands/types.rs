@@ -303,6 +303,16 @@ pub enum CommandApplied {
     AlreadyInTargetState,
 }
 
+/// The answer of a command that always writes, also when it writes the values that
+/// the target holds already: the change and the removal of a schedule. It has no
+/// "already in its state" answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CommandCommitted {
+    /// When a copy of the command committed.
+    pub applied_at: DateTime<Utc>,
+    pub repeat: AppliedByRepeat,
+}
+
 /// Whether the call that answered committed the command, or found it
 /// committed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

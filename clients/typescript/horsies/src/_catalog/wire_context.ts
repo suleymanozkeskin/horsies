@@ -2051,40 +2051,6 @@ export interface CtxSignalOrStartAnsRefusedRefusalSignal {
   readonly refusal: CtxSignalOrStartAnsRefusedRefusalSignalRefusal;
 }
 
-export interface CtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflictExistingOpen {
-  readonly kind: "open";
-}
-
-export interface CtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflictExistingEndedKeptForever {
-  readonly kind: "forever";
-}
-
-export interface CtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflictExistingEndedKeptUntil {
-  readonly kind: "until";
-  readonly atMicros: number;
-}
-
-export type CtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflictExistingEndedKept =
-  | CtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflictExistingEndedKeptForever
-  | CtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflictExistingEndedKeptUntil;
-
-export interface CtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflictExistingEnded {
-  readonly kind: "ended";
-  readonly endKind: "COMPLETED" | "FAILED" | "CANCELLED" | "DEADLINE_PASSED";
-  readonly kept: CtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflictExistingEndedKept;
-}
-
-export type CtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflictExisting =
-  | CtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflictExistingOpen
-  | CtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflictExistingEnded;
-
-export interface CtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflict {
-  readonly kind: "key_conflict";
-  readonly keyDigest: string;
-  readonly existingRunId: string;
-  readonly existing: CtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflictExisting;
-}
-
 export interface CtxSignalOrStartAnsRefusedRefusalStartRefusalRunLimitFull {
   readonly kind: "run_limit_full";
   readonly runLimitId: number;
@@ -2099,7 +2065,6 @@ export interface CtxSignalOrStartAnsRefusedRefusalStartRefusalInputRefused {
 }
 
 export type CtxSignalOrStartAnsRefusedRefusalStartRefusal =
-  | CtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflict
   | CtxSignalOrStartAnsRefusedRefusalStartRefusalRunLimitFull
   | CtxSignalOrStartAnsRefusedRefusalStartRefusalInputRefused;
 
@@ -10598,118 +10563,6 @@ function decCtxSignalOrStartAnsRefusedRefusalSignal(raw: WireJson | undefined, d
   };
 }
 
-function decCtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflictExistingOpen(raw: WireJson | undefined, dec: WireDecoder): CtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflictExistingOpen {
-  dec.expectObject(raw, "CtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflictExistingOpen");
-
-  return { kind: "open" };
-}
-
-function decCtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflictExistingEndedKeptForever(raw: WireJson | undefined, dec: WireDecoder): CtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflictExistingEndedKeptForever {
-  dec.expectObject(raw, "CtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflictExistingEndedKeptForever");
-
-  return { kind: "forever" };
-}
-
-function decCtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflictExistingEndedKeptUntil(raw: WireJson | undefined, dec: WireDecoder): CtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflictExistingEndedKeptUntil {
-  const obj = dec.expectObject(raw, "CtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflictExistingEndedKeptUntil");
-
-  if (!Object.hasOwn(obj, "at_micros")) {
-    throw new WireDecodeError("missing member CtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflictExistingEndedKeptUntil.at_micros");
-  }
-
-  const rawAtMicros = obj["at_micros"];
-  const fAtMicros = dec.expectEpochMicros(rawAtMicros, "CtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflictExistingEndedKeptUntil.at_micros");
-
-  return {
-    kind: "until",
-    atMicros: fAtMicros,
-  };
-}
-
-function decCtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflictExistingEndedKept(raw: WireJson | undefined, dec: WireDecoder): CtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflictExistingEndedKept {
-  const obj = dec.expectObject(raw, "CtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflictExistingEndedKept");
-  const tagVal = dec.expectStr(obj["kind"], "CtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflictExistingEndedKept.kind");
-
-  switch (tagVal) {
-    case "forever":
-      return decCtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflictExistingEndedKeptForever(obj, dec);
-    case "until":
-      return decCtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflictExistingEndedKeptUntil(obj, dec);
-    default:
-      throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for CtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflictExistingEndedKept`);
-  }
-}
-
-function decCtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflictExistingEnded(raw: WireJson | undefined, dec: WireDecoder): CtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflictExistingEnded {
-  const obj = dec.expectObject(raw, "CtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflictExistingEnded");
-
-  if (!Object.hasOwn(obj, "end_kind")) {
-    throw new WireDecodeError("missing member CtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflictExistingEnded.end_kind");
-  }
-
-  const rawEndKind = obj["end_kind"];
-  const fEndKind = dec.expectChoice(rawEndKind, ["COMPLETED", "FAILED", "CANCELLED", "DEADLINE_PASSED"] as const, "CtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflictExistingEnded.end_kind");
-
-  if (!Object.hasOwn(obj, "kept")) {
-    throw new WireDecodeError("missing member CtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflictExistingEnded.kept");
-  }
-
-  const rawKept = obj["kept"];
-  const fKept = decCtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflictExistingEndedKept(rawKept, dec);
-
-  return {
-    kind: "ended",
-    endKind: fEndKind,
-    kept: fKept,
-  };
-}
-
-function decCtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflictExisting(raw: WireJson | undefined, dec: WireDecoder): CtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflictExisting {
-  const obj = dec.expectObject(raw, "CtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflictExisting");
-  const tagVal = dec.expectStr(obj["kind"], "CtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflictExisting.kind");
-
-  switch (tagVal) {
-    case "open":
-      return decCtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflictExistingOpen(obj, dec);
-    case "ended":
-      return decCtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflictExistingEnded(obj, dec);
-    default:
-      throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for CtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflictExisting`);
-  }
-}
-
-function decCtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflict(raw: WireJson | undefined, dec: WireDecoder): CtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflict {
-  const obj = dec.expectObject(raw, "CtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflict");
-
-  if (!Object.hasOwn(obj, "key_digest")) {
-    throw new WireDecodeError("missing member CtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflict.key_digest");
-  }
-
-  const rawKeyDigest = obj["key_digest"];
-  const fKeyDigest = dec.expectUuid(rawKeyDigest, "CtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflict.key_digest");
-
-  if (!Object.hasOwn(obj, "existing_run_id")) {
-    throw new WireDecodeError("missing member CtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflict.existing_run_id");
-  }
-
-  const rawExistingRunId = obj["existing_run_id"];
-  const fExistingRunId = dec.expectUuid(rawExistingRunId, "CtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflict.existing_run_id");
-
-  if (!Object.hasOwn(obj, "existing")) {
-    throw new WireDecodeError("missing member CtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflict.existing");
-  }
-
-  const rawExisting = obj["existing"];
-  const fExisting = decCtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflictExisting(rawExisting, dec);
-
-  return {
-    kind: "key_conflict",
-    keyDigest: fKeyDigest,
-    existingRunId: fExistingRunId,
-    existing: fExisting,
-  };
-}
-
 function decCtxSignalOrStartAnsRefusedRefusalStartRefusalRunLimitFull(raw: WireJson | undefined, dec: WireDecoder): CtxSignalOrStartAnsRefusedRefusalStartRefusalRunLimitFull {
   const obj = dec.expectObject(raw, "CtxSignalOrStartAnsRefusedRefusalStartRefusalRunLimitFull");
 
@@ -10771,8 +10624,6 @@ function decCtxSignalOrStartAnsRefusedRefusalStartRefusal(raw: WireJson | undefi
   const tagVal = dec.expectStr(obj["kind"], "CtxSignalOrStartAnsRefusedRefusalStartRefusal.kind");
 
   switch (tagVal) {
-    case "key_conflict":
-      return decCtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflict(obj, dec);
     case "run_limit_full":
       return decCtxSignalOrStartAnsRefusedRefusalStartRefusalRunLimitFull(obj, dec);
     case "input_refused":
