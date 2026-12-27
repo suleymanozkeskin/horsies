@@ -45,7 +45,9 @@ use crate::feed::event::{
     TaskRunEndCause, TaskRunEvent, WakeUpEndFacts, WorkflowRunEndCause, WorkflowRunEvent,
 };
 use crate::feed::held_call_refused::{decode_held_call_refused, needed_name, NeededName};
-use crate::feed::incident_suspects::{read_payloads, suspect_groups_of, IncidentSuspectsError};
+use crate::feed::incident_suspects::{
+    read_payloads, suspect_groups_from_owned, IncidentSuspectsError,
+};
 use crate::feed::layouts::{
     i16_at, i32_at, split_workflow_event_data, time_at, uuid_at, WorkflowEventTrailer,
     STEP_CHANGE_KIND_OFFSET,
@@ -436,7 +438,7 @@ async fn read_incident_groups(
     for (incident_id, payload) in payloads {
         groups.insert(
             incident_id,
-            suspect_groups_of(incident_id, &payload, &versions)?,
+            suspect_groups_from_owned(incident_id, payload, &versions)?,
         );
     }
     Ok(groups)

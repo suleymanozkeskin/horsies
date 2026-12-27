@@ -83,9 +83,9 @@ pub(crate) async fn read_payloads(
     let mut payloads = HashMap::with_capacity(rows.len());
     for row in rows {
         let incident_id: i64 = column(&row, &READ_INCIDENT_SUSPECTS, "id")?;
-        let bytes: Vec<u8> = column(&row, &READ_INCIDENT_SUSPECTS, "suspects")?;
+        let bytes: &[u8] = column(&row, &READ_INCIDENT_SUSPECTS, "suspects")?;
         let payload =
-            serde_json::from_slice(&bytes).map_err(|error| IncidentSuspectsError::Undecodable {
+            serde_json::from_slice(bytes).map_err(|error| IncidentSuspectsError::Undecodable {
                 incident_id,
                 cause: error.to_string(),
             })?;
@@ -94,25 +94,25 @@ pub(crate) async fn read_payloads(
     Ok(payloads)
 }
 
-/// The groups of one payload: the task groups, then the workflow groups with
-/// their version numbers from `versions`. Pure.
+/// The groups of one owned payload, moving group names and run id lists
+/// without cloning. Pure.
 ///
 /// Errors: [`IncidentSuspectsError::VersionNotRegistered`].
-pub(crate) fn suspect_groups_of(
+pub(crate) fn suspect_groups_from_owned(
     incident_id: i64,
-    payload: &IncidentSuspectsPayload,
+    payload: IncidentSuspectsPayload,
     versions: &HashMap<i32, (String, u16)>,
 ) -> Result<Vec<SuspectGroup>, IncidentSuspectsError> {
     let mut groups = Vec::with_capacity(payload.groups.len() + payload.workflow_groups.len());
-    for group in &payload.groups {
+    for group in payload.groups {
         groups.push(SuspectGroup::TaskRuns {
-            name: group.task_name.clone(),
+            name: group.task_name,
             count: group.count,
             already_suspects: group.already_suspects,
-            runs: group.task_run_ids.clone(),
+            runs: group.task_run_ids,
         });
     }
-    for group in &payload.workflow_groups {
+    for group in payload.workflow_groups {
         let (_, version) = versions.get(&group.workflow_version_id).ok_or(
             IncidentSuspectsError::VersionNotRegistered {
                 incident_id,
@@ -120,12 +120,83 @@ pub(crate) fn suspect_groups_of(
             },
         )?;
         groups.push(SuspectGroup::WorkflowRuns {
-            name: group.workflow_name.clone(),
+            name: group.workflow_name,
             version: *version,
             count: group.count,
             already_suspects: group.already_suspects,
-            runs: group.workflow_run_ids.clone(),
+            runs: group.workflow_run_ids,
         });
     }
     Ok(groups)
+}
+
+/// The groups of one payload: the task groups, then the workflow groups with
+/// their version numbers from `versions`. Pure.
+///
+/// Errors: [`IncidentSuspectsError::VersionNotRegistered`].
+#[cfg(test)]
+pub(crate) fn suspect_groups_of(
+    incident_id: i64,
+    payload: &IncidentSuspectsPayload,
+    versions: &HashMap<i32, (String, u16)>,
+) -> Result<Vec<SuspectGroup>, IncidentSuspectsError> {
+    suspect_groups_from_owned(incident_id, payload.clone(), versions)
+}
+
+#[cfg(test)]
+mod incident_suspects_perf_tests {
+    use uuid::Uuid;
+
+    use super::*;
+    use crate::worker::probation::{IncidentSuspectGroup, WakeUpIncidentSuspectGroup};
+
+    #[test]
+    fn fd01_suspect_groups_from_owned_moves_names_and_run_vecs_without_cloning() {
+        let task_name = "demo.task".to_owned();
+        let task_runs = vec![Uuid::from_u128(1), Uuid::from_u128(2)];
+        let wf_name = "demo.wf".to_owned();
+        let wf_runs = vec![Uuid::from_u128(3), Uuid::from_u128(4)];
+        let task_name_ptr = task_name.as_ptr();
+        let task_runs_ptr = task_runs.as_ptr();
+        let wf_name_ptr = wf_name.as_ptr();
+        let wf_runs_ptr = wf_runs.as_ptr();
+
+        let payload = IncidentSuspectsPayload {
+            groups: vec![IncidentSuspectGroup {
+                task_name_id: 1,
+                task_name,
+                count: 2,
+                already_suspects: 0,
+                task_run_ids: task_runs,
+                omitted_ids: 0,
+            }],
+            workflow_groups: vec![WakeUpIncidentSuspectGroup {
+                workflow_version_id: 7,
+                workflow_name: wf_name,
+                count: 2,
+                already_suspects: 0,
+                workflow_run_ids: wf_runs,
+                omitted_ids: 0,
+            }],
+        };
+        let mut versions = HashMap::new();
+        versions.insert(7, ("demo.wf".to_owned(), 1_u16));
+
+        let groups = suspect_groups_from_owned(99, payload, &versions).expect("groups");
+        assert_eq!(groups.len(), 2);
+        match &groups[0] {
+            SuspectGroup::TaskRuns { name, runs, .. } => {
+                assert_eq!(name.as_ptr(), task_name_ptr);
+                assert_eq!(runs.as_ptr(), task_runs_ptr);
+            }
+            SuspectGroup::WorkflowRuns { .. } => panic!("expected task group"),
+        }
+        match &groups[1] {
+            SuspectGroup::WorkflowRuns { name, runs, .. } => {
+                assert_eq!(name.as_ptr(), wf_name_ptr);
+                assert_eq!(runs.as_ptr(), wf_runs_ptr);
+            }
+            SuspectGroup::TaskRuns { .. } => panic!("expected workflow group"),
+        }
+    }
 }
