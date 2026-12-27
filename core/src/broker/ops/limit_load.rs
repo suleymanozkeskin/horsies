@@ -295,7 +295,7 @@ pub(crate) async fn read_limit_load(
         limits: Vec::new(),
     };
     for row in &rows {
-        let name: Option<String> = column(row, stmt, "limit_name")?;
+        let name: Option<&str> = column(row, stmt, "limit_name")?;
         let Some(name) = name else { continue };
         let limit = limit_of(&mut read.limits, name, row)?;
         let part: i16 = column(row, stmt, "part")?;
@@ -319,15 +319,16 @@ pub(crate) async fn read_limit_load(
 }
 
 /// The limit `name` at the end of `limits`: the rows come in the order of the
-/// names, so a new name is a new limit.
+/// names, so a new name is a new limit. Allocates a `String` only when a new
+/// limit starts.
 fn limit_of<'a>(
     limits: &'a mut Vec<LimitSpans>,
-    name: String,
+    name: &str,
     row: &Row,
 ) -> Result<&'a mut LimitSpans, BrokerError> {
-    if limits.last().is_none_or(|limit| limit.limit_name != name) {
+    if needs_new_limit(limits.last().map(|limit| limit.limit_name.as_str()), name) {
         limits.push(LimitSpans {
-            limit_name: name,
+            limit_name: name.to_owned(),
             max_open: column(row, &LIST_LIMITED_RUNS, "max_open")?,
             place_reuse: stored_place_reuse(
                 &LIST_LIMITED_RUNS,
@@ -341,6 +342,11 @@ fn limit_of<'a>(
         });
     }
     limits.last_mut().ok_or_else(|| shape("no limit was added"))
+}
+
+/// Whether `name` starts a new limit group after `last_name`. Pure.
+fn needs_new_limit(last_name: Option<&str>, name: &str) -> bool {
+    last_name != Some(name)
 }
 
 fn shape(reason: &str) -> BrokerError {
@@ -367,8 +373,8 @@ fn run_of(row: &Row) -> Result<SpanRun, RowDecodeError> {
 
 fn change_of(row: &Row) -> Result<BoundChange, RowDecodeError> {
     let stmt = &LIST_LIMITED_RUNS;
-    let detail: Option<Vec<u8>> = column(row, stmt, "change")?;
-    let (previous_max_open, _) = decode_max_open_detail(stmt.name(), detail.as_deref())?;
+    let detail: Option<&[u8]> = column(row, stmt, "change")?;
+    let (previous_max_open, _) = decode_max_open_detail(stmt.name(), detail)?;
     Ok(BoundChange {
         changed_at: column(row, stmt, "due_at")?,
         previous_max_open,
@@ -401,4 +407,23 @@ fn line_of(row: &Row) -> Result<KeyLine, BrokerError> {
         key_digest: column(row, &LIST_LIMITED_RUNS, "key_digest")?,
         in_line: u32::try_from(in_line).map_err(|_| shape("the line of a key is no count"))?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::needs_new_limit;
+
+    #[test]
+    fn needs_new_limit_allocates_once_per_group_over_ten_thousand_rows() {
+        let names = ["lim.a", "lim.b", "lim.c", "lim.d", "lim.e"];
+        let mut owned: Vec<String> = Vec::new();
+        for name in names {
+            for _ in 0..2_000 {
+                if needs_new_limit(owned.last().map(String::as_str), name) {
+                    owned.push(name.to_owned());
+                }
+            }
+        }
+        assert_eq!(owned.len(), 5);
+    }
 }
