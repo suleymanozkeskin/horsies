@@ -22,8 +22,8 @@
 
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::repeat::{
-    batch_of_one_start, look_for_first_copy_of_starts, outcome_of_one_start,
-    write_of_repeated_starts, FirstCopyLook, LeftOutOptions, RepeatOutcome, RepeatWrite,
+    look_for_first_copy_of_start_items, outcome_of_one_start, write_of_repeated_start,
+    FirstCopyLook, LeftOutOptions, RepeatOutcome, RepeatWrite,
 };
 use crate::catalog::DeployCode;
 use crate::client::Connected;
@@ -231,21 +231,21 @@ pub(super) async fn repeated(
 ) -> Result<RepeatOutcome<StartWorkflowAnswer>, Failure> {
     let pools = on.open_pools().map_err(|error| error.failure(site))?;
     let (pool, log) = (pools.main(), on.statement_log());
-    let batch = batch_of_one_start(start);
-    let looked = look_for_first_copy_of_starts(pool, log, &batch)
+    let looked = look_for_first_copy_of_start_items(pool, log, std::slice::from_ref(start))
         .await
         .map_err(|error| error.failure(site))?;
-    let outcome = match looked {
-        FirstCopyLook::Answered(outcome) => outcome,
+    match looked {
+        FirstCopyLook::Answered(outcome) => {
+            outcome_of_one_start(outcome).map_err(|error| error.failure(site))
+        }
         FirstCopyLook::MustWrite(absent) => {
             let write = (absent, repeat_write(on, site, start, class).await?);
             let drain = NoticeDrain::Pump(&pools);
-            write_of_repeated_starts(pool, log, drain, &batch, lineage, write)
+            write_of_repeated_start(pool, log, drain, start, lineage, write)
                 .await
-                .map_err(|error| error.failure(site))?
+                .map_err(|error| error.failure(site))
         }
-    };
-    outcome_of_one_start(outcome).map_err(|error| error.failure(site))
+    }
 }
 
 #[cfg(test)]

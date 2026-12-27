@@ -559,7 +559,16 @@ async fn signal_or_start_again_in_tx(
             }
         }
     }
-    match signal_or_start_by_read_in_tx(tx, log, codec, prepared, read, deadline).await {
+    match signal_or_start_by_read_with_mode_in_tx(
+        tx,
+        log,
+        codec,
+        prepared,
+        (read, StartMode::Repeat),
+        deadline,
+    )
+    .await
+    {
         Err(SignalOrStartError::Start(StartWorkflowError::WorkflowRunIdConflict { .. })) => {
             Ok(SignalOrStartTry::KeyMoved)
         }
@@ -628,11 +637,32 @@ pub(crate) async fn signal_or_start_by_read_in_tx(
     read: KeyRow,
     deadline: WorkDeadline,
 ) -> Result<SignalOrStartTry, SignalOrStartError> {
+    signal_or_start_by_read_with_mode_in_tx(
+        tx,
+        log,
+        codec,
+        prepared,
+        (read, prepared.start_mode),
+        deadline,
+    )
+    .await
+}
+
+/// As [`signal_or_start_by_read_in_tx`], with an explicit `start_mode` so a
+/// repeat overrides [`StartMode::Fresh`] without cloning `prepared`.
+async fn signal_or_start_by_read_with_mode_in_tx(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    codec: Option<&dyn ValueCodec>,
+    prepared: &PreparedSignalOrStart,
+    (read, start_mode): (KeyRow, StartMode),
+    deadline: WorkDeadline,
+) -> Result<SignalOrStartTry, SignalOrStartError> {
     let start_locks = match read {
         KeyRow::OpenRun { .. } | KeyRow::EndedInsideWindow { .. } => StartLocks::NotTaken,
         KeyRow::NoRow | KeyRow::EndedWindowPassed { .. } => {
             let starts = std::slice::from_ref(&prepared.start);
-            lock_start_items_on_tx(tx, log, starts, prepared.start_mode, deadline)
+            lock_start_items_on_tx(tx, log, starts, start_mode, deadline)
                 .await
                 .map(StartLocks::Held)
                 .map_err(SignalOrStartError::Start)?

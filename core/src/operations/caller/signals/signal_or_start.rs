@@ -25,9 +25,9 @@
 
 use crate::broker::outbox::call_names::OutboxRow;
 use crate::broker::outbox::{
-    encode_held_values, encode_signal_or_start_payload, hold_starts_in_caller, run_entries_of,
-    DeferredCallRecord, DeferredCallStorage, DeferredVerb, HeldCallOrigin, HeldPayloadTooLarge,
-    HeldSignalCallError, HeldWrite, HeldWriteError, PayloadBound, RunDefinition,
+    encode_held_values, encode_signal_or_start_payload, hold_starts_owned_in_caller,
+    run_entries_of, DeferredCallRecord, DeferredCallStorage, DeferredVerb, HeldCallOrigin,
+    HeldPayloadTooLarge, HeldSignalCallError, HeldWriteError, PayloadBound, RunDefinition,
 };
 use crate::client::Connected;
 use crate::core::config::app_databases::AppDatabaseName;
@@ -213,14 +213,15 @@ pub(crate) async fn hold_signal_or_start_on_horsies<T: CallerTransaction>(
     let bound = PayloadBound::Registered { limit_bytes };
     let values = encode_held_values(codec, &prepared.signal, command_id, bound)?;
     let payload = encode_signal_or_start_payload(start, &values, prepared.signal.held_origin())?;
-    let held = HeldWrite {
-        command_id,
-        verb: DeferredVerb::SignalOrStart,
-        payload: &payload,
-        definition: definition.clone(),
-    };
     let items = std::slice::from_ref(start);
-    let caller_transaction = hold_starts_in_caller(run, &held, items).await?;
+    let caller_transaction = hold_starts_owned_in_caller(
+        run,
+        command_id,
+        DeferredVerb::SignalOrStart,
+        payload,
+        items,
+    )
+    .await?;
     Ok(HeldCallAnswer::SameDatabase {
         call: DeferredCallRecord {
             app_database,

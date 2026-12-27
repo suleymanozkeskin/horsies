@@ -24,8 +24,8 @@ use crate::broker::enqueue_task::{
     SendTaskAnswer, SendTaskBatchAnswer, SendTaskError, SendTaskLineage,
 };
 use crate::broker::repeat::{
-    batch_of_one_send, outcome_of_one_send, CheckedTextForm, OptionsOfLostSend,
-    OutcomeUnknownTaskSend, OutcomeUnknownTaskSendBatch, RepeatOutcome, TextFormError,
+    CheckedTextForm, OptionsOfLostSend, OutcomeUnknownTaskSend, OutcomeUnknownTaskSendBatch,
+    RepeatOutcome, TextFormError,
 };
 use crate::catalog::InvalidCallCode;
 use crate::client::Connected;
@@ -39,8 +39,8 @@ use crate::operations::prepare::refusal_at_prepare;
 use crate::operations::sends::made_ids::MadeIds;
 use crate::operations::sends::task_send::convert::repeated_answer;
 use crate::operations::sends::task_send::made_with::{
-    first_copy_statement, repeated, tried_of_repeat_in_call, AfterFirstStatement, MadeWith,
-    OptionsOfSend,
+    first_copy_statement, repeated, repeated_one, tried_of_repeat_in_call, AfterFirstStatement,
+    MadeWith, OptionsOfSend,
 };
 use crate::operations::sends::task_send::refusals::{SEND_BATCH_REFUSALS, SEND_REFUSALS};
 use crate::operations::{
@@ -413,10 +413,8 @@ impl SendTask {
         origin: CallOrigin,
     ) -> Result<RepeatOutcome<SendTaskAnswer>, Failure> {
         let site = self.site();
-        let batch = batch_of_one_send(&self.prepared);
         let lineage = send_lineage_of(origin);
-        let outcome = repeated(on, &site, &batch, lineage, &self.options).await?;
-        outcome_of_one_send(outcome).map_err(|error| error.failure(&site))
+        repeated_one(on, &site, &self.prepared, lineage, &self.options).await
     }
 }
 

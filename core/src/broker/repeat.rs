@@ -22,8 +22,9 @@ use crate::broker::core_rows::{
     RowDecodeError, StatementLog,
 };
 use crate::broker::enqueue_task::{
-    send_task_batch_with_lineage, NoticeDrain, ReplayedRunEnd, SendItemOutcome, SendMode,
-    SendTaskAnswer, SendTaskBatchAnswer, SendTaskError, SendTaskLineage, TaskAnswerFacts,
+    send_task_batch_with_lineage, send_task_with_lineage, NoticeDrain, ReplayedRunEnd,
+    SendItemOutcome, SendMode, SendTaskAnswer, SendTaskBatchAnswer, SendTaskError,
+    SendTaskLineage, TaskAnswerFacts,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::registries::{RunLimitScope, WorkflowForm};
@@ -62,8 +63,8 @@ use crate::db::{
 };
 use crate::text_forms::LostCallSubtag;
 use crate::workflow_engine::start_statement::{
-    start_outcome_of_answer_facts, start_workflow_batch_with_lineage, version_for_the_statement,
-    StartAnswerFacts, StartLineage,
+    start_outcome_of_answer_facts, start_workflow_batch_with_lineage, start_workflow_with_lineage,
+    version_for_the_statement, StartAnswerFacts, StartLineage,
 };
 
 /// Current binary envelope version for opaque text forms other than lost-call
@@ -106,31 +107,66 @@ fn b64url_encoded_len(raw_len: usize) -> usize {
         }
 }
 
-fn encode_base64url_nopad(input: &[u8]) -> String {
-    let mut out = Vec::with_capacity(b64url_encoded_len(input.len()));
-    let mut chunks = input.chunks_exact(3);
-    for chunk in &mut chunks {
-        let n = (u32::from(chunk[0]) << 16) | (u32::from(chunk[1]) << 8) | u32::from(chunk[2]);
-        out.push(B64URL_ALPHABET[((n >> 18) & 0x3f) as usize]);
-        out.push(B64URL_ALPHABET[((n >> 12) & 0x3f) as usize]);
-        out.push(B64URL_ALPHABET[((n >> 6) & 0x3f) as usize]);
-        out.push(B64URL_ALPHABET[(n & 0x3f) as usize]);
+/// Appends the canonical unpadded base64url encoding of `parts` in order to
+/// `out`, without allocating an intermediate raw buffer or string.
+fn append_base64url_nopad_parts(out: &mut Vec<u8>, parts: &[&[u8]]) {
+    let mut carry = [0_u8; 3];
+    let mut carry_len = 0_usize;
+
+    for &part in parts {
+        let mut slice = part;
+        if carry_len > 0 {
+            let take = (3 - carry_len).min(slice.len());
+            carry[carry_len..carry_len + take].copy_from_slice(&slice[..take]);
+            carry_len += take;
+            slice = &slice[take..];
+            if carry_len == 3 {
+                let n = (u32::from(carry[0]) << 16)
+                    | (u32::from(carry[1]) << 8)
+                    | u32::from(carry[2]);
+                out.push(B64URL_ALPHABET[((n >> 18) & 0x3f) as usize]);
+                out.push(B64URL_ALPHABET[((n >> 12) & 0x3f) as usize]);
+                out.push(B64URL_ALPHABET[((n >> 6) & 0x3f) as usize]);
+                out.push(B64URL_ALPHABET[(n & 0x3f) as usize]);
+                carry_len = 0;
+            }
+        }
+        let mut chunks = slice.chunks_exact(3);
+        for chunk in &mut chunks {
+            let n = (u32::from(chunk[0]) << 16) | (u32::from(chunk[1]) << 8) | u32::from(chunk[2]);
+            out.push(B64URL_ALPHABET[((n >> 18) & 0x3f) as usize]);
+            out.push(B64URL_ALPHABET[((n >> 12) & 0x3f) as usize]);
+            out.push(B64URL_ALPHABET[((n >> 6) & 0x3f) as usize]);
+            out.push(B64URL_ALPHABET[(n & 0x3f) as usize]);
+        }
+        let rem = chunks.remainder();
+        if !rem.is_empty() {
+            carry[..rem.len()].copy_from_slice(rem);
+            carry_len = rem.len();
+        }
     }
-    match chunks.remainder() {
-        [] => {}
-        [a] => {
-            let n = u32::from(*a) << 16;
+
+    match carry_len {
+        0 => {}
+        1 => {
+            let n = u32::from(carry[0]) << 16;
             out.push(B64URL_ALPHABET[((n >> 18) & 0x3f) as usize]);
             out.push(B64URL_ALPHABET[((n >> 12) & 0x3f) as usize]);
         }
-        [a, b] => {
-            let n = (u32::from(*a) << 16) | (u32::from(*b) << 8);
+        2 => {
+            let n = (u32::from(carry[0]) << 16) | (u32::from(carry[1]) << 8);
             out.push(B64URL_ALPHABET[((n >> 18) & 0x3f) as usize]);
             out.push(B64URL_ALPHABET[((n >> 12) & 0x3f) as usize]);
             out.push(B64URL_ALPHABET[((n >> 6) & 0x3f) as usize]);
         }
         _ => {}
     }
+}
+
+#[cfg(test)]
+fn encode_base64url_nopad(input: &[u8]) -> String {
+    let mut out = Vec::with_capacity(b64url_encoded_len(input.len()));
+    append_base64url_nopad_parts(&mut out, &[input]);
     // Every pushed byte is guaranteed ASCII from B64URL_ALPHABET.
     String::from_utf8(out).unwrap_or_default()
 }
@@ -443,18 +479,28 @@ pub fn encode_text_form(kind: TextFormKind, payload: &[u8]) -> Result<String, Te
 }
 
 /// The text form of `payload`, whose checked length is `encoded_len`.
+///
+/// Streams the 2-byte header, `payload`, and 4-byte checksum straight into
+/// one pre-sized output buffer without copying `payload` or building a
+/// second base64 string.
 fn write_text_form(kind: TextFormKind, payload: &[u8], encoded_len: usize) -> String {
-    let mut raw = Vec::with_capacity(raw_text_form_len(payload.len()));
-    raw.push(kind.format_version());
-    raw.push(kind.kind_byte());
-    raw.extend_from_slice(payload);
-    let checksum = compute_text_form_checksum(&raw);
-    raw.extend_from_slice(&checksum);
+    let mut out = Vec::with_capacity(encoded_len);
+    write_text_form_into(kind, payload, &mut out);
+    // Prefix and B64URL_ALPHABET are pure ASCII.
+    String::from_utf8(out).unwrap_or_default()
+}
 
-    let mut out = String::with_capacity(encoded_len);
-    out.push_str(kind.prefix());
-    out.push_str(&encode_base64url_nopad(&raw));
-    out
+fn write_text_form_into(kind: TextFormKind, payload: &[u8], out: &mut Vec<u8>) {
+    let header = [kind.format_version(), kind.kind_byte()];
+    let mut hasher = Sha256::new();
+    hasher.update(CHECKSUM_DOMAIN);
+    hasher.update(header);
+    hasher.update(payload);
+    let digest = hasher.finalize();
+    let checksum = [digest[0], digest[1], digest[2], digest[3]];
+
+    out.extend_from_slice(kind.prefix().as_bytes());
+    append_base64url_nopad_parts(out, &[&header, payload, &checksum]);
 }
 
 /// Decodes an opaque text form for `expected`, enforcing the pre-decode UTF-8
@@ -2077,10 +2123,12 @@ pub async fn repeat_task_send_with_lineage(
     lineage: Option<SendTaskLineage>,
     write: RepeatWrite,
 ) -> Result<RepeatOutcome<SendTaskAnswer>, RepeatSendError> {
-    let batch = batch_of_one_send(item);
-    let outcome =
-        repeat_task_send_batch_with_lineage(pool, log, drain, &batch, lineage, write).await?;
-    outcome_of_one_send(outcome)
+    match look_for_first_copy_of_send_items(pool, log, std::slice::from_ref(item)).await? {
+        FirstCopyLook::Answered(outcome) => outcome_of_one_send(outcome),
+        FirstCopyLook::MustWrite(absent) => {
+            write_of_repeated_send(pool, log, drain, item, lineage, (absent, write)).await
+        }
+    }
 }
 
 /// The batch that repeats the single send of `item`. Pure.
@@ -2211,12 +2259,22 @@ pub async fn look_for_first_copy_of_sends(
     log: StatementLog,
     batch: &PreparedTaskSendBatch,
 ) -> Result<FirstCopyLook<SendTaskBatchAnswer>, RepeatSendError> {
-    if batch.items.is_empty() {
+    look_for_first_copy_of_send_items(pool, log, &batch.items).await
+}
+
+/// As [`look_for_first_copy_of_sends`], borrowing `items` directly so a single
+/// send repeat does not clone the item into a one-element batch.
+pub(crate) async fn look_for_first_copy_of_send_items(
+    pool: &CorePool,
+    log: StatementLog,
+    items: &[PreparedTaskSend],
+) -> Result<FirstCopyLook<SendTaskBatchAnswer>, RepeatSendError> {
+    if items.is_empty() {
         return Err(SendTaskError::from(SendValidationError::BatchEmpty).into());
     }
-    if batch.items.len() > BATCH_ITEM_MAXIMUM {
+    if items.len() > BATCH_ITEM_MAXIMUM {
         let over = SendValidationError::BatchOverMaximum {
-            count: batch.items.len(),
+            count: items.len(),
             maximum: BATCH_ITEM_MAXIMUM,
         };
         return Err(SendTaskError::from(over).into());
@@ -2225,16 +2283,52 @@ pub async fn look_for_first_copy_of_sends(
     let deadline = pool.caller_work_deadline();
     let mut conn = checkout_batch(pool, &LOAD_REPEAT_RETENTION_CLASSES, deadline).await?;
 
-    let class_meta = load_repeat_classes(&mut conn, log, &batch.items, deadline).await?;
-    let found = first_copy_of_sends(&mut conn, log, &batch.items, &class_meta, deadline).await?;
+    let class_meta = load_repeat_classes(&mut conn, log, items, deadline).await?;
+    let found = first_copy_of_sends(&mut conn, log, items, &class_meta, deadline).await?;
     if let Some(outcome) = found {
         return Ok(FirstCopyLook::Answered(outcome));
     }
-    let absent =
-        answer_of_absent_sends(&mut conn, log, &batch.items, &class_meta, deadline).await?;
+    let absent = answer_of_absent_sends(&mut conn, log, items, &class_meta, deadline).await?;
     match absent {
         Some(outcome) => Ok(FirstCopyLook::Answered(outcome)),
         None => Ok(FirstCopyLook::MustWrite(AbsentFirstCopy { class_meta })),
+    }
+}
+
+/// Single-item form of [`write_of_repeated_sends`] that writes `item` without
+/// cloning it into a [`PreparedTaskSendBatch`].
+pub(crate) async fn write_of_repeated_send(
+    pool: &CorePool,
+    log: StatementLog,
+    drain: NoticeDrain<'_>,
+    item: &PreparedTaskSend,
+    lineage: Option<SendTaskLineage>,
+    (absent, write): (AbsentFirstCopy, RepeatWrite),
+) -> Result<RepeatOutcome<SendTaskAnswer>, RepeatSendError> {
+    let written = match write {
+        RepeatWrite::Allowed => {
+            send_task_with_lineage(pool, log, drain, item, lineage, SendMode::Repeat).await
+        }
+        RepeatWrite::OptionsOfDefinitionDiffer => Err(SendTaskError::OptionsOfDefinitionDiffer {
+            task_name: item.task_name.clone(),
+        }),
+    };
+    match written {
+        Ok(answer) => Ok(RepeatOutcome::Repaired {
+            first_call_committed: false,
+            answer,
+        }),
+        Err(ended) => {
+            let outcome = after_ended_sends(
+                pool,
+                log,
+                std::slice::from_ref(item),
+                &absent.class_meta,
+                ended,
+            )
+            .await?;
+            outcome_of_one_send(outcome)
+        }
     }
 }
 
@@ -3164,10 +3258,13 @@ pub async fn repeat_workflow_start_with_lineage(
     item: &PreparedWorkflowStart,
     lineage: StartLineage,
 ) -> Result<RepeatOutcome<StartWorkflowAnswer>, RepeatStartError> {
-    let batch = batch_of_one_start(item);
-    let outcome =
-        repeat_workflow_start_batch_with_lineage(pool, log, drain, &batch, lineage).await?;
-    outcome_of_one_start(outcome)
+    match look_for_first_copy_of_start_items(pool, log, std::slice::from_ref(item)).await? {
+        FirstCopyLook::Answered(outcome) => outcome_of_one_start(outcome),
+        FirstCopyLook::MustWrite(absent) => {
+            let write = (absent, RepeatWrite::Allowed);
+            write_of_repeated_start(pool, log, drain, item, lineage, write).await
+        }
+    }
 }
 
 /// The batch that repeats the single start of `item`. Pure.
@@ -3274,12 +3371,22 @@ pub async fn look_for_first_copy_of_starts(
     log: StatementLog,
     batch: &PreparedWorkflowStartBatch,
 ) -> Result<FirstCopyLook<StartWorkflowBatchAnswer>, RepeatStartError> {
-    if batch.items.is_empty() {
+    look_for_first_copy_of_start_items(pool, log, &batch.items).await
+}
+
+/// As [`look_for_first_copy_of_starts`], borrowing `items` directly so a
+/// single start repeat does not clone the item into a one-element batch.
+pub(crate) async fn look_for_first_copy_of_start_items(
+    pool: &CorePool,
+    log: StatementLog,
+    items: &[PreparedWorkflowStart],
+) -> Result<FirstCopyLook<StartWorkflowBatchAnswer>, RepeatStartError> {
+    if items.is_empty() {
         return Err(StartWorkflowError::from(WorkflowStartValidationError::BatchEmpty).into());
     }
-    if batch.items.len() > BATCH_ITEM_MAXIMUM {
+    if items.len() > BATCH_ITEM_MAXIMUM {
         let over = WorkflowStartValidationError::BatchOverMaximum {
-            count: batch.items.len(),
+            count: items.len(),
             maximum: BATCH_ITEM_MAXIMUM,
         };
         return Err(StartWorkflowError::from(over).into());
@@ -3288,16 +3395,49 @@ pub async fn look_for_first_copy_of_starts(
     let deadline = pool.caller_work_deadline();
     let mut conn = checkout_batch(pool, &LOAD_REPEAT_RETENTION_CLASSES, deadline).await?;
 
-    let class_meta = load_repeat_workflow_classes(&mut conn, log, &batch.items, deadline).await?;
-    let found = first_copy_of_starts(&mut conn, log, &batch.items, &class_meta, deadline).await?;
+    let class_meta = load_repeat_workflow_classes(&mut conn, log, items, deadline).await?;
+    let found = first_copy_of_starts(&mut conn, log, items, &class_meta, deadline).await?;
     if let Some(outcome) = found {
         return Ok(FirstCopyLook::Answered(outcome));
     }
-    let absent =
-        answer_of_absent_starts(&mut conn, log, &batch.items, &class_meta, deadline).await?;
+    let absent = answer_of_absent_starts(&mut conn, log, items, &class_meta, deadline).await?;
     match absent {
         Some(outcome) => Ok(FirstCopyLook::Answered(outcome)),
         None => Ok(FirstCopyLook::MustWrite(AbsentFirstCopy { class_meta })),
+    }
+}
+
+/// Single-item form of [`write_of_repeated_starts`] that writes `item` without
+/// cloning it into a [`PreparedWorkflowStartBatch`].
+pub(crate) async fn write_of_repeated_start(
+    pool: &CorePool,
+    log: StatementLog,
+    drain: NoticeDrain<'_>,
+    item: &PreparedWorkflowStart,
+    lineage: StartLineage,
+    (absent, write): (AbsentFirstCopy, RepeatWrite),
+) -> Result<RepeatOutcome<StartWorkflowAnswer>, RepeatStartError> {
+    let written = match write {
+        RepeatWrite::Allowed => {
+            start_workflow_with_lineage(pool, log, drain, item, lineage, StartMode::Repeat).await
+        }
+        RepeatWrite::OptionsOfDefinitionDiffer => {
+            Err(StartWorkflowError::OptionsOfDefinitionDiffer {
+                workflow_name: item.workflow_name.clone(),
+                version: item.version,
+            })
+        }
+    };
+    match written {
+        Ok(answer) => Ok(RepeatOutcome::Repaired {
+            first_call_committed: false,
+            answer,
+        }),
+        Err(ended) => {
+            let call = (std::slice::from_ref(item), lineage);
+            let outcome = after_ended_starts(pool, log, call, &absent.class_meta, ended).await?;
+            outcome_of_one_start(outcome)
+        }
     }
 }
 
@@ -4957,5 +5097,41 @@ mod tests {
             error.invalid_call_code(),
             InvalidCallCode::TextFormMalformed
         );
+    }
+
+    #[test]
+    fn write_text_form_streams_into_one_buffer_matching_reference_encoding() {
+        let kinds = [
+            (TextFormKind::ChangeToken, 128_usize),
+            (TextFormKind::OutcomeUnknown, 4096_usize),
+            (TextFormKind::HeldCall, 1024_usize),
+        ];
+        for (kind, large_len) in kinds {
+            for len in [0_usize, 1, 2, 3, 4, 5, 6, 7, 15, 16, 17, large_len] {
+                let payload: Vec<u8> = (0..len).map(|i| (i.wrapping_mul(37) & 0xff) as u8).collect();
+                let encoded_len = text_form_len(kind, payload.len()).expect("fits");
+
+                let mut raw = Vec::with_capacity(raw_text_form_len(payload.len()));
+                raw.push(kind.format_version());
+                raw.push(kind.kind_byte());
+                raw.extend_from_slice(&payload);
+                raw.extend_from_slice(&compute_text_form_checksum(&raw));
+                let reference = format!("{}{}", kind.prefix(), encode_base64url_nopad(&raw));
+
+                let mut out = Vec::with_capacity(encoded_len);
+                let initial_ptr = out.as_ptr();
+                write_text_form_into(kind, &payload, &mut out);
+
+                assert_eq!(out.as_ptr(), initial_ptr, "no reallocation for len={len}");
+                assert_eq!(out.capacity(), encoded_len);
+                assert_eq!(out.len(), encoded_len);
+                let streamed = String::from_utf8(out).expect("ascii");
+                assert_eq!(streamed, reference);
+                assert_eq!(
+                    decode_text_form(kind, &streamed).expect("round-trip"),
+                    payload
+                );
+            }
+        }
     }
 }

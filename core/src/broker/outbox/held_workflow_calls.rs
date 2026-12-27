@@ -519,6 +519,17 @@ pub(crate) struct HeldWrite<'a> {
     pub definition: RunDefinition,
 }
 
+/// Owned counterpart of [`HeldWrite`] for callers that already own the encoded
+/// payload bytes, avoiding a `payload.to_vec()` copy when building the
+/// [`CallerStatement`].
+pub(crate) struct HeldWriteOwned {
+    pub command_id: Uuid,
+    pub verb: DeferredVerb,
+    pub payload: Vec<u8>,
+    /// What every run of the call is, as the caller stated it.
+    pub definition: RunDefinition,
+}
+
 /// The definition of the starts in a test: graph runs of the version that
 /// the first item names.
 #[cfg(test)]
@@ -958,25 +969,24 @@ const RANGE_COLUMNS: &[CallerColumn] = &[
     },
 ];
 
-/// Holds the starts `items` as the held row `held` in the caller's open
-/// transaction on the horsies database: checks them at the database clock,
-/// admits the id ranges of their run ids and inserts the row with its relay
-/// notice. Gives the id of the caller's transaction. Never commits.
+/// Owned-payload form of holding starts: checks `items` at the database clock,
+/// admits the id ranges of their run ids, and moves `payload` straight into
+/// the `CallerStatement` without copying it. Gives the id of the caller's
+/// transaction. Never commits.
 ///
 /// Errors: [`HeldWriteError::Command`] for an id that is not a client UUIDv7;
 /// [`HeldWriteError::Start`] for a start that breaks a bound or whose range is
 /// not open; [`HeldWriteError::Statement`] for a failed statement (the caller
 /// rolls back).
-pub(crate) async fn hold_starts_in_caller<T: CallerTransaction>(
+pub(crate) async fn hold_starts_owned_in_caller<T: CallerTransaction>(
     run: &mut CallerRun<'_, T>,
-    held: &HeldWrite<'_>,
+    command_id: Uuid,
+    verb: DeferredVerb,
+    payload: Vec<u8>,
     items: &[PreparedWorkflowStart],
 ) -> Result<CallerTransactionId, HeldWriteError> {
-    if !is_client_uuid7(held.command_id) {
-        return Err(OutboxError::InvalidCommandId {
-            command_id: held.command_id,
-        }
-        .into());
+    if !is_client_uuid7(command_id) {
+        return Err(OutboxError::InvalidCommandId { command_id }.into());
     }
     let clock = run.read_clock().await?;
     check_start_items(items, clock.now, clock.stored_value_limit)?;
@@ -1005,7 +1015,9 @@ pub(crate) async fn hold_starts_in_caller<T: CallerTransaction>(
             .into())
         }
     };
-    match insert_held_row_in_caller(run, held, &resolved.distinct).await? {
+    match insert_held_row_owned_in_caller(run, command_id, verb, payload, &resolved.distinct)
+        .await?
+    {
         HeldInsert::Inserted(caller_transaction) => Ok(caller_transaction),
         HeldInsert::RangesNotOpen(not_open) => {
             Err(range_not_open(items, &resolved.of_entry, &not_open).into())
@@ -1035,7 +1047,7 @@ pub(crate) async fn resolve_ranges_in_caller<T: CallerTransaction>(
         &RESOLVE_WORKFLOW_RANGES,
         vec![
             StatementValue::Int4Array(indexes),
-            StatementValue::Int2Array(classes.clone()),
+            StatementValue::Int2Array(classes),
             StatementValue::UuidArray(ids),
         ],
         RANGE_COLUMNS,
@@ -1050,13 +1062,13 @@ pub(crate) async fn resolve_ranges_in_caller<T: CallerTransaction>(
             read_opt::<i32>(row, &statement, "range_id")?,
         ));
     }
-    Ok(entry_ranges(&classes, &found))
+    Ok(entry_ranges_of_entries(entries, &found))
 }
 
 /// The ranges of the entries from the `(family, kind, range)` of each row of
 /// the range statement. Pure.
-pub(super) fn entry_ranges(
-    classes: &[i16],
+fn entry_ranges_of_entries(
+    entries: &[(Uuid, i16)],
     rows: &[(Option<i16>, Option<i16>, Option<i32>)],
 ) -> EntryRanges {
     let mut ranges = ResolvedRanges {
@@ -1064,7 +1076,7 @@ pub(super) fn entry_ranges(
         of_entry: BTreeMap::new(),
     };
     for (entry_index, (family, kind, range_id)) in rows.iter().enumerate() {
-        let retention_class_id = classes[entry_index];
+        let retention_class_id = entries[entry_index].1;
         match (StartClass::of_row(*family, *kind), range_id) {
             (StartClass::Period, Some(range)) => {
                 let _new = ranges.distinct.insert(*range);
@@ -1090,18 +1102,34 @@ pub(super) fn entry_ranges(
 
 /// Admits the ranges and inserts the held row with its relay notice, in one
 /// statement on the caller's transaction.
+#[cfg(test)]
 pub(crate) async fn insert_held_row_in_caller<T: CallerTransaction>(
     run: &mut CallerRun<'_, T>,
     held: &HeldWrite<'_>,
     ranges: &BTreeSet<i32>,
 ) -> Result<HeldInsert, HeldWriteError> {
-    let range_ids: Vec<i32> = ranges.iter().copied().collect();
-    let statement = held_caller_command_statement(
+    insert_held_row_owned_in_caller(
+        run,
         held.command_id,
-        held.verb.kind(),
+        held.verb,
         held.payload.to_vec(),
-        &range_ids,
-    )?;
+        ranges,
+    )
+    .await
+}
+
+/// Owned-payload form of [`insert_held_row_in_caller`]: moves `payload`
+/// straight into the `CallerStatement` without copying it.
+pub(crate) async fn insert_held_row_owned_in_caller<T: CallerTransaction>(
+    run: &mut CallerRun<'_, T>,
+    command_id: Uuid,
+    verb: DeferredVerb,
+    payload: Vec<u8>,
+    ranges: &BTreeSet<i32>,
+) -> Result<HeldInsert, HeldWriteError> {
+    let range_ids: Vec<i32> = ranges.iter().copied().collect();
+    let statement =
+        held_caller_command_statement(command_id, verb.kind(), payload, &range_ids)?;
     let row = run.one(&statement).await?;
     let inserted: Option<Uuid> = read_opt(&row, &statement, "command_id")?;
     let not_open: Option<String> = read_opt(&row, &statement, "not_open_ranges")?;
@@ -1129,11 +1157,28 @@ pub(crate) async fn write_outbox_row_in_caller<T: CallerTransaction>(
     held: &HeldWrite<'_>,
     run_entries: Vec<DeferredRunEntry>,
 ) -> Result<DeferredCallRecord, HeldWriteError> {
+    let owned = HeldWriteOwned {
+        command_id: held.command_id,
+        verb: held.verb,
+        payload: held.payload.to_vec(),
+        definition: held.definition.clone(),
+    };
+    write_outbox_row_owned_in_caller(run, outbox, owned, run_entries).await
+}
+
+/// Owned-payload form of [`write_outbox_row_in_caller`]: moves `held.payload`
+/// and `held.definition` without copying either.
+pub(crate) async fn write_outbox_row_owned_in_caller<T: CallerTransaction>(
+    run: &mut CallerRun<'_, T>,
+    outbox: &AppOutbox,
+    held: HeldWriteOwned,
+    run_entries: Vec<DeferredRunEntry>,
+) -> Result<DeferredCallRecord, HeldWriteError> {
     let statement = app_outbox_insert_statement(
         outbox,
         held.command_id,
         held.verb.kind(),
-        held.payload.to_vec(),
+        held.payload,
     )?;
     let _row = run.one(&statement).await?;
     Ok(DeferredCallRecord {
@@ -1143,7 +1188,7 @@ pub(crate) async fn write_outbox_row_in_caller<T: CallerTransaction>(
         command_id: held.command_id,
         caller_transaction: None,
         run_entries,
-        definition: held.definition.clone(),
+        definition: held.definition,
     })
 }
 
@@ -1272,5 +1317,92 @@ mod pure_tests {
                 started_by_step_seq: 5,
             }
         );
+    }
+
+    #[derive(Debug, thiserror::Error)]
+    #[error("unused mock error")]
+    struct MockCaptureErr;
+
+    struct CaptureTx {
+        captured_payload_addr: Option<usize>,
+        reply_row: Vec<StatementValue>,
+    }
+
+    impl crate::core::history::rerun::CallerTransaction for CaptureTx {
+        type Error = MockCaptureErr;
+
+        async fn run(
+            &mut self,
+            statement: &CallerStatement,
+        ) -> Result<crate::core::history::rerun::caller::CallerResult, Self::Error> {
+            for param in statement.parameters() {
+                if let StatementValue::Bytea(bytes) = param {
+                    self.captured_payload_addr = Some(bytes.as_ptr() as usize);
+                }
+            }
+            let row = crate::core::history::rerun::caller::CallerRow::new(self.reply_row.clone());
+            Ok(crate::core::history::rerun::caller::CallerResult::One(row))
+        }
+
+        fn sql_state(
+            _error: &Self::Error,
+        ) -> crate::core::history::rerun::caller::SqlStateOf {
+            crate::core::history::rerun::caller::SqlStateOf::NotADatabaseError
+        }
+    }
+
+    #[tokio::test]
+    async fn owned_held_write_moves_payload_into_statements_without_copy() {
+        use crate::core::config::app_databases::{AppDatabaseName, OutboxSchema};
+        use crate::operations::caller::runner::CallerRun;
+
+        let command_id = Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0099);
+
+        let held_payload = vec![0xAB_u8; 65_536];
+        let held_addr = held_payload.as_ptr() as usize;
+        let mut held_tx = CaptureTx {
+            captured_payload_addr: None,
+            reply_row: vec![
+                StatementValue::Uuid(command_id),
+                StatementValue::Null(CallerType::Text),
+                StatementValue::Int8(1),
+                StatementValue::Int8(42),
+            ],
+        };
+        let mut run = CallerRun::new(&mut held_tx);
+        let inserted = insert_held_row_owned_in_caller(
+            &mut run,
+            command_id,
+            DeferredVerb::of(CallerCommandKind::WorkflowStart, Keying::Keyed),
+            held_payload,
+            &BTreeSet::new(),
+        )
+        .await
+        .expect("held insert succeeds");
+        assert_eq!(inserted, HeldInsert::Inserted(CallerTransactionId::from_i64(42)));
+        assert_eq!(held_tx.captured_payload_addr, Some(held_addr));
+
+        let outbox = AppOutbox::new(
+            AppDatabaseName::parse("zero_copy_db").expect("valid db name"),
+            OutboxSchema::public(),
+            super::super::OutboxNotice::NoNotice,
+        );
+        let outbox_payload = vec![0xCD_u8; 65_536];
+        let outbox_addr = outbox_payload.as_ptr() as usize;
+        let mut outbox_tx = CaptureTx {
+            captured_payload_addr: None,
+            reply_row: vec![StatementValue::Uuid(command_id)],
+        };
+        let mut outbox_run = CallerRun::new(&mut outbox_tx);
+        let owned = HeldWriteOwned {
+            command_id,
+            verb: DeferredVerb::of(CallerCommandKind::WorkflowRerun, Keying::Keyed),
+            payload: outbox_payload,
+            definition: test_definition_of(&[prepared(7)]),
+        };
+        let _record = write_outbox_row_owned_in_caller(&mut outbox_run, &outbox, owned, Vec::new())
+            .await
+            .expect("outbox insert succeeds");
+        assert_eq!(outbox_tx.captured_payload_addr, Some(outbox_addr));
     }
 }
