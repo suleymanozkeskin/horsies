@@ -222,7 +222,7 @@ macro_rules! runs_at_read_committed {
 }
 pub(crate) use runs_at_read_committed;
 
-const PING_SQL: &str = "SELECT 1";
+pub(crate) const PING_SQL: &str = "SELECT 1";
 
 /// The setting that a schema change in a transaction runs first: no
 /// statement timeout for the rest of the transaction. A role or database

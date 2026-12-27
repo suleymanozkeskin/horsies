@@ -82,7 +82,7 @@ export interface Driven {
 export interface GridViolation {
   readonly kind: "grid_violation";
   readonly window: number;
-  readonly cause: "step_cap" | "work_after_zone" | "window_too_slow" | "run_to_idle_too_slow" | "clock_behind";
+  readonly cause: "step_cap" | "work_after_zone" | "work_after_idle" | "window_too_slow" | "run_to_idle_too_slow" | "clock_behind";
   readonly detail: string;
 }
 
@@ -112,6 +112,8 @@ class Counter {
   armed: { readonly index: number; readonly fault: Fault } | null = null;
   readonly reports: FaultReport[];
   baseline: ReadonlySet<string> = new Set();
+  /** The latest test time after a window start at which a step did work, over all windows so far. */
+  latestWorkMs = 0;
 
   constructor(faults: readonly Fault[]) {
     this.pending = faults
@@ -534,6 +536,23 @@ function overrunOf(realMs: number, boundMs: number): number | null {
   return realMs > boundMs ? realMs - boundMs : null;
 }
 
+/** Whether a fault is due at one of the next `count` steps. */
+function faultDueWithin(counter: Counter, count: number): boolean {
+  return counter.pending.some(
+    (item) => item.fault.step_index >= counter.steps && item.fault.step_index < counter.steps + count,
+  );
+}
+
+/** How many settle steps the next advance of the clock takes: 1, or all that are left of the zone. All that are left when
+ * nothing was due in a whole step past the latest work: a fast retry, a lease and a recovery are due within one step, and a
+ * timer of whole units is due as late in its window as the work that made it. The steps between still count as engine steps,
+ * so a fault keeps its step; when a fault is due at one of them, the driver takes them one by one. The rule of `idle_settle_steps` in the Python driver. */
+function idleSettleSteps(elapsedMs: number, worked: number, counter: Counter): number {
+  const left = Math.ceil((SETTLE_ZONE_SECONDS * 1000 - elapsedMs) / (SETTLE_STEP_SECONDS * 1000));
+
+  return worked > 0 || elapsedMs <= counter.latestWorkMs || left <= 1 || faultDueWithin(counter, left - 1) ? 1 : left;
+}
+
 async function settle(
   runtime: any,
   counter: Counter,
@@ -543,6 +562,7 @@ async function settle(
   let elapsedMs = 0;
   let working = 0;
   let advances = 0;
+  let steps = 1;
 
   for (;;) {
     const idleStarted = performance.now();
@@ -577,6 +597,19 @@ async function settle(
 
     working += worked as number;
 
+    if ((worked as number) > 0 && steps > 1) {
+      return {
+        kind: "grid_violation",
+        window,
+        cause: "work_after_idle",
+        detail: `work at ${String(elapsedMs)} ms after the window start, after an advance over ${String(steps)} steps`,
+      };
+    }
+
+    if ((worked as number) > 0) {
+      counter.latestWorkMs = Math.max(counter.latestWorkMs, elapsedMs);
+    }
+
     if ((worked as number) > 0 && elapsedMs >= (SETTLE_ZONE_SECONDS + SETTLE_STEP_SECONDS) * 1000) {
       return {
         kind: "grid_violation",
@@ -590,14 +623,16 @@ async function settle(
       break;
     }
 
-    const advanced = await runtime.clock.advance(H.Duration.seconds(SETTLE_STEP_SECONDS));
+    steps = idleSettleSteps(elapsedMs, worked as number, counter);
+    const advanced = await runtime.clock.advance(H.Duration.seconds(SETTLE_STEP_SECONDS * steps));
 
     if (asRecord(advanced).kind !== "OK") {
       return engineFailure("clock.advance", JSON.stringify(asRecord(advanced).error));
     }
 
-    elapsedMs += SETTLE_STEP_SECONDS * 1000;
-    advances += 1;
+    counter.steps += steps - 1;
+    elapsedMs += SETTLE_STEP_SECONDS * steps * 1000;
+    advances += steps;
   }
 
   const realMs = performance.now() - windowStarted;

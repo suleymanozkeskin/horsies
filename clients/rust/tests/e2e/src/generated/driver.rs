@@ -114,6 +114,8 @@ struct Counter {
     armed: Option<usize>,
     reports: Vec<FaultReport>,
     baseline: BTreeSet<String>,
+    /// The latest test time after a window start at which a step did work, over all windows so far.
+    latest_work: Duration,
 }
 
 impl Counter {
@@ -141,6 +143,7 @@ impl Counter {
             armed: None,
             reports,
             baseline: BTreeSet::new(),
+            latest_work: Duration::ZERO,
         }
     }
 
@@ -156,6 +159,14 @@ impl Counter {
             }
         });
         due
+    }
+
+    /// Whether a fault is due at one of the next `count` steps.
+    fn fault_due_within(&self, count: u64) -> bool {
+        let next = u64::try_from(self.steps).expect("steps are counted up from zero");
+        self.pending.iter().any(|(_, fault_step)| {
+            u64::try_from(*fault_step).is_ok_and(|step| step >= next && step - next < count)
+        })
     }
 
     fn mark_armed(&mut self, index: usize, armed: bool, fired: bool, superseded: bool) {
@@ -287,6 +298,26 @@ async fn run_to_idle(runtime: &TestRuntime, counter: &mut Counter) -> IdleResult
     IdleResult::StepCap
 }
 
+/// How many settle steps the next advance of the clock takes: 1, or all that are left of the zone.
+///
+/// All that are left when nothing was due in a whole step past the latest work: a fast retry, a lease and a recovery are
+/// due within one step, and a timer of whole units is due as late in its window as the work that made it. The steps
+/// between still count as engine steps, so a fault keeps its step; when a fault is due at one of them, the driver takes
+/// them one by one. The rule of `idle_settle_steps` in the Python driver.
+fn idle_settle_steps(elapsed: Duration, worked: i64, counter: &Counter) -> u32 {
+    let left = SETTLE_ZONE_SECONDS
+        .saturating_sub(elapsed.as_secs())
+        .div_ceil(SETTLE_STEP_SECONDS);
+    if worked > 0
+        || elapsed <= counter.latest_work
+        || left <= 1
+        || counter.fault_due_within(left - 1)
+    {
+        return 1;
+    }
+    u32::try_from(left).expect("the settle zone holds few steps")
+}
+
 async fn settle(
     runtime: &TestRuntime,
     counter: &mut Counter,
@@ -298,6 +329,7 @@ async fn settle(
     let mut elapsed = Duration::ZERO;
     let mut working = 0i64;
     let mut advances = 0i64;
+    let mut steps = 1u32;
     loop {
         let idle_started = Instant::now();
         let worked = run_to_idle(runtime, counter).await;
@@ -325,6 +357,18 @@ async fn settle(
             IdleResult::Worked(count) => count,
         };
         working += count;
+        if count > 0 && steps > 1 {
+            return Err(DriveFailure::GridViolation {
+                window,
+                cause: "work_after_idle",
+                detail: format!(
+                    "work at {elapsed:?} after the window start, after an advance over {steps} steps"
+                ),
+            });
+        }
+        if count > 0 {
+            counter.latest_work = counter.latest_work.max(elapsed);
+        }
         if count > 0 && elapsed >= settle_zone + settle_step {
             return Err(DriveFailure::GridViolation {
                 window,
@@ -335,11 +379,13 @@ async fn settle(
         if count == 0 && elapsed >= settle_zone {
             break;
         }
-        if let Err(reason) = runtime.clock().advance(settle_step).await {
+        steps = idle_settle_steps(elapsed, count, counter);
+        if let Err(reason) = runtime.clock().advance(settle_step * steps).await {
             return Err(DriveFailure::engine("clock.advance", format!("{reason:?}")));
         }
-        elapsed += settle_step;
-        advances += 1;
+        counter.steps += i64::from(steps - 1);
+        elapsed += settle_step * steps;
+        advances += i64::from(steps);
     }
     let real = window_started.elapsed();
     if real > Duration::from_secs(WINDOW_REAL_SECONDS_MAXIMUM) {
