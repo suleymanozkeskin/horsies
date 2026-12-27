@@ -2024,8 +2024,8 @@ SCOPED_JOBS = (
     'rust-e2e',
     'python-wheel',
     'python',
-    'typescript-unit',
     'typescript-addon',
+    'typescript-unit',
     'typescript-native',
     'crossclient',
     'docs-website',
@@ -2036,6 +2036,7 @@ SCOPED_JOBS = (
 # test holds this table equal to the `needs` of the workflow.
 SCOPED_JOB_NEEDS: Mapping[str, tuple[str, ...]] = {
     'python': ('python-wheel',),
+    'typescript-unit': ('typescript-addon',),
     'typescript-native': ('typescript-addon',),
     'crossclient': ('python-wheel', 'typescript-addon'),
     'fault-unit': ('python-wheel',),
