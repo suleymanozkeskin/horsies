@@ -11,6 +11,9 @@ A name in `--tests` is one of these, with spaces or line ends between them:
 - a test file of the TypeScript client:     clients/typescript/tests/integration/lost_call_parse.test.ts
 or the one word `none`, for a change that no test can show, such as a text.
 
+A filter must have a test in the source of its crate that runs. A name that the source does not decide, as of a test that a
+macro makes, is allowed, and the plan says so: the job itself fails when no test has it.
+
 It prints the plan, and writes it to $GITHUB_OUTPUT. A changed path that no check knows starts every check.
 Exit codes: 0 the plan is written, 2 a name is not one of these or names nothing, or git finds no merge base.
 """
@@ -28,8 +31,16 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
+# `python3 -I` leaves the folder of the script out.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from rust_test_names import Match, read_crate
+
 REPOSITORY: Final[Path] = Path(__file__).resolve().parents[2]
 EXIT_REFUSED: Final[int] = 2
+# The root file of the crate whose library tests a filter chooses.
+CORE_LIBRARY: Final[str] = 'core/src/lib.rs'
+RUST_CLIENT_LIBRARY: Final[str] = 'clients/rust/horsies/src/lib.rs'
 
 # The paths that each check reads. One that ends with `/` stands for everything below that folder.
 CHECKS: Final[dict[str, tuple[str, ...]]] = {
@@ -75,6 +86,13 @@ class NamedTests:
 class NameRefused:
     name: str
     cause: str
+
+
+@dataclass(frozen=True, slots=True)
+class FiltersChecked:
+    """Each filter can have a test that runs. For `undecided` the source does not show it."""
+
+    undecided: tuple[str, ...]
 
 
 def covers(pattern: str, path: str) -> bool:
@@ -127,6 +145,34 @@ def named_tests(names: Sequence[str], repository: Path) -> NamedTests | NameRefu
     return NamedTests(tuple(core), tuple(client_filters), tuple(client_files), tuple(python), tuple(typescript))
 
 
+def filters_of(filters: Sequence[str], repository: Path, root_file: str) -> FiltersChecked | NameRefused:
+    """Compares name filters with the tests in the source of the crate of `root_file`. Reads no source without a filter."""
+    if not filters:
+        return FiltersChecked(())
+    tests = read_crate(repository / root_file)
+    undecided: list[str] = []
+    for name in filters:
+        match tests.match(name):
+            case Match.RUNS:
+                pass
+            case Match.UNDECIDED:
+                undecided.append(name)
+            case Match.ONLY_IGNORED | Match.NO_TEST as found:
+                return NameRefused(name, f'{found.value} in the crate of {root_file}')
+    return FiltersChecked(tuple(undecided))
+
+
+def check_filters(tests: NamedTests, repository: Path) -> FiltersChecked | NameRefused:
+    """Compares the filters of both crates with their sources."""
+    core = filters_of(tests.core, repository, CORE_LIBRARY)
+    if isinstance(core, NameRefused):
+        return core
+    client = filters_of(tests.rust_client_filters, repository, RUST_CLIENT_LIBRARY)
+    if isinstance(client, NameRefused):
+        return NameRefused(f'horsies::{client.name}', client.cause)
+    return FiltersChecked((*core.undecided, *(f'horsies::{name}' for name in client.undecided)))
+
+
 def rust_client_programs() -> frozenset[str]:
     """The test programs of the Rust client. Every other file of its tests is a module of the program `client_integration`."""
     manifest = tomllib.loads((REPOSITORY / 'clients/rust/horsies/Cargo.toml').read_text(encoding='utf-8'))
@@ -172,6 +218,10 @@ def main() -> int:
     if isinstance(tests, NameRefused):
         print(f'::error::{tests.name or "no test"}: {tests.cause}', file=sys.stderr)
         return EXIT_REFUSED
+    filters = check_filters(tests, REPOSITORY)
+    if isinstance(filters, NameRefused):
+        print(f'::error::{filters.name}: {filters.cause}', file=sys.stderr)
+        return EXIT_REFUSED
     paths = changed_paths(arguments.base)
     if paths is None:
         print(f'::error::git finds no merge base of HEAD and {arguments.base}', file=sys.stderr)
@@ -184,6 +234,8 @@ def main() -> int:
     for name in ('core_tests', 'rust_client_filters', 'rust_client_modules', 'rust_client_programs', 'python_tests', 'typescript_tests'):
         if outputs[name]:
             print(f'- {name}: {outputs[name]}')
+    for name in filters.undecided:
+        print(f'- note: the source does not decide whether a test has `{name}` in its name; its job fails when none has')
     written = os.environ.get('GITHUB_OUTPUT')
     if written:
         with open(written, 'a', encoding='utf-8') as handle:
