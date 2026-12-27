@@ -18,7 +18,7 @@ permissions: {}
 
 env:
   # The minimum runtimes of the client, Node 26 and Bun 1.4. The checks in
-  # containers run node:<version>-<variant> and oven/bun:<version>-<variant>
+  # containers run node:<version>-<variant> and the copy of oven/bun:<version>-<variant>
   # of these versions; the platform list names the variants.
   TYPESCRIPT_NODE_VERSION: "26.13.1"
   TYPESCRIPT_BUN_VERSION: "1.4.4"
@@ -358,7 +358,7 @@ jobs:
           docker run --detach --name horsies-postgres \
             --publish 127.0.0.1:5432:5432 \
             --env POSTGRES_HOST_AUTH_METHOD=trust \
-            docker.io/library/postgres:18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
+            ghcr.io/suleymanozkeskin/horsies/postgres:18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
           for attempt in $(seq 1 30); do
             if docker exec horsies-postgres pg_isready --username postgres --host 127.0.0.1 > /dev/null 2>&1; then
               echo "PostgreSQL accepts connections (attempt $attempt)"

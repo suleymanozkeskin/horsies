@@ -6,7 +6,7 @@ name: ${FAULT_COMPOSE_PROJECT:-horsies-faults-tier2}
 # /var/lib/postgresql/data, and the default of the PostgreSQL 18 image is another folder.
 services:
   pg-primary:
-    image: docker.io/library/postgres:18@sha256:5bf055c7e002b432aea71501b03b09c53097f68e4456a87529efb48637fae579
+    image: ghcr.io/suleymanozkeskin/horsies/postgres:18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
     restart: "no"
     entrypoint:
       - bash
@@ -123,7 +123,7 @@ services:
       - fault_net
 
   pg-wal:
-    image: docker.io/library/postgres:18@sha256:5bf055c7e002b432aea71501b03b09c53097f68e4456a87529efb48637fae579
+    image: ghcr.io/suleymanozkeskin/horsies/postgres:18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
     restart: "no"
     entrypoint:
       - bash
@@ -159,7 +159,7 @@ services:
       - fault_net
 
   pg-data-full:
-    image: docker.io/library/postgres:18@sha256:5bf055c7e002b432aea71501b03b09c53097f68e4456a87529efb48637fae579
+    image: ghcr.io/suleymanozkeskin/horsies/postgres:18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
     restart: "no"
     environment:
       PGDATA: /var/lib/postgresql/data
@@ -378,7 +378,7 @@ services:
       - fault_net
 
   pgbouncer-l41:
-    image: docker.io/edoburu/pgbouncer:v1.24.1-p1@sha256:027f7d14132166813b442ae6be1c6ed7327085e40287979fac5d8b463df13ce3
+    image: ghcr.io/suleymanozkeskin/horsies/pgbouncer:v1.24.1-p1@sha256:027f7d14132166813b442ae6be1c6ed7327085e40287979fac5d8b463df13ce3
     restart: "no"
     volumes:
       - ./pgbouncer/pgbouncer-l41.ini:/etc/pgbouncer/pgbouncer.ini:ro
@@ -392,7 +392,7 @@ services:
       - fault_net
 
   pgbouncer-peer-1:
-    image: docker.io/edoburu/pgbouncer:v1.24.1-p1@sha256:027f7d14132166813b442ae6be1c6ed7327085e40287979fac5d8b463df13ce3
+    image: ghcr.io/suleymanozkeskin/horsies/pgbouncer:v1.24.1-p1@sha256:027f7d14132166813b442ae6be1c6ed7327085e40287979fac5d8b463df13ce3
     restart: "no"
     volumes:
       - ./pgbouncer/pgbouncer-peer-1.ini:/etc/pgbouncer/pgbouncer.ini:ro
@@ -406,7 +406,7 @@ services:
       - fault_net
 
   pgbouncer-peer-2:
-    image: docker.io/edoburu/pgbouncer:v1.24.1-p1@sha256:027f7d14132166813b442ae6be1c6ed7327085e40287979fac5d8b463df13ce3
+    image: ghcr.io/suleymanozkeskin/horsies/pgbouncer:v1.24.1-p1@sha256:027f7d14132166813b442ae6be1c6ed7327085e40287979fac5d8b463df13ce3
     restart: "no"
     volumes:
       - ./pgbouncer/pgbouncer-peer-2.ini:/etc/pgbouncer/pgbouncer.ini:ro
@@ -420,7 +420,7 @@ services:
       - fault_net
 
   pgbouncer-nopeer-1:
-    image: docker.io/edoburu/pgbouncer:v1.24.1-p1@sha256:027f7d14132166813b442ae6be1c6ed7327085e40287979fac5d8b463df13ce3
+    image: ghcr.io/suleymanozkeskin/horsies/pgbouncer:v1.24.1-p1@sha256:027f7d14132166813b442ae6be1c6ed7327085e40287979fac5d8b463df13ce3
     restart: "no"
     volumes:
       - ./pgbouncer/pgbouncer-nopeer-1.ini:/etc/pgbouncer/pgbouncer.ini:ro
@@ -434,7 +434,7 @@ services:
       - fault_net
 
   pgbouncer-nopeer-2:
-    image: docker.io/edoburu/pgbouncer:v1.24.1-p1@sha256:027f7d14132166813b442ae6be1c6ed7327085e40287979fac5d8b463df13ce3
+    image: ghcr.io/suleymanozkeskin/horsies/pgbouncer:v1.24.1-p1@sha256:027f7d14132166813b442ae6be1c6ed7327085e40287979fac5d8b463df13ce3
     restart: "no"
     volumes:
       - ./pgbouncer/pgbouncer-nopeer-2.ini:/etc/pgbouncer/pgbouncer.ini:ro
@@ -448,7 +448,7 @@ services:
       - fault_net
 
   pgbouncer-l49:
-    image: docker.io/edoburu/pgbouncer:v1.24.1-p1@sha256:027f7d14132166813b442ae6be1c6ed7327085e40287979fac5d8b463df13ce3
+    image: ghcr.io/suleymanozkeskin/horsies/pgbouncer:v1.24.1-p1@sha256:027f7d14132166813b442ae6be1c6ed7327085e40287979fac5d8b463df13ce3
     restart: "no"
     volumes:
       - ./pgbouncer/pgbouncer-l49.ini:/etc/pgbouncer/pgbouncer.ini:ro
