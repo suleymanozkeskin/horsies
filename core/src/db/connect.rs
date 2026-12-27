@@ -29,6 +29,7 @@ use super::environment::{
     PasswordFileRead, PasswordLookup,
 };
 use super::failure::{ConfiguredPassword, ConnectError, ConnectFailure, PlainRetry};
+use super::pooling_check::STATEMENT_POOLING_CHECK_BOUND;
 use super::tls::{load_tls, TlsLoadError, TlsNegotiation, TlsPolicy};
 use super::url::{
     ChannelBindingPolicy, ConnectionSettings, DatabaseName, DatabasePassword, Endpoint,
@@ -262,6 +263,15 @@ impl ConnectPlan {
     /// startup and authentication, over every host of the URL.
     pub fn attempt_bound(&self) -> Duration {
         self.attempt_bound
+    }
+
+    /// The bound of a checkout that opens the first connection of a pool on this
+    /// plan: [`Self::attempt_bound`], so a host that drops packets leaves time for
+    /// each host after it, then the longest step on the host that answers, the
+    /// statement-pooling check ([`STATEMENT_POOLING_CHECK_BOUND`]).
+    pub(crate) fn first_checkout_bound(&self) -> Duration {
+        self.attempt_bound
+            .saturating_add(STATEMENT_POOLING_CHECK_BOUND)
     }
 
     /// The TLS connector, also used for cancel requests.

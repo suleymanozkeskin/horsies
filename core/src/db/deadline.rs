@@ -175,8 +175,25 @@ impl WorkDeadline {
 
     /// The runner heartbeat attempt that starts now: one runner heartbeat
     /// interval.
+    #[cfg(test)]
     pub(crate) fn runner_beat(runner_heartbeat_interval: Duration) -> WorkDeadline {
         WorkDeadline::after(DeadlineClass::RunnerBeat, runner_heartbeat_interval)
+    }
+
+    /// The runner heartbeat attempt that starts now: `connect_bound` to open a
+    /// connection on any host of the URL, then one runner heartbeat interval for
+    /// the statement. On an open connection the statement starts at once and still
+    /// has the interval alone.
+    pub(crate) fn runner_beat_with_connect(
+        runner_heartbeat_interval: Duration,
+        connect_bound: Duration,
+    ) -> WorkDeadline {
+        WorkDeadline::with_steps(
+            DeadlineClass::RunnerBeat,
+            connect_bound.saturating_add(runner_heartbeat_interval),
+            StepShare::WholeUnit,
+            StepShare::AtMost(runner_heartbeat_interval),
+        )
     }
 
     /// A unit of the worker parent that starts now: one runner heartbeat
@@ -457,5 +474,21 @@ mod tests {
             WorkDeadline::rest_of_start_attempt(START_ATTEMPT_BOUND * 2).left(),
             None
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn runner_beat_with_connect_leaves_room_for_all_hosts_and_caps_statement_to_interval() {
+        let interval = Duration::from_secs(5);
+        let connect_bound = Duration::from_secs(22);
+        let deadline = WorkDeadline::runner_beat_with_connect(interval, connect_bound);
+        assert_eq!(deadline.class(), DeadlineClass::RunnerBeat);
+        assert_eq!(deadline.bound(), connect_bound + interval);
+        assert_eq!(deadline.checkout_left(), Some(connect_bound + interval));
+        assert_eq!(deadline.statement_left(), Some(interval));
+        assert_eq!(deadline.statement_bound(), interval);
+        // After a 10 s host-1 failover dial, the beat statement still has its
+        // full `interval` budget left.
+        tokio::time::advance(Duration::from_secs(10)).await;
+        assert_eq!(deadline.statement_left(), Some(interval));
     }
 }
