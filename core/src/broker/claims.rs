@@ -37,7 +37,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Display;
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use uuid::Uuid;
 
 use crate::broker::contract_breach::ContractBreach;
@@ -706,22 +706,28 @@ fn contiguous_seat_ends(
     rows: Vec<(i16, i16)>,
 ) -> Result<Vec<SeatEndCode>, ContractBreach> {
     let reach = (attempt - 1).min(FRESH_RULE_PROBE_DEPTH);
-    let expected: Vec<i16> = (attempt - reach..attempt).rev().collect();
-    let read: Vec<i16> = rows.iter().map(|(before, _)| *before).collect();
-    if read != expected {
+    let expected_len = usize::try_from(reach.max(0)).unwrap_or(0);
+    let contiguous = rows.len() == expected_len
+        && rows.iter().enumerate().all(|(offset, &(before, _))| {
+            i16::try_from(offset).is_ok_and(|delta| before == attempt - 1 - delta)
+        });
+    if !contiguous {
+        let expected: Vec<i16> = (attempt - reach..attempt).rev().collect();
+        let read: Vec<i16> = rows.iter().map(|(before, _)| *before).collect();
         return Err(ContractBreach::impossible(
             attempt_of(task_run_id, attempt),
             format!("it reads superseded attempt rows of attempts {read:?}, not {expected:?}"),
         ));
     }
-    rows.into_iter()
-        .map(|(before, code)| {
-            SeatEndCode::from_db_code(code).ok_or_else(|| {
-                let superseded = format!("superseded {}", attempt_of(task_run_id, before));
-                ContractBreach::outside_its_set(superseded, "seat end", code)
-            })
-        })
-        .collect()
+    let mut out = Vec::with_capacity(rows.len());
+    for (before, code) in rows {
+        let seat_end = SeatEndCode::from_db_code(code).ok_or_else(|| {
+            let superseded = format!("superseded {}", attempt_of(task_run_id, before));
+            ContractBreach::outside_its_set(superseded, "seat end", code)
+        })?;
+        out.push(seat_end);
+    }
+    Ok(out)
 }
 
 /// Input and execution metadata loaded from `horsies_task_runs` before `begin`.
@@ -1120,6 +1126,50 @@ pub enum AttemptStopState {
 // Leaf naming helpers
 // ---------------------------------------------------------------------------
 
+/// Copy partition key for grouping rows that belong to the same leaf table
+/// without allocating leaf-name strings per item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(super) struct LeafKey {
+    pub(super) retention_class_id: i16,
+    pub(super) lower_date: Option<NaiveDate>,
+}
+
+/// Computes the copyable [`LeafKey`] for `id` in `table` (`horsies_task_runs`,
+/// `horsies_task_run_ends`, or `horsies_workflow_runs`).
+pub(super) fn leaf_key_of(
+    table: &str,
+    id: Uuid,
+    retention_class_id: i16,
+    meta: RetentionClassMeta,
+) -> Result<LeafKey, BrokerError> {
+    let lower_date = match meta {
+        RetentionClassMeta::Forever => None,
+        RetentionClassMeta::Period { leaf_days } => {
+            let birth = uuid_time_birth_at(id).ok_or_else(|| {
+                ContractBreach::does_not_decode(
+                    format!("the id {id} of a row of {table}"),
+                    "it is neither a UUIDv7 nor an engine UUIDv8, so it has no birth time",
+                )
+            })?;
+            let (lower_date, _) = aligned_range_for_date(birth.date_naive(), leaf_days);
+            Some(lower_date)
+        }
+    };
+    Ok(LeafKey {
+        retention_class_id,
+        lower_date,
+    })
+}
+
+/// Formats the leaf table identifier for `key` in `table`.
+pub(super) fn leaf_name_of_key(table: &str, key: LeafKey) -> Result<String, BrokerError> {
+    let ident = match key.lower_date {
+        None => class_partition_name(table, key.retention_class_id)?,
+        Some(lower_date) => period_leaf_name(table, key.retention_class_id, lower_date)?,
+    };
+    Ok(ident.as_str().to_owned())
+}
+
 /// Computes the exact leaf table name for `id` in `table` (`horsies_task_runs`,
 /// `horsies_task_run_ends`, or `horsies_workflow_runs`).
 ///
@@ -1131,20 +1181,8 @@ pub(crate) fn retention_leaf_name(
     retention_class_id: i16,
     meta: RetentionClassMeta,
 ) -> Result<String, BrokerError> {
-    let ident = match meta {
-        RetentionClassMeta::Forever => class_partition_name(table, retention_class_id)?,
-        RetentionClassMeta::Period { leaf_days } => {
-            let birth = uuid_time_birth_at(id).ok_or_else(|| {
-                ContractBreach::does_not_decode(
-                    format!("the id {id} of a row of {table}"),
-                    "it is neither a UUIDv7 nor an engine UUIDv8, so it has no birth time",
-                )
-            })?;
-            let (lower_date, _) = aligned_range_for_date(birth.date_naive(), leaf_days);
-            period_leaf_name(table, retention_class_id, lower_date)?
-        }
-    };
-    Ok(ident.as_str().to_owned())
+    let key = leaf_key_of(table, id, retention_class_id, meta)?;
+    leaf_name_of_key(table, key)
 }
 
 /// The partition geometry of the retention class `retention_class_id`, which
@@ -1364,7 +1402,7 @@ pub(crate) async fn read_task_run_inputs(
         .collect();
     let class_meta = load_retention_classes_on(&mut conn, log, &distinct_classes, deadline).await?;
     let mut outcome = TaskRunInputReadOutcome::default();
-    let mut open_roots = HashMap::new();
+    let mut open_roots = Vec::new();
     for (leaf, group) in input_keys_by_leaf(keys, &class_meta)? {
         read_task_run_inputs_of_leaf(
             &mut conn,
@@ -1377,15 +1415,17 @@ pub(crate) async fn read_task_run_inputs(
         )
         .await?;
     }
-    lineage::resolve_roots(
-        &mut conn,
-        log,
-        &class_meta,
-        open_roots,
-        &mut outcome,
-        deadline,
-    )
-    .await?;
+    if !open_roots.is_empty() {
+        lineage::resolve_roots(
+            &mut conn,
+            log,
+            &class_meta,
+            open_roots,
+            &mut outcome,
+            deadline,
+        )
+        .await?;
+    }
     Ok(outcome)
 }
 
@@ -1402,12 +1442,14 @@ struct InputLeaf {
     workflow_runs: String,
 }
 
-/// `keys` grouped by the leaves of their task runs. Pure.
+/// `keys` grouped by the leaves of their task runs. Groups by `Copy` [`LeafKey`]
+/// first so each distinct leaf formats its three leaf names once instead of
+/// once per key. Pure.
 fn input_keys_by_leaf(
     keys: &[TaskRunInputKey],
     class_meta: &HashMap<i16, RetentionClassMeta>,
-) -> Result<BTreeMap<InputLeaf, Vec<TaskRunInputKey>>, BrokerError> {
-    let mut by_leaf: BTreeMap<InputLeaf, Vec<TaskRunInputKey>> = BTreeMap::new();
+) -> Result<Vec<(InputLeaf, Vec<TaskRunInputKey>)>, BrokerError> {
+    let mut by_key: BTreeMap<LeafKey, Vec<TaskRunInputKey>> = BTreeMap::new();
     for key in keys {
         let class = key.retention_class_id;
         let meta = registered_class(
@@ -1415,25 +1457,23 @@ fn input_keys_by_leaf(
             class,
             format_args!("task run {}", key.task_run_id),
         )?;
-        let leaf = InputLeaf {
-            retention_class_id: class,
-            task_runs: retention_leaf_name("horsies_task_runs", key.task_run_id, class, meta)?,
-            superseded_attempts: retention_leaf_name(
-                "horsies_task_run_superseded_attempts",
-                key.task_run_id,
-                class,
-                meta,
-            )?,
-            workflow_runs: retention_leaf_name(
-                "horsies_workflow_runs",
-                key.task_run_id,
-                class,
-                meta,
-            )?,
-        };
-        by_leaf.entry(leaf).or_default().push(*key);
+        let leaf_key = leaf_key_of("horsies_task_runs", key.task_run_id, class, meta)?;
+        by_key.entry(leaf_key).or_default().push(*key);
     }
-    Ok(by_leaf)
+    let mut out = Vec::with_capacity(by_key.len());
+    for (leaf_key, group) in by_key {
+        let leaf = InputLeaf {
+            retention_class_id: leaf_key.retention_class_id,
+            task_runs: leaf_name_of_key("horsies_task_runs", leaf_key)?,
+            superseded_attempts: leaf_name_of_key(
+                "horsies_task_run_superseded_attempts",
+                leaf_key,
+            )?,
+            workflow_runs: leaf_name_of_key("horsies_workflow_runs", leaf_key)?,
+        };
+        out.push((leaf, group));
+    }
+    Ok(out)
 }
 
 /// The statement of the pre-begin read of one leaf: the task run rows of the
@@ -1554,7 +1594,7 @@ async fn read_task_run_inputs_of_leaf(
     group: &[TaskRunInputKey],
     deadline: WorkDeadline,
     outcome: &mut TaskRunInputReadOutcome,
-    open_roots: &mut HashMap<Uuid, lineage::PendingRoot>,
+    open_roots: &mut Vec<(Uuid, i16, Uuid)>,
 ) -> Result<(), BrokerError> {
     let ids: Vec<Uuid> = group.iter().map(|key| key.task_run_id).collect();
     let attempts: Vec<i16> = group.iter().map(|key| key.attempt).collect();
@@ -1578,9 +1618,11 @@ async fn read_task_run_inputs_of_leaf(
     };
     let mut seen = BTreeSet::new();
     for row in &rows {
-        let (parsed, open_root) = decode_task_run_input_row(row)?;
+        let (parsed, pending_workflow_root) = decode_task_run_input_row(row)?;
         let _first_read = seen.insert(parsed.task_run_id);
-        let _open = open_roots.insert(parsed.task_run_id, open_root);
+        if let Some(root) = pending_workflow_root {
+            open_roots.push((parsed.task_run_id, parsed.retention_class_id, root));
+        }
         let _replaced = outcome.found.insert(parsed.task_run_id, parsed);
     }
     outcome
@@ -1627,7 +1669,7 @@ fn outcome_missing_leaf(outcome: &mut TaskRunInputReadOutcome, ids: &[Uuid], lea
 /// rows that break their contract ([`BrokerError::ReadContract`]).
 fn decode_task_run_input_row(
     row: &crate::db::Row,
-) -> Result<(TaskRunInputRow, lineage::PendingRoot), BrokerError> {
+) -> Result<(TaskRunInputRow, Option<Uuid>), BrokerError> {
     let task_run_id: Uuid = decode_unnamed_col(row, "id")?;
     let workflow_run_id: Option<Uuid> = decode_unnamed_col(row, "workflow_run_id")?;
     let rerun_root_task_run_id: Option<Uuid> = decode_unnamed_col(row, "rerun_root_task_run_id")?;
@@ -1689,7 +1731,7 @@ fn decode_task_run_input_row(
         key: RunKey::of_stored(decode_unnamed_col(row, "key_digest")?),
         schedule_name,
     };
-    Ok((decoded, read.pending))
+    Ok((decoded, read.pending_workflow_root))
 }
 
 fn decode_unnamed_col<'a, T>(row: &'a crate::db::Row, col: &'static str) -> Result<T, BrokerError>
@@ -2347,8 +2389,11 @@ async fn begin_in_autocommit(
         return Ok(GroupBegun::complete(begun, false));
     }
     let not_classified: Vec<Uuid> = remaining.iter().map(|item| item.task_run_id).collect();
-    match classify_after_update(conn, log, group, deadline, remaining, begun.clone()).await {
-        Ok((outcomes, emitted_notices)) => Ok(GroupBegun::complete(outcomes, emitted_notices)),
+    match classify_after_update(conn, log, group, deadline, remaining).await {
+        Ok((classified, emitted_notices)) => {
+            begun.extend(classified);
+            Ok(GroupBegun::complete(begun, emitted_notices))
+        }
         Err(cause) => Ok(GroupBegun {
             outcomes: begun,
             emitted_notices: false,
@@ -2370,7 +2415,6 @@ async fn classify_after_update(
     group: &BeginGroup<'_>,
     deadline: WorkDeadline,
     remaining: Vec<&BeginAttemptItem>,
-    outcomes: HashMap<Uuid, BeginAttemptOutcome>,
 ) -> Result<(HashMap<Uuid, BeginAttemptOutcome>, bool), BrokerError> {
     let mut tx = conn
         .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
@@ -2384,6 +2428,7 @@ async fn classify_after_update(
         wf_states: &no_states,
         is_group_b: false,
     };
+    let outcomes = HashMap::with_capacity(remaining.len());
     finish_begin(tx, log, deadline, remaining, &facts, outcomes).await
 }
 
@@ -3102,5 +3147,55 @@ mod stop_cause_tests {
                 other => panic!("expected a shape error, got {other:?}"),
             }
         }
+    }
+
+    #[test]
+    fn wk07_input_keys_by_leaf_groups_32_keys_without_per_item_leaf_names() {
+        use crate::core::history::identity::uuid7::mint_task_id_at;
+        use crate::test_support::allocator::alloc_count_of_this_thread;
+
+        let mut class_meta = HashMap::new();
+        class_meta.insert(1, RetentionClassMeta::Period { leaf_days: 7 });
+        let base_ms = 1_800_000_000_000_i64;
+        let keys: Vec<TaskRunInputKey> = (0..32)
+            .map(|i| TaskRunInputKey {
+                task_run_id: mint_task_id_at(base_ms + i64::from(i) * 1_000).expect("uuid7"),
+                retention_class_id: 1,
+                attempt: 1,
+                workflow_run_id: None,
+            })
+            .collect();
+
+        let before = alloc_count_of_this_thread();
+        let grouped = input_keys_by_leaf(&keys, &class_meta).expect("group by leaf");
+        let allocs = alloc_count_of_this_thread() - before;
+
+        assert_eq!(grouped.len(), 1);
+        assert_eq!(grouped[0].1.len(), 32);
+        // Previously 32 * 3 = 96 leaf-name String allocs + BTreeMap key clones.
+        // Now 3 leaf-name Strings + small map/vec overhead.
+        assert!(
+            allocs <= 16,
+            "expected <= 16 allocs for 32 keys in 1 leaf (3 leaf names), got {allocs}"
+        );
+    }
+
+    #[test]
+    fn wk07_contiguous_seat_ends_happy_path_skips_temp_expected_and_read_vecs() {
+        use crate::test_support::allocator::alloc_count_of_this_thread;
+
+        let run_id = Uuid::from_u128(42);
+        let rows: Vec<(i16, i16)> = (1..=16)
+            .rev()
+            .map(|attempt| (attempt, SeatEndCode::BodyEnded.to_db_code()))
+            .collect();
+
+        let before = alloc_count_of_this_thread();
+        let seat_ends = contiguous_seat_ends(run_id, 17, rows).expect("contiguous");
+        let allocs = alloc_count_of_this_thread() - before;
+
+        assert_eq!(seat_ends.len(), 16);
+        // Only the returned Vec<SeatEndCode> allocates (1 alloc vs 3 before).
+        assert_eq!(allocs, 1, "expected 1 alloc (output Vec), got {allocs}");
     }
 }
