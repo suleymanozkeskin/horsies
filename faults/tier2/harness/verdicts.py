@@ -32,6 +32,7 @@ from faults.tier1.app.config import (
     end_send_wait_s,
 )
 from faults.tier1.harness.docker_ctl import ContainerState
+from faults.tier1.harness.public_api import TERMINAL_TASK_STATUSES
 from faults.tier1.harness.report import Verdict
 from faults.tier1.harness.verdicts import RecoveryEvidenceKind
 from faults.tier2.app.l49_profile import (
@@ -68,6 +69,8 @@ L24_STATS_FLUSH_ALLOWANCE_S: Final = 10.5
 # Allowance for standby promotion + reaper reconnect before its unheld-owner probe window begins.
 L24_REAPER_CONNECT_ALLOWANCE_S: Final = 5.0
 
+# Harness slack for the start of the recovering worker and a slow runner host.
+LOST_ATTEMPT_END_EXTRA_S: Final = 45.0
 # Named margins for L25 exit bounds and outage derivation from 0.9.0 self_stop_after,
 # beat_interval, and watch interval.
 L25_LIVENESS_PROBE_INTERVAL_S: Final = LIVENESS_PROBE_INTERVAL_MS / 1_000.0
@@ -1780,6 +1783,28 @@ class L27StandbyLostObservation:
     end_ack_after_promotion: bool
     post_promotion_metrics_scraped: bool
     held_ends_after_promotion: int | None
+
+
+def lost_attempt_end_wait_s(timing: ProfileTiming) -> float:
+    """How long a row waits until recovery ends the running attempts of a dead worker, in seconds. Pure.
+
+    The end is due ``lost_attempt_end_span_s`` after the last beat of the worker, and recovery looks once in each
+    check interval.
+    """
+    return timing.lost_attempt_end_span_s + timing.check_interval_s + LOST_ATTEMPT_END_EXTRA_S
+
+
+def l27_run_needs_recovery(obs: L27StandbyLostObservation) -> bool:
+    """Whether the staged run is still open on the promoted standby and its worker is gone. Pure.
+
+    A worker stops itself when no beat commits for ``self_stop_after``. The row has no other worker, so only a reaper can
+    then end the run.
+    """
+    return (
+        obs.standby_promoted_new_timeline
+        and not obs.worker_alive_zero_restarts
+        and obs.final_task_status not in TERMINAL_TASK_STATUSES
+    )
 
 
 def decide_l27_standby_lost_verdict(obs: L27StandbyLostObservation) -> Tier2VerdictDecision:
@@ -4104,6 +4129,8 @@ def decide_l26_frozen_primary_verdict(obs: L26FrozenPrimaryObservation) -> Tier2
 # Declared by the row definition: the overhead of one held end.
 L49_PER_END_OVERHEAD_BYTES: Final = 256 * 1024
 L49_BYTES_VARIANT_ENDS_PER_WORKER: Final = 8
+# Four waves of the 16 seats: the child RSS slope (diagnostics) then has several held counts.
+L49_COUNT_FILL_WAVE_ENDS: Final = L49_SEATS_PER_WORKER // 4
 # Leaves 8 x (M/8 - 4 KiB) <= M with the free budget below one share.
 L49_ENVELOPE_HEADROOM_BYTES: Final = 4_096
 L49_COUNT_VARIANT_PAYLOAD_BYTES: Final = 64 * 1024
@@ -4446,6 +4473,21 @@ def derive_l49_past_span_layout(timing: ProfileTiming) -> L49PastSpanLayout:
         outage_s=timing.held_span_s + read_budget_s,
         session_restore_s=session_restore_s,
     )
+
+
+def l49_release_waves[T](variant: L49Variant, ends_of_worker: Sequence[T]) -> tuple[tuple[T, ...], ...]:
+    """The ends of one worker in the order of their release: each wave is released when the one before it is held. Pure.
+
+    A large result is released alone. The runs of one shared async child that return together are encoded in one turn of
+    its event loop, and that time counts toward the block limit of the loop (5 s). The row tests the holding of ends, not
+    the speed of the encode.
+    """
+    match variant:
+        case L49Variant.BYTES_FILL:
+            wave_size = 1
+        case L49Variant.COUNT_FILL:
+            wave_size = L49_COUNT_FILL_WAVE_ENDS
+    return tuple(tuple(ends_of_worker[start:start + wave_size]) for start in range(0, len(ends_of_worker), wave_size))
 
 
 def l49_past_span_waves[T](cut_ends_of_worker: Sequence[T]) -> tuple[tuple[T, ...], tuple[T, ...]]:

@@ -123,6 +123,7 @@ from faults.tier2.harness.l49_observe import (
     read_attempt_ended_events,
     read_parent_memory_log,
     read_span_ended_events,
+    release_waves_when_held,
     worker_lifecycle,
     worker_parent_pid,
 )
@@ -173,8 +174,10 @@ from faults.tier2.harness.verdicts import (
     l49_parent_memory_bounds,
     l49_past_span_applicable,
     l49_past_span_waves,
+    l49_release_waves,
     l49_variant_shape,
     l49_worker_memory_limit_bytes,
+    lost_attempt_end_wait_s,
     prove_oversized_send,
 )
 from faults.tier2.harness.wire_tap import (
@@ -241,11 +244,8 @@ PARENT_MEMORY_POLL_S: Final = 0.1
 FINAL_SCRAPE_ATTEMPTS: Final = 3
 SAMPLE_POLL_S: Final = 0.2
 FLUSH_POLL_S: Final = 0.1
-L49_RELEASE_WAVES: Final = 4
-STAGGER_SLEEP_S: Final = 0.25
 TASK_COMPLETE_TIMEOUT_S: Final = 90.0
 RESULT_WAIT_MS: Final = 5_000
-RECOVERY_WAIT_EXTRA_S: Final = 45.0
 HOLD_TIMEOUT_MIN_S: Final = 240.0
 HOLD_TIMEOUT_EXTRA_S: Final = 90.0
 SMALL_BUSY_PAYLOAD_BYTES: Final = 1_024
@@ -1034,9 +1034,14 @@ async def _run_short_failover_variant(
 
         trackers = {svc: WorkerSampleTracker(service=svc, baseline=baselines[svc]) for svc in L49_WORKER_SERVICES}
 
-        async def _sample_outage() -> None:
+        async def _sample_outage() -> dict[str, int]:
+            """One scrape of every worker, and the held ends of each worker that answered."""
+            held_ends: dict[str, int] = {}
             for svc, snap in await _sample_workers():
                 trackers[svc].record_outage(snap)
+                if snap is not None:
+                    held_ends[svc] = snap.held_ends
+            return held_ends
 
         wire_tap = WireTapClient(L49_WIRE_TAP_CONTROL_URL)
         await asyncio.to_thread(wire_tap.reset)
@@ -1064,16 +1069,18 @@ async def _run_short_failover_variant(
             remaining_targets.extend(items[ends_per_worker:])
             held_service.update((tid, svc) for tid, _, _ in items[:ends_per_worker])
 
-        # Release the held targets in L49_RELEASE_WAVES waves, so the child RSS slope (diagnostics)
-        # has several held counts.
-        await _sample_outage()
-        wave_size = max(1, ends_per_worker // L49_RELEASE_WAVES)
-        for wave_start in range(0, ends_per_worker, wave_size):
-            for svc in L49_WORKER_SERVICES:
-                for _, _, gate_name in by_svc[svc][wave_start:wave_start + wave_size]:
-                    _write_gate_payload(tier2_env, run_id, gate_name, str(payload_bytes))
-            await asyncio.sleep(STAGGER_SLEEP_S)
-            await _sample_outage()
+        # Release the held targets in waves: the child RSS slope (diagnostics) then has several held counts too.
+        target_restore_mono = t_outage_start + bounds.short_outage_s
+        await release_waves_when_held(
+            {
+                svc: l49_release_waves(variant, [gate_name for _, _, gate_name in by_svc[svc][:ends_per_worker]])
+                for svc in L49_WORKER_SERVICES
+            },
+            release=lambda gate_name: _write_gate_payload(tier2_env, run_id, gate_name, str(payload_bytes)),
+            sample_held_ends=_sample_outage,
+            until_mono=target_restore_mono,
+            poll_s=SAMPLE_POLL_S,
+        )
 
         # bytes-fill: probes queued on the promoted standby; claimed after the flush, they show
         # that claims resume once the gate opens (the probes are among the remaining tasks).
@@ -1087,7 +1094,6 @@ async def _run_short_failover_variant(
                 probe_task_ids.append(p_tid)
                 expected_task_ids.append(str(p_tid))
 
-        target_restore_mono = t_outage_start + bounds.short_outage_s
         while time.monotonic() < target_restore_mono:
             await _sample_outage()
             await asyncio.sleep(SAMPLE_POLL_S)
@@ -1548,7 +1554,7 @@ async def test_l49_above_budget(tier2_env: Tier2FaultEnv) -> None:
 
         rec_timeout_s = max(
             TASK_COMPLETE_TIMEOUT_S,
-            timing.lost_attempt_end_span_s + timing.check_interval_s + RECOVERY_WAIT_EXTRA_S,
+            lost_attempt_end_wait_s(timing),
         )
         for tid, _, _ in staged:
             detail = await wait_task_detail(prod_app, tid, timeout_s=rec_timeout_s)
@@ -1884,7 +1890,7 @@ async def test_l49_past_span(tier2_env: Tier2FaultEnv) -> None:
 
         rec_timeout_s = max(
             TASK_COMPLETE_TIMEOUT_S,
-            timing.lost_attempt_end_span_s + timing.check_interval_s + RECOVERY_WAIT_EXTRA_S,
+            lost_attempt_end_wait_s(timing),
         )
         for tid, _, _ in cut_targets:
             detail = await wait_task_detail(prod_app, tid, timeout_s=rec_timeout_s)

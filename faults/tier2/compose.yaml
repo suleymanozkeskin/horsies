@@ -493,6 +493,7 @@ services:
       FAULT_METRICS_PROXY_PORT: "9100"
     volumes:
       - fault_shared:/fault-shared
+      - ../../core/src:/workspace/core/src:ro
     command:
       - sh
       - -c
@@ -516,6 +517,7 @@ services:
       FAULT_METRICS_PROXY_PORT: "9100"
     volumes:
       - fault_shared:/fault-shared
+      - ../../core/src:/workspace/core/src:ro
     command:
       - sh
       - -c
@@ -539,6 +541,7 @@ services:
       FAULT_METRICS_PROXY_PORT: "9100"
     volumes:
       - fault_shared:/fault-shared
+      - ../../core/src:/workspace/core/src:ro
     command:
       - sh
       - -c
@@ -562,6 +565,7 @@ services:
       FAULT_METRICS_PROXY_PORT: "9100"
     volumes:
       - fault_shared:/fault-shared
+      - ../../core/src:/workspace/core/src:ro
     command:
       - sh
       - -c

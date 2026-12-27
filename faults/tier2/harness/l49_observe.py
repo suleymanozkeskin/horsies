@@ -3,14 +3,15 @@ tracking, lifecycle, the parent memory log of each worker, the record of each he
 stored once, and the cut ends of ``L49-past-span``.
 
 Every function here is pure except ``read_span_ended_events``, ``read_attempt_ended_events`` and
-``read_parent_memory_log`` (one file read each).
+``read_parent_memory_log`` (one file read each), and ``release_waves_when_held`` (it runs what its caller gives).
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
-from collections.abc import Sequence
-from collections.abc import Mapping
+import time
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
@@ -370,6 +371,34 @@ class WorkerSampleTracker:
             child_rss_slope=self.child_rss_slope(),
             drain=self.drain(),
         )
+
+
+async def release_waves_when_held(
+    waves_of_worker: Mapping[str, tuple[tuple[str, ...], ...]],
+    *,
+    release: Callable[[str], None],
+    sample_held_ends: Callable[[], Awaitable[Mapping[str, int]]],
+    until_mono: float,
+    poll_s: float,
+) -> None:
+    """Release the waves of every worker, each wave when every worker holds all ends of the waves before it.
+
+    ``waves_of_worker`` gives the gate names of each worker, with the same number of waves for each. ``sample_held_ends``
+    gives the held ends of each worker that answered. After ``until_mono`` the other waves are released without a wait,
+    and the fill claim of the verdict reports the ends that were not held.
+    """
+    released = dict.fromkeys(waves_of_worker, 0)
+    await sample_held_ends()
+    for wave_of_worker in zip(*waves_of_worker.values(), strict=True):
+        for worker, gate_names in zip(waves_of_worker, wave_of_worker, strict=True):
+            for gate_name in gate_names:
+                release(gate_name)
+            released[worker] += len(gate_names)
+        while time.monotonic() < until_mono:
+            held = await sample_held_ends()
+            if all(held.get(worker, 0) >= count for worker, count in released.items()):
+                break
+            await asyncio.sleep(poll_s)
 
 
 @dataclass(frozen=True, slots=True)

@@ -83,6 +83,8 @@ from faults.tier2.harness.verdicts import (
     decide_l27_standby_lost_verdict,
     decide_l27_task_end_verdict,
     derive_l27_standby_lost_bounds,
+    l27_run_needs_recovery,
+    lost_attempt_end_wait_s,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -857,3 +859,33 @@ def test_l27_manifest_markers_and_fault_plan_contract() -> None:
                 }
         finally:
             sys.modules.pop(mod_name, None)
+
+
+def test_l27_a_worker_that_stopped_itself_leaves_its_run_to_a_reaper() -> None:
+    clean = _clean_l27_standby_lost_obs()
+    stopped = replace(
+        clean,
+        worker_alive_zero_restarts=False,
+        terminal_wait_timed_out=True,
+        final_task_status='RUNNING',
+        final_completed=False,
+    )
+    assert l27_run_needs_recovery(stopped)
+    assert not l27_run_needs_recovery(clean), 'the worker stored the end itself'
+    assert not l27_run_needs_recovery(replace(stopped, worker_alive_zero_restarts=True)), 'a live worker owes the end'
+    assert not l27_run_needs_recovery(replace(stopped, standby_promoted_new_timeline=False)), 'no database to recover on'
+    assert not l27_run_needs_recovery(replace(stopped, final_task_status='FAILED')), 'the run has its end'
+
+    row = (REPO_ROOT / 'faults/tier2/tests/test_l27_standby_lost.py').read_text(encoding='utf-8')
+    standby_lost = row[row.index("@pytest.mark.fault_row('L27-standby-lost')"):]
+    assert standby_lost.index('_end_run_by_recovery(') < standby_lost.index('verify_and_record_many('), (
+        'recovery ends the run before the shared invariants read it'
+    )
+
+
+@pytest.mark.parametrize('profile', ['fast', 'default-bounds'])
+def test_l46_waits_for_the_end_of_a_lost_attempt_in_each_profile(profile: str) -> None:
+    timing = load_profile_timing(profile)
+    assert lost_attempt_end_wait_s(timing) > timing.lost_attempt_end_span_s + timing.check_interval_s
+    row = (REPO_ROOT / 'faults/tier2/tests/test_l46_async_failover.py').read_text(encoding='utf-8')
+    assert 'recovery_deadline = time.monotonic() + lost_attempt_end_wait_s(timing)' in row

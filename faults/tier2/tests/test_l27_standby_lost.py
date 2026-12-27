@@ -96,6 +96,8 @@ from faults.tier2.harness.verdicts import (
     decide_l27_task_end_verdict,
     derive_l27_standby_lost_bounds,
     is_primary_fence_intact,
+    l27_run_needs_recovery,
+    lost_attempt_end_wait_s,
 )
 from faults.tier2.tests.conftest import (
     CLEANUP_OPERATIONAL_ERRORS,
@@ -115,6 +117,7 @@ ALL_PROXIES: Final[tuple[str, ...]] = (
 )
 WORKER_PROXIES: Final[tuple[str, ...]] = ('worker-pg', 'worker-session-pg')
 PRODUCER_PROXIES: Final[tuple[str, ...]] = ('producer-pg',)
+REAPER_PROXIES: Final[tuple[str, ...]] = ('reaper-pg', 'reaper-session-pg')
 
 COMPLETE_TASKS_QUERY_SUBSTRING: Final = 'COMMIT'
 # Any text: the application name picks the sends. The producer writes nothing else, and a send waits for the
@@ -1024,6 +1027,31 @@ async def test_l27_task_end_standby_lost_then_returns(tier2_env: Tier2FaultEnv) 
 # --------------------------------------------------------------------------- #
 
 
+async def _end_run_by_recovery(tier2_env: Tier2FaultEnv, end_handle: TaskHandle) -> str:
+    """Start a reaper on the promoted standby, wait for the end of the run, and stop the reaper.
+
+    Returns the last status of the run. A run that recovery does not end stays open, and INV-1 reports it.
+    """
+    repointed = await asyncio.to_thread(
+        tier2_env.repoint_proxies,
+        REAPER_PROXIES,
+        upstream=STANDBY_UPSTREAM,
+        enabled=True,
+    )
+    if not repointed:
+        raise RuntimeError('L27-standby-lost reaper proxies repoint read-back failed')
+    try:
+        await tier2_env.start_reaper_ready()
+        recovered = await wait_task_read_bounded(
+            app,
+            end_handle,
+            timeout_s=lost_attempt_end_wait_s(tier2_env.timing),
+        )
+    finally:
+        await asyncio.to_thread(tier2_env.stop_service_recorded, 'reaper')
+    return recovered.last_status
+
+
 @pytest.mark.fault_row('L27-standby-lost')
 @pytest.mark.asyncio(loop_scope='session')
 async def test_l27_standby_lost_no_unreplicated_ack_across_failover(tier2_env: Tier2FaultEnv) -> None:
@@ -1853,6 +1881,13 @@ async def test_l27_standby_lost_no_unreplicated_ack_across_failover(tier2_env: T
             'cleanup_errors': cleanup_errors,
         },
     )
+
+    # The verdict above holds only what the worker did. Recovery ends the run for the shared invariants.
+    if end_handle is not None and l27_run_needs_recovery(obs):
+        try:
+            rec.metrics['status_after_recovery'] = await _end_run_by_recovery(tier2_env, end_handle)
+        except _OPERATIONAL_ERRORS as exc:
+            cleanup_errors.append(f'L27-standby-lost recovery of the run: {type(exc).__name__}: {exc}')
 
     if primary_killed_fenced and not standby_promoted_new_timeline:
         tier2_env.capture_logs('L27-standby-lost')

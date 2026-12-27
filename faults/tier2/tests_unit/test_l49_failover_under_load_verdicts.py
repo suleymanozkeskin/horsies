@@ -51,10 +51,13 @@ from faults.tier2.app.l49_profile import (
     L49_SEATS_PER_WORKER,
     L49_WORKER_COUNT,
     l49_parent_memory_log_name,
+    read_core_held_end_byte_bounds,
 )
+from faults.tier2.app.l49_worker_instance import l49_cluster
 from faults.tier2.harness.l49_observe import (
     NO_SPAN_ENDED_EVENT,
     RECORDED_BY_NOT_CAPTURED,
+    release_waves_when_held,
     AttemptEndedEvent,
     AttemptEndedRead,
     AttemptEndedReadFailed,
@@ -167,6 +170,7 @@ from faults.tier2.harness.verdicts import (
     l49_parent_memory_role,
     l49_past_span_return_allowance_s,
     l49_past_span_waves,
+    l49_release_waves,
     l49_pgbouncer_ready_after_return_s,
     l49_send_span_after_ready_s,
     l49_worker_memory_limit_bytes,
@@ -2579,3 +2583,80 @@ def test_a_worker_that_answers_no_scrape_is_a_failed_setup_with_its_cause(monkey
 
     with pytest.raises(failover_rows._PreFaultSetupError, match='worker-l49-2 gave no /metrics answer .*ConnectionRefusedError: refused'):
         asyncio.run(failover_rows._baseline_metrics('worker-l49-2'))
+
+
+@pytest.mark.parametrize('profile', ['fast', 'default-bounds'])
+def test_every_l49_payload_is_below_the_registered_value_limit(profile: str) -> None:
+    bounds = derive_l49_bounds(load_profile_timing(profile))
+    core_bounds = read_core_held_end_byte_bounds()
+    limit = l49_cluster()._stored_value_limit_bytes
+    assert limit == core_bounds.stored_value_maximum
+    for payload_bytes in (
+        bounds.bytes_variant_payload_bytes,
+        bounds.count_variant_payload_bytes,
+        core_bounds.per_end_payload_bytes,
+    ):
+        assert payload_bytes + core_bounds.stored_value_wrapper_margin <= limit
+
+
+def test_every_l49_worker_can_read_the_core_bounds() -> None:
+    """The app of each L49 worker reads its value limit from ``core/src``."""
+    compose = (REPO_ROOT / 'faults/tier2/compose.yaml').read_text(encoding='utf-8')
+    services = dict(re.findall(r'(?ms)^  (worker-l49-[a-z0-9-]+):\n(.*?)(?=^  [a-z]|^[a-z]|\Z)', compose))
+    assert len(services) == L49_WORKER_COUNT + 1
+    assert [name for name, text in services.items() if '../../core/src:/workspace/core/src:ro' not in text] == []
+
+
+def _release(variant: L49Variant, ends: int, *, held_after_samples: int, wait_s: float) -> tuple[list[str], int]:
+    """Release ``ends`` of two workers that hold an end some samples after its release. Returns the gates in release
+    order, and the most ends of one worker that were released and not held."""
+    workers = ('w1', 'w2')
+    released: list[str] = []
+    held: dict[str, int] = dict.fromkeys(workers, 0)
+    samples = 0
+    most_open = 0
+
+    def open_ends(worker: str) -> int:
+        return sum(gate.startswith(worker) for gate in released) - held[worker]
+
+    def release(gate_name: str) -> None:
+        nonlocal most_open, samples
+        released.append(gate_name)
+        samples = 0
+        most_open = max(most_open, *(open_ends(worker) for worker in workers))
+
+    async def sample() -> dict[str, int]:
+        nonlocal samples
+        samples += 1
+        if samples > held_after_samples:
+            for worker in workers:
+                held[worker] += open_ends(worker)
+        return dict(held)
+
+    asyncio.run(
+        release_waves_when_held(
+            {worker: l49_release_waves(variant, [f'{worker}_{idx}' for idx in range(ends)]) for worker in workers},
+            release=release,
+            sample_held_ends=sample,
+            until_mono=time.monotonic() + wait_s,
+            poll_s=0.0,
+        ),
+    )
+    return released, most_open
+
+
+def test_bytes_fill_releases_one_large_end_of_a_worker_at_a_time() -> None:
+    released, most_open = _release(L49Variant.BYTES_FILL, 8, held_after_samples=2, wait_s=30.0)
+    assert most_open == 1
+    assert sorted(released) == sorted(f'{worker}_{idx}' for worker in ('w1', 'w2') for idx in range(8))
+
+
+def test_count_fill_releases_every_end_in_waves_of_four() -> None:
+    released, most_open = _release(L49Variant.COUNT_FILL, 16, held_after_samples=2, wait_s=30.0)
+    assert most_open == 4
+    assert len(set(released)) == 32
+
+
+def test_ends_that_are_never_held_are_all_released_when_the_time_is_over() -> None:
+    released, _ = _release(L49Variant.BYTES_FILL, 8, held_after_samples=1_000_000_000, wait_s=0.05)
+    assert len(set(released)) == 16
