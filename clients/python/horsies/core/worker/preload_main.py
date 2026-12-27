@@ -19,6 +19,7 @@ import ctypes
 import gc
 import importlib
 import os
+import select
 import signal
 import socket
 import sys
@@ -302,34 +303,49 @@ def _bind_to_worker(worker_pid: int) -> None:
 
     A fork clears the parent-death signal that `exec` children get from the spawner. The check after the `prctl` call
     closes the race with a worker that ended before it. Ends the process when the worker does not become the parent.
+
+    The pause is a `select` with no descriptor. `time.sleep` gives the kernel an end time on the monotonic clock, and a
+    library that shifts the clock of the process (libfaketime) makes the kernel refuse it with EINVAL.
     """
     numbers = _core.protocol_numbers()
     deadline = time.monotonic() + _REPARENT_WAIT_SECONDS
     while os.getppid() != worker_pid:
         if time.monotonic() > deadline:
             os._exit(numbers.reparent_failed_exit_code)
-        time.sleep(_REPARENT_POLL_SECONDS)
+        select.select([], [], [], _REPARENT_POLL_SECONDS)
     if sys.platform == 'linux':
         ctypes.CDLL(None, use_errno=True).prctl(_PR_SET_PDEATHSIG, signal.SIGKILL)
     if os.getppid() != worker_pid:
         os._exit(numbers.parent_gone_exit_code)
 
 
-def _run_entry(entry: ChildEntryWords, child_fd: int, worker_pid: int) -> NoReturn:
-    """Runs in the child what `exec` would run for it. Never returns: nothing of the child may reach the code of the
-    preload process that called the fork."""
+def _run_entry(entry: ChildEntryWords, child_fd: int, worker_pid: int) -> None:
+    """Runs in the child what `exec` would run for it. The programs end the process themselves."""
     start = [str(child_fd), str(worker_pid)]
+    match entry:
+        case LocatorEntry(locator=locator):
+            arguments = ['--app', locator, *start]
+            sys.argv = [child_main.__file__, *arguments]
+            child_main.main(arguments)
+        case ProgramEntry(words=words):
+            sys.argv = [child_launch.__file__, *words, *start]
+            child_launch.main([*words, *start])
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
+def _run_child(
+    preload_sock: socket.socket, entry: ChildEntryWords, child_fd: int, pid_writer: int, worker_pid: int, child_name: str
+) -> NoReturn:
+    """The forked child, from its first step. Never returns or raises: nothing of the child may reach the code of the
+    preload process that called the fork, whose exit code 0 would hide the failure from the worker."""
     try:
-        match entry:
-            case LocatorEntry(locator=locator):
-                arguments = ['--app', locator, *start]
-                sys.argv = [child_main.__file__, *arguments]
-                child_main.main(arguments)
-            case ProgramEntry(words=words):
-                sys.argv = [child_launch.__file__, *words, *start]
-                child_launch.main([*words, *start])
-            case _ as unreachable:
-                assert_never(unreachable)
+        os.close(pid_writer)
+        preload_sock.close()
+        os.setsid()
+        _set_process_name(child_name)
+        _bind_to_worker(worker_pid)
+        _run_entry(entry, child_fd, worker_pid)
     except BaseException:  # the end of the process: an interpreter that `exec` started prints the error and ends with 1
         traceback.print_exc()
     finally:
@@ -344,12 +360,7 @@ def _run_middle(
     try:
         child_pid = os.fork()
         if child_pid == 0:
-            os.close(pid_writer)
-            preload_sock.close()
-            os.setsid()
-            _set_process_name(child_name)
-            _bind_to_worker(worker_pid)
-            _run_entry(entry, child_fd, worker_pid)
+            _run_child(preload_sock, entry, child_fd, pid_writer, worker_pid, child_name)
         os.write(pid_writer, str(child_pid).encode('ascii'))
     finally:
         os._exit(0)
