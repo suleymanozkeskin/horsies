@@ -98,7 +98,9 @@ from horsies._blocking_calls import NoWaitApp
 
 REPLY = (
     True,
-    json.dumps({'answer': {'item': {'kind': 'replayed', 'run': str(uuid.uuid4()), 'end': None, 'kept_until': None}}}).encode(),
+    json.dumps({'answer': {'item': {
+        'kind': 'sent', 'run': str(uuid.uuid4()), 'due_at': 0, 'route_id': 1, 'limit': {'kind': 'unlimited'},
+    }}}).encode(),
     b'',
 )
 

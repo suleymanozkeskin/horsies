@@ -382,7 +382,7 @@ async def test_each_blocking_call_on_a_workflow_gives_the_outcome_shape_of_its_a
         }
     for name, shape in async_shapes.items():
         assert sync_shapes[name] == shape, (name, sync_shapes[name], shape)
-    assert sync_shapes['keyed_same'] == 'Started' and sync_shapes['keyed_conflict'] == 'KeyConflict'
+    assert sync_shapes['keyed_same'] == 'AlreadyStarted' and sync_shapes['keyed_conflict'] == 'KeyConflict'
     assert sync_shapes['pause'] == 'Applied' and sync_shapes['resume'] == 'Applied' and sync_shapes['cancel'] == 'Applied'
 
 
