@@ -16,7 +16,7 @@ use uuid::Uuid;
 use crate::broker::claims::{load_retention_classes_in, retention_leaf_name};
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
-    column, first_row, query_in, query_leaf_in, query_unnamed_in, RowDecodeError, StatementLog,
+    column, first_row, query_in, query_unnamed_in, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::registries::WorkflowForm;
@@ -627,7 +627,7 @@ pub(crate) async fn locate_run_with_leaves_in_tx(
             "SELECT 1 AS present FROM horsies.{} WHERE id = $1 AND retention_class_id = $2",
             leaves.run
         );
-        let found = query_leaf_in(
+        let found = query_unnamed_in(
             tx,
             log,
             "signals_locate_run_in_leaf",

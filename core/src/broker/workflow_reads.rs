@@ -27,8 +27,8 @@ use crate::broker::claims::{
 };
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
-    checkout_batch, column, first_row, one_row, query_in, query_leaf_in, query_on,
-    query_unnamed_in, required_column, roll_back, RowDecodeError, StatementLog,
+    checkout_batch, column, first_row, one_row, query_in, query_on, query_unnamed_in,
+    required_column, roll_back, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::registries::RetentionFamily;
@@ -3017,7 +3017,7 @@ async fn load_signal_payload_in_snapshot(
     tx.run_script(&SAVEPOINT_WF_LEAF_PROBE, deadline)
         .await
         .map_err(BrokerError::from)?;
-    match query_leaf_in(
+    match query_unnamed_in(
         tx,
         log,
         "workflow_reads_signal_payload",
@@ -3078,7 +3078,7 @@ async fn load_signal_payloads_in_snapshot(
     tx.run_script(&SAVEPOINT_WF_LEAF_PROBE, deadline)
         .await
         .map_err(BrokerError::from)?;
-    match query_leaf_in(
+    match query_unnamed_in(
         tx,
         log,
         STMT,
@@ -3185,7 +3185,7 @@ async fn read_end_requested_at_in(
         leaves.signals
     );
     let digest = end_request_dedup_digest(location.workflow_run_id);
-    let rows = query_leaf_in(
+    let rows = query_unnamed_in(
         tx,
         log,
         STMT,
@@ -3338,7 +3338,7 @@ async fn resolve_cancelled_child_causes_in(
          WHERE id = ANY($1::uuid[]) AND retention_class_id = $2",
         leaves.run
     );
-    let rows = query_leaf_in(
+    let rows = query_unnamed_in(
         tx,
         log,
         STMT,

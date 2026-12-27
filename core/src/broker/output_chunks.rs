@@ -30,8 +30,7 @@ use crate::broker::claims::{
 };
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
-    checkout_batch, query_leaf_in, query_unnamed_in, query_unnamed_on, roll_back, RowDecodeError,
-    StatementLog,
+    checkout_batch, query_unnamed_in, query_unnamed_on, roll_back, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::value_tree_root::{codec_root_of_task_run_on, CodecRootRead};
@@ -576,7 +575,7 @@ pub async fn read_output_chunks(
                    AND attempt = $3 \
              ) AS attempt_ended"
     );
-    let end_rows = match query_leaf_in(
+    let end_rows = match query_unnamed_in(
         &mut tx,
         log,
         "output_chunks_probe_attempt_ended",
@@ -622,7 +621,7 @@ pub async fn read_output_chunks(
          ORDER BY seq ASC"
     );
 
-    let rows = match query_leaf_in(
+    let rows = match query_unnamed_in(
         &mut tx,
         log,
         "output_chunks_read_leaf",
