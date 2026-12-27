@@ -75,6 +75,7 @@ import type {
   Definitions,
   Duration,
   GraphBody,
+  IdleClose,
   MatchKey,
   Schema,
   ValueCodec,
@@ -1460,14 +1461,23 @@ export function serializeDefinitions(
   };
 }
 
-/** The wire form of `Database.closeIdleAfter`; absent: the default wait. */
-function serializeIdleClose(value: Database["closeIdleAfter"]): Record<string, unknown> {
+/** Whether `value` was built by `IdleClose`. Pure. */
+function isBuiltIdleClose(value: IdleClose): value is IdleCloseInternal {
+  return "_close" in value;
+}
+
+/** The wire form of `Database.closeIdleAfter`; absent: the default wait. Defect: a value that `IdleClose` did not
+ * build. */
+function serializeIdleClose(value: IdleClose | undefined): Record<string, unknown> {
   if (value === undefined) {
     return { kind: "AFTER", wait_us: CLIENT_DEFAULTS.database.closeIdleAfterSeconds * MICROS_PER_SECOND };
   }
 
-  // SAFETY: the value is made by `IdleClose`, which builds an `IdleCloseInternal`.
-  const close = (value as unknown as IdleCloseInternal)._close;
+  if (!isBuiltIdleClose(value)) {
+    throw new HorsiesDefect("IdleClose", "database.closeIdleAfter: expected IdleClose.NEVER or IdleClose.after(duration)");
+  }
+
+  const close = value._close;
 
   switch (close.kind) {
     case "NEVER":
