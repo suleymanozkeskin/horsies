@@ -75,7 +75,7 @@ Each client ships one skill folder named `horsies`.
 - Running a Worker -- Describe the child processes of a worker, match them to the execution mode of each task, run the worker from the command line, and stop it. -> /horsies/quick-start/running-a-worker/
 ### Tasks
 - Defining Tasks -- Declare a task with the task decorator, choose where it runs, and give it declared errors, a queue and a time limit. -> /horsies/tasks/defining-tasks/
-- Sending Tasks -- Send a task run with send, send_keyed and send_batch, set a delay, a deadline and a priority, and repair a send whose reply was lost. -> /horsies/tasks/sending-tasks/
+- Sending Tasks -- Send a task run with send, send_keyed and send_batch, set a delay, a start bound and a priority, and repair a send whose reply was lost. -> /horsies/tasks/sending-tasks/
 - Retrieving Results -- Wait for the end of a task run, read its state and input, follow its published values and live output, and read its attempts. -> /horsies/tasks/retrieving-results/
 - Retry Policy -- Choose which failures start a new attempt of a task run, how long the delay is, and how to make a retried body safe. -> /horsies/tasks/retry-policy/
 - Error Handling -- The ways a task run ends without a value (declared error, horsies failure, cancel, deadline), how a body handles the outcomes of its own calls and a stop request, and how to cancel or rerun a run. -> /horsies/tasks/error-handling/
@@ -171,7 +171,7 @@ Each client ships one skill folder named `horsies`.
 - Wire Types -- The h schemas that give a task its input and output types, how each type is stored, and what a refused value looks like. -> /horsies/typescript/tasks/wire-types/
 - Defining Tasks -- Define a task with defineTask, give it a body with implement, choose its execution kind, queue and retention, list it in Definitions, and read the facts of an attempt. -> /horsies/typescript/tasks/defining-tasks/
 - Errors Reference -- Every code that a run can end with, every reason of a client call, the retry conditions, and the closed code sets of transient, deployment and invalid-call reasons. -> /horsies/typescript/tasks/errors/
-- Sending Tasks -- Send a task run with send, sendKeyed, sendBatch and sendBatchKeyed; set delay, deadline, priority and a key; read each outcome; repair a lost reply. -> /horsies/typescript/tasks/sending-tasks/
+- Sending Tasks -- Send a task run with send, sendKeyed, sendBatch and sendBatchKeyed; set delay, start bound, priority and a key; read each outcome; repair a lost reply. -> /horsies/typescript/tasks/sending-tasks/
 - Retrieving Results -- Wait for the end of a task run, read its state, input and attempts, follow its published values and live output, and handle each answer. -> /horsies/typescript/tasks/retrieving-results/
 - Retry Policy -- Choose which failures start a new attempt of a task run, how long the delay is, and how to make a retried body safe. -> /horsies/typescript/tasks/retry-policy/
 - Cancellation -- Cancel a task run with app.cancel, choose its scope, and write a body that sees a stop request. Covers the three ways a running body stops and the outcomes of the call. -> /horsies/typescript/tasks/cancellation/
