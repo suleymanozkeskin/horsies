@@ -1306,6 +1306,12 @@ impl CorePool {
         &self.connect
     }
 
+    /// The pool plan (size, checkout wait, protocol).
+    #[cfg(test)]
+    pub(crate) fn plan(&self) -> PoolPlan {
+        self.plan
+    }
+
     /// Checks out a connection.
     ///
     /// Waits at most `checkout_wait` (gate and pool together). Until the
@@ -1332,7 +1338,31 @@ impl CorePool {
         class: CheckoutClass,
         wait: Duration,
     ) -> Result<PooledConnection, CheckoutFailure> {
-        let wait = wait.min(self.plan.checkout_wait);
+        self.checkout_bounded(class, wait.min(self.plan.checkout_wait))
+            .await
+    }
+
+    /// Checks out the first connection of a process on this pool, waiting at most
+    /// [`ConnectPlan::first_checkout_bound`]. A `checkout_wait` that is shorter
+    /// does not cut it: a start that fails at the first host would fail at each
+    /// retry.
+    ///
+    /// Errors: [`CheckoutFailure`]. After an error nothing was sent and no
+    /// connection is held.
+    pub(crate) async fn first_checkout(
+        &self,
+        class: CheckoutClass,
+    ) -> Result<PooledConnection, CheckoutFailure> {
+        self.checkout_bounded(class, self.connect.first_checkout_bound())
+            .await
+    }
+
+    /// Checks out a connection, waiting at most `wait` for all steps together.
+    async fn checkout_bounded(
+        &self,
+        class: CheckoutClass,
+        wait: Duration,
+    ) -> Result<PooledConnection, CheckoutFailure> {
         let started = Instant::now();
         // One bound over every step: the gate, deadpool's slot wait, the
         // recycle of each idle connection it tries, the create of a new one,
@@ -1349,7 +1379,7 @@ impl CorePool {
         }
     }
 
-    /// The steps of [`CorePool::checkout_within`]. The connection is
+    /// The steps of [`CorePool::checkout_bounded`]. The connection is
     /// discarded when it is dropped before the statement-pooling check
     /// passed: a check cut by the bound may leave a transaction open.
     async fn checkout_steps(

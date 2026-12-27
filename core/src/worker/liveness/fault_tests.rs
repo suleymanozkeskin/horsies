@@ -31,6 +31,7 @@ use crate::db::{
     ConnectionEnvironment, CorePool, IdlePing, PoolPlan, PoolRole, PoolSizing, Reserve,
     StatementProtocol, TypedStatement, WorkDeadline,
 };
+use crate::test_support::silent_server::LostHost;
 use crate::test_support::TestDatabase;
 use crate::worker::reconnect_flush::LastRegain;
 use crate::worker::recovery::owner_gone::{
@@ -1744,6 +1745,82 @@ async fn fault_db_clock_step_forward_does_not_kill_live_worker() {
     wait_for("the claim gate is open", || gate.is_claim_allowed()).await;
 
     runtime.stop();
+}
+
+/// Both paths of a beat name a host first that is lost without a word. The beat
+/// waits for it once, on both paths at the same time, and commits on the second host:
+/// one path after the other needs two connect times, and a beat that gives the whole
+/// connect the time of one host never commits.
+#[tokio::test]
+async fn fault_a_beat_reaches_the_second_host_of_both_paths_in_one_connect_time() {
+    const CONNECT_TIMEOUT_SECONDS: u32 = 4;
+    let connect_time = Duration::from_secs(u64::from(CONNECT_TIMEOUT_SECONDS));
+    let db = TestDatabase::create().await;
+    let mut client = db.connect().await;
+    let ids = register_worker(
+        &mut client,
+        &minimal_worker_request("fault-lost-first-host"),
+    )
+    .await
+    .expect("register worker");
+    let (main_lost, session_lost) = (LostHost::start().await, LostHost::start().await);
+    let mut config = crate::core::PostgresConfig::from_database_url(
+        main_lost.before_the_host_of(db.url(), CONNECT_TIMEOUT_SECONDS),
+    );
+    config.session_database = crate::core::config::SessionDatabase::Separate {
+        url: session_lost.before_the_host_of(db.url(), CONNECT_TIMEOUT_SECONDS),
+    };
+    let environment = ConnectionEnvironment::isolated();
+    let main_pool = worker_beat_pool(&config, &environment).expect("the main beat pool builds");
+    let session_pool =
+        worker_session_beat_pool(&config, &environment).expect("the session beat pool builds");
+    let timing = WorkerLivenessTiming::new(
+        Duration::from_millis(500),
+        connect_time * 5,
+        Duration::from_millis(300),
+        Duration::from_millis(150),
+    )
+    .expect("valid timing");
+    let (committed_tx, committed_rx) = mpsc::channel();
+
+    let started = Instant::now();
+    let runtime = WorkerBeatRuntime::start_with_session_path(
+        Arc::new(main_pool),
+        Some(Arc::new(session_pool)),
+        LivenessState::new(CancellationToken::new()),
+        WorkerBeatRuntimeConfig {
+            worker_id: ids.worker_id,
+            timing,
+            watch_interval: Duration::from_millis(25),
+            statement_log: StatementLog::Off,
+            lease_sink: Arc::new(FnLeaseSink(move |_| {
+                let _the_test_may_have_ended = committed_tx.send(Instant::now());
+            })),
+            child_kill_hook: Arc::new(FnChildKillHook(
+                |_reason: &SelfStopReason, _wait: Duration| ChildKillOutcome::AllExited {
+                    killed: 0,
+                },
+            )),
+            self_stop_hook: Arc::new(FnSelfStopHook(|_| {})),
+            suspend_watch: None,
+            regains: crate::worker::reconnect_flush::LockRegains::new(),
+        },
+    )
+    .expect("start beat runtime");
+    let committed =
+        tokio::task::spawn_blocking(move || committed_rx.recv_timeout(connect_time * 4))
+            .await
+            .expect("the wait ends")
+            .expect("a beat commits on the second hosts");
+
+    let took = committed.duration_since(started);
+    assert!(took >= connect_time, "the first hosts are lost: {took:?}");
+    assert!(
+        took < connect_time * 2,
+        "one path after the other: {took:?}"
+    );
+    runtime.stop();
+    db.drop().await;
 }
 
 /// A worker with a separate session URL commits a beat only when both paths

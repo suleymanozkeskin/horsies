@@ -3040,3 +3040,30 @@ replace = "            Ok(Err(cause)) if false && cause.is_retryable() => {"
 command = 'cargo test -p horsies-core --lib -- worker::from_manifest::tests::an_unreachable_app_database_whose_relay_listens_does_not_refuse_the_boot --exact'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "a-first-checkout-has-the-time-of-each-host-of-the-url"
+file = "core/src/db/pool.rs"
+find = "        self.checkout_bounded(class, self.connect.first_checkout_bound())"
+replace = "        self.checkout_bounded(class, Duration::from_secs(2))"
+command = 'cargo test -p horsies-core --lib -- broker::session_url_tests::a_worker_connects_past_a_lost_first_host --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-beat-has-the-time-of-each-host-of-the-url"
+file = "core/src/worker/runner_beats.rs"
+find = "        checkout_wait: connect.first_checkout_bound(),"
+replace = "        checkout_wait: settings.connect_timeout(),"
+command = 'cargo test -p horsies-core --lib -- worker::liveness::fault_tests::fault_a_beat_reaches_the_second_host_of_both_paths_in_one_connect_time --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "both-paths-of-a-beat-connect-side-by-side"
+file = "core/src/worker/runner_beats.rs"
+find = "    let (written, checked) = tokio::join!(main, check_session_path(args, deadline));"
+replace = "    let (written, checked) = (main.await, check_session_path(args, deadline).await);"
+command = 'cargo test -p horsies-core --lib -- worker::liveness::fault_tests::fault_a_beat_reaches_the_second_host_of_both_paths_in_one_connect_time --exact'
+expect = "fail"
+timeout_minutes = 45

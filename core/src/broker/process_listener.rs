@@ -626,6 +626,10 @@ const SESSION_CHECK_NOTIFY: &str = "process_listener_session_check_notify";
 /// connection that other processes share, and a prepared name can exist there
 /// already (SQLSTATE 42P05).
 ///
+/// The checkout has the time to dial each host of the URL
+/// ([`CorePool::first_checkout`]). `timeout`, of at least 1 s, bounds the statement
+/// after it.
+///
 /// Errors: [`StatementFailure`] of the checkout or of the statement.
 async fn notify_unnamed(
     main_pool: &CorePool,
@@ -633,14 +637,14 @@ async fn notify_unnamed(
     token: &str,
     timeout: Duration,
 ) -> Result<(), StatementFailure> {
-    let deadline = WorkDeadline::caller_work(timeout.max(Duration::from_secs(1)));
     let mut connection = main_pool
-        .checkout_before(CheckoutClass::Batch, deadline)
+        .first_checkout(CheckoutClass::Batch)
         .await
         .map_err(|cause| StatementFailure::NotSent {
             statement: SESSION_CHECK_NOTIFY,
             cause: NotSentCause::Checkout(cause),
         })?;
+    let deadline = WorkDeadline::caller_work(timeout.max(Duration::from_secs(1)));
     let _notified = query_unnamed_on(
         &mut connection,
         StatementLog::Off,

@@ -13,11 +13,13 @@ use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 use crate::broker::connect::{connect_process, ConnectingProcess, ProcessConnectError};
+use crate::broker::process_listener::SESSION_CAPABILITY_TIMEOUT;
 use crate::broker::PoolProfile;
 use crate::broker::SessionCheckFailure;
 use crate::client::ConnectInputs;
 use crate::core::config::PostgresConfig;
 use crate::db::LoopWork;
+use crate::test_support::silent_server::LostHost;
 use crate::test_support::TestDatabase;
 use crate::ClientFamily;
 
@@ -337,4 +339,43 @@ async fn an_unreachable_session_url_refuses_the_connect_and_the_refusal_may_clea
         "nothing was installed through the main URL"
     );
     main.drop().await;
+}
+
+/// The time that each host of a URL has to connect, in seconds: longer than
+/// [`SESSION_CAPABILITY_TIMEOUT`], so a check that gives the whole connect only that
+/// time never reaches the second host.
+const CONNECT_TIMEOUT_SECONDS: u32 = 3;
+
+/// The process `process` connects through a URL whose first host is lost without a
+/// word: its session check waits for that host and goes on to the second one.
+async fn assert_connects_past_a_lost_first_host(profile: PoolProfile, process: ConnectingProcess) {
+    assert!(Duration::from_secs(u64::from(CONNECT_TIMEOUT_SECONDS)) > SESSION_CAPABILITY_TIMEOUT);
+    let database = TestDatabase::create().await;
+    let lost = LostHost::start().await;
+    let mut config = PostgresConfig::from_database_url(
+        lost.before_the_host_of(database.url(), CONNECT_TIMEOUT_SECONDS),
+    );
+    config.pool_size = 4;
+    config.max_overflow = 0;
+    let inputs = ConnectInputs::parse_config(config, profile).expect("two hosts are parsed");
+
+    let connected = connect_process(&inputs, ClientFamily::Rust, process)
+        .await
+        .expect("the second host answers");
+
+    let _closed = connected.close().await;
+    database.drop().await;
+}
+
+#[tokio::test]
+async fn a_worker_connects_past_a_lost_first_host() {
+    let worker = ConnectingProcess::Worker {
+        loops: WORKER_LOOPS,
+    };
+    assert_connects_past_a_lost_first_host(PoolProfile::Worker, worker).await;
+}
+
+#[tokio::test]
+async fn an_app_connects_past_a_lost_first_host() {
+    assert_connects_past_a_lost_first_host(PoolProfile::Producer, ConnectingProcess::App).await;
 }

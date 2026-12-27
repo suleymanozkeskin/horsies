@@ -555,9 +555,11 @@ async fn check_session(
 /// answer is refused by the next step: the listener does not start, so the fault is
 /// named once, by that step.
 ///
-/// Bounded: the connection of the main pool, by [`SESSION_CAPABILITY_TIMEOUT`]; then
-/// the LISTEN, the NOTIFY and the wait for it have the same time each, and the probe
-/// ends at their sum.
+/// Bounded: the connection of the main pool by [`CorePool::first_checkout`]; then the
+/// LISTEN, the NOTIFY and the wait for it by [`SESSION_CAPABILITY_TIMEOUT`] each, and
+/// the probe ends at their sum. When the session URL is the main URL, the LISTEN also
+/// has the time to dial each host of the URL. A separate session URL has no such time:
+/// the app goes on, and its listener dials each host at its first wait.
 ///
 /// Errors: [`SessionCheckFailure::NotCapable`].
 async fn check_app_session(
@@ -581,11 +583,7 @@ async fn check_app_session_on(
     config: &PostgresConfig,
     listener: &ProcessListener,
 ) -> Result<(), SessionCheckFailure> {
-    match open
-        .main()
-        .checkout_within(CheckoutClass::Batch, SESSION_CAPABILITY_TIMEOUT)
-        .await
-    {
+    match open.main().first_checkout(CheckoutClass::Batch).await {
         // Back to the pool: the NOTIFY of the probe takes it again.
         Ok(connection) => drop(connection),
         // The next step of the connect meets the same fault and names it.
@@ -593,7 +591,13 @@ async fn check_app_session_on(
     }
     let probe = probe_session_listen_capability(open.main(), listener, SESSION_CAPABILITY_TIMEOUT);
     // One bound for each of the three steps. An app that meets it goes on.
-    let bound = SESSION_CAPABILITY_TIMEOUT * 3;
+    let steps = SESSION_CAPABILITY_TIMEOUT * 3;
+    let bound = match &config.session_database {
+        SessionDatabase::SameAsDatabaseUrl => {
+            steps.saturating_add(open.main().connect_plan().attempt_bound())
+        }
+        SessionDatabase::Separate { .. } => steps,
+    };
     match tokio::time::timeout(bound, probe).await {
         Ok(Ok(())) => Ok(()),
         Ok(Err(refused @ ListenProbeFailure::NotDelivered { .. })) => {
