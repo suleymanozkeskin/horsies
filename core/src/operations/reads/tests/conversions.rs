@@ -400,15 +400,20 @@ fn each_reply_wait_error_has_its_own_answer() {
             RefusalKind::RunDroppedByRetention
         );
     }
-    for contract in [
-        ReplyWaitError::ReceiverAbsent(WorkflowAbsenceReason::RunNotFound),
-        ReplyWaitError::ReceiverAbsent(WorkflowAbsenceReason::RunNotFoundMayStillCommit),
-    ] {
-        assert!(matches!(
-            defect_cause(read_failure(call, contract)),
-            DefectCause::ContractBroken { .. }
-        ));
-    }
+    assert_eq!(
+        refused_kind(read_failure(
+            call,
+            ReplyWaitError::ReceiverAbsent(WorkflowAbsenceReason::RunNotFound)
+        )),
+        RefusalKind::RunNotFound
+    );
+    assert_eq!(
+        refused_kind(read_failure(
+            call,
+            ReplyWaitError::ReceiverAbsent(WorkflowAbsenceReason::RunNotFoundMayStillCommit)
+        )),
+        RefusalKind::RunNotFoundMayStillCommit
+    );
     assert_eq!(
         refused_kind(read_failure(
             call,

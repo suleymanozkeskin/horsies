@@ -532,7 +532,7 @@ pub async fn change_waits(
             Ok(ReplyAnswer::Replied(ack)) => read(ack.accepted),
             Ok(ReplyAnswer::ReplyNotComing(not_coming)) => read(not_coming.receiver_end),
             Err(reason) => {
-                reasons!(reason, ChangeOfReplyReason::{RunDroppedByRetention, RunDroppedOutsideRetention, ValueErased})
+                reasons!(reason, ChangeOfReplyReason::{RunNotFound, RunDroppedByRetention, RunDroppedOutsideRetention, RunNotFoundMayStillCommit, ValueErased})
             }
         }
     }

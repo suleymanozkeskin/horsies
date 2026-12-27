@@ -27,7 +27,12 @@ spec.loader.exec_module(run_scenarios)
         ('tests/a.py ....  [100%]\n\n============ 4 passed in 27.42s ============\n', 4),
         ('=========== 1 skipped, 2 passed, 3 warnings in 2.51s ===========\n', 2),
         ('============ 3 skipped in 0.51s ============\n', 0),
+        ('....                                                                     [100%]\n4 passed in 26.93s\n', 4),
+        ('6 passed in 85.99s (0:01:25)\n', 6),
+        ('1 skipped, 2 passed, 3 warnings in 2.51s\n', 2),
+        ('3 skipped in 0.51s\n', 0),
         ('a worker says: 5 passed the gate\n', 0),
+        ('5 passed the gate\n', 0),
         ('', 0),
     ],
 )
