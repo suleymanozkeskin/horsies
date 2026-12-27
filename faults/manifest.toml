@@ -2740,22 +2740,22 @@ cell = "send-in/logic"
 guarantee = "send-in"
 client = "rust"
 runner = "cargo"
-id = "horsies --exact caller_transaction_works_with_sqlx_adapter"
+id = "horsies --exact client_surface_e2e::caller_transaction_works_with_sqlx_adapter"
 requires = ["postgres-createdb"]
 kind = "LINK"
 cargo_features = ["sqlx", "tokio-postgres"]
-cargo_target = "client_surface_e2e"
+cargo_target = "client_integration"
 
 [[entry]]
 cell = "send-in/logic"
 guarantee = "send-in"
 client = "rust"
 runner = "cargo"
-id = "horsies --exact a_serialization_failure_in_a_caller_transaction_send_is_refused_for_a_restart_and_the_restart_sends"
+id = "horsies --exact caller_transaction_serialization_e2e::a_serialization_failure_in_a_caller_transaction_send_is_refused_for_a_restart_and_the_restart_sends"
 requires = ["postgres-createdb"]
 kind = "LINK"
 cargo_features = ["sqlx", "tokio-postgres"]
-cargo_target = "caller_transaction_serialization_e2e"
+cargo_target = "client_integration"
 note = "A send inside a SERIALIZABLE caller transaction through the sqlx and tokio-postgres adapters that meets SQLSTATE 40001 is refused with CallerTransactionFailed(DatabaseTransactionConflict) and retry AFTER_CALLER_TRANSACTION_RESTART; the detail names the server message, the refused send wrote nothing and the restarted transaction sends."
 
 [[entry]]
@@ -2836,22 +2836,22 @@ cell = "rerun-in-caller-tx/commit-rollback"
 guarantee = "rerun-in-caller-tx"
 client = "rust"
 runner = "cargo"
-id = "horsies --exact caller_transaction_works_with_sqlx_adapter"
+id = "horsies --exact client_surface_e2e::caller_transaction_works_with_sqlx_adapter"
 requires = ["postgres-createdb"]
 kind = "LINK"
 cargo_features = ["sqlx", "tokio-postgres"]
-cargo_target = "client_surface_e2e"
+cargo_target = "client_integration"
 
 [[entry]]
 cell = "rerun-in-caller-tx/commit-rollback"
 guarantee = "rerun-in-caller-tx"
 client = "rust"
 runner = "cargo"
-id = "horsies --exact caller_transaction_works_with_tokio_postgres_adapter"
+id = "horsies --exact client_surface_e2e::caller_transaction_works_with_tokio_postgres_adapter"
 requires = ["postgres-createdb"]
 kind = "LINK"
 cargo_features = ["sqlx", "tokio-postgres"]
-cargo_target = "client_surface_e2e"
+cargo_target = "client_integration"
 
 [[entry]]
 cell = "rerun-in-caller-tx/commit-rollback"
@@ -4541,10 +4541,10 @@ cell = "config-refused-at-boot/check"
 guarantee = "config-refused-at-boot"
 client = "rust"
 runner = "cargo"
-id = "horsies --exact config_refuses_malformed_url_and_equal_session_url"
+id = "horsies --exact config_and_checks::config_refuses_malformed_url_and_equal_session_url"
 requires = []
 kind = "LINK"
-cargo_target = "config_and_checks"
+cargo_target = "client_integration"
 note = "create refuses a malformed URL and a session URL equal to the database URL."
 
 [[entry]]
@@ -4552,10 +4552,10 @@ cell = "config-refused-at-boot/check"
 guarantee = "config-refused-at-boot"
 client = "rust"
 runner = "cargo"
-id = "horsies --exact config_refuses_invalid_worker_and_policy_settings"
+id = "horsies --exact config_and_checks::config_refuses_invalid_worker_and_policy_settings"
 requires = []
 kind = "LINK"
-cargo_target = "config_and_checks"
+cargo_target = "client_integration"
 note = "create refuses invalid worker and retry policy settings."
 
 [[entry]]
@@ -4563,10 +4563,10 @@ cell = "config-refused-at-boot/check"
 guarantee = "config-refused-at-boot"
 client = "rust"
 runner = "cargo"
-id = "horsies --exact definitions_refuse_duplicates_queue_conflicts_and_bounds"
+id = "horsies --exact config_and_checks::definitions_refuse_duplicates_queue_conflicts_and_bounds"
 requires = []
 kind = "LINK"
-cargo_target = "config_and_checks"
+cargo_target = "client_integration"
 note = "check refuses duplicates, queue conflicts and bounds."
 
 [[entry]]
@@ -4760,10 +4760,10 @@ cell = "type-contract/codecs"
 guarantee = "type-contract"
 client = "rust"
 runner = "cargo"
-id = "horsies --exact custom_value_codec_wires_into_client_config"
+id = "horsies --exact results_codec_and_ids::custom_value_codec_wires_into_client_config"
 requires = []
 kind = "LINK"
-cargo_target = "results_codec_and_ids"
+cargo_target = "client_integration"
 note = "A custom value codec is wired into the client config."
 
 [[entry]]
