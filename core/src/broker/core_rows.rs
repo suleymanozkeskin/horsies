@@ -272,16 +272,13 @@ pub(crate) fn execute_unnamed_in<'a>(
     values: &'a [&'a dyn SizedValue],
     deadline: WorkDeadline,
 ) -> DatabaseCall<'a, Result<(), StatementFailure>> {
-    let run = query_unnamed_in(
-        transaction,
-        log,
-        name,
-        sql,
-        parameter_types,
-        values,
-        deadline,
-    );
-    Box::pin(async move { run.await.map(|_rows| ()) })
+    Box::pin(async move {
+        log.log_text(name, sql);
+        transaction
+            .query_unnamed(name, sql, parameter_types, values, deadline)
+            .await
+            .map(|_answer| ())
+    })
 }
 
 /// Runs a leaf-targeted unnamed query on `connection` within `deadline`.
@@ -361,16 +358,13 @@ pub(crate) fn execute_leaf_in<'a>(
     values: &'a [&'a dyn SizedValue],
     deadline: WorkDeadline,
 ) -> DatabaseCall<'a, Result<(), StatementFailure>> {
-    let run = query_leaf_in(
-        transaction,
-        log,
-        name,
-        sql,
-        parameter_types,
-        values,
-        deadline,
-    );
-    Box::pin(async move { run.await.map(|_rows| ()) })
+    Box::pin(async move {
+        log.log_text(name, sql);
+        transaction
+            .query_leaf(name, sql, parameter_types, values, deadline)
+            .await
+            .map(|_answer| ())
+    })
 }
 
 /// Rolls back a transaction, within `deadline`. Nothing of it commits in any

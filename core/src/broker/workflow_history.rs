@@ -214,34 +214,49 @@ impl Keyset {
         })
     }
 
-    /// The condition on the columns `at` and `id` that starts at `first`
-    /// (the number of the first parameter), and the types of its parameters.
-    fn condition(&self, at: &str, id: &str, first: usize) -> (String, Vec<ParameterType>) {
+    /// Static parameter types for the full keyset query (`$1` run id, `$2` class,
+    /// `$3` limit, followed by 0–2 keyset parameters). Pure.
+    const fn parameter_types(&self) -> &'static [ParameterType] {
         match self {
-            Self::Start => (String::new(), Vec::new()),
-            Self::AfterTime(_) => (
-                format!(" AND {at} > ${first}"),
-                vec![ParameterType::Timestamptz],
-            ),
-            Self::FromTime(_) => (
-                format!(" AND {at} >= ${first}"),
-                vec![ParameterType::Timestamptz],
-            ),
-            Self::AfterRow(..) => (
-                format!(" AND ({at}, {id}) > (${first}, ${})", first + 1),
-                vec![ParameterType::Timestamptz, ParameterType::Int8],
-            ),
+            Self::Start => &[
+                ParameterType::Uuid,
+                ParameterType::Int2,
+                ParameterType::Int8,
+            ],
+            Self::AfterTime(_) | Self::FromTime(_) => &[
+                ParameterType::Uuid,
+                ParameterType::Int2,
+                ParameterType::Int8,
+                ParameterType::Timestamptz,
+            ],
+            Self::AfterRow(..) => &[
+                ParameterType::Uuid,
+                ParameterType::Int2,
+                ParameterType::Int8,
+                ParameterType::Timestamptz,
+                ParameterType::Int8,
+            ],
         }
     }
-}
 
-/// The bound values of a [`Keyset`] condition, after the run id, the class
-/// and the limit.
-fn keyset_values(keyset: &Keyset) -> Vec<Box<dyn crate::db::SizedValue + Send>> {
-    match keyset {
-        Keyset::Start => Vec::new(),
-        Keyset::AfterTime(at) | Keyset::FromTime(at) => vec![Box::new(*at)],
-        Keyset::AfterRow(at, id) => vec![Box::new(*at), Box::new(*id)],
+    /// Static SQL clause for `(at, id)` starting at `$4`. Pure.
+    const fn clause(&self, source: HistorySource) -> &'static str {
+        match (self, source) {
+            (Self::Start, _) => "",
+            (Self::AfterTime(_), HistorySource::StoredEvent) => " AND e.at > $4",
+            (Self::FromTime(_), HistorySource::StoredEvent) => " AND e.at >= $4",
+            (Self::AfterRow(..), HistorySource::StoredEvent) => " AND (e.at, e.seq) > ($4, $5)",
+            (Self::AfterTime(_), HistorySource::Signal) => " AND s.arrived_at > $4",
+            (Self::FromTime(_), HistorySource::Signal) => " AND s.arrived_at >= $4",
+            (Self::AfterRow(..), HistorySource::Signal) => {
+                " AND (s.arrived_at, s.signal_seq) > ($4, $5)"
+            }
+            (Self::AfterTime(_), HistorySource::WakeUp) => " AND w.ended_at > $4",
+            (Self::FromTime(_), HistorySource::WakeUp) => " AND w.ended_at >= $4",
+            (Self::AfterRow(..), HistorySource::WakeUp) => {
+                " AND (w.ended_at, w.wake_up_generation) > ($4, $5)"
+            }
+        }
     }
 }
 
@@ -385,7 +400,8 @@ async fn read_sources_in(
     }))
 }
 
-/// Runs `sql` with the run, the class, the limit and the keyset values.
+/// Runs `sql` with the run, the class, the limit and the keyset values using
+/// fixed stack parameter arrays (no heap `Vec` or `Box<dyn SizedValue>`).
 async fn run_keyset_query(
     tx: &mut crate::db::Transaction<'_>,
     log: StatementLog,
@@ -394,27 +410,39 @@ async fn run_keyset_query(
     location: WorkflowRunLocation,
     limit: i64,
     keyset: &Keyset,
-    keyset_types: Vec<ParameterType>,
     deadline: WorkDeadline,
 ) -> Result<Vec<Row>, WorkflowReadError> {
-    let mut types = vec![
-        ParameterType::Uuid,
-        ParameterType::Int2,
-        ParameterType::Int8,
-    ];
-    types.extend(keyset_types);
-    let keyset_bound = keyset_values(keyset);
-    let mut values: Vec<&dyn crate::db::SizedValue> = vec![
-        &location.workflow_run_id,
-        &location.retention_class_id,
-        &limit,
-    ];
-    for bound in &keyset_bound {
-        values.push(bound.as_ref());
+    let types = keyset.parameter_types();
+    match keyset {
+        Keyset::Start => {
+            let values: [&dyn crate::db::SizedValue; 3] = [
+                &location.workflow_run_id,
+                &location.retention_class_id,
+                &limit,
+            ];
+            query_unnamed_in(tx, log, label, sql, types, &values, deadline).await
+        }
+        Keyset::AfterTime(at) | Keyset::FromTime(at) => {
+            let values: [&dyn crate::db::SizedValue; 4] = [
+                &location.workflow_run_id,
+                &location.retention_class_id,
+                &limit,
+                at,
+            ];
+            query_unnamed_in(tx, log, label, sql, types, &values, deadline).await
+        }
+        Keyset::AfterRow(at, id) => {
+            let values: [&dyn crate::db::SizedValue; 5] = [
+                &location.workflow_run_id,
+                &location.retention_class_id,
+                &limit,
+                at,
+                id,
+            ];
+            query_unnamed_in(tx, log, label, sql, types, &values, deadline).await
+        }
     }
-    query_unnamed_in(tx, log, label, sql, &types, &values, deadline)
-        .await
-        .map_err(|failure| BrokerError::from(failure).into())
+    .map_err(|failure| BrokerError::from(failure).into())
 }
 
 async fn read_events(
@@ -430,7 +458,7 @@ async fn read_events(
     let Some(keyset) = Keyset::of(after, HistorySource::StoredEvent) else {
         return Ok(Vec::new());
     };
-    let (condition, types) = keyset.condition("e.at", "e.seq", 4);
+    let condition = keyset.clause(HistorySource::StoredEvent);
     let sql = format!(
         "SELECT e.seq, e.at, e.step_seq, e.kind, e.code, e.data, e.operator_reason \
          FROM horsies.{} e \
@@ -438,10 +466,7 @@ async fn read_events(
          ORDER BY e.at, e.seq LIMIT $3",
         leaves.events
     );
-    let rows = run_keyset_query(
-        tx, log, STMT, &sql, location, limit, &keyset, types, deadline,
-    )
-    .await?;
+    let rows = run_keyset_query(tx, log, STMT, &sql, location, limit, &keyset, deadline).await?;
     rows.iter()
         .map(|row| {
             let kind_raw: i16 = col(row, STMT, "kind")?;
@@ -473,7 +498,7 @@ async fn read_signals(
     let Some(keyset) = Keyset::of(after, HistorySource::Signal) else {
         return Ok(Vec::new());
     };
-    let (condition, types) = keyset.condition("s.arrived_at", "s.signal_seq", 4);
+    let condition = keyset.clause(HistorySource::Signal);
     let sql = format!(
         "SELECT s.signal_seq, s.arrived_at, n.name, s.accept_answer, s.payload \
          FROM horsies.{} s \
@@ -482,10 +507,7 @@ async fn read_signals(
          ORDER BY s.arrived_at, s.signal_seq LIMIT $3",
         leaves.signals
     );
-    let rows = run_keyset_query(
-        tx, log, STMT, &sql, location, limit, &keyset, types, deadline,
-    )
-    .await?;
+    let rows = run_keyset_query(tx, log, STMT, &sql, location, limit, &keyset, deadline).await?;
     rows.iter()
         .map(|row| {
             Ok(SignalRow {
@@ -512,7 +534,7 @@ async fn read_wake_ups(
     let Some(keyset) = Keyset::of(after, HistorySource::WakeUp) else {
         return Ok(Vec::new());
     };
-    let (condition, types) = keyset.condition("w.ended_at", "w.wake_up_generation", 4);
+    let condition = keyset.clause(HistorySource::WakeUp);
     let sql = format!(
         "SELECT w.wake_up_generation, w.span_id, w.began_at, w.ended_at, w.worker_id, w.steps_recorded, \
                 w.ended_how, w.exit_kind, w.exit_value \
@@ -521,10 +543,7 @@ async fn read_wake_ups(
          ORDER BY w.ended_at, w.wake_up_generation LIMIT $3",
         leaves.wake_ups
     );
-    let rows = run_keyset_query(
-        tx, log, STMT, &sql, location, limit, &keyset, types, deadline,
-    )
-    .await?;
+    let rows = run_keyset_query(tx, log, STMT, &sql, location, limit, &keyset, deadline).await?;
     rows.iter().map(|row| wake_up_row(row, STMT)).collect()
 }
 
@@ -624,4 +643,44 @@ async fn read_state_events(
         });
     }
     Ok((state_events, started_version))
+}
+
+#[cfg(test)]
+mod keyset_perf_tests {
+    use super::*;
+    use crate::test_support::allocator::alloc_count_of_this_thread;
+
+    #[test]
+    fn workflow_history_keyset_clause_and_types_make_zero_heap_allocs() {
+        let now = Utc::now();
+        let keysets = [
+            Keyset::Start,
+            Keyset::AfterTime(now),
+            Keyset::FromTime(now),
+            Keyset::AfterRow(now, 42),
+        ];
+        let sources = [
+            HistorySource::StoredEvent,
+            HistorySource::Signal,
+            HistorySource::WakeUp,
+        ];
+        let before = alloc_count_of_this_thread();
+        for keyset in &keysets {
+            let types = keyset.parameter_types();
+            assert!((3..=5).contains(&types.len()));
+            for source in sources {
+                let clause = keyset.clause(source);
+                if matches!(keyset, Keyset::Start) {
+                    assert!(clause.is_empty());
+                } else {
+                    assert!(clause.starts_with(" AND "));
+                }
+            }
+        }
+        let allocs = alloc_count_of_this_thread() - before;
+        assert_eq!(
+            allocs, 0,
+            "keyset clause + parameter_types must make 0 heap allocs, got {allocs}"
+        );
+    }
 }
