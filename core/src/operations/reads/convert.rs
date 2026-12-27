@@ -79,18 +79,24 @@ pub(super) fn task_absent_failure(reason: TaskAbsenceReason, run: &str) -> Failu
 /// The refusal of a run that is not there, for a workflow run.
 pub(super) fn workflow_absent_failure(reason: WorkflowAbsenceReason, run: &str) -> Failure {
     let detail = format!("the workflow run {run} is absent: {reason:?}");
-    match reason {
-        WorkflowAbsenceReason::RunNotFound => Failure::refused(RefusalKind::RunNotFound, &detail),
-        WorkflowAbsenceReason::RunDroppedByRetention => {
-            Failure::refused(RefusalKind::RunDroppedByRetention, &detail)
-        }
-        WorkflowAbsenceReason::RunDroppedOutsideRetention => {
-            Failure::refused(RefusalKind::RunDroppedOutsideRetention, &detail)
-        }
-        WorkflowAbsenceReason::RunNotFoundMayStillCommit => {
-            Failure::refused(RefusalKind::RunNotFoundMayStillCommit, &detail)
-        }
-    }
+    absent_workflow_run(reason, &detail)
+}
+
+/// The refusal of an absent workflow run with the text `detail`. Pure.
+fn absent_workflow_run(reason: WorkflowAbsenceReason, detail: &str) -> Failure {
+    Failure::refused(
+        match reason {
+            WorkflowAbsenceReason::RunNotFound => RefusalKind::RunNotFound,
+            WorkflowAbsenceReason::RunDroppedByRetention => RefusalKind::RunDroppedByRetention,
+            WorkflowAbsenceReason::RunDroppedOutsideRetention => {
+                RefusalKind::RunDroppedOutsideRetention
+            }
+            WorkflowAbsenceReason::RunNotFoundMayStillCommit => {
+                RefusalKind::RunNotFoundMayStillCommit
+            }
+        },
+        detail,
+    )
 }
 
 /// The failure of a value that the codec refused. The deployment code of a
@@ -223,18 +229,12 @@ impl RefusalOf for ReplyWaitError {
     fn failure(self, site: &CallSite) -> Failure {
         let detail = self.to_string();
         match self {
-            // A wait of a durable body gives the same reason for both.
-            ReplyWaitError::ReceiverAbsent(WorkflowAbsenceReason::RunDroppedByRetention)
-            | ReplyWaitError::SignalNotFound => {
+            // A wait of a durable body gives the reasons of an absent run, and this reason for
+            // a signal that is gone.
+            ReplyWaitError::SignalNotFound => {
                 Failure::refused(RefusalKind::RunDroppedByRetention, &detail)
             }
-            ReplyWaitError::ReceiverAbsent(WorkflowAbsenceReason::RunDroppedOutsideRetention) => {
-                Failure::refused(RefusalKind::RunDroppedOutsideRetention, &detail)
-            }
-            ReplyWaitError::ReceiverAbsent(
-                WorkflowAbsenceReason::RunNotFound
-                | WorkflowAbsenceReason::RunNotFoundMayStillCommit,
-            ) => read_contract_broken(),
+            ReplyWaitError::ReceiverAbsent(reason) => absent_workflow_run(reason, &detail),
             ReplyWaitError::ReplyNotDecodable(codec) => codec_failure(&codec),
             ReplyWaitError::Broker(broker) => broker.failure(site),
         }

@@ -307,7 +307,7 @@ async fn reply(app: &Client, signaled: &Signaled<Ack>) {
         },
         Ok(ReplyWaitAnswer::StillOpen(open)) => read(open.state),
         Err(reason) => {
-            reasons!(reason, ReplyWaitReason::{RunDroppedByRetention, RunDroppedOutsideRetention, ValueErased, InvalidCall, DeployError, TransientError})
+            reasons!(reason, ReplyWaitReason::{RunNotFound, RunDroppedByRetention, RunDroppedOutsideRetention, RunNotFoundMayStillCommit, ValueErased, InvalidCall, DeployError, TransientError})
         }
     }
 }

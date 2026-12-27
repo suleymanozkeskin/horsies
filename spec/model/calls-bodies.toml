@@ -587,7 +587,7 @@ surfaces = ["change_of"]
 name = "reply"
 family = "member"
 inputs = [{ name = "sent", type = "SignalAwaitingReply[R]" }]
-outcomes = ["Replied", "ReplyNotComing", { name = "NotRead", reasons = ["RunDroppedByRetention", "RunDroppedOutsideRetention", "ValueErased"] }]
+outcomes = ["Replied", "ReplyNotComing", { name = "NotRead", reasons = ["RunNotFound", "RunDroppedByRetention", "RunDroppedOutsideRetention", "RunNotFoundMayStillCommit", "ValueErased"] }]
 
 [[call]]
 id = "graph_builder.task"

@@ -307,7 +307,7 @@ name = "wait_reply"
 family = "wait"
 blocking = true
 inputs = [{ name = "sent", type = "SignalAwaitingReply[R]" }, { name = "max_wait", type = "duration", bound = ">= 0, no maximum; 0 reads the current answer once (zero is a length, not a sentinel)" }]
-outcomes = ["Replied", "ReplyNotComing", "StillOpen", { name = "NotRead", reasons = ["RunDroppedByRetention", "RunDroppedOutsideRetention", "ValueErased", "InvalidCall", "DeployError", "TransientError"] }]
+outcomes = ["Replied", "ReplyNotComing", "StillOpen", { name = "NotRead", reasons = ["RunNotFound", "RunDroppedByRetention", "RunDroppedOutsideRetention", "RunNotFoundMayStillCommit", "ValueErased", "InvalidCall", "DeployError", "TransientError"] }]
 codes = ["reply_wait"]
 
 [[call]]

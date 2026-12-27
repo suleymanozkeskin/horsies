@@ -1338,7 +1338,7 @@ type ChangeWaitOutcome = Seen[WorkflowRunFacts] | NoChangeYet[WorkflowRunStateCo
 
 type TokenChangeWaitOutcome = Seen[WorkflowRunFacts] | NoChangeYet[WorkflowRunStateCode] | _ReadTarget | NotRead[TokenOfAnotherRun] | NotRead[InvalidCall[TokenChangeWaitInvalid]] | NotRead[DeployError[TokenChangeWaitDeploy]] | NotRead[TransientError[TokenChangeWaitTransient]]
 
-type ReplyWaitOutcome[V] = Replied[V] | ReplyNotComing | StillOpen[WorkflowRunStateCode] | NotRead[RunDroppedByRetention] | NotRead[RunDroppedOutsideRetention] | NotRead[ValueErased] | NotRead[InvalidCall[ReplyWaitInvalid]] | NotRead[DeployError[ReplyWaitDeploy]] | NotRead[TransientError[ReplyWaitTransient]]
+type ReplyWaitOutcome[V] = Replied[V] | ReplyNotComing | StillOpen[WorkflowRunStateCode] | NotRead[RunNotFound] | NotRead[RunDroppedByRetention] | NotRead[RunDroppedOutsideRetention] | NotRead[RunNotFoundMayStillCommit] | NotRead[ValueErased] | NotRead[InvalidCall[ReplyWaitInvalid]] | NotRead[DeployError[ReplyWaitDeploy]] | NotRead[TransientError[ReplyWaitTransient]]
 
 type PublishedWaitOutcome[V, S] = Seen[V] | NoMoreValues | NoNewValueYet[S] | _ReadTarget | NotRead[ValueErased] | NotRead[InvalidCall[PublishedWaitInvalid]] | NotRead[DeployError[PublishedWaitDeploy]] | NotRead[TransientError[PublishedWaitTransient]]
 
@@ -1482,7 +1482,7 @@ type StateChange = Seen[WorkflowRunFacts] | NotRead[TokenOfAnotherRun] | _ReadTa
 
 type PublishedChange[V] = Seen[V] | NotRead[TokenOfAnotherRun] | NotRead[WaitTargetRunsInsideWakeUp] | NotRead[ValueErased] | _ReadTarget | NotRead[InvalidCall[RecordedPublishedReadInvalid]]
 
-type ReplyChange[V] = Replied[V] | ReplyNotComing | NotRead[RunDroppedByRetention] | NotRead[RunDroppedOutsideRetention] | NotRead[ValueErased]
+type ReplyChange[V] = Replied[V] | ReplyNotComing | NotRead[RunNotFound] | NotRead[RunDroppedByRetention] | NotRead[RunDroppedOutsideRetention] | NotRead[RunNotFoundMayStillCommit] | NotRead[ValueErased]
 
 type AttemptCallFailure = NotSent | NotStarted | NotSignaled | NotSignaledOrStarted | NotApplied | NotRead | MaybeSent[AnyTaskRunRef, LostReplyCallAgain] | MaybeBatchSent[AnyTaskRunRef, LostReplyCallAgain] | MaybeStarted[AnyWorkflowRunRef, LostReplyCallAgain] | MaybeBatchStarted[AnyWorkflowRunRef, LostReplyCallAgain] | MaybeSignaled[SignalSent, LostReplyCallAgain] | MaybeSignaledOrStarted[AnyWorkflowRunRef, SignalSent, LostReplyCallAgain]
 

@@ -39,6 +39,9 @@ PYTHON="$PWD/clients/python/.venv/bin/python"
 
 # The model gives the code sets, the stubs of the specification and what the clients take from them.
 part "the code sets and the defaults of the model" python3 -I spec/tools/gen_code_sets.py
+for script in rust/tools/gen_code_sets rust/tools/gen_blocking typescript/gen_code_sets; do
+  part "the specification: $script" python3 -I "spec/$script.py"
+done
 part "the blocking stubs of the specification" python3 -I spec/tools/gen_blocking.py
 part "the capability table" python3 -I spec/tools/gen_capability_table.py
 part "the code sets in the fixtures of the core" scripts/sync_model_code_sets.sh
