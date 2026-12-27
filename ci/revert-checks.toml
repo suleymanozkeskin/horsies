@@ -623,8 +623,16 @@ timeout_minutes = 45
 [[check]]
 id = "the-send-of-one-item-writes-only-at-read-committed"
 file = "core/src/broker/send_in_one_statement/one_item.rs"
-find = '''             AND CASE WHEN NOT (", runs_at_read_committed!(), ") THEN false \'''
-replace = '''             AND CASE WHEN NOT (", runs_at_read_committed!(), " OR true) THEN false \'''
+# As for the form for a list: the condition is true in the whole file.
+find = '''use crate::db::{
+    runs_at_read_committed, BoundStatement,'''
+replace = '''macro_rules! runs_at_read_committed {
+    () => {
+        "true"
+    };
+}
+use crate::db::{
+    BoundStatement,'''
 command = 'cargo test -p horsies-core --lib -- broker::send_equivalence_tests::the_form_for_one_item_writes_only_at_read_committed --exact'
 expect = "fail"
 timeout_minutes = 45
