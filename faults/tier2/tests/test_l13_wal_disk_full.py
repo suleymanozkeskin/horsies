@@ -484,9 +484,9 @@ async def test_l13_wal_disk_full(tier2_env: Tier2FaultEnv) -> None:
                                 send_error_code = f'SENT:{attempt}'
                                 sent_handles.append(run)
                                 expected_task_ids.append(instance_db_uuid(run))
-                            case horsies.MaybeSent(reason=reason, run=run):
+                            case horsies.MaybeKeyedSent(reason=reason, run=run):
                                 send_error_code = (
-                                    f'MaybeSent:{type(reason).__name__}:'
+                                    f'MaybeKeyedSent:{type(reason).__name__}:'
                                     f'{getattr(getattr(reason, "code", None), "value", None)}'
                                 )
                                 send_outcome_accepted = True

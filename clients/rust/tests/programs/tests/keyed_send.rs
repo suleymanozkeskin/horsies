@@ -123,7 +123,7 @@ async fn a_keyed_send_whose_reply_is_lost_makes_one_run() -> TestResult {
                         }
                     }
                 }
-                other => return Err(format!("expected Sent or MaybeSent, got {other:?}").into()),
+                other => return Err(format!("expected Sent or MaybeKeyedSent, got {other:?}").into()),
             };
             // The key names the run that the lost reply made: the same send again is a replay of it.
             let again = match rt
