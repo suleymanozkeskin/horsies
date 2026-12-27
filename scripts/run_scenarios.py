@@ -11,7 +11,7 @@ K-th on, so N parts run each file once. The exit code is 1 when a file failed, p
 also when the part holds no file.
 
 Needs: HORSIES_TEST_DATABASE_URL; the built client (Python: the installed extension; TypeScript: the addon of
-HORSIES_NATIVE_ADDON_PATH; Rust: this script builds the test programs).
+HORSIES_NATIVE_ADDON_PATH; Rust: this script builds the test programs of the part).
 """
 
 from __future__ import annotations
@@ -27,7 +27,9 @@ import signal
 import subprocess
 import sys
 import time
+from typing import Literal, get_args
 
+Client = Literal['python', 'typescript', 'typescript-live', 'rust']
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 RUST_MANIFEST = ROOT / 'clients/rust/tests/e2e/Cargo.toml'
 FILE_SECONDS_MOST = 1_800
@@ -68,6 +70,17 @@ class Ended:
     log: pathlib.Path
 
 
+@dataclasses.dataclass(frozen=True)
+class Part:
+    """Part `number` of `count` parts: every `count`-th file from the `number`-th on. `number` begins at 1."""
+
+    number: int
+    count: int
+
+    def of[Value](self, values: list[Value]) -> list[Value]:
+        return values[self.number - 1 :: self.count]
+
+
 def python_files() -> list[ScenarioFile]:
     folder = ROOT / 'clients/python'
     pytest = ('uv', 'run', '--no-sync', 'pytest', '-q', '--tb=short', '-p', 'no:cacheprovider')
@@ -95,18 +108,40 @@ def typescript_live_files() -> list[ScenarioFile]:
     return bun_files('tests/e2e', TYPESCRIPT_LIVE_ELSEWHERE)
 
 
-def rust_files() -> list[ScenarioFile]:
-    """Builds the test programs of the crate and gives one entry for each file of its `tests` folder."""
-    build = ('cargo', 'test', '--locked', '--no-run', '--message-format', 'json', '--manifest-path', str(RUST_MANIFEST))
-    built = subprocess.run(build, cwd=ROOT, stdout=subprocess.PIPE, text=True, check=True)
+def rust_names() -> list[str]:
+    """The name of each test program of the crate: one for each file of its `tests` folder."""
+    return sorted(file.stem for file in (RUST_MANIFEST.parent / 'tests').glob('*.rs'))
+
+
+def rust_build(names: list[str]) -> tuple[str, ...]:
+    """The command that builds the test programs `names` and no other one, with the worker programs that they start."""
+    chosen = (argument for name in names for argument in ('--test', name))
+    return ('cargo', 'test', '--locked', '--no-run', '--message-format', 'json', '--manifest-path', str(RUST_MANIFEST), *chosen)
+
+
+def rust_files(names: list[str]) -> list[ScenarioFile]:
+    """Builds the test programs `names` and gives one entry for each. `names` is not empty: with no name cargo builds all."""
+    built = subprocess.run(rust_build(names), cwd=ROOT, stdout=subprocess.PIPE, text=True, check=True)
     programs: dict[str, str] = {}
     for line in built.stdout.splitlines():
         message = json.loads(line)
         if message.get('reason') == 'compiler-artifact' and message.get('executable') and message['target']['kind'] == ['test']:
             programs[message['target']['name']] = message['executable']
-    return [
-        ScenarioFile(name, (program, '--test-threads', '1'), RUST_MANIFEST.parent) for name, program in sorted(programs.items())
-    ]
+    return [ScenarioFile(name, (programs[name], '--test-threads', '1'), RUST_MANIFEST.parent) for name in names]
+
+
+def files_of(client: Client, part: Part) -> list[ScenarioFile]:
+    """The files of `client` in `part`, ready to run."""
+    match client:
+        case 'python':
+            return part.of(python_files())
+        case 'typescript':
+            return part.of(typescript_files())
+        case 'typescript-live':
+            return part.of(typescript_live_files())
+        case 'rust':
+            names = part.of(rust_names())
+            return rust_files(names) if names else []
 
 
 def passed_tests(output: str) -> int:
@@ -139,34 +174,28 @@ def run_file(file: ScenarioFile, slot: int, prefix: str, logs: pathlib.Path) -> 
     return Ended(file, exit_code, time.monotonic() - began, log)
 
 
-def part_of(text: str) -> tuple[int, int]:
+def part_of(text: str) -> Part:
     number, _, count = text.partition('/')
     if not (number.isdigit() and count.isdigit() and 1 <= int(number) <= int(count)):
         raise argparse.ArgumentTypeError(f'{text!r} is not a part such as 1/3')
-    return int(number), int(count)
+    return Part(int(number), int(count))
 
 
 def main() -> int:
-    files_of = {
-        'python': python_files,
-        'typescript': typescript_files,
-        'typescript-live': typescript_live_files,
-        'rust': rust_files,
-    }
     parser = argparse.ArgumentParser(description='Run the live scenarios of one client.')
-    parser.add_argument('client', choices=sorted(files_of))
-    parser.add_argument('--part', type=part_of, default=(1, 1), help='K/N: every N-th file from the K-th on')
+    parser.add_argument('client', choices=sorted(get_args(Client)))
+    parser.add_argument('--part', type=part_of, default=Part(1, 1), help='K/N: every N-th file from the K-th on')
     parser.add_argument('--at-once', type=int, default=FILES_AT_ONCE, help='how many files run at the same time')
     parser.add_argument('--logs', type=pathlib.Path, default=ROOT / 'target/scenario-logs')
     arguments = parser.parse_args()
-    number, count = arguments.part
-    files = files_of[arguments.client]()[number - 1 :: count]
+    part: Part = arguments.part
+    files = files_of(arguments.client, part)
     if not files:
-        print(f'part {number}/{count} of {arguments.client} holds no scenario file', file=sys.stderr)
+        print(f'part {part.number}/{part.count} of {arguments.client} holds no scenario file', file=sys.stderr)
         return 1
     logs = arguments.logs / arguments.client
     logs.mkdir(parents=True, exist_ok=True)
-    prefix = f'horsies_sc{arguments.client[0]}{number}x'
+    prefix = f'horsies_sc{arguments.client[0]}{part.number}x'
     red: list[Ended] = []
     began = time.monotonic()
     with concurrent.futures.ThreadPoolExecutor(arguments.at_once) as pool:

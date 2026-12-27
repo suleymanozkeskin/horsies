@@ -13,13 +13,16 @@ can be not ready (settings that are not loaded), and a read of it can have effec
 from __future__ import annotations
 
 import ast
+import builtins
 import dataclasses
+import dis
 import inspect
 import os
 import types
+import weakref
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping
-from typing import TypeIs, cast
+from typing import Final, TypeIs, cast
 
 
 def dotted_name(node: ast.AST) -> str | None:
@@ -66,24 +69,48 @@ def names_bound_once(function_tree: ast.AST) -> frozenset[str]:
     return frozenset(name for name, places in Counter(_bindings_in(function_tree)).items() if places == 1)
 
 
+_GLOBAL_NAMES_BY_CODE: Final[weakref.WeakKeyDictionary[types.CodeType, frozenset[str]]] = weakref.WeakKeyDictionary()
+"""The answers of `_global_names_of`. An entry goes with its code object."""
+
+
+def _global_names_of(code: types.CodeType) -> frozenset[str]:
+    """The names that `code` itself loads as a global or a builtin; those of a nested body are not among them. It reads the
+    bytecode of a code object once: the bytecode never changes."""
+    known = _GLOBAL_NAMES_BY_CODE.get(code)
+    if known is None:
+        known = frozenset(step.argval for step in dis.get_instructions(code) if step.opname == 'LOAD_GLOBAL')
+        _GLOBAL_NAMES_BY_CODE[code] = known
+    return known
+
+
 def resolve_name(name: str, fn: Callable[..., object]) -> object:
-    """The object that `name` means in `fn`: a closure name, a global or a builtin. `None` when there is none."""
+    """The object that `name` means in `fn`: a closure name, a global or a builtin. `None` when there is none.
+
+    The rule is the one of `inspect.getclosurevars`, which reads the whole bytecode of `fn` at each call. Only a builtin
+    needs the bytecode here: it counts when the code of `fn` itself loads the name.
+    """
+    function: object = fn.__func__ if isinstance(fn, types.MethodType) else fn
+    if not isinstance(function, types.FunctionType):
+        # A callable with no Python code (a builtin, an extension function, an object with `__call__`).
+        globs = getattr(fn, '__globals__', None)
+        # SAFETY: `__globals__` of a callable is the dict of its module, and the keys of a module dict are `str`.
+        return cast('Mapping[str, object]', globs).get(name) if isinstance(globs, Mapping) else None
+    module_names = function.__globals__
     try:
-        closure = inspect.getclosurevars(fn)
-        if name in closure.nonlocals:
-            return closure.nonlocals[name]
-        if name in closure.globals:
-            return closure.globals[name]
-        if name in closure.builtins:
-            return closure.builtins[name]
-    # kein-slop: ignore[no-swallowed-failure] -- a callable whose closure cannot be read (a builtin, an extension function) is resolved through its globals below
-    except (TypeError, ValueError):
-        pass
-    globs = getattr(fn, '__globals__', None)
-    if isinstance(globs, Mapping):
-        # SAFETY: `__globals__` of a function is the dict of its module, and the keys of a module dict are `str`.
-        return cast('Mapping[str, object]', globs).get(name)
-    return None
+        held = {var: cell.cell_contents for var, cell in zip(function.__code__.co_freevars, function.__closure__ or ())}
+    # kein-slop: ignore[no-swallowed-failure] -- a cell with no value yet (the body refers to a later definition): the name resolves through the globals only
+    except ValueError:
+        return module_names.get(name)
+    if name in held:
+        return held[name]
+    if name in module_names:
+        return module_names[name]
+    builtin_names = module_names.get('__builtins__', builtins.__dict__)
+    if isinstance(builtin_names, types.ModuleType):
+        builtin_names = builtin_names.__dict__
+    if name not in builtin_names or name not in _global_names_of(function.__code__):
+        return None
+    return builtin_names[name]
 
 
 def is_of_type[Kind](value: object, kind: type[Kind]) -> TypeIs[Kind]:

@@ -1,0 +1,23 @@
+{
+  "about": "The images that their publishers have on Docker Hub only. copy-images.yml copies each one to `copy`, with the same digest. A new tag or digest goes here first; the users of the image change when the copy exists.",
+  "images": [
+    {
+      "source": "docker.io/edoburu/pgbouncer",
+      "tag": "v1.24.1-p1",
+      "digest": "sha256:027f7d14132166813b442ae6be1c6ed7327085e40287979fac5d8b463df13ce3",
+      "copy": "ghcr.io/suleymanozkeskin/horsies/pgbouncer"
+    },
+    {
+      "source": "docker.io/oven/bun",
+      "tag": "1.4.4-debian",
+      "digest": "sha256:93d5032fe06d163427822dc1598f420363759bb18155c9cc90eb1be05a64a19e",
+      "copy": "ghcr.io/suleymanozkeskin/horsies/bun"
+    },
+    {
+      "source": "docker.io/oven/bun",
+      "tag": "1.4.4-alpine",
+      "digest": "sha256:4cf82f5686b196504fe119db3fcd9185b191f82ece82c40680e597228ec6070a",
+      "copy": "ghcr.io/suleymanozkeskin/horsies/bun"
+    }
+  ]
+}
