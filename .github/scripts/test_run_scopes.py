@@ -88,3 +88,33 @@ def test_the_writers_run_only_in_their_scope_and_beside_no_check() -> None:
 
 def test_only_a_run_that_is_started_by_hand_has_a_scope() -> None:
     assert 'scope' not in document[True]['workflow_call']['inputs']
+
+
+def runs_in(arguments: str, test: str) -> bool:
+    """Whether a Rust test program with these arguments runs `test`: one filter or none, and no `--skip`, is in its name."""
+    words = arguments.split()
+    skips = [after for word, after in zip(words, words[1:]) if word == '--skip']
+    filters = [word for before, word in zip(['', *words], words) if '--skip' not in (before, word)]
+    return (not filters or any(name in test for name in filters)) and not any(name in test for name in skips)
+
+
+@pytest.mark.parametrize(
+    ('test', 'part'),
+    [
+        ('sql_tests::v57::races::explore::pairs::command_lock_order::recorded_end_request::a', 'race walks of a recorded end request'),
+        ('sql_tests::v57::races::explore::pairs::command_lock_order::recorded_cancel_and_signal::a', 'race walks of a recorded cancel'),
+        ('sql_tests::v57::races::explore::pairs::end_reap::a', 'the other race walks'),
+        ('sql_tests::v57::races::suspend::a', 'broker and SQL'),
+        ('worker::site_walk::a_function_with_every_call', 'walk of every call'),
+        ('worker::site_walk::a_refused_statement', 'walks of refusals'),
+        ('worker::site_walk::a', 'the other walks'),
+        ('worker::relay::a', 'worker'),
+        ('workflow_engine::worker::a', 'worker'),
+        ('workflow_engine::steps::a', 'workflow engine'),
+        ('broker::claims::a', 'broker and SQL'),
+        ('codec::a', 'the other modules'),
+    ],
+)
+def test_a_core_test_runs_in_one_part(test: str, part: str) -> None:
+    parts = JOBS['core-tests']['strategy']['matrix']['part']
+    assert [entry['name'] for entry in parts if runs_in(entry['tests'], test)] == [part]

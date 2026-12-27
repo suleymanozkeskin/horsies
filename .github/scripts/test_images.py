@@ -1,7 +1,8 @@
-"""The images of the workflows: pinned by digest, one PostgreSQL image for each major, and none from Docker Hub.
+"""The images of the workflows: pinned by digest, and one PostgreSQL image for each major.
 
-Docker Hub can refuse a pull of a GitHub runner ("Request blocked"), and a job with a refused service image fails before its
-first step. The Docker official images have a mirror with the same digests, public.ecr.aws/docker/library, which needs no login.
+A registry can refuse a pull of a GitHub runner, and a job with a refused service image fails before its first step. Docker Hub
+did so ("Request blocked"), and so did its mirror public.ecr.aws ("Data limit exceeded"), so no image comes from the mirror.
+From Docker Hub come only the images that have no other public registry of their publisher.
 """
 
 from __future__ import annotations
@@ -21,8 +22,8 @@ FIXTURES = sorted(
     for file in (ROOT / folder).rglob(pattern)
 )
 PINNED = re.compile(r'[\w.-]+\.[\w.-]+/[\w./-]+:[\w.-]+@sha256:[0-9a-f]{64}')
-# Not a Docker official image, and its publisher has it on Docker Hub only.
-DOCKER_HUB_ONLY = 'docker.io/edoburu/pgbouncer:'
+# The Docker official images, and one whose publisher has it on Docker Hub only.
+FROM_DOCKER_HUB = ('docker.io/library/', 'docker.io/edoburu/pgbouncer:')
 
 
 def images_of(text: str) -> list[str]:
@@ -38,10 +39,11 @@ def resolved(image: str) -> list[str]:
 
 
 @pytest.mark.parametrize('file', [*WORKFLOWS, *FIXTURES], ids=lambda file: str(file.relative_to(ROOT)))
-def test_each_image_is_pinned_and_comes_from_a_registry_that_serves_the_runners(file: Path) -> None:
+def test_each_image_is_pinned_and_comes_from_a_known_registry(file: Path) -> None:
     for image in (one for written in images_of(file.read_text(encoding='utf-8')) for one in resolved(written)):
         assert PINNED.fullmatch(image), f'{image} has no registry, no tag or no digest'
-        assert not image.startswith('docker.io/') or image.startswith(DOCKER_HUB_ONLY), f'{image} comes from Docker Hub'
+        assert not image.startswith('docker.io/') or image.startswith(FROM_DOCKER_HUB), f'{image} has another registry than Docker Hub'
+        assert not image.startswith('public.ecr.aws/'), f'{image} comes from a mirror that refused the runners'
 
 
 def test_the_workflows_have_one_postgres_image_for_each_major() -> None:

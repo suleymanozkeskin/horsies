@@ -7,6 +7,8 @@
 # With <release-version> and <release-ref>, the ref of the release itself, a
 # patch release must also keep the contract of the previous release. That is the
 # newest v* tag that is an ancestor of the ref, other than the tag of the release.
+# A minor release (X.Y.0) may change the contract, so nothing of an earlier release
+# is read for it: that release can hold no snapshot.
 #
 # Environment: HORSIES_CONTRACT_DATABASE_URL, the URL of an empty database.
 #
@@ -31,12 +33,18 @@ arguments=(check --snapshot "$SNAPSHOT_PATH")
 if [ "$#" -eq 2 ]; then
   version="$1"
   release_ref="$2"
-  # Release tags only (vX.Y.Z): a pre-release tag sorts above its release.
-  release_tags="$(git tag --merged "$release_ref" --list 'v[0-9]*' --sort=-v:refname)"
-  previous_tag="$(printf '%s\n' "$release_tags" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | grep -vx "v${version}" | head -n 1 || true)"
-  [ -n "$previous_tag" ] || fail "no release tag before ${version} is an ancestor of ${release_ref}"
-  git show "${previous_tag}:${SNAPSHOT_PATH}" > "$work/previous.snapshot" || fail "the tag ${previous_tag} holds no ${SNAPSHOT_PATH}"
-  arguments+=(--release-version "$version" --previous-snapshot "$work/previous.snapshot")
+  arguments+=(--release-version "$version")
+  case "$version" in
+    *.*.0) echo "release ${version} is a minor release: no comparison with an earlier contract" ;;
+    *)
+      # Release tags only (vX.Y.Z): a pre-release tag sorts above its release.
+      release_tags="$(git tag --merged "$release_ref" --list 'v[0-9]*' --sort=-v:refname)"
+      previous_tag="$(printf '%s\n' "$release_tags" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | grep -vx "v${version}" | head -n 1 || true)"
+      [ -n "$previous_tag" ] || fail "no release tag before ${version} is an ancestor of ${release_ref}"
+      git show "${previous_tag}:${SNAPSHOT_PATH}" > "$work/previous.snapshot" || fail "the tag ${previous_tag} holds no ${SNAPSHOT_PATH}"
+      arguments+=(--previous-snapshot "$work/previous.snapshot")
+      ;;
+  esac
 fi
 
 cargo run --quiet --locked -p horsies-contract-check --bin horsies-contract-snapshot -- "${arguments[@]}"
