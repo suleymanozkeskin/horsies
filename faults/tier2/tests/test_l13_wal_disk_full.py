@@ -329,6 +329,7 @@ async def _run_data_disk_subrow(
 
 
 @pytest.mark.fault_row('L13')
+@pytest.mark.fault_row('L13-data-disk')
 @pytest.mark.asyncio(loop_scope='session')
 async def test_l13_wal_disk_full(tier2_env: Tier2FaultEnv) -> None:
     started = time.monotonic()

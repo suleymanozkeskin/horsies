@@ -35,6 +35,8 @@ from faults.tier1.harness.public_api import db_uuid_of, read_task_detail, wait_t
 from faults.tier1.harness.report import RowRecord
 from faults.tier2.app.instance import app, l8_hold_echo
 from faults.tier2.harness.faketime import (
+    faketime_env,
+    skew_send,
     REINIT_FAKETIME_MARKER,
     analyze_schedule_slots,
     fetch_pg_postmaster_start_time,
@@ -83,7 +85,10 @@ SCHEMA_READY_TIMEOUT_S: Final = 60.0
 SCHED_TIMEOUT_S: Final = 35.0
 TASK_TIMEOUT_S: Final = 45.0
 MARKER_TIMEOUT_S: Final = 45.0
-LIBFAKETIME_PRELOAD: Final = '/usr/local/lib/libfaketime.so.1'
+# Engine tuning: how much of each worker log a setup error holds. More shows an earlier boot step; the verdict is the same.
+LOG_TAIL_CHARS: Final = 4_000
+# The line of the worker that says its child processes serve (core/src/worker/executor/slots/start.rs).
+CHILDREN_READY_LINE: Final = 'worker child processes ready'
 L8_WORKER_LATEST_NAME: Final = 'l19_clock_latest'
 L8_WORKER_LATEST_TASK: Final = 'fault_l9_echo_9a'
 L8_WORKER_CATCHUP_NAME: Final = 'l19_clock_catchup'
@@ -98,20 +103,13 @@ _OPERATIONAL_ERRORS: Final[tuple[type[BaseException], ...]] = (
 )
 
 
-def _faketime_env(offset_s: int) -> dict[str, str]:
-    env = dict(os.environ)
-    env['LD_PRELOAD'] = LIBFAKETIME_PRELOAD
-    env['FAKETIME'] = f'+{offset_s}s' if offset_s >= 0 else f'{offset_s}s'
-    env['FAKETIME_DONT_FAKE_MONOTONIC'] = '1'
-    env['FAKETIME_NO_CACHE'] = '1'
-    return env
-
-
 def _spawn_worker(offset_s: int, locator: str, log_name: str) -> tuple[subprocess.Popen[bytes], Path]:
-    env = _faketime_env(offset_s)
+    env = faketime_env(offset_s)
     env.update(
         {
             'FAULT_PROFILE': 'fast',
+            # The row waits for an INFO line of the worker (CHILDREN_READY_LINE).
+            'FAULT_LOG_LEVEL': 'INFO',
             'FAULT_DB_URL': 'postgresql://horsies:horsies@toxiproxy:15432/horsies_faults?application_name=fault_l8_worker',
             'FAULT_SESSION_DB_URL': 'postgresql://horsies:horsies@toxiproxy:15434/horsies_faults?application_name=fault_l8_worker_session',
             'FAULT_DIRECT_DB_URL': 'postgresql://horsies:horsies@toxiproxy:15433/horsies_faults?application_name=fault_l8_ext',
@@ -130,6 +128,15 @@ def _spawn_worker(offset_s: int, locator: str, log_name: str) -> tuple[subproces
     )
     handle.close()
     return proc, log_path
+
+
+def _log_tails(logs: tuple[tuple[str, Path], ...]) -> str:
+    """The end of each worker log, for a setup error: the teardown removes the files. Pure but for the reads."""
+    return '\n'.join(
+        f'--- {name} log, last {LOG_TAIL_CHARS} characters ---\n'
+        f"{path.read_text(encoding='utf-8', errors='replace')[-LOG_TAIL_CHARS:]}"
+        for name, path in logs
+    )
 
 
 async def _stop_workers(procs: list[subprocess.Popen[bytes]]) -> None:
@@ -151,33 +158,6 @@ async def _stop_workers(procs: list[subprocess.Popen[bytes]]) -> None:
                 except ProcessLookupError:
                     pass
                 await asyncio.to_thread(proc.wait, timeout=5.0)
-
-
-async def _skew_send(offset_s: int, request: dict[str, Any]) -> dict[str, Any]:
-    env = _faketime_env(offset_s)
-    env['SKEW_REQUEST'] = json.dumps(request)
-    proc = await asyncio.create_subprocess_exec(
-        sys.executable,
-        '-m',
-        'faults.tier2.harness.skew_producer',
-        env=env,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-    )
-    try:
-        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=90.0)
-    except TimeoutError:
-        proc.kill()
-        await proc.wait()
-        raise RuntimeError('skew producer timed out')
-    text = stdout.decode('utf-8', 'replace')
-    err = stderr.decode('utf-8', 'replace')
-    lines = [line for line in text.splitlines() if line.strip()]
-    if proc.returncode != 0 or not lines:
-        raise RuntimeError(
-            f'skew producer failed rc={proc.returncode} stdout={text[-400:]!r} stderr={err[-400:]!r}',
-        )
-    return json.loads(lines[-1])
 
 
 def _schema_ready(db_url: str) -> bool:
@@ -410,7 +390,12 @@ async def test_l8_clock_skew(tier2_env: Tier2FaultEnv) -> None:
                         hostname=hostname,
                         booted_after=workers_started_at,
                     )
-                    if len(rows) >= 2 and all(live for _wid, _beats, live in rows):
+                    # A row is written before the children start: a worker whose children cannot start has one too.
+                    serving = all(
+                        CHILDREN_READY_LINE in log.read_text(encoding='utf-8', errors='replace')
+                        for log in (scheduler_log, worker_log)
+                    )
+                    if len(rows) >= 2 and all(live for _wid, _beats, live in rows) and serving:
                         workers_ready = True
                         break
                 for proc, log_path in ((scheduler_proc, scheduler_log), (worker_proc, worker_log)):
@@ -419,7 +404,10 @@ async def test_l8_clock_skew(tier2_env: Tier2FaultEnv) -> None:
                         raise RuntimeError(f'skewed worker exited rc={proc.returncode}: {tail}')
                 await asyncio.sleep(0.25)
             if not workers_ready:
-                raise RuntimeError('skewed workers did not register live worker rows')
+                raise RuntimeError(
+                    'skewed workers did not register live worker rows with ready children\n'
+                    f"{_log_tails((('scheduler', scheduler_log), ('worker', worker_log)))}",
+                )
             await asyncio.to_thread(ensure_external_tables, faketime_db_url)
 
             baseline_workers = await asyncio.to_thread(
@@ -449,7 +437,10 @@ async def test_l8_clock_skew(tier2_env: Tier2FaultEnv) -> None:
                     break
                 await asyncio.sleep(0.2)
             if running_detail is None or running_detail.task_row.status != 'RUNNING':
-                raise RuntimeError(f'Hold task did not reach RUNNING: {running_detail!r}')
+                raise RuntimeError(
+                    f'Hold task did not reach RUNNING: {running_detail!r}\n'
+                    f"{_log_tails((('scheduler', scheduler_log), ('worker', worker_log)))}",
+                )
             running_since = time.monotonic()
             await asyncio.sleep(timing.effective_claim_lease_s + 1.5)
             mid_detail = await read_task_detail(app, hold_ref)
@@ -470,7 +461,7 @@ async def test_l8_clock_skew(tier2_env: Tier2FaultEnv) -> None:
             )
 
             retry_label = f'{run_id}_retry'
-            retry_result = await _skew_send(
+            retry_result = await skew_send(
                 0,
                 {'action': 'send', 'task': 'l8_retryable', 'label': retry_label, 'wait': True},
             )
@@ -553,13 +544,13 @@ async def test_l8_clock_skew(tier2_env: Tier2FaultEnv) -> None:
                 expected_task_ids.append(row.task_id)
 
             task_runs_before_over_bound = await asyncio.to_thread(_task_run_count, faketime_db_url)
-            plus_result = await _skew_send(
+            plus_result = await skew_send(
                 PRODUCER_TEN_MINUTE_SKEW_S,
                 {'action': 'send', 'label': f'{run_id}_plus600'},
             )
             producer_plus_600_kind = str(plus_result.get('kind', ''))
             producer_plus_600_code = str(plus_result.get('code', plus_result.get('reason', '')))
-            minus_result = await _skew_send(
+            minus_result = await skew_send(
                 -PRODUCER_TEN_MINUTE_SKEW_S,
                 {'action': 'send', 'label': f'{run_id}_minus600'},
             )
@@ -570,7 +561,7 @@ async def test_l8_clock_skew(tier2_env: Tier2FaultEnv) -> None:
 
             for sign, offset in (('plus', PRODUCER_IN_BOUND_SKEW_S), ('minus', -PRODUCER_IN_BOUND_SKEW_S)):
                 label = f'{run_id}_{sign}60'
-                result = await _skew_send(
+                result = await skew_send(
                     offset,
                     {'action': 'send', 'label': label, 'wait': True},
                 )
@@ -590,11 +581,11 @@ async def test_l8_clock_skew(tier2_env: Tier2FaultEnv) -> None:
                     producer_minus_60_exact = exact
 
             key = f'{run_id}_key'
-            keyed_first = await _skew_send(
+            keyed_first = await skew_send(
                 PRODUCER_DEADLINE_SKEW_S,
                 {'action': 'send', 'label': f'{run_id}_keyed', 'key': key, 'keep_seconds': KEY_KEEP_S, 'wait': True},
             )
-            keyed_second = await _skew_send(
+            keyed_second = await skew_send(
                 PRODUCER_DEADLINE_SKEW_S,
                 {'action': 'send', 'label': f'{run_id}_keyed', 'key': key, 'keep_seconds': KEY_KEEP_S, 'wait': True},
             )
@@ -610,7 +601,7 @@ async def test_l8_clock_skew(tier2_env: Tier2FaultEnv) -> None:
                     and keyed_second.get('task_id') == keyed_first.get('task_id')
                 )
 
-            abs_result = await _skew_send(
+            abs_result = await skew_send(
                 PRODUCER_DEADLINE_SKEW_S,
                 {
                     'action': 'send',
@@ -619,7 +610,7 @@ async def test_l8_clock_skew(tier2_env: Tier2FaultEnv) -> None:
                     'wait': True,
                 },
             )
-            rel_result = await _skew_send(
+            rel_result = await skew_send(
                 PRODUCER_DEADLINE_SKEW_S,
                 {
                     'action': 'send',

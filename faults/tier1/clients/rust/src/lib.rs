@@ -9,7 +9,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use horsies::blocking::Attempt as BlockingAttempt;
 use horsies::{
-    AnyHeldCall, Attempt, AttemptEnd, AttemptFacts, AttemptStop, BlockingTask, BuiltInCode, Client,
+    PROCESS_LOSS_CODES, AnyHeldCall, Attempt, AttemptEnd, AttemptFacts, AttemptStop, BlockingTask, BuiltInCode, Client,
     CommandOutcome, Config, Database, Definitions, EndedBy, Execution, HeldAnswer, HorsiesError,
     InvalidConfig, IsolatedProcesses, KeyedSendOutcome, KeyedSent, MetricsEndpoint, NoError, Once,
     Origin, OutboxTransaction, Reason, ReasonCode, Retry, RunEndKind, RunId, SendHeld, SendOutcome,
@@ -34,7 +34,7 @@ const TOKIO_PG_CONN_CLOSE_TIMEOUT_S: u64 = 5;
 const WAIT_TASKS_POLL_MS: u64 = 100;
 const WORKER_STATE_POLL_MS: u64 = 200;
 const RERUN_KEEP_S: u64 = 24 * 3_600;
-/// Matches Python faults/tier1/app/instance.py::L5_SHARED_TIMEOUT_MS (600 s).
+/// Matches Python faults/tier1/app/instance.py::L5_TASK_TIMEOUT_MS (600 s).
 pub const L5_SHARED_TIMEOUT_MS: u64 = 600_000;
 
 #[derive(Debug, Clone, Serialize, Deserialize, HorsiesError)]
@@ -322,7 +322,7 @@ fn to_i32(value: u64, field: &str) -> Result<i32, FaultError> {
 }
 
 fn l2_l5_retry() -> Retry<FaultError> {
-    Retry::fixed(2, Duration::from_secs(1)).on_built_in(&[BuiltInCode::AttemptLostWithWorker])
+    Retry::fixed(2, Duration::from_secs(1)).on_built_in(PROCESS_LOSS_CODES)
 }
 
 // ---------------------------------------------------------------------------

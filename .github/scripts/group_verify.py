@@ -796,6 +796,7 @@ FAKETIME_FAULT_FILES = frozenset(
         'faults/tier2/tests/test_l12_partition_lapse.py',
         'faults/tier2/tests/test_l19_db_clock_forward.py',
         'faults/tier2/tests/test_l42_db_clock_backward.py',
+        'faults/tier2/tests/test_partition_lifetimes.py',
     },
 )
 

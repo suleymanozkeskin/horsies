@@ -18,7 +18,8 @@ Reuses the L4 four-node diamond workflow fixture (8 diamonds = 32 tasks):
    clears the latency toxic and re-enables ``worker-pg``, verifies post-kill
    that at least one workflow remains between phases, then starts ``reaper``
    (a distinct worker) while leaving ``worker`` stopped.
-6. Verifies ``reaper`` recovers phase 2 after ``crashed_worker_recovery_grace_ms``,
+6. Verifies ``reaper`` recovers phase 2 at a time that the state of the wake-up at the kill allows: a waiting one at
+   once, a claimed one after the declared death or the claim lease, a begun one the settle span after the death,
    each held ``step_a`` ran once, dependents were enqueued once after kill, and
    all 8 workflows complete with exact joined outputs and zero invariant violations.
 
@@ -47,7 +48,12 @@ from faults.tier1.harness.compat_api import (
 
 from faults.tier1.app import instance
 from faults.tier1.app.config import WORKER_ISOLATED_COUNT
-from faults.tier1.harness.db import fetch_phase2_pending_count
+from faults.tier1.harness.db import (
+    WakeUpEntry,
+    fetch_phase2_pending_count,
+    read_wake_up_entry,
+    read_worker_dead_at,
+)
 from faults.tier1.harness.invariants import ExitExpectation
 from faults.tier1.harness.public_api import (
     list_task_ids_by_name,
@@ -57,7 +63,18 @@ from faults.tier1.harness.public_api import (
     wait_workflow_handle_detail,
 )
 from faults.tier1.harness.report import RowRecord, Verdict
-from faults.tier1.harness.verdicts import L38Observation, decide_l38_verdict
+from faults.tier1.harness.verdicts import (
+    L38BegunWakeUp,
+    L38ClaimedWakeUp,
+    L38DeclaredDead,
+    L38Death,
+    L38HeldAdvance,
+    L38NotDeclaredDead,
+    L38Observation,
+    L38WaitingWakeUp,
+    L38WakeUpAtKill,
+    decide_l38_verdict,
+)
 from faults.tier1.tests.conftest import FaultEnv
 from faults.tier1.tests.test_l04_db_restart_phase1_phase2 import build_l4_diamond_workflow
 
@@ -91,7 +108,6 @@ LATENCY_HEARTBEAT_RATIO: Final = 0.25
 # of connect_timeout.
 LATENCY_CONNECT_TIMEOUT_RATIO: Final = 0.1
 LATENCY_TOXIC_NAME: Final = 'l38_phase2_hold_lat'
-GRACE_TOLERANCE_S: Final = 0.05
 POST_KILL_SETTLE_S: Final = 0.2
 WF_WAIT_MIN_S: Final = 90.0
 WF_WAIT_MARGIN_S: Final = 45.0
@@ -178,6 +194,18 @@ async def _find_between_phases_workflows(
     return held
 
 
+def _wake_up_at_kill(env: FaultEnv, entry: WakeUpEntry) -> L38WakeUpAtKill:
+    """The state of a held wake-up at the kill, with the death of its worker as the row ends."""
+    if entry.claimed_by is None:
+        return L38WaitingWakeUp()
+    dead_at = read_worker_dead_at(env.direct_db_url, entry.claimed_by)
+    death: L38Death = L38NotDeclaredDead() if dead_at is None else L38DeclaredDead(dead_at)
+    if entry.begun:
+        return L38BegunWakeUp(settle_span_s=env.timing.settle_span_ms / 1000.0, death=death)
+    assert entry.lease_ends_epoch is not None, f'a claimed wake-up names no worker row: {entry}'
+    return L38ClaimedWakeUp(lease_ends_epoch=entry.lease_ends_epoch, death=death)
+
+
 @pytest.mark.fault_row('L38')
 @pytest.mark.asyncio(loop_scope='session')
 async def test_l38_workflow_kill_between_phases(fault_env: FaultEnv) -> None:
@@ -187,7 +215,7 @@ async def test_l38_workflow_kill_between_phases(fault_env: FaultEnv) -> None:
         f'(held by upstream latency toxic) across {WORKFLOW_COUNT} diamond workflows'
     )
     invariant_label = (
-        'Another worker (reaper) recovers phase 2 after crashed_worker_recovery_grace_ms; '
+        'Another worker (reaper) recovers phase 2 when the state of the wake-up at the kill allows it; '
         'each held step_a runs once, each dependent advances once, all workflows COMPLETE'
     )
     precondition_label = (
@@ -346,9 +374,13 @@ async def test_l38_workflow_kill_between_phases(fault_env: FaultEnv) -> None:
         fault_env.direct_db_url,
         workflow_ids,
     )
+    # No worker runs now, so the state of each held wake-up is the state at the kill.
+    entries_at_kill = {
+        wid: read_wake_up_entry(fault_env.direct_db_url, wid) for wid in post_kill_held_wf_ids
+    }
 
     # Start reaper (distinct worker) while keeping worker stopped so reaper recovers phase 2
-    # after crashed_worker_recovery_grace_ms and drives all remaining nodes to completion.
+    # and drives all remaining nodes to completion.
     await fault_env.start_reaper_ready()
 
     wait_bound_s = max(
@@ -395,19 +427,19 @@ async def test_l38_workflow_kill_between_phases(fault_env: FaultEnv) -> None:
     }
     failed_task_count = sum(1 for td in test_task_details if td.task_row.status != 'COMPLETED')
 
-    # Check phase-2 grace and once-execution on every post-kill held workflow.
-    grace_floor_s = max(0.0, fault_env.timing.crashed_worker_recovery_grace_s - GRACE_TOLERANCE_S)
+    # Check the advance and the once-execution on every post-kill held workflow.
     held_step_a_single_attempt = bool(post_kill_held_wf_ids)
-    held_phase2_completed_after_kill_and_grace = bool(post_kill_held_wf_ids)
+    held_phase2_completed_after_kill = bool(post_kill_held_wf_ids)
     held_dependents_enqueued_after_kill = bool(post_kill_held_wf_ids)
-    observed_grace_delays_s: list[float] = []
+    observed_advance_delays_s: list[float] = []
+    held_advances: list[L38HeldAdvance] = []
     held_phase2_diagnostics: list[dict[str, object]] = []
 
     for wid in post_kill_held_wf_ids:
         wf_detail = wf_detail_by_id.get(wid)
         if wf_detail is None:
             held_step_a_single_attempt = False
-            held_phase2_completed_after_kill_and_grace = False
+            held_phase2_completed_after_kill = False
             held_dependents_enqueued_after_kill = False
             continue
         nodes = {n.node_id: n for n in wf_detail.nodes}
@@ -416,7 +448,7 @@ async def test_l38_workflow_kill_between_phases(fault_env: FaultEnv) -> None:
         node_c = nodes.get('step_c')
         if node_a is None or node_b is None or node_c is None:
             held_step_a_single_attempt = False
-            held_phase2_completed_after_kill_and_grace = False
+            held_phase2_completed_after_kill = False
             held_dependents_enqueued_after_kill = False
             continue
         td_a = tasks_by_wf_idx.get((wid, node_a.node_index))
@@ -446,15 +478,21 @@ async def test_l38_workflow_kill_between_phases(fault_env: FaultEnv) -> None:
             or node_a.completed_at is None
             or node_a.completed_at.timestamp() <= t_kill_wall
         ):
-            held_phase2_completed_after_kill_and_grace = False
+            held_phase2_completed_after_kill = False
         else:
             delay_s = round(
                 (node_a.completed_at - td_a.task_row.completed_at).total_seconds(),
                 3,
             )
-            observed_grace_delays_s.append(delay_s)
-            if delay_s < grace_floor_s:
-                held_phase2_completed_after_kill_and_grace = False
+            observed_advance_delays_s.append(delay_s)
+            entry = entries_at_kill[wid]
+            if entry is not None:
+                held_advances.append(
+                    L38HeldAdvance(
+                        at_kill=_wake_up_at_kill(fault_env, entry),
+                        advanced_epoch=node_a.completed_at.timestamp(),
+                    ),
+                )
         for dep_td in (td_b, td_c):
             if (
                 dep_td is None
@@ -477,7 +515,8 @@ async def test_l38_workflow_kill_between_phases(fault_env: FaultEnv) -> None:
         output_mismatch_count=len(output_mismatches),
         failed_task_count=failed_task_count,
         held_step_a_single_attempt=held_step_a_single_attempt,
-        held_phase2_completed_after_kill_and_grace=held_phase2_completed_after_kill_and_grace,
+        held_phase2_completed_after_kill=held_phase2_completed_after_kill,
+        held_advances=tuple(held_advances),
         held_dependents_enqueued_after_kill=held_dependents_enqueued_after_kill,
         reaper_running_after=reaper_running_after,
     )
@@ -499,7 +538,7 @@ async def test_l38_workflow_kill_between_phases(fault_env: FaultEnv) -> None:
             f'hold_wait_s={round(hold_wait_elapsed_s, 2)}/{round(hold_wait_bound_s, 2)}, '
             f'held_post_kill={len(post_kill_held_wf_ids)}, '
             f'worker_exit={worker_exit_code}, '
-            f'grace_delays_s={observed_grace_delays_s}, '
+            f'advance_delays_s={observed_advance_delays_s}, '
             f'reaper_up={reaper_running_after}, '
             f'elapsed_s={round(t_done - started, 2)})'
         ),
@@ -520,11 +559,12 @@ async def test_l38_workflow_kill_between_phases(fault_env: FaultEnv) -> None:
             'post_kill_phase2_pending_diag': post_kill_phase2_pending_diag,
             'worker_exit_code': worker_exit_code,
             't_kill_wall': round(t_kill_wall, 6),
-            'crashed_worker_recovery_grace_s': fault_env.timing.crashed_worker_recovery_grace_s,
-            'observed_grace_delays_s': observed_grace_delays_s,
+            'observed_advance_delays_s': observed_advance_delays_s,
+            'wake_ups_at_kill': {wid: repr(entry) for wid, entry in entries_at_kill.items()},
+            'held_advances': [repr(advance) for advance in held_advances],
             'held_phase2_diagnostics': held_phase2_diagnostics,
             'held_step_a_single_attempt': held_step_a_single_attempt,
-            'held_phase2_completed_after_kill_and_grace': held_phase2_completed_after_kill_and_grace,
+            'held_phase2_completed_after_kill': held_phase2_completed_after_kill,
             'held_dependents_enqueued_after_kill': held_dependents_enqueued_after_kill,
             'completed_workflows': completed_workflows,
             'observed_total_tasks': len(test_task_details),

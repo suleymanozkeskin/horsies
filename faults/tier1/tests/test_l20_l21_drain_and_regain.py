@@ -1004,11 +1004,13 @@ async def test_l21_past_regain_bound(fault_env: FaultEnv) -> None:
     started = time.monotonic()
     timing = fault_env.timing
     is_default_bounds = timing.name == 'default-bounds'
-    regain_bound_s = timing.liveness_regain_bound_s
+    # The worker stops `self_stop_after` after its last confirmed beat. That beat can be up to one beat interval
+    # older than the outage, so the exit can come that much earlier.
+    regain_bound_s = timing.self_stop_after_s
     owner_gone_span_s = timing.owner_gone_span_s
     exit_lower_bound_s = max(
         ZERO_SECONDS_S,
-        regain_bound_s - L21_LIVENESS_PROBE_INTERVAL_S - L21_EARLY_EXIT_MARGIN_S,
+        regain_bound_s - timing.runner_heartbeat_s - L21_EARLY_EXIT_MARGIN_S,
     )
     exit_upper_bound_s = (
         regain_bound_s

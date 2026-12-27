@@ -427,6 +427,8 @@ services:
       FAULT_GIT_SHA: ${FAULT_GIT_SHA:-}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
+      # The harness reads the memory counters of a worker here: a `docker exec` would run inside its memory limit.
+      - /sys/fs/cgroup:/host-cgroup:ro
       - fault_shared:/fault-shared
       - ./out:/fault-out
       - ../../website/src/content/docs:/workspace/website/src/content/docs:ro

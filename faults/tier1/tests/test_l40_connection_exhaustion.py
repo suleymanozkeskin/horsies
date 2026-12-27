@@ -61,6 +61,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from functools import partial
 from typing import Any, Final
 from uuid import UUID
 
@@ -213,6 +214,12 @@ async def _probe_send_after_release(
         await probe_app.close()
 
 
+def _set_worker_proxies(env: FaultEnv, enabled: bool) -> None:
+    """Open or close the two proxies, the only way of the worker to the server."""
+    for proxy in ('worker-pg', 'worker-session-pg'):
+        env.toxiproxy.set_enabled(proxy, enabled)
+
+
 async def _run_below_w(
     env: FaultEnv,
     *,
@@ -251,7 +258,7 @@ async def _run_below_w(
         max(BELOW_W_MIN_HOLD_S, outage_tol_s - BELOW_W_OUTAGE_SAFETY_MARGIN_S),
     )
 
-    hog = ConnectionExhaustionHog(env.direct_db_url)
+    hog = ConnectionExhaustionHog(env.direct_db_url, set_worker_proxies=partial(_set_worker_proxies, env))
     cleanup_errors: list[str] = []
     returning_seen = 0
     producer_returned_ok = False
@@ -403,6 +410,7 @@ async def _run_below_w(
         'exhaustion_match_source_end': probe_src_end,
         'worker_backends_start': snap.worker_backends_remaining,
         'worker_backends_end': worker_backends_end,
+        'worker_sessions_that_stayed': [repr(session) for session in hog.worker_sessions_that_stayed],
         'max_worker_backends_during_hold': max_worker_backends,
         'returning_during_exhaustion': returning_seen,
         'expected_returning': BELOW_W_TASK_COUNT,
@@ -486,7 +494,7 @@ async def _run_past_w(
     child_kill_upper_bound_s = env.timing.fail_closed_window_s + PAST_W_CHILD_KILL_MARGIN_S
     worker_exit_upper_bound_s = hold_budget_s
 
-    hog = ConnectionExhaustionHog(env.direct_db_url)
+    hog = ConnectionExhaustionHog(env.direct_db_url, set_worker_proxies=partial(_set_worker_proxies, env))
     cleanup_errors: list[str] = []
     worker_exited_during_fault = False
     time_to_worker_exit_s: float | None = None
@@ -691,6 +699,7 @@ async def _run_past_w(
         'exhaustion_match_source_end': probe_src_end,
         'worker_backends_start': snap.worker_backends_remaining,
         'worker_backends_end': worker_backends_end,
+        'worker_sessions_that_stayed': [repr(session) for session in hog.worker_sessions_that_stayed],
         'hold_duration_s': hold_duration_s,
         'fail_closed_window_s': env.timing.fail_closed_window_s,
         'liveness_regain_bound_s': env.timing.liveness_regain_bound_s,

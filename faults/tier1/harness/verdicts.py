@@ -1079,6 +1079,26 @@ def decide_l05_verdict(obs: L5Observation) -> VerdictDecision:
 # --------------------------------------------------------------------------- #
 
 
+CHILD_STOP_EARLY_TOLERANCE_S: Final = 5.0
+"""How much earlier than the worker rule a child end still counts: the sampling of the process and of the fault time."""
+
+
+def child_stop_floor_s(
+    *,
+    fail_closed_window_s: float,
+    runner_heartbeat_s: float,
+    liveness_regain_bound_s: float,
+    tolerance_s: float = CHILD_STOP_EARLY_TOLERANCE_S,
+) -> float:
+    """The earliest time after a fault at which a fail-closed stop can have ended a child. Pure.
+
+    The worker counts `fail_closed_window_s` from its last confirmed beat, which can be one beat interval older than the
+    fault. A child that ends earlier ended for another cause, such as its own time limit.
+    """
+    earliest = min(max(0.0, fail_closed_window_s - runner_heartbeat_s), liveness_regain_bound_s)
+    return max(1.0, earliest - tolerance_s)
+
+
 @dataclass(frozen=True, slots=True)
 class L7SubcaseObservation:
     case_id: str
@@ -1092,6 +1112,7 @@ class L7SubcaseObservation:
     child_process_gone_during_fault: bool
     attempt1_finished_normally: bool
     child_stopped_after_fault_s: float | None
+    child_kill_lower_bound_s: float
     child_kill_upper_bound_s: float
     reaper_running_after_fault: bool
     recovered_status: str
@@ -1166,7 +1187,7 @@ def decide_l07_verdict(obs: L7Observation) -> VerdictDecision:
             and sub.child_state_during_fault is ChildProcState.GONE
             and not sub.attempt1_finished_normally
             and sub.child_stopped_after_fault_s is not None
-            and 0.0 <= sub.child_stopped_after_fault_s <= sub.child_kill_upper_bound_s
+            and sub.child_kill_lower_bound_s <= sub.child_stopped_after_fault_s <= sub.child_kill_upper_bound_s
         )
         recovered_ok = (
             sub.recovered_status == 'COMPLETED'
@@ -1408,6 +1429,7 @@ class L17Observation:
     child_process_gone_during_lock: bool
     attempt1_done_normally: bool
     child_stopped_after_lock_s: float | None
+    child_kill_lower_bound_s: float
     child_kill_upper_bound_s: float
     worker_exit_code: int | None
     recovered_status: str
@@ -1428,7 +1450,7 @@ def decide_l17_verdict(obs: L17Observation) -> VerdictDecision:
         obs.child_process_gone_during_lock
         and not obs.attempt1_done_normally
         and obs.child_stopped_after_lock_s is not None
-        and 0.0 <= obs.child_stopped_after_lock_s <= obs.child_kill_upper_bound_s
+        and obs.child_kill_lower_bound_s <= obs.child_stopped_after_lock_s <= obs.child_kill_upper_bound_s
     )
     worker_stopped_ok = obs.worker_exit_code in L17_ALLOWED_EXIT_CODES
     recovered_ok = obs.recovered_status == 'COMPLETED' and obs.attempts == (1, 2)
@@ -1719,6 +1741,85 @@ class L38VerdictReason(str, Enum):
     HELD_END_NOT_PENDING_AFTER_KILL = 'held_end_not_pending_after_kill'
 
 
+L38_CLOCK_TOLERANCE_S: Final = 0.05
+"""The rounding between two readings of the database clock."""
+
+
+@dataclass(frozen=True, slots=True)
+class L38DeclaredDead:
+    """A reaper declared the worker dead at `at_epoch` (database clock)."""
+
+    at_epoch: float
+
+
+@dataclass(frozen=True, slots=True)
+class L38NotDeclaredDead:
+    """No reaper declared the worker dead during the row."""
+
+
+type L38Death = L38DeclaredDead | L38NotDeclaredDead
+
+
+@dataclass(frozen=True, slots=True)
+class L38WaitingWakeUp:
+    """No worker held the wake-up at the kill: each live worker may claim it at once."""
+
+
+@dataclass(frozen=True, slots=True)
+class L38ClaimedWakeUp:
+    """The killed worker had claimed the wake-up and not begun it. Another worker can take it when the killed one is
+    declared dead, or at `lease_ends_epoch`: `claim_lease` after the later of the claim and the last beat."""
+
+    lease_ends_epoch: float
+    death: L38Death
+
+
+@dataclass(frozen=True, slots=True)
+class L38BegunWakeUp:
+    """The killed worker had begun the wake-up: its child can still run. Another worker can take it only the settle
+    span after the declared death."""
+
+    settle_span_s: float
+    death: L38Death
+
+
+type L38WakeUpAtKill = L38WaitingWakeUp | L38ClaimedWakeUp | L38BegunWakeUp
+
+
+@dataclass(frozen=True, slots=True)
+class L38HeldAdvance:
+    """One held workflow run: the state of its wake-up at the kill, and when its held node completed."""
+
+    at_kill: L38WakeUpAtKill
+    advanced_epoch: float
+
+
+def l38_advance_is_in_time(advance: L38HeldAdvance) -> bool:
+    """Whether the engine rules allow the advance at this time. Pure. That it came after the kill is judged apart."""
+    match advance.at_kill:
+        case L38WaitingWakeUp():
+            return True
+        case L38ClaimedWakeUp(lease_ends_epoch=lease_ends, death=death):
+            match death:
+                case L38DeclaredDead(at_epoch=at_epoch):
+                    free_from = min(lease_ends, at_epoch)
+                case L38NotDeclaredDead():
+                    free_from = lease_ends
+                case _ as unreachable:
+                    assert_never(unreachable)
+            return advance.advanced_epoch >= free_from - L38_CLOCK_TOLERANCE_S
+        case L38BegunWakeUp(settle_span_s=settle_span_s, death=death):
+            match death:
+                case L38DeclaredDead(at_epoch=at_epoch):
+                    return advance.advanced_epoch >= at_epoch + settle_span_s - L38_CLOCK_TOLERANCE_S
+                case L38NotDeclaredDead():
+                    return False
+                case _ as unreachable:
+                    assert_never(unreachable)
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
 @dataclass(frozen=True, slots=True)
 class L38Observation:
     workflow_count: int
@@ -1732,7 +1833,8 @@ class L38Observation:
     output_mismatch_count: int
     failed_task_count: int
     held_step_a_single_attempt: bool
-    held_phase2_completed_after_kill_and_grace: bool
+    held_phase2_completed_after_kill: bool
+    held_advances: tuple[L38HeldAdvance, ...]
     held_dependents_enqueued_after_kill: bool
     reaper_running_after: bool
 
@@ -1776,7 +1878,8 @@ def decide_l38_verdict(obs: L38Observation) -> VerdictDecision:
         and obs.observed_total_tasks == obs.expected_total_tasks
         and obs.failed_task_count == 0
         and obs.held_step_a_single_attempt
-        and obs.held_phase2_completed_after_kill_and_grace
+        and obs.held_phase2_completed_after_kill
+        and all(l38_advance_is_in_time(advance) for advance in obs.held_advances)
         and obs.held_dependents_enqueued_after_kill
         and obs.reaper_running_after
     )
@@ -2253,13 +2356,11 @@ def _evaluate_l40_past_w(p: L40PastWObservation | None) -> tuple[Verdict, str | 
         f'exit={p.worker_exit_code}@{p.worker_exit_after_fault_s}s'
     )
 
-    early_exit_floor_s = max(
-        1.0,
-        min(
-            max(0.0, p.fail_closed_window_s - p.runner_heartbeat_s),
-            p.liveness_regain_bound_s,
-        )
-        - p.early_exit_tolerance_s,
+    early_exit_floor_s = child_stop_floor_s(
+        fail_closed_window_s=p.fail_closed_window_s,
+        runner_heartbeat_s=p.runner_heartbeat_s,
+        liveness_regain_bound_s=p.liveness_regain_bound_s,
+        tolerance_s=p.early_exit_tolerance_s,
     )
     child_gone_proven = p.child_state_during_fault in (
         ChildProcState.GONE,
@@ -2361,6 +2462,7 @@ class L44SubcaseObservation:
     stop_before_start_min_margin_s: float
     attempt1_end_record: Attempt1EndRecord
     child_stopped_after_fault_s: float | None
+    child_kill_lower_bound_s: float
     child_kill_upper_bound_s: float
     reaper_running_after_fault: bool
     recovered: bool
@@ -2464,7 +2566,7 @@ def decide_l44_net_cut_verdict(obs: L44Observation) -> VerdictDecision:
             and sub.child_gone_before_reconnect
             and sub.attempt1_end_record in L44_ACCEPTED_ATTEMPT1_RECORDS
             and sub.child_stopped_after_fault_s is not None
-            and 0.0 <= sub.child_stopped_after_fault_s <= sub.child_kill_upper_bound_s
+            and sub.child_kill_lower_bound_s <= sub.child_stopped_after_fault_s <= sub.child_kill_upper_bound_s
         )
         stop_gap_s = _l44_stop_before_start_gap_s(sub)
         stop_before_start_ok = (

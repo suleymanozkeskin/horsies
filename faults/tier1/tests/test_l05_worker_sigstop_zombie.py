@@ -30,6 +30,7 @@ import asyncio
 import http.client
 import math
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Final
 
@@ -307,6 +308,7 @@ class _L5SetupResult:
     parent_sample_stopped: ProcStatSample
     child_initial_samples: dict[str, ProcStatSample]
     beats_after_sigstop: dict[str, list[float]]
+    seen_beats: dict[int, float]
     setup_attempts: int
 
 
@@ -503,16 +505,23 @@ async def _wait_runner_beats_for_all(
     baseline_count: int,
     min_beats: int,
     timeout_s: float,
-) -> None:
+) -> dict[int, float]:
+    """Wait for `min_beats` beats after `baseline_count`. Returns the database time of each beat count that was seen.
+
+    The worker row holds only the time of its newest beat, so the time of an earlier one is known only if it was read then.
+    """
+    seen: dict[int, float] = {}
     deadline = time.monotonic() + timeout_s
     while True:
         state = await asyncio.to_thread(
             fetch_worker_beat_state, direct_db_url, hostname=hostname,
         )
-        if int(state['beat_count']) - baseline_count >= min_beats:
-            return
-        if time.monotonic() >= deadline:
-            return
+        count = int(state['beat_count'])
+        alive = state.get('alive_at_epoch')
+        if count > baseline_count and isinstance(alive, (int, float)):
+            seen.setdefault(count, float(alive))
+        if count - baseline_count >= min_beats or time.monotonic() >= deadline:
+            return seen
         await asyncio.sleep(L5_BEATS_POLL_S)
 
 
@@ -521,10 +530,12 @@ def _beat_series_from_state(
     *,
     baseline_count: int,
     case_ids: tuple[str, ...],
+    seen: Mapping[int, float],
 ) -> dict[str, list[float]]:
-    delta = max(0, int(state['beat_count']) - baseline_count)
+    """One time for each beat after `baseline_count`: the time that was seen for its count, else the newest one."""
     alive = state.get('alive_at_epoch')
-    series = [float(alive)] * delta if isinstance(alive, (int, float)) else []
+    counts = range(baseline_count + 1, int(state['beat_count']) + 1)
+    series = [seen.get(count, float(alive)) for count in counts] if isinstance(alive, (int, float)) else []
     return {case_id: list(series) for case_id in case_ids}
 
 
@@ -533,6 +544,7 @@ async def _read_runner_beat_series(
     *,
     hostname: str,
     baseline_count: int,
+    seen: Mapping[int, float],
 ) -> dict[str, list[float]]:
     state = await asyncio.to_thread(
         fetch_worker_beat_state, direct_db_url, hostname=hostname,
@@ -541,6 +553,7 @@ async def _read_runner_beat_series(
         state,
         baseline_count=baseline_count,
         case_ids=tuple(s.case_id for s in L5_SUBCASES),
+        seen=seen,
     )
 
 
@@ -588,11 +601,13 @@ async def _prepare_and_sigstop_for_phase(
                     for s in L5_SUBCASES
                 },
                 beats_after_sigstop={s.case_id: [] for s in L5_SUBCASES},
+                seen_beats={},
                 setup_attempts=attempt_idx,
             )
 
+        seen_beats: dict[int, float] = {}
         if lease_phase is L5LeasePhase.AFTER_BEATS:
-            await _wait_runner_beats_for_all(
+            seen_beats = await _wait_runner_beats_for_all(
                 fault_env.direct_db_url,
                 hostname=batch.worker_hostname,
                 baseline_count=batch.beat_baseline_count,
@@ -620,6 +635,7 @@ async def _prepare_and_sigstop_for_phase(
             fault_env.direct_db_url,
             hostname=batch.worker_hostname,
             baseline_count=batch.beat_baseline_count,
+            seen=seen_beats,
         )
         beat_counts = {cid: len(ts) for cid, ts in beats_after.items()}
 
@@ -653,6 +669,7 @@ async def _prepare_and_sigstop_for_phase(
             parent_sample_stopped=parent_sample,
             child_initial_samples=child_samples,
             beats_after_sigstop=beats_after,
+            seen_beats=seen_beats,
             setup_attempts=attempt_idx,
         )
 
@@ -802,6 +819,7 @@ async def _execute_stopped_window(
                 fault_env.direct_db_url,
                 hostname=batch.worker_hostname,
                 baseline_count=batch.beat_baseline_count,
+                seen=setup.seen_beats,
             )
             parent_before_release = await asyncio.to_thread(
                 fault_env.docker.sample_proc_stat, 'worker', batch.parent_pid,

@@ -204,6 +204,14 @@ def l49_definitions(*, include_isolated: bool, cluster: horsies.Cluster) -> hors
     return horsies.Definitions(tasks=tasks, cluster=cluster)
 
 
+def l49_cluster() -> horsies.Cluster:
+    """The cluster settings of every L49 app: a stored value may have the largest size that the engine takes.
+
+    The results of ``L49-bytes-fill`` have 32 MiB with default bounds, above the default limit of 8 MiB.
+    """
+    return horsies.Cluster(stored_value_limit_bytes=read_core_held_end_byte_bounds().stored_value_maximum)
+
+
 def build_l49_worker_app(
     *,
     db_url: str | None = None,
@@ -257,11 +265,7 @@ def build_l49_worker_app(
     created = horsies.AsyncHorsies.create(
         l49_definitions(
             include_isolated=above_budget,
-            cluster=(
-                horsies.Cluster(stored_value_limit_bytes=core_bounds.stored_value_maximum)
-                if core_bounds is not None
-                else horsies.Cluster()
-            ),
+            cluster=l49_cluster(),
         ),
         database=base.database,
         worker=l49_worker,

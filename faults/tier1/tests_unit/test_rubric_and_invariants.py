@@ -14,6 +14,7 @@ from uuid import UUID, uuid4
 
 import pytest
 
+import horsies
 from faults.tier1.harness import invariants as inv_mod
 from faults.tier1.harness.db import PostgresProbeResult
 from faults.tier1.harness.docker_ctl import ChildProcState
@@ -76,7 +77,14 @@ from faults.tier1.harness.verdicts import (
     L36Observation,
     L36TaskBurstObservation,
     L36WorkflowBurstObservation,
+    L38BegunWakeUp,
+    L38ClaimedWakeUp,
+    L38DeclaredDead,
+    L38HeldAdvance,
+    L38NotDeclaredDead,
     L38Observation,
+    L38WaitingWakeUp,
+    L38WakeUpAtKill,
     L38VerdictReason,
     L39BObservation,
     L39Observation,
@@ -984,6 +992,7 @@ def test_decide_l07_verdict_all_outcomes() -> None:
             child_process_gone_during_fault=True,
             attempt1_finished_normally=False,
             child_stopped_after_fault_s=93.5,
+            child_kill_lower_bound_s=0.0,
             child_kill_upper_bound_s=110.0,
             reaper_running_after_fault=True,
             recovered_status='COMPLETED',
@@ -1003,6 +1012,7 @@ def test_decide_l07_verdict_all_outcomes() -> None:
         child_process_gone_during_fault=True,
         attempt1_finished_normally=False,
         child_stopped_after_fault_s=93.5,
+        child_kill_lower_bound_s=0.0,
         child_kill_upper_bound_s=110.0,
         reaper_running_after_fault=True,
         recovered_status='COMPLETED',
@@ -1018,6 +1028,10 @@ def test_decide_l07_verdict_all_outcomes() -> None:
     assert green.fault_proof is not None
     assert 'blackhole_toxic_verified=True' in green.fault_proof
     assert 'postgres_paused=True' in green.fault_proof
+
+    # A child that ended long before a fail-closed stop could end it was ended by another cause -> RED.
+    too_early = replace(bh_default, child_kill_lower_bound_s=90.0, child_stopped_after_fault_s=63.5)
+    assert decide_l07_verdict(L7Observation((too_early, pause_default))).verdict is Verdict.RED
 
     # Missing fault proof in either subcase -> INCONCLUSIVE (FAULT_NOT_PROVEN).
     not_proven = decide_l07_verdict(
@@ -1504,17 +1518,106 @@ def test_decide_l16_verdict_all_outcomes() -> None:
 
 def test_decide_l17_verdict_all_outcomes() -> None:
     assert decide_l17_verdict(
-        L17Observation(True, True, False, 3.0, 6.0, 1, 'COMPLETED', (1, 2), 1),
+        L17Observation(True, True, False, 3.0, 0.0, 6.0, 1, 'COMPLETED', (1, 2), 1),
     ).verdict is Verdict.GREEN
     assert decide_l17_verdict(
-        L17Observation(False, True, False, 3.0, 6.0, 1, 'COMPLETED', (1, 2), 1),
+        L17Observation(False, True, False, 3.0, 0.0, 6.0, 1, 'COMPLETED', (1, 2), 1),
     ).verdict is Verdict.INCONCLUSIVE
     assert decide_l17_verdict(
-        L17Observation(True, True, False, 9.0, 6.0, 1, 'COMPLETED', (1, 2), 1),
+        L17Observation(True, True, False, 9.0, 0.0, 6.0, 1, 'COMPLETED', (1, 2), 1),
     ).verdict is Verdict.RED
     assert decide_l17_verdict(
-        L17Observation(True, True, False, 3.0, 6.0, 0, 'COMPLETED', (1, 2), 1),
+        L17Observation(True, True, False, 3.0, 0.0, 6.0, 0, 'COMPLETED', (1, 2), 1),
     ).verdict is Verdict.RED
+
+
+def test_a_child_that_ended_before_the_fail_closed_floor_makes_l17_red() -> None:
+    assert decide_l17_verdict(
+        L17Observation(True, True, False, 63.5, 90.0, 152.0, 5, 'COMPLETED', (1, 2), 1),
+    ).verdict is Verdict.RED
+
+
+@pytest.mark.parametrize('timing_name', ['fast', 'default-bounds'])
+def test_each_long_fault_body_has_a_time_limit_above_its_length(timing_name: str) -> None:
+    from faults.tier1.app import instance
+    from faults.tier1.app.config import load_profile_timing
+    from faults.tier1.harness.verdicts import derive_l45_burn_s
+
+    timing = load_profile_timing(timing_name)
+    # The bodies of L07, L17 and L40 run `running_stale_threshold` plus 60 s, at least 120 s.
+    ticking_s = max(120.0, timing.running_stale_s + 60.0)
+    burn_s = derive_l45_burn_s(
+        runner_heartbeat_s=timing.runner_heartbeat_s,
+        fail_closed_window_s=timing.fail_closed_window_s,
+    )
+    for task, body_s in (
+        (instance.fault_l7_blackhole, ticking_s),
+        (instance.fault_l17_locked, ticking_s),
+        (instance.fault_l45_cpu_burn, burn_s),
+    ):
+        assert task._timeout.total_seconds() > body_s, task.name
+
+
+@pytest.mark.parametrize('folder', ['system.slice/docker-abc.scope', 'docker/abc'])
+def test_the_cgroup_memory_read_runs_no_process_in_the_container(tmp_path: Path, folder: str) -> None:
+    from faults.tier1.harness.docker_ctl import CgroupMemorySnapshot, DockerCtl
+
+    cgroup = tmp_path / folder
+    cgroup.mkdir(parents=True)
+    files = {
+        'memory.max': '1073741824',
+        'memory.swap.max': '0',
+        'memory.oom.group': '0',
+        'memory.current': '333492224',
+        'memory.events': 'low 0\nhigh 0\nmax 12\noom 1\noom_kill 1\noom_group_kill 0',
+    }
+    for name, text in files.items():
+        (cgroup / name).write_text(text + '\n', encoding='utf-8')
+    ctl = DockerCtl.__new__(DockerCtl)
+    ctl.find_service = lambda service: 'abc'  # type: ignore[method-assign]
+    ctl._host_cgroup_root = tmp_path
+
+    def no_exec(*args: object, **kwargs: object) -> tuple[int, str]:
+        raise AssertionError('the read started a process in the container')
+
+    ctl.exec_run = no_exec  # type: ignore[method-assign]
+    snapshot = ctl.read_cgroup_memory('worker-oom')
+    assert isinstance(snapshot, CgroupMemorySnapshot)
+    assert (snapshot.memory_max_bytes, snapshot.oom_kill_events) == (1073741824, 1)
+
+
+def test_the_l05_beat_series_holds_the_time_of_each_beat() -> None:
+    from faults.tier1.tests.test_l05_worker_sigstop_zombie import _beat_series_from_state
+
+    state = {'beat_count': 8, 'alive_at_epoch': 1090.0}
+    series = _beat_series_from_state(state, baseline_count=5, case_ids=('a',), seen={6: 1030.0, 7: 1060.0})
+    assert series == {'a': [1030.0, 1060.0, 1090.0]}
+
+
+def test_a_retryable_fault_task_retries_on_each_process_loss_code() -> None:
+    from faults.tier1.app import instance
+
+    retry = instance.fault_l17_locked._retry
+    assert set(horsies.PROCESS_LOSS_CODES) <= set(retry._on)
+
+    # The Rust and the TypeScript fault apps name the same list.
+    root = Path(__file__).resolve().parents[1] / 'clients'
+    assert '.on_built_in(PROCESS_LOSS_CODES)' in (root / 'rust/src/lib.rs').read_text(encoding='utf-8')
+    assert 'on: PROCESS_LOSS_CODES,' in (root / 'typescript/app.ts').read_text(encoding='utf-8')
+
+
+def test_a_timed_out_attempt_is_not_a_worker_failure() -> None:
+    from types import SimpleNamespace
+
+    from faults.tier1.harness.public_api import _attempt_outcome
+
+    def ended_by_horsies(code: horsies.BuiltInCode) -> object:
+        end = object.__new__(horsies.AttemptEndedByHorsies)
+        object.__setattr__(end, 'code', code)
+        return SimpleNamespace(end=end)
+
+    assert _attempt_outcome(ended_by_horsies(horsies.BuiltInCode.TASK_TIMEOUT)) == 'TIMED_OUT'
+    assert _attempt_outcome(ended_by_horsies(horsies.BuiltInCode.ATTEMPT_LOST_WITH_WORKER)) == 'WORKER_FAILURE'
 
 
 def test_decide_l38_verdict_all_outcomes() -> None:
@@ -1530,7 +1633,9 @@ def test_decide_l38_verdict_all_outcomes() -> None:
         output_mismatch_count=0,
         failed_task_count=0,
         held_step_a_single_attempt=True,
-        held_phase2_completed_after_kill_and_grace=True,
+        held_phase2_completed_after_kill=True,
+        # Waiting at the kill: another worker may advance it at once, 3.9 s after the end of its task.
+        held_advances=(L38HeldAdvance(at_kill=L38WaitingWakeUp(), advanced_epoch=1_003.9),),
         held_dependents_enqueued_after_kill=True,
         reaper_running_after=True,
     )
@@ -1575,12 +1680,51 @@ def test_decide_l38_verdict_all_outcomes() -> None:
     assert decide_l38_verdict(replace(base, failed_task_count=1)).verdict is Verdict.RED
     assert decide_l38_verdict(replace(base, held_step_a_single_attempt=False)).verdict is Verdict.RED
     assert decide_l38_verdict(
-        replace(base, held_phase2_completed_after_kill_and_grace=False),
+        replace(base, held_phase2_completed_after_kill=False),
     ).verdict is Verdict.RED
     assert decide_l38_verdict(
         replace(base, held_dependents_enqueued_after_kill=False),
     ).verdict is Verdict.RED
     assert decide_l38_verdict(replace(base, reaper_running_after=False)).verdict is Verdict.RED
+
+
+def _l38_with_one_advance(at_kill: L38WakeUpAtKill, advanced_epoch: float) -> Verdict:
+    observation = L38Observation(
+        workflow_count=8,
+        expected_total_tasks=32,
+        observed_total_tasks=32,
+        latency_toxic_proven=True,
+        pre_kill_between_phases_count=1,
+        post_kill_between_phases_count=1,
+        worker_exit_code=137,
+        completed_workflows=8,
+        output_mismatch_count=0,
+        failed_task_count=0,
+        held_step_a_single_attempt=True,
+        held_phase2_completed_after_kill=True,
+        held_advances=(L38HeldAdvance(at_kill=at_kill, advanced_epoch=advanced_epoch),),
+        held_dependents_enqueued_after_kill=True,
+        reaper_running_after=True,
+    )
+    return decide_l38_verdict(observation).verdict
+
+
+def test_l38_a_claimed_wake_up_that_advances_before_its_lease_ends_is_red() -> None:
+    alive = L38ClaimedWakeUp(lease_ends_epoch=1_060.0, death=L38NotDeclaredDead())
+    assert _l38_with_one_advance(alive, 1_004.0) is Verdict.RED
+    assert _l38_with_one_advance(alive, 1_060.0) is Verdict.GREEN
+    # A declared death frees the claim before its lease ends.
+    dead = L38ClaimedWakeUp(lease_ends_epoch=1_060.0, death=L38DeclaredDead(1_040.0))
+    assert _l38_with_one_advance(dead, 1_041.0) is Verdict.GREEN
+    assert _l38_with_one_advance(dead, 1_039.0) is Verdict.RED
+
+
+def test_l38_a_begun_wake_up_that_advances_before_the_settle_span_is_red() -> None:
+    begun = L38BegunWakeUp(settle_span_s=35.0, death=L38DeclaredDead(1_195.0))
+    assert _l38_with_one_advance(begun, 1_229.0) is Verdict.RED
+    assert _l38_with_one_advance(begun, 1_230.0) is Verdict.GREEN
+    never_dead = L38BegunWakeUp(settle_span_s=35.0, death=L38NotDeclaredDead())
+    assert _l38_with_one_advance(never_dead, 9_999.0) is Verdict.RED
 
 
 def test_l38_step_a_sleeps_are_staggered_by_latency() -> None:
@@ -2952,7 +3096,7 @@ def test_l37_client_mode_marker_helpers() -> None:
         return int(m.group(1).replace('_', ''))
 
     # Shared task timeout parity (> default-bounds L5 hold window 420 s).
-    expected_l5_timeout_ms = instance.L5_SHARED_TIMEOUT_MS
+    expected_l5_timeout_ms = instance.L5_TASK_TIMEOUT_MS
     assert expected_l5_timeout_ms == 600_000
     assert expected_l5_timeout_ms > int((DEFAULT_BOUNDS_TIMING.running_stale_s + 120.0) * 1_000)
     assert _extract_int(rust_src, r'L5_SHARED_TIMEOUT_MS:\s*u64\s*=\s*([0-9_]+)') == expected_l5_timeout_ms
@@ -3066,7 +3210,7 @@ def test_connection_exhaustion_hog_release_all_non_lossy() -> None:
                 raise OSError('broken pipe')
             self.closed = True
 
-    hog = ConnectionExhaustionHog('postgresql://unused')
+    hog = ConnectionExhaustionHog('postgresql://unused', set_worker_proxies=lambda _enabled: None)
     c0 = _FakeConn(fail_close=True)
     c1 = _FakeConn(fail_close=False)
     ctrl = _FakeConn(fail_close=False)
@@ -3081,6 +3225,92 @@ def test_connection_exhaustion_hog_release_all_non_lossy() -> None:
     assert ctrl.close_called and ctrl.closed
     assert hog._hog_conns == []
     assert hog._control_conn is None
+
+
+def _hog_with_fakes(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    worker_counts: list[int],
+    calls: list[str],
+    fill_error: Exception | None = None,
+) -> Any:
+    """A hog whose server is a script: each proxy change, eviction and fill is a line of `calls`."""
+    from faults.tier1.harness import db as db_mod
+    from faults.tier1.harness.db import ConnectionExhaustionHog
+
+    class _Cursor:
+        def __enter__(self) -> _Cursor:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def execute(self, sql: str, params: tuple[object, ...] | None = None) -> None:
+            calls.append('terminate' if 'pg_terminate_backend' in sql else 'read sessions')
+            self._reads_sessions = 'pg_terminate_backend' not in sql
+
+        def fetchall(self) -> list[tuple[object, ...]]:
+            if self._reads_sessions:
+                return [('fault_worker', 'idle', '2026-01-01 00:00:00+00', 'SELECT 1')]
+            return [(1,)]
+
+    class _Control:
+        def cursor(self) -> _Cursor:
+            return _Cursor()
+
+    def _fill() -> tuple[str | None, str]:
+        calls.append('fill')
+        if fill_error is not None and 'proxies closed' in calls:
+            raise fill_error
+        return None, 'none'
+
+    monkeypatch.setattr(db_mod.time, 'sleep', lambda _seconds: None)
+    hog = ConnectionExhaustionHog(
+        'postgresql://unused',
+        set_worker_proxies=lambda enabled: calls.append('proxies open' if enabled else 'proxies closed'),
+    )
+    counts = iter(worker_counts)
+    monkeypatch.setattr(hog, '_ensure_control', lambda: _Control())
+    monkeypatch.setattr(hog, '_fill_until_53300', _fill)
+    monkeypatch.setattr(hog, 'active_counts', lambda _names: (200, next(counts)))
+    return hog
+
+
+def test_connection_exhaustion_hog_closes_the_worker_proxies_while_it_takes_the_slots(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[str] = []
+    hog = _hog_with_fakes(monkeypatch, worker_counts=[1, 0], calls=calls)
+    assert hog.top_up_evicting_worker(worker_app_names=('fault_worker',)) == 0
+    assert calls == ['fill', 'proxies closed', 'terminate', 'fill', 'proxies open']
+    # With no worker session there is nothing to evict, and the way of the worker stays open.
+    calls.clear()
+    quiet = _hog_with_fakes(monkeypatch, worker_counts=[0], calls=calls)
+    assert quiet.top_up_evicting_worker(worker_app_names=('fault_worker',)) == 0
+    assert calls == ['fill']
+
+
+def test_connection_exhaustion_hog_opens_the_worker_proxies_after_an_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[str] = []
+    hog = _hog_with_fakes(monkeypatch, worker_counts=[1], calls=calls, fill_error=RuntimeError('boom'))
+    with pytest.raises(RuntimeError, match='boom'):
+        hog.top_up_evicting_worker(worker_app_names=('fault_worker',))
+    assert calls[-1] == 'proxies open'
+
+
+def test_connection_exhaustion_hog_reports_each_worker_session_that_stays(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from faults.tier1.harness.db import HOG_EVICT_ROUNDS, WorkerSession
+
+    calls: list[str] = []
+    hog = _hog_with_fakes(monkeypatch, worker_counts=[1] * (HOG_EVICT_ROUNDS + 1), calls=calls)
+    assert hog.top_up_evicting_worker(worker_app_names=('fault_worker',)) == 1
+    assert hog.worker_sessions_that_stayed == (
+        WorkerSession('fault_worker', 'idle', '2026-01-01 00:00:00+00', 'SELECT 1'),
+    )
 
 
 def test_connection_exhaustion_hog_top_up_evicts_reconnected_worker_backends(
@@ -3102,14 +3332,15 @@ def test_connection_exhaustion_hog_top_up_evicts_reconnected_worker_backends(
             executed.append((sql, params))
 
         def fetchall(self) -> list[tuple[int]]:
-            return [(1,)]
+            # The read of the sessions that stayed has no rows here; another test reads them.
+            return [(1,)] if 'pg_terminate_backend' in executed[-1][0] else []
 
     class _FakeControl:
         def cursor(self) -> _FakeCursor:
             return _FakeCursor()
 
     monkeypatch.setattr(db_mod.time, 'sleep', lambda _seconds: None)
-    hog = ConnectionExhaustionHog('postgresql://unused')
+    hog = ConnectionExhaustionHog('postgresql://unused', set_worker_proxies=lambda _enabled: None)
     fills = 0
 
     def _fake_fill() -> tuple[str | None, str]:
@@ -3117,7 +3348,7 @@ def test_connection_exhaustion_hog_top_up_evicts_reconnected_worker_backends(
         fills += 1
         return None, 'none'
 
-    remaining_counts = iter([1, 0])
+    remaining_counts = iter([1, 1, 0])
     monkeypatch.setattr(hog, '_ensure_control', lambda: _FakeControl())
     monkeypatch.setattr(hog, '_fill_until_53300', _fake_fill)
     monkeypatch.setattr(
@@ -3505,6 +3736,7 @@ def _make_l44_base_subcases() -> tuple[Any, Any]:
         stop_before_start_min_margin_s=0.5,
         attempt1_end_record=Attempt1EndRecord.CRASH_BY_RECOVERY,
         child_stopped_after_fault_s=24.5,
+        child_kill_lower_bound_s=0.0,
         child_kill_upper_bound_s=40.0,
         reaper_running_after_fault=True,
         recovered=True,
@@ -3803,6 +4035,7 @@ def test_docker_ctl_network_helpers(monkeypatch: pytest.MonkeyPatch) -> None:
         (lambda off, on: (replace(off, attempts=(1,)), on), Verdict.RED),
         (lambda off, on: (replace(off, fenced_commits=(1, 2)), on), Verdict.RED),
         (lambda off, on: (off, on), Verdict.GREEN),
+        (lambda off, on: (replace(off, child_kill_lower_bound_s=90.0), on), Verdict.RED),
         (
             lambda off, on: (
                 replace(off, liveness_path_reachable=True, worker_exit_code=5),
@@ -3842,6 +4075,7 @@ def test_docker_ctl_network_helpers(monkeypatch: pytest.MonkeyPatch) -> None:
         'wrong_attempts',
         'wrong_fenced_commits',
         'green_fast',
+        'child_stop_below_floor',
         'green_default_bounds',
     ],
 )
@@ -5718,9 +5952,10 @@ def test_parse_cgroup_memory_snapshot_safety_sole_worker_and_bounds() -> None:
         CgroupV2Absent,
     )
 
-    # Cgroup v1 host (exec exits 2 because /sys/fs/cgroup/memory.events is absent) -> CgroupV2Absent.
+    # A host tree with no memory.events for the container (cgroup v1) -> CgroupV2Absent.
     ctl = DockerCtl.__new__(DockerCtl)
-    ctl.exec_run = lambda service, cmd, timeout=30.0: (CGROUP_V2_ABSENT_EXIT_CODE, '')  # type: ignore[method-assign]
+    ctl.find_service = lambda service: 'abc'  # type: ignore[method-assign]
+    ctl._host_cgroup_root = Path('/nonexistent-cgroup-root')
     v1_read = ctl.read_cgroup_memory(L6_SERVICE)
     assert isinstance(v1_read, CgroupV2Absent)
     assert 'cgroup v1' in v1_read.reason
@@ -6926,6 +7161,7 @@ def test_l5_evaluate_single_subcase_and_attempt1_history_immutability(
         parent_sample_stopped=ProcStatSample(state=ChildProcState.STOPPED_OR_ZOMBIE, raw_code='T'),
         child_initial_samples={spec.case_id: ProcStatSample(state=ChildProcState.RUNNING, raw_code='S')},
         beats_after_sigstop={spec.case_id: [1001.5, 1002.5, 1003.5]},
+        seen_beats={},
         setup_attempts=1,
     )
     t_att1 = datetime.fromtimestamp(1001.0, tz=timezone.utc)
@@ -7041,7 +7277,7 @@ def test_l5_before_first_beat_retry_loop_setup_failed_and_cleanup(
             beat_baseline_count=0,
         )
 
-    async def _fake_beats(_url: str, *, hostname: str, baseline_count: int) -> dict[str, list[float]]:
+    async def _fake_beats(_url: str, *, hostname: str, baseline_count: int, seen: Any) -> dict[str, list[float]]:
         return next(beat_responses)
 
     async def _fake_wait_detail(_app: Any, _handle: Any, *, timeout_s: float) -> tuple[None, None]:

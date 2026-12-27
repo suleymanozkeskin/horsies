@@ -2270,6 +2270,16 @@ def test_the_fault_job_keeps_the_runner_kernel_log_before_the_artifact_upload() 
     assert upload['with']['path'] == 'faults/${{ matrix.tier }}/out/**'
 
 
+def test_every_tier2_test_that_runs_the_faketime_server_is_in_the_faketime_files() -> None:
+    repository = Path(__file__).resolve().parents[2]
+    named = {
+        f'faults/tier2/tests/{path.name}'
+        for path in (repository / 'faults/tier2/tests').glob('test_*.py')
+        if "'pg-faketime'" in path.read_text(encoding='utf-8')
+    }
+    assert named <= group_verify.FAKETIME_FAULT_FILES, named - group_verify.FAKETIME_FAULT_FILES
+
+
 def test_fault_plan_needs_faketime_for_libfaketime_files(tmp_path: Path) -> None:
     repo = _make_fault_repo(tmp_path)
     l19_file = repo / 'faults' / 'tier2' / 'tests' / 'test_l19_db_clock_forward.py'

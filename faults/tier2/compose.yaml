@@ -493,6 +493,7 @@ services:
       FAULT_METRICS_PROXY_PORT: "9100"
     volumes:
       - fault_shared:/fault-shared
+      - ../../core/src:/workspace/core/src:ro
     command:
       - sh
       - -c
@@ -516,6 +517,7 @@ services:
       FAULT_METRICS_PROXY_PORT: "9100"
     volumes:
       - fault_shared:/fault-shared
+      - ../../core/src:/workspace/core/src:ro
     command:
       - sh
       - -c
@@ -539,6 +541,7 @@ services:
       FAULT_METRICS_PROXY_PORT: "9100"
     volumes:
       - fault_shared:/fault-shared
+      - ../../core/src:/workspace/core/src:ro
     command:
       - sh
       - -c
@@ -562,6 +565,7 @@ services:
       FAULT_METRICS_PROXY_PORT: "9100"
     volumes:
       - fault_shared:/fault-shared
+      - ../../core/src:/workspace/core/src:ro
     command:
       - sh
       - -c
@@ -620,7 +624,10 @@ services:
     image: horsies-fault-tier2-oc6:local
     restart: "no"
     environment:
-      FAULT_COMPOSE_PROJECT: ${FAULT_COMPOSE_PROJECT:-horsies_tier2_oc6}
+      # The same default as `name` at the top: the runner looks for the containers of that project.
+      FAULT_COMPOSE_PROJECT: ${FAULT_COMPOSE_PROJECT:-horsies-faults-tier2}
+      FAULT_CI_RUN_URL: ${FAULT_CI_RUN_URL:-}
+      FAULT_GIT_SHA: ${FAULT_GIT_SHA:-}
       FAULT_PROFILE: ${FAULT_PROFILE:-fast}
       FAULT_ASSERT_ALL_GREEN: ${FAULT_ASSERT_ALL_GREEN:-0}
       FAULT_DB_URL: postgresql://horsies:horsies@toxiproxy:15433/horsies_faults?application_name=fault_runner

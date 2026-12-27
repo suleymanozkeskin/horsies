@@ -34,7 +34,7 @@ from faults.tier1.harness.docker_ctl import ContainerState
 from faults.tier1.harness.invariants import ExitExpectation
 from faults.tier1.harness.public_api import wait_task_handle_detail
 from faults.tier1.harness.report import RowRecord
-from faults.tier1.harness.verdicts import L17Observation, decide_l17_verdict
+from faults.tier1.harness.verdicts import L17Observation, child_stop_floor_s, decide_l17_verdict
 from faults.tier1.tests.conftest import FaultEnv
 
 ATTEMPT1_MIN_S: Final = 120.0
@@ -88,6 +88,8 @@ async def test_l17_lock_table_fail_closed(fault_env: FaultEnv) -> None:
     t_exit_during: float | None = None
     try:
         with lock_conn.cursor() as cur:
+            # The lock stands in an idle transaction for longer than the idle timeout of the fault database.
+            cur.execute('SET LOCAL idle_in_transaction_session_timeout = 0')
             cur.execute('LOCK TABLE horsies.horsies_workers IN ACCESS EXCLUSIVE MODE')
         t_lock_wall = time.time()
         t_lock = time.monotonic()
@@ -164,6 +166,11 @@ async def test_l17_lock_table_fail_closed(fault_env: FaultEnv) -> None:
     child_process_gone_during_lock = (
         worker_exited_during_lock or child_state_during_lock in (None, 'Z')
     )
+    child_kill_lower_bound_s = child_stop_floor_s(
+        fail_closed_window_s=fault_env.timing.fail_closed_window_s,
+        runner_heartbeat_s=fault_env.timing.runner_heartbeat_s,
+        liveness_regain_bound_s=fault_env.timing.liveness_regain_bound_s,
+    )
     child_kill_upper_bound_s = fault_env.timing.fail_closed_window_s + CHILD_KILL_WINDOW_MARGIN_S
 
     decision = decide_l17_verdict(
@@ -172,6 +179,7 @@ async def test_l17_lock_table_fail_closed(fault_env: FaultEnv) -> None:
             child_process_gone_during_lock=child_process_gone_during_lock,
             attempt1_done_normally=attempt1_done_marker is not None,
             child_stopped_after_lock_s=child_stopped_after_lock_s,
+            child_kill_lower_bound_s=child_kill_lower_bound_s,
             child_kill_upper_bound_s=child_kill_upper_bound_s,
             worker_exit_code=worker_exit_code,
             recovered_status=detail.task_row.status,
@@ -183,7 +191,7 @@ async def test_l17_lock_table_fail_closed(fault_env: FaultEnv) -> None:
     summary = (
         f'pg_locks_worker_blocked={worker_blocked_on_lock}; '
         f'child pid={child_pid} killed at +{child_stopped_after_lock_s}s during lock '
-        f'(0 <= t <= {child_kill_upper_bound_s}s, '
+        f'({child_kill_lower_bound_s} <= t <= {child_kill_upper_bound_s}s, '
         f'fail_closed_window={fault_env.timing.fail_closed_window_s}s, '
         f'lock_held={round(t_unlock - t_lock, 2)}s, proc_gone={child_process_gone_during_lock}); '
         f'worker stopped cleanly code={worker_exit_code} '
@@ -216,6 +224,7 @@ async def test_l17_lock_table_fail_closed(fault_env: FaultEnv) -> None:
             'child_process_gone_during_lock': child_process_gone_during_lock,
             'attempt1_done_normally': attempt1_done_marker is not None,
             'child_stopped_after_lock_s': child_stopped_after_lock_s,
+            'child_kill_lower_bound_s': child_kill_lower_bound_s,
             'child_kill_upper_bound_s': child_kill_upper_bound_s,
             'worker_exited_during_lock': worker_exited_during_lock,
             'worker_exit_code': worker_exit_code,

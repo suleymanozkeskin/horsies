@@ -30,6 +30,7 @@ from faults.tier2.app.instance import (
     L19_SCHEDULE_LATEST_TASK,
 )
 from faults.tier2.harness.faketime import (
+    skew_send,
     RedesignedRecoveryTotalsScraped,
     analyze_schedule_slots,
     fetch_pg_clock_epoch,
@@ -549,19 +550,19 @@ async def test_l43_standby_clock_failover(tier2_env: Tier2FaultEnv) -> None:
                 )
 
                 followup_label = f'{run_id}_post'
-                followup_sent = await send_task(fault_echo, label=followup_label)
-                if not is_ok(followup_sent):
-                    raise RuntimeError(f'Follow-up send failed: {followup_sent}')
-                followup_handle = followup_sent.ok_value
-                expected_task_ids.append(str(followup_handle.task_id))
-                followup_detail = await wait_task_detail(app, followup_handle.ref, timeout_s=TASK_TIMEOUT_S)
-                followup_read = await followup_handle.get_async(wait_ms=1_000)
+                # The promoted database runs ahead by the offset of this fault, more than the 5 minutes that a send
+                # allows with default bounds. The follow-up checks that work goes on, so its producer has that clock.
+                followup = await skew_send(
+                    expected_offset_s,
+                    {'label': followup_label, 'wait': True, 'wait_timeout_s': TASK_TIMEOUT_S},
+                )
+                if followup.get('kind') != 'Sent':
+                    raise RuntimeError(f'Follow-up send failed: {followup}')
+                expected_task_ids.append(str(followup['task_id']))
                 followup_completed_exact = (
-                    followup_detail.task_row.status == 'COMPLETED'
-                    and len(followup_detail.attempts) == 1
-                    and is_ok(followup_read)
-                    and isinstance(followup_read.ok_value, Succeeded)
-                    and followup_read.ok_value.value == followup_label
+                    followup.get('detail_status') == 'COMPLETED'
+                    and followup.get('attempt_count') == 1
+                    and followup.get('result') == followup_label
                 )
 
                 worker_after = await asyncio.to_thread(tier2_env.docker.inspect, 'worker')

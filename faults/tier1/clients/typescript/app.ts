@@ -21,6 +21,7 @@ import {
   h,
   implement,
   ok,
+  PROCESS_LOSS_CODES,
 } from "../../../../clients/typescript/horsies/src/index.ts";
 import type { Attempt, Horsies as HorsiesApp, TaskResult } from "../../../../clients/typescript/horsies/src/index.ts";
 import { taskRunIdToUuid } from "../../../../clients/typescript/horsies/src/engine/ids.ts";
@@ -31,7 +32,7 @@ const DEFAULT_SHARED_DIR = "/fault-shared";
 const GATE_POLL_MS = 20;
 const WEB_POOL_TIMEOUT_FAST_S = 5;
 const WEB_POOL_TIMEOUT_DEFAULT_S = 30;
-// Matches Python faults/tier1/app/instance.py::L5_SHARED_TIMEOUT_MS (600 s),
+// Matches Python faults/tier1/app/instance.py::L5_TASK_TIMEOUT_MS (600 s),
 // strictly exceeding the default-bounds L5 hold window (420 s).
 const L5_SHARED_TIMEOUT_MS = 600_000;
 
@@ -258,7 +259,7 @@ type L48SeedFailure = h.infer<typeof L48SeedFailure>;
 const L2L5_RETRY = Retry.fixed({
   maxAttempts: 2,
   delay: Duration.seconds(1),
-  on: ["ATTEMPT_LOST_WITH_WORKER"],
+  on: PROCESS_LOSS_CODES,
 });
 
 export const faultHealthcheck = defineTask({

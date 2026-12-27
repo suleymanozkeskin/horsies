@@ -44,7 +44,11 @@ from faults.tier2.harness.replication import (
     is_async_primary_ready,
     promote_standby,
 )
-from faults.tier2.harness.verdicts import L46Observation, decide_l46_async_failover_verdict
+from faults.tier2.harness.verdicts import (
+    L46Observation,
+    decide_l46_async_failover_verdict,
+    lost_attempt_end_wait_s,
+)
 from faults.tier2.tests.conftest import (
     CLEANUP_OPERATIONAL_ERRORS,
     POSTGRES_READY_TIMEOUT_S,
@@ -72,7 +76,6 @@ PROMOTE_WAIT_S: Final = 30
 PRIMARY_KILL_WAIT_S: Final = 15.0
 TASK_TIMEOUT_S: Final = 45.0
 WORKFLOW_TIMEOUT_S: Final = 60.0
-RECOVERY_TIMEOUT_S: Final = 80.0
 MARKER_TIMEOUT_S: Final = 45.0
 POLL_S: Final = 0.25
 DELAY_SHORT: Final = timedelta(seconds=10)
@@ -562,7 +565,7 @@ async def test_l46_async_failover(tier2_env: Tier2FaultEnv) -> None:
                     progress_pending_before_replay and wf_progress_detail.run.status == 'COMPLETED'
                 )
 
-                recovery_deadline = time.monotonic() + RECOVERY_TIMEOUT_S
+                recovery_deadline = time.monotonic() + lost_attempt_end_wait_s(timing)
                 while time.monotonic() < recovery_deadline:
                     end_after = await read_task_detail(app, lost_end_ref)
                     if end_after is not None and end_after.task_row.status == 'FAILED':

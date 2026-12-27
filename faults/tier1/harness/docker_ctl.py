@@ -17,6 +17,7 @@ import urllib.parse
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
+from pathlib import Path
 from typing import Any
 
 
@@ -267,8 +268,10 @@ class DockerCtl:
         *,
         socket_path: str = '/var/run/docker.sock',
         project: str | None = None,
+        host_cgroup_root: str = '/host-cgroup',
     ) -> None:
         self._socket_path = socket_path
+        self._host_cgroup_root = Path(host_cgroup_root)
         self._api_prefix = self._discover_api_prefix()
         self._project = project or self._discover_compose_project()
 
@@ -730,28 +733,28 @@ class DockerCtl:
         return self.inspect_memory_limits(service)
 
     def read_cgroup_memory(self, service: str) -> CgroupMemoryRead:
-        """Read cgroup v2 memory limits and kernel OOM counters inside a running container.
+        """Read cgroup v2 memory limits and kernel OOM counters of ``service`` from the host cgroup tree.
 
-        Returns ``CgroupV2Absent`` (never raises) when ``/sys/fs/cgroup/memory.events``
-        does not exist (e.g., Linux cgroup v1 host).
+        No process starts inside the container: at its memory limit, the start of one made the kernel kill a second
+        process. Returns ``CgroupV2Absent`` (never raises) when the host tree holds no ``memory.events`` for the
+        container: cgroup v1, another cgroup driver, or a stopped container.
         """
-        script = (
-            f'if [ ! -f /sys/fs/cgroup/memory.events ]; then exit {CGROUP_V2_ABSENT_EXIT_CODE}; fi; '
-            'printf "memory.max=%s\\n" "$(cat /sys/fs/cgroup/memory.max 2>/dev/null || true)"; '
-            'printf "memory.swap.max=%s\\n" "$(cat /sys/fs/cgroup/memory.swap.max 2>/dev/null || true)"; '
-            'printf "memory.oom.group=%s\\n" "$(cat /sys/fs/cgroup/memory.oom.group 2>/dev/null || true)"; '
-            'printf "memory.current=%s\\n" "$(cat /sys/fs/cgroup/memory.current 2>/dev/null || true)"; '
-            'printf -- "---EVENTS---\\n"; '
-            'cat /sys/fs/cgroup/memory.events'
+        cid = self.find_service(service)
+        # The folder of a container: with the systemd cgroup driver, then with the cgroupfs driver.
+        folders = (self._host_cgroup_root / 'system.slice' / f'docker-{cid}.scope', self._host_cgroup_root / 'docker' / cid)
+        for folder in folders:
+            try:
+                events = (folder / 'memory.events').read_text(encoding='utf-8')
+                scalars = ''.join(
+                    f"{name}={(folder / name).read_text(encoding='utf-8').strip()}\n"
+                    for name in ('memory.max', 'memory.swap.max', 'memory.oom.group', 'memory.current')
+                )
+            except OSError:
+                continue
+            return parse_cgroup_memory_snapshot(f'{scalars}---EVENTS---\n{events}')
+        return CgroupV2Absent(
+            reason=f'no memory.events of {service!r} below {self._host_cgroup_root} (cgroup v1 or a stopped container)',
         )
-        rc, out = self.exec_run(service, ['/bin/sh', '-c', script])
-        if rc == CGROUP_V2_ABSENT_EXIT_CODE:
-            return CgroupV2Absent(
-                reason=f'/sys/fs/cgroup/memory.events absent in {service!r} (cgroup v1 or unsupported)',
-            )
-        if rc != 0:
-            raise RuntimeError(f'Failed to read cgroup v2 memory state in {service!r} (rc={rc}): {out}')
-        return parse_cgroup_memory_snapshot(out)
 
     def list_running_services(self) -> tuple[str, ...]:
         """Return sorted Compose service names currently in ``running`` state in this project."""
