@@ -53,6 +53,8 @@ def test_each_name_goes_to_its_runner() -> None:
         'clients/rust/horsies/tests/statement_log.rs',
         'clients/python/tests/unit/test_codec.py::test_a',
         'clients/typescript/tests/integration/lost_call_parse.test.ts',
+        '.github/scripts/test_run_scopes.py',
+        'ci/test_select_tests.py',
     ]
     assert landing_plan.named_tests(names, REPOSITORY) == landing_plan.NamedTests(
         core=('workflow_engine::signals',),
@@ -60,6 +62,7 @@ def test_each_name_goes_to_its_runner() -> None:
         rust_client_files=('statement_log',),
         python=('clients/python/tests/unit/test_codec.py::test_a',),
         typescript=('tests/integration/lost_call_parse.test.ts',),
+        ci_scripts=('.github/scripts/test_run_scopes.py', 'ci/test_select_tests.py'),
     )
 
 
@@ -72,6 +75,7 @@ def test_each_name_goes_to_its_runner() -> None:
         ['tests/unit/test_codec.py'],
         ['clients/rust/tests/e2e/tests/dur_01_orders.rs'],
         ['core/tests/public_surface.rs'],
+        ['.github/scripts/landing_plan.py'],
         ['core::tests;echo'],
         ['$(true)'],
         ['--skip'],
@@ -98,6 +102,13 @@ def test_a_test_file_of_the_rust_client_is_a_module_or_a_program() -> None:
 def test_a_named_test_starts_its_job_without_a_changed_path() -> None:
     tests = landing_plan.named_tests(['clients/python/tests/unit/test_codec.py'], REPOSITORY)
     assert landing_plan.outputs_of({}, tests)['landing_python'] == 'true'
+
+
+def test_a_test_of_the_ci_scripts_has_a_job_of_its_own() -> None:
+    tests = landing_plan.named_tests(['.github/scripts/test_run_scopes.py'], REPOSITORY)
+    outputs = landing_plan.outputs_of({}, tests)
+    assert outputs['ci_script_tests'] == '.github/scripts/test_run_scopes.py'
+    assert outputs['landing_python'] == 'false'
 
 
 def crate(repository: Path, root_file: str, text: str) -> None:
