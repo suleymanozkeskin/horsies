@@ -18,10 +18,12 @@ timeout_minutes = 45
 [[check]]
 id = "a-new-leaf-keeps-no-range-check"
 file = "core/src/core/history/partitions/manager.rs"
-find = '''        run_ddl_in(&mut tx, log, &plan.drop_check, deadline).await?;
-        record_a_lost_leaf_in(&mut tx, log, spec, (class_id, lower_date), deadline).await
+find = '''                    &plan.attach,
+                    &plan.drop_check,
+                ];
 '''
-replace = '''        record_a_lost_leaf_in(&mut tx, log, spec, (class_id, lower_date), deadline).await
+replace = '''                    &plan.attach,
+                ];
 '''
 command = 'cargo test -p horsies-core --lib -- broker::partition_maintenance::tests::a_new_leaf_takes_four_ddl_statements_and_keeps_no_check --exact'
 expect = "fail"
