@@ -162,10 +162,17 @@ jobs:
                   value = value[key]
               return value
 
+          # `version.workspace = true` of a crate stands for the version of the
+          # workspace, in the Cargo.toml at the repository root.
+          WORKSPACE_FILE = "Cargo.toml"
+          WORKSPACE_VERSION = ("workspace", "package", "version")
+
           values = {}
           for file, keys in TOML_SOURCES:
-              document = tomllib.loads(Path(file).read_text())
-              values[f"{file} {'.'.join(keys)}"] = lookup(document, file, keys)
+              value = lookup(tomllib.loads(Path(file).read_text()), file, keys)
+              if value == {"workspace": True}:
+                  value = lookup(tomllib.loads(Path(WORKSPACE_FILE).read_text()), WORKSPACE_FILE, WORKSPACE_VERSION)
+              values[f"{file} {'.'.join(keys)}"] = value
           for file, keys in JSON_SOURCES:
               document = json.loads(Path(file).read_text())
               values[f"{file} {'.'.join(keys)}"] = lookup(document, file, keys)
