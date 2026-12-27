@@ -2011,6 +2011,11 @@ async fn a_database_step_commits_its_sql_and_sends_once_rolls_both_back_on_a_dec
     // the limit of its wake-up (the SET LOCAL timeouts, or a cancel request).
     // Nothing of the attempt commits, and no attempt ends with code 22.
     let blocker = crate::test_support::connect(fx.db.url()).await;
+    let blocker_pid: i32 = blocker
+        .query_one("SELECT pg_backend_pid()", &[])
+        .await
+        .unwrap()
+        .get(0);
     blocker.batch_execute("BEGIN").await.unwrap();
     let _locked: i32 = blocker
         .query_one("SELECT v FROM lock_target WHERE id = 1 FOR UPDATE", &[])
@@ -2021,17 +2026,10 @@ async fn a_database_step_commits_its_sql_and_sends_once_rolls_both_back_on_a_dec
     let run_y7 = fx.start_parent(b"{}").await;
     let by7 = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
     let target_y7 = same_target.clone();
-    let started = std::time::Instant::now();
-    let y7_opts = DurableRunOptions {
-        wake_up_time_limit: Duration::from_millis(200),
-        ..DurableRunOptions::for_test_url(fx.db.url())
-    };
-    let ry7 = run_durable_wake_up(
-        Arc::clone(&fx.pool),
-        StatementLog::Off,
-        &by7,
-        &y7_opts,
-        move |ctx| {
+    let y7_opts = super::step_attempt_tests::long_wake_up(&fx);
+    let y7_pool = Arc::clone(&fx.pool);
+    let mut turn = tokio::spawn(async move {
+        run_durable_wake_up(y7_pool, StatementLog::Off, &by7, &y7_opts, move |ctx| {
             Box::pin(async move {
                 let _ = ctx
                     .database_step(
@@ -2058,10 +2056,47 @@ async fn a_database_step_commits_its_sql_and_sends_once_rolls_both_back_on_a_dec
                     .await?;
                 Ok(DurableBodyResult::Completed(b"ok".to_vec()))
             })
-        },
-    )
-    .await
-    .unwrap();
+        })
+        .await
+    });
+
+    // Wait until the database step's UPDATE is blocked on `blocker_pid`, proving
+    // the step actually entered the lock wait before the wake-up limit passes.
+    let observer = crate::test_support::connect(fx.db.url()).await;
+    let wait_for_block = async {
+        let limit = tokio::time::Instant::now() + Duration::from_secs(10);
+        while tokio::time::Instant::now() < limit {
+            let blocked: i64 = observer
+                .query_one(
+                    "SELECT count(*) FROM pg_stat_activity \
+                     WHERE datname = current_database() \
+                       AND wait_event_type = 'Lock' \
+                       AND $1 = ANY(pg_blocking_pids(pid))",
+                    &[&blocker_pid],
+                )
+                .await
+                .unwrap()
+                .get(0);
+            if blocked > 0 {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("database step UPDATE never blocked on blocker pid {blocker_pid}");
+    };
+    tokio::select! {
+        () = wait_for_block => {}
+        ended = &mut turn => {
+            panic!("the wake-up ended before the database step reached the row lock: {ended:?}")
+        }
+    }
+    drop(observer);
+
+    // Advance the client clock past the wake-up limit now that the UPDATE is
+    // waiting on the row lock, so the watchdog cancels it immediately.
+    let started = std::time::Instant::now();
+    crate::test_support::pass_time(super::step_attempt_tests::WAKE_UP_LIMIT).await;
+    let ry7 = turn.await.unwrap().unwrap();
     let elapsed = started.elapsed();
     assert!(
         elapsed < Duration::from_secs(3),
