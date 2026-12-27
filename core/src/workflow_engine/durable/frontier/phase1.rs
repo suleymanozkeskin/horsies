@@ -76,6 +76,8 @@ pub(super) struct BodyJournal {
 
 pub(super) struct Phase1Output {
     pub(super) run: DurableRunRow,
+    /// The stored input of `run`, for the body.
+    pub(super) stored_input: Vec<u8>,
     pub(super) version_meta: VersionMeta,
     pub(super) stored_value_limit: usize,
     pub(super) steps: Vec<RecordedStepRow>,
@@ -179,6 +181,7 @@ struct UnwrittenEnds {
 /// What phase 1 read before it changes anything.
 struct Phase1Loaded {
     state: Phase1State,
+    stored_input: Vec<u8>,
     locked_targets: LockedTargets,
     open_wait: Option<OpenWait>,
     version_meta: VersionMeta,
@@ -418,8 +421,8 @@ async fn load_phase1(
     } = *input;
     let (run_id, class_id) = (begun.workflow_run_id, begun.retention_class_id);
     let load = load_durable_run_row_in(tx, log, &leaves.run_leaf, run_id, class_id, true, deadline);
-    let run = match load.await? {
-        LeafAnswer::Answered(Some(run)) => run,
+    let DurableRunWithInput { run, stored_input } = match load.await? {
+        LeafAnswer::Answered(Some(loaded)) => loaded,
         LeafAnswer::Answered(None) | LeafAnswer::LeafGone => {
             return Ok(Phase1Load::Ended(Phase1Result::RunAbsent))
         }
@@ -466,6 +469,7 @@ async fn load_phase1(
             unwritten_end: None,
             unwritten: UnwrittenEnds::default(),
         },
+        stored_input,
         locked_targets,
         open_wait,
         version_meta,
@@ -700,6 +704,7 @@ async fn store_segment_step_limit_in(
 fn output_of(cx: &Phase1Context<'_>, loaded: Phase1Loaded, after: AfterPhase1) -> Phase1Result {
     let Phase1Loaded {
         state,
+        stored_input,
         version_meta,
         stored_value_limit,
         step_hooks,
@@ -709,6 +714,7 @@ fn output_of(cx: &Phase1Context<'_>, loaded: Phase1Loaded, after: AfterPhase1) -
     } = loaded;
     Phase1Result::Ready(Box::new(Phase1Output {
         run: state.run,
+        stored_input,
         version_meta,
         stored_value_limit,
         steps: state.steps,

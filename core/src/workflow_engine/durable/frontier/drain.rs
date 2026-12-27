@@ -216,42 +216,91 @@ async fn drain_in(
         deadline,
         ..
     } = *wake_up;
-    let (run_id, class_id) = (begun.workflow_run_id, begun.retention_class_id);
-    let load = load_durable_run_row_in(tx, log, &leaves.run_leaf, run_id, class_id, true, deadline);
-    let run = match load.await? {
-        LeafAnswer::Answered(Some(run)) => run,
+    let load = load_ending_run_in(tx, log, &leaves.run_leaf, wake_up.run(), deadline);
+    let loaded = match load.await? {
+        LeafAnswer::Answered(Some(loaded)) => loaded,
         LeafAnswer::Answered(None) | LeafAnswer::LeafGone => return Ok(DrainLock::RunAbsent),
     };
-    if !run.is_claimed_by(begun) {
+    if !loaded.run.is_claimed_by(begun) {
         return Ok(DrainLock::LostClaim);
     }
     let lock = LOCK_WORKFLOW_RUN_EXCL
         .bind()
         .value(&LOCK_NS_WORKFLOW_RUN)
-        .value(&run_id)
+        .value(&begun.workflow_run_id)
         .finish();
     let _locked = query_in(tx, log, &lock, deadline).await?;
     let (at, _limit) = read_clock_and_stored_value_limit_in(tx, log, deadline).await?;
-    let drain = drain_locked_run_in(tx, wake_up, run, at, steps);
+    let drain = drain_locked_run_in(tx, wake_up, loaded, at, steps);
     Ok(DrainLock::Drained(Box::pin(drain).await?))
 }
 
-/// Ends the open steps of `run`, which the caller locked and read in its ending `at`, as
+/// The statement that reads an [`EndingRun`].
+const LOAD_ENDING_RUN: &str = "durable_drain_load_ending_run";
+
+/// A durable run with its stored end, which the end of the run writes again.
+struct EndingRun {
+    run: DurableRunRow,
+    result_or_error: Option<Vec<u8>>,
+}
+
+/// Reads and locks the durable run at `location` and its stored end from
+/// `run_leaf`; `None` when the leaf has no row of it. A leaf that is gone is
+/// [`LeafAnswer::LeafGone`]. A drain runs a few times for a run, so no connection
+/// holds the statement prepared. It reads no input.
+///
+/// Errors: the statement failed, or the row does not decode.
+async fn load_ending_run_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    run_leaf: &str,
+    location: WorkflowRunLocation,
+    deadline: WorkDeadline,
+) -> Result<LeafAnswer<Option<EndingRun>>, BrokerError> {
+    let sql = durable_run_select(run_leaf, "result_or_error", " FOR UPDATE");
+    let read = query_unnamed_in(
+        tx,
+        log,
+        LOAD_ENDING_RUN,
+        &sql,
+        &[ParameterType::Uuid, ParameterType::Int2],
+        &[&location.workflow_run_id, &location.retention_class_id],
+        deadline,
+    );
+    let rows = match read.await {
+        Ok(rows) => rows,
+        Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::LeafGone),
+        Err(err) => return Err(BrokerError::from(err)),
+    };
+    let Some(row) = rows.first() else {
+        return Ok(LeafAnswer::Answered(None));
+    };
+    Ok(LeafAnswer::Answered(Some(EndingRun {
+        run: durable_run_row_of(row, LOAD_ENDING_RUN, location.workflow_run_id)?,
+        result_or_error: get_col(row, LOAD_ENDING_RUN, "result_or_error")?,
+    })))
+}
+
+/// Ends the open steps of the run `loaded`, which the caller locked and read in its ending `at`, as
 /// far as the slice has room.
 ///
 /// Errors: as [`drain_in`].
 async fn drain_locked_run_in(
     tx: &mut Transaction<'_>,
     wake_up: &DrainingWakeUp<'_>,
-    mut run: DurableRunRow,
+    loaded: EndingRun,
     at: DateTime<Utc>,
     steps: &[RecordedStepRow],
 ) -> Result<DrainedRun, BrokerError> {
+    let EndingRun {
+        mut run,
+        result_or_error,
+    } = loaded;
     let (log, deadline) = (wake_up.log, wake_up.deadline);
     let location = wake_up.run();
     let steps_leaf = &wake_up.leaves.steps_leaf;
     let ending = EndingFacts::of_run(
-        LOAD_DURABLE_RUN_ROW,
+        LOAD_ENDING_RUN,
         run.id,
         run.state,
         run.intended_end,
@@ -301,7 +350,7 @@ async fn drain_locked_run_in(
         rest,
         open_steps: run.open_steps,
         ending,
-        result_or_error: run.result_or_error,
+        result_or_error,
         cascades: open.commands_of_children(rest, ending.task_policy(), &held),
         owes_notices: stopped.owes_notices || !open.between_attempts.is_empty(),
     })

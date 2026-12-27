@@ -63,7 +63,7 @@ use crate::core::history::identity::key_text::CanonicalKeyText;
 use crate::core::history::identity::keys::input_field_limit_key_digest;
 use crate::core::history::identity::uuid7::mint_task_id;
 use crate::core::value_codec::{
-    decode_stored_bytes, encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec,
+    decode_owned_stored_bytes, encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec,
     ValueCodecError, RECORDED_VALUE_MAXIMUM, STORED_VALUE_MAXIMUM,
 };
 use crate::db::{
@@ -1186,8 +1186,6 @@ pub(super) struct DurableRunRow {
     pub(super) wake_up_placement: i16,
     pub(super) run_limit_id: Option<i32>,
     pub(super) limit_key_digest: Option<Uuid>,
-    pub(super) input: Vec<u8>,
-    pub(super) result_or_error: Option<Vec<u8>>,
     pub(super) end_window_ends_at: Option<DateTime<Utc>>,
     /// The trace of the run's start; every step of the run copies it.
     pub(super) trace_id: Option<Uuid>,
@@ -6602,6 +6600,7 @@ async fn run_and_write_end(
 
     let Phase1Output {
         run,
+        stored_input,
         version_meta,
         stored_value_limit,
         steps,
@@ -6698,72 +6697,73 @@ async fn run_and_write_end(
     };
 
     // Decode active-segment input bytes through ValueCodec.
-    let decoded_input =
-        match in_own_frame(|| durable_run_input(&pool, log, &run, options.codec.as_ref())).await? {
-            DurableRunInput::Decoded(bytes) => bytes,
-            DurableRunInput::CodecFailed(cause) => {
-                let written =
-                    in_own_frame(|| write_end_before_the_body(pending_end, &pool)).await?;
-                let LeafAnswer::Answered(()) = written else {
-                    return Ok(report_of_absent_run(loaded_segment));
-                };
-                tracing::warn!(
-                    workflow_run_id = %begun.workflow_run_id,
-                    wake_up_generation = begun.claim_generation,
-                    error = %cause,
-                    "the input of a durable run did not decode ({cause})"
-                );
-                return Ok(DurableWakeUpReport {
-                    outcome: in_own_frame(|| {
-                        end_wake_up_of_deferred_call(
-                            &pool,
-                            log,
-                            begun,
-                            DeferredCallCause::ValueCodecRefused,
-                            phase1_steps_recorded,
-                        )
-                    })
-                    .await?,
-                    segment: loaded_segment,
-                });
-            }
-            DurableRunInput::Unreadable(err) => {
-                let written =
-                    in_own_frame(|| write_end_before_the_body(pending_end, &pool)).await?;
-                let LeafAnswer::Answered(()) = written else {
-                    return Ok(report_of_absent_run(loaded_segment));
-                };
-                let detail = QuarantineDetail::record_unreadable(
-                    UnreadableRecord::RunInput,
-                    &format!("failed to decode durable run input: {err}"),
-                );
-                let reason = detail.reason();
-                let written = in_own_frame(|| {
-                    quarantine_durable_run(
+    let decoded_input = match in_own_frame(|| {
+        durable_run_input(&pool, log, &run, stored_input, options.codec.as_ref())
+    })
+    .await?
+    {
+        DurableRunInput::Decoded(bytes) => bytes,
+        DurableRunInput::CodecFailed(cause) => {
+            let written = in_own_frame(|| write_end_before_the_body(pending_end, &pool)).await?;
+            let LeafAnswer::Answered(()) = written else {
+                return Ok(report_of_absent_run(loaded_segment));
+            };
+            tracing::warn!(
+                workflow_run_id = %begun.workflow_run_id,
+                wake_up_generation = begun.claim_generation,
+                error = %cause,
+                "the input of a durable run did not decode ({cause})"
+            );
+            return Ok(DurableWakeUpReport {
+                outcome: in_own_frame(|| {
+                    end_wake_up_of_deferred_call(
                         &pool,
                         log,
                         begun,
-                        &detail,
+                        DeferredCallCause::ValueCodecRefused,
                         phase1_steps_recorded,
-                        Some(&options.notice_pump),
                     )
                 })
-                .await?;
-                if let QuarantineWrite::StateKept(state) = written {
-                    panic!(
-                        "input quarantine of {:?} kept state {state:?}",
-                        detail.reason()
-                    );
-                }
-                return Ok(DurableWakeUpReport {
-                    outcome: DurableTurnOutcome::Quarantined {
-                        reason,
-                        steps_recorded: phase1_steps_recorded,
-                    },
-                    segment: loaded_segment,
-                });
+                .await?,
+                segment: loaded_segment,
+            });
+        }
+        DurableRunInput::Unreadable(err) => {
+            let written = in_own_frame(|| write_end_before_the_body(pending_end, &pool)).await?;
+            let LeafAnswer::Answered(()) = written else {
+                return Ok(report_of_absent_run(loaded_segment));
+            };
+            let detail = QuarantineDetail::record_unreadable(
+                UnreadableRecord::RunInput,
+                &format!("failed to decode durable run input: {err}"),
+            );
+            let reason = detail.reason();
+            let written = in_own_frame(|| {
+                quarantine_durable_run(
+                    &pool,
+                    log,
+                    begun,
+                    &detail,
+                    phase1_steps_recorded,
+                    Some(&options.notice_pump),
+                )
+            })
+            .await?;
+            if let QuarantineWrite::StateKept(state) = written {
+                panic!(
+                    "input quarantine of {:?} kept state {state:?}",
+                    detail.reason()
+                );
             }
-        };
+            return Ok(DurableWakeUpReport {
+                outcome: DurableTurnOutcome::Quarantined {
+                    reason,
+                    steps_recorded: phase1_steps_recorded,
+                },
+                segment: loaded_segment,
+            });
+        }
+    };
 
     match options.linger {
         // Another turn of this wake-up can come.
@@ -7939,7 +7939,7 @@ async fn quarantine_durable_run(
 // Low-level leaf readers
 // ---------------------------------------------------------------------------
 
-/// The statement that reads a [`DurableRunRow`].
+/// The statement that reads a [`DurableRunWithInput`].
 const LOAD_DURABLE_RUN_ROW: &str = "durable_load_run_row";
 
 /// The statement that reads a [`DurableRunFenceRow`] under `FOR UPDATE`.
@@ -7971,9 +7971,38 @@ pub(super) fn started_step_without_work(
     .into()
 }
 
-/// Reads the durable run `workflow_run_id` from `run_leaf` in `tx`; `None` when
-/// the leaf has no row of it. A leaf that is gone is [`LeafAnswer::LeafGone`].
-/// With `for_update` it locks the row.
+/// A durable run with its stored input.
+#[derive(Debug)]
+pub(super) struct DurableRunWithInput {
+    pub(super) run: DurableRunRow,
+    /// The stored form of the input: the header byte and the value.
+    pub(super) stored_input: Vec<u8>,
+}
+
+/// The text that selects the columns of a [`DurableRunRow`] and the stored value
+/// `value_column` of one run of `run_leaf`, with the row lock clause `lock`. Pure.
+pub(super) fn durable_run_select(run_leaf: &str, value_column: &str, lock: &str) -> String {
+    format!(
+        "SELECT \
+             id, root_workflow_run_id, parent_workflow_run_id, \
+             workflow_version_id, pending_version_id, state, pause_reason, \
+             intended_end, ending_task_policy, depth, origin, \
+             open_steps, failed_steps, next_ended_rank, \
+             segment, segment_first_seq, segment_step_limit, \
+             wake_up_state, wake_up_worker_id, wake_up_generation, \
+             wake_up_placement, run_limit_id, limit_key_digest, \
+             {value_column}, end_window_ends_at, trace_id, trace_carrier, \
+             {LINEAGE_COLUMNS}, \
+             (SELECT sn.name FROM horsies.horsies_schedule_names sn \
+              WHERE sn.schedule_name_id = r.schedule_name_id) AS schedule_name \
+         FROM horsies.{run_leaf} r \
+         WHERE id = $1 AND retention_class_id = $2{lock}"
+    )
+}
+
+/// Reads the durable run `workflow_run_id` and its stored input from `run_leaf`
+/// in `tx`; `None` when the leaf has no row of it. A leaf that is gone is
+/// [`LeafAnswer::LeafGone`]. With `for_update` it locks the row.
 ///
 /// Errors: the statement failed, or the row does not decode.
 pub(super) async fn load_durable_run_row_in(
@@ -7984,24 +8013,12 @@ pub(super) async fn load_durable_run_row_in(
     retention_class_id: i16,
     for_update: bool,
     deadline: WorkDeadline,
-) -> Result<LeafAnswer<Option<DurableRunRow>>, BrokerError> {
-    let suffix = if for_update { " FOR UPDATE" } else { "" };
-    let sql = format!(
-        "SELECT \
-             id, root_workflow_run_id, parent_workflow_run_id, \
-             workflow_version_id, pending_version_id, state, pause_reason, \
-             intended_end, ending_task_policy, depth, origin, \
-             open_steps, failed_steps, next_ended_rank, \
-             segment, segment_first_seq, segment_step_limit, \
-             wake_up_state, wake_up_worker_id, wake_up_generation, \
-             wake_up_placement, run_limit_id, limit_key_digest, \
-             input, result_or_error, end_window_ends_at, trace_id, trace_carrier, \
-             {LINEAGE_COLUMNS}, \
-             (SELECT sn.name FROM horsies.horsies_schedule_names sn \
-              WHERE sn.schedule_name_id = r.schedule_name_id) AS schedule_name \
-         FROM horsies.{run_leaf} r \
-         WHERE id = $1 AND retention_class_id = $2{suffix}"
-    );
+) -> Result<LeafAnswer<Option<DurableRunWithInput>>, BrokerError> {
+    let lock = match for_update {
+        true => " FOR UPDATE",
+        false => "",
+    };
+    let sql = durable_run_select(run_leaf, "input", lock);
     let rows = match query_leaf_in(
         tx,
         log,
@@ -8020,7 +8037,10 @@ pub(super) async fn load_durable_run_row_in(
     let Some(row) = rows.first() else {
         return Ok(LeafAnswer::Answered(None));
     };
-    durable_run_row_of(row, workflow_run_id).map(|run| LeafAnswer::Answered(Some(run)))
+    Ok(LeafAnswer::Answered(Some(DurableRunWithInput {
+        run: durable_run_row_of(row, LOAD_DURABLE_RUN_ROW, workflow_run_id)?,
+        stored_input: get_col(row, LOAD_DURABLE_RUN_ROW, "input")?,
+    })))
 }
 
 /// Reads and locks the control columns of durable run `workflow_run_id` from
@@ -8092,23 +8112,24 @@ fn durable_run_fence_row_of(
     })
 }
 
-/// The run of a row of [`LOAD_DURABLE_RUN_ROW`]. Pure.
+/// The run of a row of `statement`, which selects by [`durable_run_select`]. Pure.
 ///
 /// Errors: a column does not decode, a code is outside its CHECK, or the row has
 /// no segment.
 fn durable_run_row_of(
     row: &tokio_postgres::Row,
+    statement: &'static str,
     workflow_run_id: Uuid,
 ) -> Result<DurableRunRow, BrokerError> {
-    let (origin, state) = origin_and_state_of(row, workflow_run_id)?;
+    let (origin, state) = origin_and_state_of(row, statement, workflow_run_id)?;
     // A durable run (form 2) holds both (CHECK
     // `horsies_workflow_runs_graph_facts_by_form`); a graph run holds
     // neither, and its parent reads it with `load_child_run_row_in`.
-    let segment: Option<i32> = get_col(row, LOAD_DURABLE_RUN_ROW, "segment")?;
-    let segment_first_seq: Option<i32> = get_col(row, LOAD_DURABLE_RUN_ROW, "segment_first_seq")?;
+    let segment: Option<i32> = get_col(row, statement, "segment")?;
+    let segment_first_seq: Option<i32> = get_col(row, statement, "segment_first_seq")?;
     let (Some(segment), Some(segment_first_seq)) = (segment, segment_first_seq) else {
         return Err(RowDecodeError::Shape {
-            statement: LOAD_DURABLE_RUN_ROW,
+            statement,
             reason: format!(
                 "durable run {workflow_run_id} has segment {segment:?} and first step \
                  {segment_first_seq:?}: a durable run holds both (CHECK \
@@ -8118,36 +8139,34 @@ fn durable_run_row_of(
         .into());
     };
     Ok(DurableRunRow {
-        id: get_col(row, LOAD_DURABLE_RUN_ROW, "id")?,
+        id: get_col(row, statement, "id")?,
         origin,
-        root_workflow_run_id: get_col(row, LOAD_DURABLE_RUN_ROW, "root_workflow_run_id")?,
-        parent_workflow_run_id: get_col(row, LOAD_DURABLE_RUN_ROW, "parent_workflow_run_id")?,
-        workflow_version_id: get_col(row, LOAD_DURABLE_RUN_ROW, "workflow_version_id")?,
-        pending_version_id: get_col(row, LOAD_DURABLE_RUN_ROW, "pending_version_id")?,
+        root_workflow_run_id: get_col(row, statement, "root_workflow_run_id")?,
+        parent_workflow_run_id: get_col(row, statement, "parent_workflow_run_id")?,
+        workflow_version_id: get_col(row, statement, "workflow_version_id")?,
+        pending_version_id: get_col(row, statement, "pending_version_id")?,
         state,
-        pause_reason: get_col(row, LOAD_DURABLE_RUN_ROW, "pause_reason")?,
-        intended_end: get_col(row, LOAD_DURABLE_RUN_ROW, "intended_end")?,
-        ending_task_policy: get_col(row, LOAD_DURABLE_RUN_ROW, "ending_task_policy")?,
-        depth: get_col(row, LOAD_DURABLE_RUN_ROW, "depth")?,
-        open_steps: get_col(row, LOAD_DURABLE_RUN_ROW, "open_steps")?,
-        failed_steps: get_col(row, LOAD_DURABLE_RUN_ROW, "failed_steps")?,
-        next_ended_rank: get_col(row, LOAD_DURABLE_RUN_ROW, "next_ended_rank")?,
+        pause_reason: get_col(row, statement, "pause_reason")?,
+        intended_end: get_col(row, statement, "intended_end")?,
+        ending_task_policy: get_col(row, statement, "ending_task_policy")?,
+        depth: get_col(row, statement, "depth")?,
+        open_steps: get_col(row, statement, "open_steps")?,
+        failed_steps: get_col(row, statement, "failed_steps")?,
+        next_ended_rank: get_col(row, statement, "next_ended_rank")?,
         segment,
         segment_first_seq,
-        segment_step_limit: get_col(row, LOAD_DURABLE_RUN_ROW, "segment_step_limit")?,
-        wake_up_state: get_col(row, LOAD_DURABLE_RUN_ROW, "wake_up_state")?,
-        wake_up_worker_id: get_col(row, LOAD_DURABLE_RUN_ROW, "wake_up_worker_id")?,
-        wake_up_generation: get_col(row, LOAD_DURABLE_RUN_ROW, "wake_up_generation")?,
-        wake_up_placement: get_col(row, LOAD_DURABLE_RUN_ROW, "wake_up_placement")?,
-        run_limit_id: get_col(row, LOAD_DURABLE_RUN_ROW, "run_limit_id")?,
-        limit_key_digest: get_col(row, LOAD_DURABLE_RUN_ROW, "limit_key_digest")?,
-        input: get_col(row, LOAD_DURABLE_RUN_ROW, "input")?,
-        result_or_error: get_col(row, LOAD_DURABLE_RUN_ROW, "result_or_error")?,
-        end_window_ends_at: get_col(row, LOAD_DURABLE_RUN_ROW, "end_window_ends_at")?,
-        trace_id: get_col(row, LOAD_DURABLE_RUN_ROW, "trace_id")?,
-        trace_carrier: get_col(row, LOAD_DURABLE_RUN_ROW, "trace_carrier")?,
-        schedule_name: get_col(row, LOAD_DURABLE_RUN_ROW, "schedule_name")?,
-        lineage: RunLineage::of_row(row, LOAD_DURABLE_RUN_ROW)?,
+        segment_step_limit: get_col(row, statement, "segment_step_limit")?,
+        wake_up_state: get_col(row, statement, "wake_up_state")?,
+        wake_up_worker_id: get_col(row, statement, "wake_up_worker_id")?,
+        wake_up_generation: get_col(row, statement, "wake_up_generation")?,
+        wake_up_placement: get_col(row, statement, "wake_up_placement")?,
+        run_limit_id: get_col(row, statement, "run_limit_id")?,
+        limit_key_digest: get_col(row, statement, "limit_key_digest")?,
+        end_window_ends_at: get_col(row, statement, "end_window_ends_at")?,
+        trace_id: get_col(row, statement, "trace_id")?,
+        trace_carrier: get_col(row, statement, "trace_carrier")?,
+        schedule_name: get_col(row, statement, "schedule_name")?,
+        lineage: RunLineage::of_row(row, statement)?,
     })
 }
 
@@ -8166,15 +8185,16 @@ fn declared_step_limit(max_steps_per_segment: i32) -> i16 {
 /// ([`BrokerError::ReadContract`]).
 fn origin_and_state_of(
     row: &tokio_postgres::Row,
+    statement: &'static str,
     workflow_run_id: Uuid,
 ) -> Result<(WorkflowOrigin, i16), BrokerError> {
     let outside = |column: &'static str, found: i16| {
         ContractBreach::outside_its_set(format!("workflow run {workflow_run_id}"), column, found)
     };
-    let origin_code: i16 = get_col(row, LOAD_DURABLE_RUN_ROW, "origin")?;
+    let origin_code: i16 = get_col(row, statement, "origin")?;
     let origin =
         WorkflowOrigin::from_db_code(origin_code).ok_or_else(|| outside("origin", origin_code))?;
-    let state: i16 = get_col(row, LOAD_DURABLE_RUN_ROW, "state")?;
+    let state: i16 = get_col(row, statement, "state")?;
     match WorkflowRunState::from_db_code(state) {
         Some(_known) => Ok((origin, state)),
         None => Err(outside("state", state).into()),
@@ -8243,8 +8263,8 @@ enum DurableRunInput {
     Unreadable(String),
 }
 
-/// The input that the body of `run` receives: the stored input decoded with
-/// `codec` under its context (a scheduled run's first segment: its schedule's
+/// The input that the body of `run` receives: its stored input `stored_input`
+/// decoded with `codec` under its context (a scheduled run's first segment: its schedule's
 /// synthetic root); for a hook workflow run (origin 6), the end hook input
 /// text that its stored reference resolves to, in a snapshot of its own (each
 /// wake-up resolves it again).
@@ -8254,6 +8274,7 @@ async fn durable_run_input(
     pool: &CorePool,
     log: StatementLog,
     run: &DurableRunRow,
+    stored_input: Vec<u8>,
     codec: &dyn ValueCodec,
 ) -> Result<DurableRunInput, BrokerError> {
     let owner = StoredInputOwner {
@@ -8267,7 +8288,7 @@ async fn durable_run_input(
         StoredInputForm::HookSubject => {
             let stored = StoredHookInput {
                 hook_run: HookRun::Workflow(run.id),
-                stored: &run.input,
+                stored: &stored_input,
             };
             let text = resolve_end_hook_input_text(pool, log, stored, Some(codec)).await?;
             Ok(match text {
@@ -8284,7 +8305,7 @@ async fn durable_run_input(
             })
         }
         StoredInputForm::Value(context) => Ok(
-            match decode_stored_bytes(Some(codec), &run.input, &context) {
+            match decode_owned_stored_bytes(Some(codec), stored_input, &context) {
                 Ok(plain) => DurableRunInput::Decoded(plain),
                 Err(cause) if cause.is_failure_of_the_codec() => {
                     DurableRunInput::CodecFailed(cause)
