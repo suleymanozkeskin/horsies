@@ -83,6 +83,8 @@ SCHEMA_READY_TIMEOUT_S: Final = 60.0
 SCHED_TIMEOUT_S: Final = 35.0
 TASK_TIMEOUT_S: Final = 45.0
 MARKER_TIMEOUT_S: Final = 45.0
+# Engine tuning: how much of each worker log a setup error holds. More shows an earlier boot step; the verdict is the same.
+LOG_TAIL_CHARS: Final = 4_000
 LIBFAKETIME_PRELOAD: Final = '/usr/local/lib/libfaketime.so.1'
 L8_WORKER_LATEST_NAME: Final = 'l19_clock_latest'
 L8_WORKER_LATEST_TASK: Final = 'fault_l9_echo_9a'
@@ -130,6 +132,15 @@ def _spawn_worker(offset_s: int, locator: str, log_name: str) -> tuple[subproces
     )
     handle.close()
     return proc, log_path
+
+
+def _log_tails(logs: tuple[tuple[str, Path], ...]) -> str:
+    """The end of each worker log, for a setup error: the teardown removes the files. Pure but for the reads."""
+    return '\n'.join(
+        f'--- {name} log, last {LOG_TAIL_CHARS} characters ---\n'
+        f"{path.read_text(encoding='utf-8', errors='replace')[-LOG_TAIL_CHARS:]}"
+        for name, path in logs
+    )
 
 
 async def _stop_workers(procs: list[subprocess.Popen[bytes]]) -> None:
@@ -419,7 +430,10 @@ async def test_l8_clock_skew(tier2_env: Tier2FaultEnv) -> None:
                         raise RuntimeError(f'skewed worker exited rc={proc.returncode}: {tail}')
                 await asyncio.sleep(0.25)
             if not workers_ready:
-                raise RuntimeError('skewed workers did not register live worker rows')
+                raise RuntimeError(
+                    'skewed workers did not register live worker rows\n'
+                    f"{_log_tails((('scheduler', scheduler_log), ('worker', worker_log)))}",
+                )
             await asyncio.to_thread(ensure_external_tables, faketime_db_url)
 
             baseline_workers = await asyncio.to_thread(
@@ -449,7 +463,10 @@ async def test_l8_clock_skew(tier2_env: Tier2FaultEnv) -> None:
                     break
                 await asyncio.sleep(0.2)
             if running_detail is None or running_detail.task_row.status != 'RUNNING':
-                raise RuntimeError(f'Hold task did not reach RUNNING: {running_detail!r}')
+                raise RuntimeError(
+                    f'Hold task did not reach RUNNING: {running_detail!r}\n'
+                    f"{_log_tails((('scheduler', scheduler_log), ('worker', worker_log)))}",
+                )
             running_since = time.monotonic()
             await asyncio.sleep(timing.effective_claim_lease_s + 1.5)
             mid_detail = await read_task_detail(app, hold_ref)
