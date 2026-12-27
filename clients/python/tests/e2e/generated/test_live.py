@@ -15,6 +15,7 @@ gate; the model expects the retry, the run ends failed, and `model_end` is the f
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 from typing import Final, get_args
 
@@ -184,11 +185,15 @@ def planted_case() -> Case:
 async def test_a_kill_with_no_loss_retry_breaks_model_end_first_and_the_same_kill_with_the_retry_passes() -> None:
     case = planted_case()
     plan = live_plan(case)
-    control = await run_live_case(plan)
+    # Each run has its own database and its own workers, and waits up to two recovery passes (30 s each) for the lost attempt.
+    # So the two waits pass at the same time.
+    async with asyncio.TaskGroup() as both:
+        control_run = both.create_task(run_live_case(plan))
+        planted_run = both.create_task(run_live_case(plan, PlantedBug.NO_LOSS_RETRY))
+    control, planted = control_run.result(), planted_run.result()
     assert isinstance(control, LiveObserved), control
     control_report = judge(case, control.observation)
     assert control_report.passed, format_report(control_report)
-    planted = await run_live_case(plan, PlantedBug.NO_LOSS_RETRY)
     assert isinstance(planted, LiveObserved), planted
     report = judge(case, planted.observation)
     assert not report.passed

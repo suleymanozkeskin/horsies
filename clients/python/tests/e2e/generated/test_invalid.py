@@ -8,11 +8,12 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import re
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from typing import Final, get_args
 
 import horsies
 import pytest
+import pytest_asyncio
 from horsies.core.client_checks import HOST_FINDING_CODES
 from tests.conftest import create_temp_database, drop_temp_database
 from tests.e2e.generated.case import Graph, Mode
@@ -26,6 +27,7 @@ from tests.e2e.generated.invalid import (
     Panics,
     Passes,
     Refuses,
+    StartRuntime,
     StartedNotQuarantined,
     StartedQuarantined,
     StartQuarantined,
@@ -65,7 +67,7 @@ CHECK_GRAPHS: Final = 3
 """Valid generated graphs that each mutation is applied to at check and create: a graph with one, several, a joined and a
 child node are among the first seeds (the test lists the seeds)."""
 START_GRAPHS: Final = 1
-"""Graphs for the start of a run: one run to idle costs a database and a runtime (measured about 1 s; 10,000 nodes more)."""
+"""Graphs for the start of a run: each start is one more run to idle on the shared runtime (`StartRuntime`)."""
 
 GRAPHS: Final = generated_graphs(CHECK_GRAPHS)
 MUTATION_IDS: Final = [m.name for m in GRAPH_MUTATIONS]
@@ -79,6 +81,22 @@ def database_url() -> Iterator[str]:
     try:
         ledger.install(url)
         yield url
+    finally:
+        drop_temp_database(admin_url, name)
+
+
+@pytest_asyncio.fixture(scope='module', loop_scope='module')
+async def start_runtime() -> AsyncIterator[StartRuntime]:
+    """The runtime of the start tests, in a database of its own: a runtime holds its database, and the tests of `create`
+    make runtimes in the other one."""
+    admin_url, name, url = create_temp_database()
+    try:
+        ledger.install(url)
+        runtimes = StartRuntime(url)
+        try:
+            yield runtimes
+        finally:
+            await runtimes.close()
     finally:
         drop_temp_database(admin_url, name)
 
@@ -103,10 +121,10 @@ def test_a_valid_generated_graph_gives_no_problem_and_no_finding_on_every_mode(
     assert observed == CheckPassed(frozenset())
 
 
-@pytest.mark.asyncio
-async def test_a_valid_generated_graph_starts_and_is_not_quarantined(database_url: str) -> None:
+@pytest.mark.asyncio(loop_scope='module')
+async def test_a_valid_generated_graph_starts_and_is_not_quarantined(start_runtime: StartRuntime) -> None:
     _, graph = GRAPHS[0]
-    assert await observe_start(graph, frozenset(), database_url) == StartedNotQuarantined()
+    assert await observe_start(graph, frozenset(), start_runtime) == StartedNotQuarantined()
 
 
 def test_the_valid_palette_gives_no_problem_and_the_check_inputs_are_the_ones_of_the_palette() -> None:
@@ -156,12 +174,28 @@ async def _assert_create(definitions: horsies.Definitions, expected: Refuses | P
 
 
 @pytest.mark.parametrize('mutation', GRAPH_MUTATIONS, ids=MUTATION_IDS)
-@pytest.mark.asyncio
-async def test_a_run_of_a_mutated_graph_gives_exactly_its_start_refusal(mutation: GraphMutation, database_url: str) -> None:
+@pytest.mark.asyncio(loop_scope='module')
+async def test_a_run_of_a_mutated_graph_gives_exactly_its_start_refusal(
+    mutation: GraphMutation, start_runtime: StartRuntime
+) -> None:
     for _, graph in GRAPHS[:START_GRAPHS]:
-        observed = await observe_start(mutation.apply(graph), mutation.other_targets_without, database_url)
+        observed = await observe_start(mutation.apply(graph), mutation.other_targets_without, start_runtime)
         mismatch = start_mismatch(observed, mutation.start)
         assert mismatch is None, mismatch
+
+
+@pytest.mark.asyncio(loop_scope='module')
+async def test_starts_on_one_palette_share_one_runtime_and_one_run_leaves_nothing_for_the_next(start_runtime: StartRuntime) -> None:
+    """A refused start costs no runtime of its own, and a valid graph after a refused one still starts."""
+    _, graph = GRAPHS[0]
+    refused = next(m for m in GRAPH_MUTATIONS if m.name == 'quorum_of_zero')
+    assert refused.other_targets_without == frozenset()
+    await start_runtime.of(frozenset())
+    before = start_runtime.created
+    for _ in range(2):
+        assert start_mismatch(await observe_start(refused.apply(graph), frozenset(), start_runtime), refused.start) is None
+        assert await observe_start(graph, frozenset(), start_runtime) == StartedNotQuarantined()
+    assert start_runtime.created == before
 
 
 def test_the_codes_of_a_refused_build_are_read_from_the_detail_text() -> None:

@@ -232,7 +232,7 @@ fn open_handle(url: &str) -> Result<CoreHandle, WorkerBootRefused> {
 
 /// The registration request of the in-process worker. Pure but for the
 /// process id.
-fn registration_of(inputs: &BootInputs<'_>) -> RegistrationRequest {
+pub(super) fn registration_of(inputs: &BootInputs<'_>) -> RegistrationRequest {
     let definitions = inputs.definitions;
     let mut error_codes = definitions.error_codes.clone();
     for code in engine_written_error_codes() {

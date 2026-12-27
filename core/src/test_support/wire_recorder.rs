@@ -80,6 +80,9 @@ impl Drop for WireRecorder {
 
 /// Relays both directions of one connection until one side closes it.
 fn relay(client: TcpStream, server: TcpStream, recorded: &Recorded) {
+    for side in [&client, &server] {
+        side.set_nodelay(true).expect("send each message at once");
+    }
     let (from_client, to_client) = client.into_split();
     let (from_server, to_server) = server.into_split();
     let of_the_client = Arc::clone(recorded);
@@ -114,8 +117,12 @@ async fn pass_on(
                 .unwrap_or_else(PoisonError::into_inner)
                 .push(message);
         }
-        target.write_all(&[kind]).await?;
-        target.write_all(&body).await?;
+        // One write: the type alone in a packet would make each message wait for the
+        // delayed acknowledgement of the other side.
+        let mut message = Vec::with_capacity(1 + body.len());
+        message.push(kind);
+        message.extend_from_slice(&body);
+        target.write_all(&message).await?;
     }
 }
 

@@ -2,14 +2,16 @@
 # Copies the reasons and the exact code sets of the API model into the fixtures
 # of the core.
 #
-# Usage: scripts/sync_model_code_sets.sh [path to model/generated/code-sets.toml]
+# Usage: scripts/sync_model_code_sets.sh [path to model/generated/code-sets.toml [path to model/catalog.toml [target]]]
 #
 # With no argument the file is read from `spec/model/generated/code-sets.toml`
-# at the repository root. The core test `operations::code_set_pins` reads the
+# at the repository root, and written to the fixtures of the core. The core test `operations::code_set_pins` reads the
 # copy. Codes that the catalog lists in `catalog_client_only` for other clients
 # than Rust are left out: the core holds no such code.
 set -eu
-repo_root=$(git rev-parse --show-toplevel)
+# The repository of this script. Git would name the repository of the current folder: none in a copy without .git, and
+# another one when the caller stands in another worktree or the copy lies inside a repository.
+repo_root=$(cd "$(dirname "$0")/.." && pwd)
 default_source="$repo_root/spec/model/generated/code-sets.toml"
 source_path=${1:-$default_source}
 catalog_path=${2:-"$(dirname "$source_path")/../catalog.toml"}
@@ -21,7 +23,7 @@ if [ ! -f "$catalog_path" ]; then
     echo "sync_model_code_sets: no catalog at $catalog_path" >&2
     exit 1
 fi
-target="$repo_root/core/tests/fixtures/model/code-sets.toml"
+target=${3:-"$repo_root/core/tests/fixtures/model/code-sets.toml"}
 python3 - "$source_path" "$catalog_path" "$target" <<'PY'
 import pathlib
 import re
