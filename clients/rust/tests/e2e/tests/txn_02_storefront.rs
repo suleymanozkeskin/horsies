@@ -225,6 +225,18 @@ async fn scenario_after_install(
         },
         "c00 checkout"
     );
+    // The delete of the first row fails at the work deadline of the relay (one beat interval), and the relay then
+    // applies the email row. The kill takes an email that runs, and an email has no retry. So its end comes first.
+    // The held call reads `CallNotYetApplied` while its outbox row stays, so the run itself says that it was applied.
+    wait_until(
+        async || app.state(&first[0].sent.run).await.ok(),
+        STEP_BOUND,
+        "c00: the poll relay applied the email send",
+    )
+    .await;
+    if let Err(failure) = wait_for_task_end(app, &first[0].sent.run, STEP_BOUND).await {
+        panic!("c00 email did not complete before the kill: {failure}");
+    }
     // guarantee: O18p
     assert_eq!(
         outbox_count(app_url).await,
