@@ -33,6 +33,7 @@ use crate::broker::ops::worker_facts::{
 use crate::broker::repeat::WorkerIdText;
 use crate::catalog::ChildProcessExitKind;
 use crate::client::{Connected, ConnectedScope};
+use crate::core::config::app_databases::{APP_DATABASE_NAME_MAX_BYTES, MAX_APP_DATABASES};
 use crate::core::config::worker_profile::PROFILE_NAME_MAX_BYTES;
 use crate::core::defaults::{
     DECLARED_ERROR_CODE_MAX_BYTES, DEFINITION_NAME_MAX_BYTES, MONITORING_LIST_CAP,
@@ -52,8 +53,8 @@ use crate::operations::wire::shape::{WireShape, WireType, JSON_INTEGER_MAXIMUM};
 use crate::operations::wire::shared::count_of_text;
 use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::worker::worker_state::{
-    ChildDrainClock, ChildState, HandlerChildSnapshotState, TelemetryState, MAX_CHILD_OCCUPANTS,
-    MAX_HOSTNAME_BYTES,
+    AppDatabaseWithoutListen, ChildDrainClock, ChildState, HandlerChildSnapshotState,
+    TelemetryState, MAX_CHILD_OCCUPANTS, MAX_HOSTNAME_BYTES,
 };
 use crate::{wire_answer_rw, wire_union_rw};
 
@@ -115,6 +116,7 @@ closed_choice!(
         HealthCheckName::PinnedRanges => "PINNED_RANGES",
         HealthCheckName::EndingRuns => "ENDING_RUNS",
         HealthCheckName::UnservedRoutes => "UNSERVED_ROUTES",
+        HealthCheckName::AppDatabaseRelays => "APP_DATABASE_RELAYS",
     }
 );
 
@@ -205,6 +207,11 @@ wire_answer_rw!(SeatFacts {
 /// A memory reading in bytes: decimal text, since it can pass `2^53 - 1`.
 type MemoryBytes = Decimal<0, MEMORY_BYTES_MAXIMUM>;
 
+wire_answer_rw!(AppDatabaseWithoutListen {
+    name: Text<APP_DATABASE_NAME_MAX_BYTES> = |database| bounded_text(&database.name),
+    since: DateTime<Utc> = |database| database.since,
+} reads AppDatabaseWithoutListen { name: name.0, since });
+
 wire_answer_rw!(SnapshotFacts {
     snapshot_at: DateTime<Utc> = |snapshot| snapshot.snapshot_at,
     hostname: Text<MAX_HOSTNAME_BYTES> = |snapshot| bounded_text(&snapshot.hostname),
@@ -242,6 +249,9 @@ wire_answer_rw!(SnapshotFacts {
         Items(snapshot.child_processes.clone())
     },
     child_process_count: UnsignedCount = |snapshot| count(snapshot.child_process_count),
+    app_databases_without_listen: Items<AppDatabaseWithoutListen, MAX_APP_DATABASES> = |snapshot| {
+        Items(snapshot.app_databases_without_listen.clone())
+    },
 } reads {
     let _sum_of_the_running_counts = seats_busy;
     SnapshotFacts {
@@ -264,6 +274,7 @@ wire_answer_rw!(SnapshotFacts {
         tasks_without_body_count: u32_of(tasks_without_body_count),
         child_processes: child_processes.0,
         child_process_count: u32_of(child_process_count),
+        app_databases_without_listen: app_databases_without_listen.0,
     }
 });
 

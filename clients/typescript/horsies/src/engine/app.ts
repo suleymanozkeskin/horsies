@@ -239,6 +239,7 @@ import {
   decodeEncodedValue,
   decodeInPieces,
   decodeSchemaBytes,
+  ERROR_DATA_LEVELS_AROUND,
   encodeInPieces,
   encodeSchemaBytes,
   endReason,
@@ -971,12 +972,15 @@ function* declaredErrorInPieces(
   let errorData: Uint8Array | null = null;
 
   if (matched._dataSchema !== undefined) {
-    const encoded = yield* encodeInPieces(matched._dataSchema, payloadFields, new WalkWork(textLimitBytes));
+    const encoded = yield* encodeInPieces(matched._dataSchema, payloadFields, new WalkWork(textLimitBytes), ERROR_DATA_LEVELS_AROUND);
 
     if (!encoded.ok) {
       return isTooLarge(encoded.error)
         ? errorDataTooLarge(code)
-        : wireFailure(`the data of the declared error ${code} does not fit its schema: ${encoded.error.message}`, returnFaultOf(encoded.error));
+        : wireFailure(
+            `the data of the declared error ${code} does not fit its schema (the error object is one of the JSON levels): ${encoded.error.message}`,
+            returnFaultOf(encoded.error),
+          );
     }
 
     errorData = encoded.value;
@@ -1355,7 +1359,7 @@ export async function runTaskBodyAttempt(options: {
       unwrapSync("CoreAttempt.endPathStep", () => nativeAttempt.endPathStep());
     });
   } catch (err) {
-    logThrown(`the body of the task ${JSON.stringify(def.name)} (task run ${attempt.run.toText()}, attempt ${attempt.number})`, err);
+    logThrown(`the body of the task ${JSON.stringify(def.name)} (task run ${attempt.runId.toText()}, attempt ${attempt.number})`, err);
 
     return {
       kind: "UNHANDLED",
@@ -1809,8 +1813,8 @@ function decodeWireOriginStruct(origin: WireOriginLike): Origin {
           : makeWorkflowRunIdFromUuid(origin.run.id);
 
       return origin.step !== null
-        ? { kind: "SENT_BY_RUN", run, step: origin.step }
-        : { kind: "SENT_BY_RUN", run };
+        ? { kind: "SENT_BY_RUN", runId: run, step: origin.step }
+        : { kind: "SENT_BY_RUN", runId: run };
     }
 
     case "rerun_of": {
@@ -1826,8 +1830,8 @@ function decodeWireOriginStruct(origin: WireOriginLike): Origin {
       const run = makeWorkflowRunIdFromUuid(origin.run);
 
       return origin.step !== null
-        ? { kind: "END_HOOK_OF", run, step: origin.step }
-        : { kind: "END_HOOK_OF", run };
+        ? { kind: "END_HOOK_OF", runId: run, step: origin.step }
+        : { kind: "END_HOOK_OF", runId: run };
     }
   }
 }
@@ -2525,19 +2529,19 @@ function decodeStepOutcome(
         ),
       };
 
-    case "child_step_released":
+    case "child_step_kept_running":
       return {
         erased: false,
         unreadable: false,
         outcome: notCompleted(
           {
-            kind: "CHILD_STEP_RELEASED" as const,
-            code: "CHILD_STEP_RELEASED" as const,
+            kind: "CHILD_STEP_KEPT_RUNNING" as const,
+            code: "CHILD_STEP_KEPT_RUNNING" as const,
             retry: "NEVER" as const,
             subject: { call },
-            detail: "the parent run ended and released the child run",
+            detail: "the parent run ended and the child run of this step kept running",
             child: makeWorkflowRunIdFromUuid(out.child),
-            releasedAt: microsToInstant(out.releasedAt),
+            parentEndedAt: microsToInstant(out.parentEndedAt),
           },
           undefined,
         ),
@@ -2554,7 +2558,7 @@ function buildSignalAnswer<R>(
   replySchema: Schema<R> | undefined,
 ): SignalSent | SignalAwaitingReply<R> {
   const base: SignalSent = {
-    run: runId,
+    runId,
     delivery,
     ...(delivery === "BUFFERED" && buffered !== null ? { buffered } : {}),
   };
@@ -4617,7 +4621,7 @@ export function createHorsiesApp(
       const call = encodeWaitReply({
         sent: {
           receiver: {
-            workflowRunId: workflowRunIdToUuid(sent.run),
+            workflowRunId: workflowRunIdToUuid(sent.runId),
             retentionClassId: internal._retentionClassId,
           },
           dedupDigest: internal._dedupDigest,

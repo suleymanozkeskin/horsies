@@ -273,7 +273,7 @@ async function runFleet(
 
     for (const run of [root, sweeper, listener, idler]) {
       for (const kind of ["WORKFLOW_RUN_STATE_CHANGED_EVENT", "COMMAND_APPLIED_EVENT", "END_REQUESTED_EVENT"] as const) {
-        const inFeed = fed.filter((event) => event.kind === kind && "run" in event && invariants.isSameId(event.run, run.id));
+        const inFeed = fed.filter((event) => event.kind === kind && "runId" in event && invariants.isSameId(event.runId, run.id));
         const inHistory = invariants.eventsOf(await invariants.history(app, run), kind);
 
         // guarantee: E11p
@@ -281,7 +281,7 @@ async function runFleet(
       }
     }
 
-    const endRequests = fed.flatMap((event) => (event.kind === "END_REQUESTED_EVENT" ? [event.run.toText()] : []));
+    const endRequests = fed.flatMap((event) => (event.kind === "END_REQUESTED_EVENT" ? [event.runId.toText()] : []));
 
     // guarantee: E11p
     assert.deepEqual(endRequests, [idler.id.toText()], `feed fleet records: ${JSON.stringify(endRequests)}`);
@@ -318,7 +318,7 @@ async function runFleet(
     assert.ok("run" in holdStep && holdStep.run.kind === "RUN", JSON.stringify(holdStep));
 
     const holdRunId = ("run" in holdStep && holdStep.run.kind === "RUN")
-      ? holdStep.run.run
+      ? holdStep.run.runId
       : throwNewError(`hold step has no run: ${JSON.stringify(holdStep)}`);
 
     const holdRun = prog.hold.ref(holdRunId as H.TaskRunId);
@@ -351,7 +351,7 @@ async function runFleet(
       throw new Error(JSON.stringify(tidyFacts));
     }
 
-    const tidyRun = prog.tidy.ref(tidyFacts.run.run as H.TaskRunId);
+    const tidyRun = prog.tidy.ref(tidyFacts.run.runId as H.TaskRunId);
 
     const checkpointSteps = (await invariants.steps(app, root))
       .filter((step) => step.kind === "INLINE_TASK" || step.kind === "TASK");
@@ -374,12 +374,12 @@ async function runFleet(
       throw new Error(JSON.stringify(checkpointFacts));
     }
 
-    const checkpointRun = prog.checkpoint.ref(checkpointFacts.run.run as H.TaskRunId);
+    const checkpointRun = prog.checkpoint.ref(checkpointFacts.run.runId as H.TaskRunId);
 
     const taskOrigins: readonly (readonly [invariants.AnyTaskRunRef, H.Origin])[] = [
-      [tidyRun, { kind: "SENT_BY_RUN", run: sweeper.id, step: tidyStep.number }],
-      [checkpointRun, { kind: "SENT_BY_RUN", run: root.id, step: checkpointStep.number }],
-      [holdRun, { kind: "SENT_BY_RUN", run: listener.id, step: holdStep.number }],
+      [tidyRun, { kind: "SENT_BY_RUN", runId: sweeper.id, step: tidyStep.number }],
+      [checkpointRun, { kind: "SENT_BY_RUN", runId: root.id, step: checkpointStep.number }],
+      [holdRun, { kind: "SENT_BY_RUN", runId: listener.id, step: holdStep.number }],
     ];
 
     for (const [run, origin] of taskOrigins) {
@@ -409,7 +409,7 @@ async function runFleet(
     ] as const) {
       await invariants.checkOrigin(app, member, {
         kind: "SENT_BY_RUN",
-        run: root.id,
+        runId: root.id,
         step: MEMBER_STEP_NUMBERS[role],
       });
     }

@@ -44,6 +44,8 @@ fn quarantine_reason_label(reason: QuarantineReason) -> &'static str {
         QuarantineReason::ReturnNotATaskResult => "RETURN_NOT_A_TASK_RESULT",
         QuarantineReason::ReturnValueNotStorable => "RETURN_VALUE_NOT_STORABLE",
         QuarantineReason::ReturnTextNotJson => "RETURN_TEXT_NOT_JSON",
+        QuarantineReason::ResultDoesNotReadBack => "RESULT_DOES_NOT_READ_BACK",
+        QuarantineReason::ResultRefusedByValueCodec => "RESULT_REFUSED_BY_VALUE_CODEC",
     }
 }
 
@@ -169,7 +171,7 @@ pub async fn check_version_move_outcome(
                 | WorkflowRunEvent::CommandApplied { .. }
                 | WorkflowRunEvent::EndRequested { .. }
                 | WorkflowRunEvent::EndHookNotStarted { .. }
-                | WorkflowRunEvent::ChildStepReleased { .. }
+                | WorkflowRunEvent::ChildStepKeptRunning { .. }
                 | WorkflowRunEvent::StepRecorded { .. }
                 | WorkflowRunEvent::DuplicateInboxItemDropped { .. } => {}
             }

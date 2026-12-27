@@ -289,7 +289,7 @@ pub(crate) fn parse_lost_encoded(text: &str) -> Result<LostCall, InvalidCall<Par
         }
         (RepeatedCall::Signal(_), LostCallRuns::Workflow { runs, .. }) => {
             Ok(LostCall::Signal(MaybeSignaled {
-                run: workflow_run_of(first_workflow_of(runs)),
+                run_id: workflow_run_of(first_workflow_of(runs)),
                 reason: reason(),
                 reply: std::marker::PhantomData,
             }))

@@ -516,6 +516,17 @@ impl<'a, 'tx> DatabaseStepTx<'a, 'tx> {
         }
     }
 
+    /// What stopped the body, or `None` while nothing did. A stopped body sends
+    /// no statement, and a stop never goes away.
+    pub(crate) fn stopped_by(&self) -> Option<StepStopCause> {
+        match self.fired.read() {
+            WatchdogFire::NotFired => None,
+            WatchdogFire::StepTimeout => Some(StepStopCause::StepTimeout),
+            WatchdogFire::WakeUpLimit => Some(StepStopCause::WakeUpStopped),
+            WatchdogFire::RunStop => Some(StepStopCause::RunEnding),
+        }
+    }
+
     /// The held-call origin of the calls that this database step makes: the
     /// parent run and this step's sequence. Pure.
     pub(crate) const fn held_origin(&self) -> crate::broker::outbox::HeldCallOrigin {
@@ -797,6 +808,21 @@ pub enum DatabaseStepOutcome {
     },
     LostClaim,
     RunAbsent,
+}
+
+/// What stopped the body of a database step before it returned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum StepStopCause {
+    /// The timeout of the step passed.
+    #[error("the timeout of the step passed")]
+    StepTimeout,
+    /// The wake-up that runs the step passed its time limit, or its worker
+    /// stopped it.
+    #[error("the wake-up that runs the step was stopped")]
+    WakeUpStopped,
+    /// The run ends with its running steps.
+    #[error("the workflow run ends with its running steps")]
+    RunEnding,
 }
 
 /// What made the watchdog fire.

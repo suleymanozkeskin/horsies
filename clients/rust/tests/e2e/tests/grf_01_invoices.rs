@@ -360,7 +360,7 @@ async fn check_dag_nodes(
         let listed_step = listed.get(node).expect("listed");
         let made = match listed_step {
             StepFacts::Ended(ended) => match &ended.run {
-                StepRun::StepHasRun(has) => has.run.clone(),
+                StepRun::StepHasRun(has) => has.run_id.clone(),
                 StepRun::StepHasNoRun => panic!("{node}: no run"),
             },
             other => panic!("{node}: facts {other}"),
@@ -375,7 +375,7 @@ async fn check_dag_nodes(
 fn run_of(facts: &StepFacts) -> Option<horsies::RunId> {
     match facts {
         StepFacts::Ended(ended) => match &ended.run {
-            StepRun::StepHasRun(has) => Some(has.run.clone()),
+            StepRun::StepHasRun(has) => Some(has.run_id.clone()),
             StepRun::StepHasNoRun => None,
         },
         _ => None,

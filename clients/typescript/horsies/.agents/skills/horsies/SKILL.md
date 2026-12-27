@@ -151,7 +151,7 @@ export async function runFirstProgram(url: string): Promise<void> {
 | `MAYBE_SENT`, `MAYBE_STARTED`, `MAYBE_SIGNALED`, `MAYBE_RERUN`, `MAYBE_APPLIED` | The call may have worked. `reason.retry` says the repair. `app.repeat` does not take `MAYBE_APPLIED`: make the same command again. |
 | `COMPLETED` (`value`) | A run or step ended with a value. |
 | a declared error (its code is its `kind`, for example `CARD_DECLINED`) | A run or step ended with that error. It comes as itself. |
-| `NOT_COMPLETED` (`reason`) | A run or step ended with no value and no declared error. `reason.kind` is `BUILT_IN_FAILURE`, `FAILED_OUTCOME_RETURNED` (the body returned a failed outcome, and `reason.cause` holds it), `CANCELLED`, `DEADLINE_PASSED`, `NODE_SKIPPED`, `END_JOIN_NOT_MET` or `CHILD_STEP_RELEASED`. |
+| `NOT_COMPLETED` (`reason`) | A run or step ended with no value and no declared error. `reason.kind` is `BUILT_IN_FAILURE`, `FAILED_OUTCOME_RETURNED` (the body returned a failed outcome, and `reason.cause` holds it), `CANCELLED`, `DEADLINE_PASSED`, `NODE_SKIPPED`, `END_JOIN_NOT_MET` or `CHILD_STEP_KEPT_RUNNING`. |
 | `STILL_OPEN` (`state`) | `maxWait` passed, the run is open. |
 | `KEY_CONFLICT` (`run`) | A keyed call named a run of another request. |
 

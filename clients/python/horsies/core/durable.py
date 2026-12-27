@@ -75,7 +75,7 @@ from horsies._reasons import (
     BuiltInCode,
     CallName,
     CancelRefusedTaskRunning,
-    ChildStepReleased,
+    ChildStepKeptRunning,
     CommandNotAllowedInState,
     CommandOnOwnRun,
     HorsiesDefect,
@@ -92,6 +92,7 @@ from horsies._reasons import (
     ReasonSubject,
     RunAlreadyEnded,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunLimitFull,
     RunNotFound,
     RunNotFoundMayStillCommit,
@@ -123,10 +124,12 @@ from horsies._runs import (
     WorkflowRunId,
     WorkflowRunStateCode,
 )
-from horsies.core.codec_failures import AboveStoredMaximum, DecodeFailure, EncodeFailure, TextAboveLimit, has_no_stored_form
+from horsies.core.codec_failures import AboveStoredMaximum, DecodeFailure, EncodeFailure, ReadsBackAsAnother, TextAboveLimit, has_no_stored_form
+from horsies.core.codec_plan import decode_plan_bytes_in_pieces, plan_of
 from horsies.core.start_by import bounds_first_attempt_only
 from horsies.core.declared_members import encode_as_declared, encode_as_declared_in_pieces
 from horsies.core.pieces import Pieces, at_once, in_turns
+from horsies.core.read_back import error_difference_after_read_in_pieces
 from horsies.core.retry_wire import stored_step_options
 from horsies.core.text_refusal import key_refusal, text_refusal
 from horsies.core.end_kind import run_end_kind_of
@@ -136,7 +139,6 @@ from horsies.core.codec import (
     cancelled_ordeadline_passed_end,
     WalkWork,
     decode_bytes,
-    decode_in_pieces,
     decode_error_outcome,
     deadline_passed_end,
     declared_error_payload_in_pieces,
@@ -582,9 +584,9 @@ def decode_step_outcome_fields(
                     reason_subject=_subject(CallName.STEP),
                 ),
             )
-        case wc.CtxRunStepAnsReleased(child_run=child, released_at=at):
-            # SAFETY: a released child step is the released variant of a child workflow step outcome.
-            return cast('_StepOrChildOutcome', _child_step_released(WorkflowRunId._from_uuid(child), at))
+        case wc.CtxRunStepAnsKeptRunning(child_run=child, parent_ended_at=at):
+            # SAFETY: a kept child step is the kept running variant of a child workflow step outcome.
+            return cast('_StepOrChildOutcome', _child_step_kept_running(WorkflowRunId._from_uuid(child), at))
         case _:
             assert_never(ans)
 
@@ -601,13 +603,13 @@ def _completed_step(output: bytes, ok_type: object, error_map: Mapping[str, type
     )
 
 
-def _child_step_released(child: WorkflowRunId, released_at: datetime) -> NotCompleted[ChildStepReleased]:
+def _child_step_kept_running(child: WorkflowRunId, parent_ended_at: datetime) -> NotCompleted[ChildStepKeptRunning]:
     return NotCompleted(
-        ChildStepReleased(
+        ChildStepKeptRunning(
             child=child,
-            released_at=released_at,
+            parent_ended_at=parent_ended_at,
             subject=_subject(CallName.STEP),
-            detail='the parent run ended and released the child run of this step',
+            detail='the parent run ended and the child run of this step kept running',
         )
     )
 
@@ -700,8 +702,8 @@ def _decode_wait_step_outcome(
                 deadline_cause=outcome.deadline_cause,
                 reason_subject=_subject(CallName.STEP),
             )
-        case wc.CtxWaitFirstAnsStepEndedOutcomeReleased(child_run=child, released_at=at):
-            return _child_step_released(WorkflowRunId._from_uuid(child), at)
+        case wc.CtxWaitFirstAnsStepEndedOutcomeKeptRunning(child_run=child, parent_ended_at=at):
+            return _child_step_kept_running(WorkflowRunId._from_uuid(child), at)
         case _:
             assert_never(outcome)
 
@@ -768,6 +770,7 @@ def _refused_change(
 ) -> (
     NotRead[RunNotFound]
     | NotRead[RunDroppedByRetention]
+    | NotRead[RunDroppedOutsideRetention]
     | NotRead[RunNotFoundMayStillCommit]
     | NotRead[WaitTargetRunsInsideWakeUp]
     | NotRead[RunOfAnotherDefinition]
@@ -784,6 +787,10 @@ def _refused_change(
             )
         case wc.CtxWaitFirstAnsChangedAnswerRefusedRefusalRunDroppedByRetention():
             return NotRead(RunDroppedByRetention(subject=_subject(call), detail='retention dropped the run'))
+        case wc.CtxWaitFirstAnsChangedAnswerRefusedRefusalRunDroppedOutsideRetention():
+            return NotRead(
+                RunDroppedOutsideRetention(subject=_subject(call), detail='the partition of the run was dropped outside retention')
+            )
         case wc.CtxWaitFirstAnsChangedAnswerRefusedRefusalWaitTargetRunsInsideWakeUp():
             return NotRead(
                 WaitTargetRunsInsideWakeUp(subject=_subject(call), detail='the task run runs inside a wake-up')
@@ -845,14 +852,17 @@ def _end_kind_from_wf_state(text: str, subject: str) -> RunEndKind:
 
 
 def _decode_absent_reason(
-    reason: Literal['RUN_NOT_FOUND', 'RUN_DROPPED_BY_RETENTION', 'RUN_NOT_FOUND_MAY_STILL_COMMIT'], call: CallName
-) -> RunNotFound | RunDroppedByRetention | RunNotFoundMayStillCommit:
+    reason: Literal['RUN_NOT_FOUND', 'RUN_DROPPED_BY_RETENTION', 'RUN_DROPPED_OUTSIDE_RETENTION', 'RUN_NOT_FOUND_MAY_STILL_COMMIT'],
+    call: CallName,
+) -> RunNotFound | RunDroppedByRetention | RunDroppedOutsideRetention | RunNotFoundMayStillCommit:
     subj = _subject(call)
     match reason:
         case 'RUN_NOT_FOUND':
             return RunNotFound(subject=subj, detail=reason)
         case 'RUN_DROPPED_BY_RETENTION':
             return RunDroppedByRetention(subject=subj, detail=reason)
+        case 'RUN_DROPPED_OUTSIDE_RETENTION':
+            return RunDroppedOutsideRetention(subject=subj, detail=reason)
         case 'RUN_NOT_FOUND_MAY_STILL_COMMIT':
             return RunNotFoundMayStillCommit(subject=subj, detail=reason)
         case _:
@@ -1275,7 +1285,7 @@ def _encode_change_member_first(cm: _ChangeMember[Any]) -> wc.CtxWaitFirstReqMem
         return wc.CtxWaitFirstReqMembersItemChangeMemberReply(
             sent=wc.CtxWaitFirstReqMembersItemChangeMemberReplySent(
                 receiver=wc.CtxWaitFirstReqMembersItemChangeMemberReplySentReceiver(
-                    workflow_run_id=sent.run._uuid,
+                    workflow_run_id=sent.run_id._uuid,
                     retention=encode_ctx_location_retention(
                         sent._retention,
                         wc.CtxWaitFirstReqMembersItemChangeMemberReplySentReceiverRetentionDays,
@@ -1372,7 +1382,7 @@ def _encode_change_member_all(cm: _ChangeMember[Any]) -> wc.CtxWaitAllReqMembers
         return wc.CtxWaitAllReqMembersItemChangeMemberReply(
             sent=wc.CtxWaitAllReqMembersItemChangeMemberReplySent(
                 receiver=wc.CtxWaitAllReqMembersItemChangeMemberReplySentReceiver(
-                    workflow_run_id=sent.run._uuid,
+                    workflow_run_id=sent.run_id._uuid,
                     retention=encode_ctx_location_retention(
                         sent._retention,
                         wc.CtxWaitAllReqMembersItemChangeMemberReplySentReceiverRetentionDays,
@@ -2708,7 +2718,7 @@ def _name_kind_of_run(run: TaskRunRef[object, object, object] | AnyWorkflowRunRe
     return NameKind.TASK if isinstance(run, TaskRunRef) else NameKind.WORKFLOW
 
 
-def _decode_read_refusal(ref: wc.CtxReadOtherRunAnsRefusedRefusal, kind: NameKind, call: CallName) -> RunOfAnotherDefinition | RunNotFound | RunNotFoundMayStillCommit | RunDroppedByRetention:
+def _decode_read_refusal(ref: wc.CtxReadOtherRunAnsRefusedRefusal, kind: NameKind, call: CallName) -> RunOfAnotherDefinition | RunNotFound | RunNotFoundMayStillCommit | RunDroppedByRetention | RunDroppedOutsideRetention:
     """The reason of a read of another run that the core refused in a durable body."""
     subj = _subject(call)
     match ref:
@@ -2720,11 +2730,13 @@ def _decode_read_refusal(ref: wc.CtxReadOtherRunAnsRefusedRefusal, kind: NameKin
             return RunNotFoundMayStillCommit(subject=subj, detail='RUN_NOT_FOUND_MAY_STILL_COMMIT')
         case wc.CtxReadOtherRunAnsRefusedRefusalRunDroppedByRetention():
             return RunDroppedByRetention(subject=subj, detail='RUN_DROPPED_BY_RETENTION')
+        case wc.CtxReadOtherRunAnsRefusedRefusalRunDroppedOutsideRetention():
+            return RunDroppedOutsideRetention(subject=subj, detail='RUN_DROPPED_OUTSIDE_RETENTION')
         case _:
             assert_never(ref)
 
 
-def _decode_ctx_signal_refusal(ref: wc.CtxSignalAnsRefusedRefusal, call: CallName) -> RunNotFound | RunDroppedByRetention | RunNotFoundMayStillCommit | SignalRefusedWorkflowRunEnding | RunAlreadyEnded | RunOfAnotherDefinition | InvalidCall | SignalBufferFull | SignalDedupKeyConflict:
+def _decode_ctx_signal_refusal(ref: wc.CtxSignalAnsRefusedRefusal, call: CallName) -> RunNotFound | RunDroppedByRetention | RunDroppedOutsideRetention | RunNotFoundMayStillCommit | SignalRefusedWorkflowRunEnding | RunAlreadyEnded | RunOfAnotherDefinition | InvalidCall | SignalBufferFull | SignalDedupKeyConflict:
     """The reason of a signal that the core refused in a durable body."""
     subj = _subject(call)
     if isinstance(ref, wc.CtxSignalAnsRefusedRefusalAbsent):
@@ -2795,7 +2807,7 @@ def _decode_ctx_sos_refusal(ref: wc.CtxSignalOrStartAnsRefusedRefusal, workflow:
     subj = _subject(CallName.SIGNAL_OR_START)
     match ref:
         case wc.CtxSignalOrStartAnsRefusedRefusalKeyRunEnding(workflow_run_id=wid):
-            return NotSignaledOrStarted(KeyRunEnding(run=WorkflowRunId._from_uuid(wid), subject=subj, detail='key run ending'))
+            return NotSignaledOrStarted(KeyRunEnding(run_id=WorkflowRunId._from_uuid(wid), subject=subj, detail='key run ending'))
         case wc.CtxSignalOrStartAnsRefusedRefusalKeyRunEndedInsideWindow(workflow_run_id=wid, window_ends_at=at):
             ended = WorkflowRunId._from_uuid(wid)
             if at is None:
@@ -2899,10 +2911,10 @@ def decode_recorded_value(outcome: _RecordedOutcome, declared: object) -> Ok[obj
         case (
             wc.CtxRecordBeginAnsRecordedOutcomeFailed()
             | wc.CtxRecordBeginAnsRecordedOutcomeCancelled()
-            | wc.CtxRecordBeginAnsRecordedOutcomeReleased()
+            | wc.CtxRecordBeginAnsRecordedOutcomeKeptRunning()
             | wc.CtxRecordFinishAnsFailed()
             | wc.CtxRecordFinishAnsCancelled()
-            | wc.CtxRecordFinishAnsReleased()
+            | wc.CtxRecordFinishAnsKeptRunning()
         ):
             raise HorsiesDefect('ctx.record', f'core contract broken: a recorded value ended as {type(outcome).__name__}')
         case _:
@@ -2933,9 +2945,14 @@ def decode_reply_answer(meta: bytes, values: bytes) -> None:
     _ = wc.decode_ctx_reply_answer(meta, values)
 
 
-# SAFETY: `result` is the return value of a user durable body (any type); `judge_body_end` and `durable_return_in_pieces` accept `Ok`, `Err`, `EndRunCancelled`, `NewSegment` or a failed outcome, and raise a defect for every other value. `ok_type` is the declared output type of the function (any typing form), which only `encode_as_declared` reads.
+# SAFETY: `result` is the return value of a user durable body (any type); `judge_body_end` and `durable_return_in_pieces` accept `Ok`, `Err`, `EndRunCancelled`, `NewSegment` or a failed outcome, and raise a defect for every other value. `ok_type` is the declared output type of the function (any typing form), which `plan_of` reads.
 def durable_end_in_pieces(
-    result: object, ledger: LookedAtLedger, ok_type: object, *, text_limit: int = STORED_VALUE_MAXIMUM
+    result: object,
+    ledger: LookedAtLedger,
+    ok_type: object,
+    *,
+    text_limit: int = STORED_VALUE_MAXIMUM,
+    ok_plan: _core.TypePlan | None = None,
 ) -> Pieces[BridgeDict]:
     """The end of a durable body: its return value, or the end that the core builds for a failed outcome that the body
     left unlooked at (`UNHANDLED_FAILED_OUTCOME`, `UNHANDLED_MAYBE_OUTCOME` for a Maybe) or returned
@@ -2950,20 +2967,29 @@ def durable_end_in_pieces(
         case FailedOutcomeReturned() as returned:
             return returned_outcome_end(result, returned)
         case BodyEndClean():
-            return (yield from durable_return_in_pieces(result, ok_type, text_limit=text_limit))
+            return (yield from durable_return_in_pieces(result, ok_type, text_limit=text_limit, ok_plan=ok_plan))
 
 
-def _refused_return(failure: EncodeFailure | DecodeFailure, message: str) -> BridgeDict:
+def _refused_return(failure: EncodeFailure | DecodeFailure | ReadsBackAsAnother, message: str) -> BridgeDict:
     """The end of a durable body whose return the run cannot end with. The core quarantines the run with this reason, and its
     recorded steps stay: a corrected build completes it after an unblock."""
-    reason = (
-        QuarantineReason.RETURN_VALUE_NOT_STORABLE if has_no_stored_form(failure) else QuarantineReason.RETURN_TYPE_MISMATCH
-    )
+    if isinstance(failure, ReadsBackAsAnother):
+        reason = QuarantineReason.RESULT_DOES_NOT_READ_BACK
+    else:
+        reason = (
+            QuarantineReason.RETURN_VALUE_NOT_STORABLE if has_no_stored_form(failure) else QuarantineReason.RETURN_TYPE_MISMATCH
+        )
     return {'kind': 'RETURN_REFUSED', 'error_code': reason.value, 'message': message}
 
 
-# SAFETY: `result` is the return value of a user durable body (any type); the `isinstance` checks below accept `Ok`, `Err`, `NewSegment` or `EndRunCancelled`, and the function raises a defect for every other value. `ok_type` is the declared output type of the function (any typing form), which only `encode_as_declared` reads.
-def durable_return_in_pieces(result: object, ok_type: object, *, text_limit: int = STORED_VALUE_MAXIMUM) -> Pieces[BridgeDict]:
+# SAFETY: `result` is the return value of a user durable body (any type); the `isinstance` checks below accept `Ok`, `Err`, `NewSegment` or `EndRunCancelled`, and the function raises a defect for every other value. `ok_type` is the declared output type of the function (any typing form), which `plan_of` reads.
+def durable_return_in_pieces(
+    result: object,
+    ok_type: object,
+    *,
+    text_limit: int = STORED_VALUE_MAXIMUM,
+    ok_plan: _core.TypePlan | None = None,
+) -> Pieces[BridgeDict]:
     """Convert the return value of a durable body (`Ok`, `Err`, `EndRunCancelled`, `NewSegment`) to the bridge dict. The
     value of an `Ok` must fit the declared output type: a reader of the run could not read it otherwise. A value or error
     data above `text_limit` is not sent: the core ends the run `RESULT_TOO_LARGE`. Another return that the run cannot end
@@ -2971,8 +2997,10 @@ def durable_return_in_pieces(result: object, ok_type: object, *, text_limit: int
     from horsies._context import EndRunCancelled, NewSegment
 
     if isinstance(result, Ok):
-        # SAFETY: `isinstance(result, Ok)` above holds; the payload has any type, and `encode_as_declared_in_pieces` checks that it fits `ok_type`.
-        encoded = yield from encode_as_declared_in_pieces(cast('Ok[object]', result).value, ok_type, text_limit=text_limit)
+        plan = plan_of(ok_type) if ok_plan is None else ok_plan
+        # SAFETY: `isinstance(result, Ok)` above holds; the payload has any type, and `encode_as_declared_in_pieces` checks that it fits `ok_type` and reads back equal.
+        ok_value = cast('Ok[object]', result).value
+        encoded = yield from encode_as_declared_in_pieces(ok_value, ok_type, text_limit=text_limit, plan=plan)
         if isinstance(encoded, Ok):
             return {'kind': 'COMPLETED', 'output': encoded.value}
         if isinstance(encoded.error, (AboveStoredMaximum, TextAboveLimit)):
@@ -2988,6 +3016,9 @@ def durable_return_in_pieces(result: object, ok_type: object, *, text_limit: int
                 return {'kind': 'ERROR_DATA_ABOVE_STORED_MAXIMUM', 'error_code': error_code}
             return _refused_return(payload.error, f'the data of the declared error cannot be stored: {payload.error.message}')
         code, message, data_bytes = payload.value
+        changed = yield from error_difference_after_read_in_pieces(err_val, data_bytes)
+        if changed is not None:
+            return _refused_return(changed, f'the data of the declared error does not read back as it was returned: {changed.message}')
         return {'kind': 'FAILED', 'error_code': code, 'error_message': message, 'error_data': data_bytes}
     if isinstance(result, NewSegment):
         return {'kind': 'NEW_SEGMENT', 'carry': result._carry, 'target_version': result._target_version}
@@ -3047,16 +3078,27 @@ def wrap_async_durable_body(
     """Wrap an `async def` durable function body for `bridge/src/app_code.rs`."""
     from horsies._context import AsyncWorkflowContext
 
+    in_plan: _core.TypePlan | None = None
+    ok_plan: _core.TypePlan | None = None
+
     async def _runner(core_ctx: _core.CoreDurableContext) -> BridgeDict:
+        nonlocal in_plan, ok_plan
         engine = DurableContextEngine(core_ctx, wf.name, value_codec=value_codec)
         ctx = AsyncWorkflowContext(engine)
         ledger, token = begin_ledger()
         try:
+            if in_plan is None:
+                in_plan = plan_of(wf._input_type)
             decoded_in = _decoded_or_unreadable(
-                await in_turns(decode_in_pieces(core_ctx.input_bytes, wf._input_type, WalkWork(limit=None)), None), 'RUN_INPUT', wf._input_type, 'the stored input'
+                await in_turns(decode_plan_bytes_in_pieces(in_plan, core_ctx.input_bytes), None),
+                'RUN_INPUT',
+                wf._input_type,
+                'the stored input',
             )
             res = await wf._body(ctx, decoded_in)
-            end: BridgeDict = await in_turns(durable_end_in_pieces(res, ledger, wf._ok_type), None)
+            if ok_plan is None:
+                ok_plan = plan_of(wf._ok_type)
+            end: BridgeDict = await in_turns(durable_end_in_pieces(res, ledger, wf._ok_type, ok_plan=ok_plan), None)
         except _UnreadableRecord as exc:
             end = _unreadable_record_end(exc)
         except _HorsiesSuspend:
@@ -3077,16 +3119,26 @@ def wrap_blocking_durable_body(
     """Wrap a blocking `def` durable function body for `bridge/src/app_code.rs`."""
     from horsies._blocking import WorkflowContext
 
+    in_plan: _core.TypePlan | None = None
+    ok_plan: _core.TypePlan | None = None
+
     def _runner(core_ctx: _core.CoreDurableContext) -> BridgeDict:
+        nonlocal in_plan, ok_plan
         engine = DurableContextEngine(core_ctx, wf.name, value_codec=value_codec)
         ctx = WorkflowContext(engine)
         ledger, token = begin_ledger()
         try:
-            decoded_in = _decoded_or_unreadable(
-                decode_bytes(core_ctx.input_bytes, wf._input_type), 'RUN_INPUT', wf._input_type, 'the stored input'
-            )
-            res = wf._body(ctx, decoded_in)
-            end: BridgeDict = at_once(durable_end_in_pieces(res, ledger, wf._ok_type), None)
+            if in_plan is None:
+                in_plan = plan_of(wf._input_type)
+            ok_in, val_in = in_plan.decode_bytes(core_ctx.input_bytes)
+            if not ok_in:
+                # SAFETY: `TypePlan.decode_bytes` returns `(False, DecodeFailure)` on refusal.
+                failure = cast('DecodeFailure', val_in)
+                _unreadable('RUN_INPUT', wf._input_type, f'the stored input: {failure.message}')
+            res = wf._body(ctx, val_in)
+            if ok_plan is None:
+                ok_plan = plan_of(wf._ok_type)
+            end: BridgeDict = at_once(durable_end_in_pieces(res, ledger, wf._ok_type, ok_plan=ok_plan), None)
         except _UnreadableRecord as exc:
             end = _unreadable_record_end(exc)
         except _HorsiesSuspend:

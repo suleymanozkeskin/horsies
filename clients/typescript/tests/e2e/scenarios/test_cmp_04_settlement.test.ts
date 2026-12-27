@@ -468,14 +468,14 @@ async function runSettlement(scenario: harness.Scenario, mode: Mode): Promise<vo
       if (child !== undefined) {
         await invariants.checkOrigin(app, child, {
           kind: "SENT_BY_RUN",
-          run: root.id,
+          runId: root.id,
           step: stepNumberOf(name),
         });
       }
     }
 
-    await invariants.checkOrigin(app, settleRun, { kind: "SENT_BY_RUN", run: a1.id, step: 1 });
-    await invariants.checkOrigin(app, flakyRun, { kind: "SENT_BY_RUN", run: a3.id, step: 1 });
+    await invariants.checkOrigin(app, settleRun, { kind: "SENT_BY_RUN", runId: a1.id, step: 1 });
+    await invariants.checkOrigin(app, flakyRun, { kind: "SENT_BY_RUN", runId: a3.id, step: 1 });
 
     for (const name of LEDGERS) {
       const parent = children.get(name);
@@ -488,7 +488,7 @@ async function runSettlement(scenario: harness.Scenario, mode: Mode): Promise<vo
 
       const nodeRun = await childRunOf(app, parent, "check", prog.ledgerStep, `the run of the node of ${name}`);
 
-      await invariants.checkOrigin(app, nodeRun, { kind: "SENT_BY_RUN", run: parent.id, step: 1 });
+      await invariants.checkOrigin(app, nodeRun, { kind: "SENT_BY_RUN", runId: parent.id, step: 1 });
     }
 
     await invariants.checkNoStuckRun(app);

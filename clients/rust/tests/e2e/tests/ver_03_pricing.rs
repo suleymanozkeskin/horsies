@@ -185,7 +185,8 @@ async fn scenario() {
         "{p_workers:?}"
     );
 
-    // move: recorded now; the version of the run changes when the next wake-up replays on version 2.
+    // move: recorded now, and it wakes the run: the version changes when that wake-up replays on version 2, which can be
+    // before the next read.
     match app.move_to_version(&p_run, 2, "P moves to version 2").await {
         VersionMoveOutcome::VersionMoveRecorded(recorded) => {
             // guarantee: E08p
@@ -194,9 +195,11 @@ async fn scenario() {
         other => panic!("move P: {other:?}"),
     }
     let p_state = app.state(&p_run).await.expect("state of P");
-    assert_eq!(
-        (p_state.workflow_version, p_state.pending_version_move),
-        (1, Some(2)),
+    assert!(
+        matches!(
+            (p_state.workflow_version, p_state.pending_version_move),
+            (1, Some(2)) | (2, None)
+        ),
         "{p_state:?}"
     );
     let q_call = pricing::price_run_call(
@@ -269,7 +272,10 @@ async fn scenario() {
     let moved: Vec<(WorkflowRunId, u16)> = p_rows
         .iter()
         .filter_map(|row| match &row.event {
-            WorkflowRunEvent::VersionMoved { run, version } => Some((run.clone(), *version)),
+            WorkflowRunEvent::VersionMoved {
+                run_id: run,
+                version,
+            } => Some((run.clone(), *version)),
             _ => None,
         })
         .collect();
@@ -278,9 +284,10 @@ async fn scenario() {
         .await
         .into_iter()
         .filter_map(|event| match event {
-            FeedEvent::WorkflowRun(WorkflowRunEvent::VersionMoved { run, version }) => {
-                Some((run, version))
-            }
+            FeedEvent::WorkflowRun(WorkflowRunEvent::VersionMoved {
+                run_id: run,
+                version,
+            }) => Some((run, version)),
             _ => None,
         })
         .collect();
@@ -466,7 +473,7 @@ async fn scenario() {
         .iter()
         .filter_map(|row| match &row.event {
             WorkflowRunEvent::VersionMoveRefused {
-                run,
+                run_id: run,
                 version,
                 detail,
             } => Some((run.clone(), *version, detail.clone())),
@@ -573,7 +580,7 @@ async fn scenario() {
         .items
         .iter()
         .map(|row| match row {
-            RunSummary::Workflow(row) => row.run.clone(),
+            RunSummary::Workflow(row) => row.run_id.clone(),
             RunSummary::Task(row) => panic!("a task row in a workflow list: {}", row.name),
         })
         .collect();
@@ -655,7 +662,7 @@ async fn scenario() {
         &app,
         &child_ref,
         &Origin::SentByRun {
-            run: RunId::Workflow(f_run.id().clone()),
+            run_id: RunId::Workflow(f_run.id().clone()),
             step: Some(child_number),
         },
     )

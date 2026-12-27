@@ -1,10 +1,10 @@
 # horsies API v10: reads and waits (capability rows RD-*, WT-*). A read gives Found(value) or a named answer, or
 # NotRead(reason). A wait gives the end of the run, StillOpen (or the wait's own "nothing yet" answer), or NotRead.
 # `@declared` stands for the declared errors E of the run's definition: they come as themselves.
-# `READ` in a reason list: RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition.
+# `READ` in a reason list: RunNotFound, RunDroppedByRetention, RunDroppedOutsideRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition.
 
 [reason_group]
-READ = ["RunNotFound", "RunDroppedByRetention", "RunNotFoundMayStillCommit", "RunOfAnotherDefinition"]
+READ = ["RunNotFound", "RunDroppedByRetention", "RunDroppedOutsideRetention", "RunNotFoundMayStillCommit", "RunOfAnotherDefinition"]
 
 [[call]]
 id = "app.state.task"
@@ -38,7 +38,7 @@ name = "workflow_run"
 family = "read"
 blocking = true
 inputs = [{ name = "id", type = "WorkflowRunId" }]
-outcomes = ["Found", { name = "NotRead", reasons = ["RunNotFound", "RunDroppedByRetention", "RunNotFoundMayStillCommit", "DeployError", "TransientError"] }]
+outcomes = ["Found", { name = "NotRead", reasons = ["RunNotFound", "RunDroppedByRetention", "RunDroppedOutsideRetention", "RunNotFoundMayStillCommit", "DeployError", "TransientError"] }]
 codes = ["read_by_id"]
 note = "new row RD-18: the ref of the form that the run has, from its id alone (the two forms have distinct ref types)"
 
@@ -126,7 +126,7 @@ codes = ["graph_step_read"]
 # The end reasons inside the Found value of app.step (a StepState): the `NotCompleted` of its outcome, by the kind of
 # the definition that the read names. Each has the exact code sets of its profiles, in all three languages.
 # A task step or a graph node (`node_end`) can also be a skipped
-# node; a child (`child_end`) can also be skipped and, at the end of its parent, released. One set per definition kind,
+# node; a child (`child_end`) can also be skipped and, at the end of its parent, kept running. One set per definition kind,
 # not per run form: a durable-function read and a graph read of a definition kind give the same set. Only a graph has
 # signal wait nodes: `Completed` holds the payload of the signal.
 [found_value.step_task]
@@ -138,13 +138,13 @@ codes = ["node_end"]
 [found_value.step_durable_function]
 calls = ["app.step.durable", "app.step.graph"]
 definition = "DurableFunction"
-reasons = ["BuiltInFailure", "FailedOutcomeReturned", "Cancelled", "DeadlinePassed", "NodeSkipped", "ChildStepReleased"]
+reasons = ["BuiltInFailure", "FailedOutcomeReturned", "Cancelled", "DeadlinePassed", "NodeSkipped", "ChildStepKeptRunning"]
 codes = ["child_end"]
 
 [found_value.step_graph]
 calls = ["app.step.durable", "app.step.graph"]
 definition = "Graph"
-reasons = ["BuiltInFailure", "FailedOutcomeReturned", "Cancelled", "DeadlinePassed", "EndJoinNotMet", "NodeSkipped", "ChildStepReleased"]
+reasons = ["BuiltInFailure", "FailedOutcomeReturned", "Cancelled", "DeadlinePassed", "EndJoinNotMet", "NodeSkipped", "ChildStepKeptRunning"]
 codes = ["child_end"]
 
 [found_value.step_signal]
@@ -307,7 +307,7 @@ name = "wait_reply"
 family = "wait"
 blocking = true
 inputs = [{ name = "sent", type = "SignalAwaitingReply[R]" }, { name = "max_wait", type = "duration", bound = ">= 0, no maximum; 0 reads the current answer once (zero is a length, not a sentinel)" }]
-outcomes = ["Replied", "ReplyNotComing", "StillOpen", { name = "NotRead", reasons = ["RunDroppedByRetention", "ValueErased", "InvalidCall", "DeployError", "TransientError"] }]
+outcomes = ["Replied", "ReplyNotComing", "StillOpen", { name = "NotRead", reasons = ["RunDroppedByRetention", "RunDroppedOutsideRetention", "ValueErased", "InvalidCall", "DeployError", "TransientError"] }]
 codes = ["reply_wait"]
 
 [[call]]

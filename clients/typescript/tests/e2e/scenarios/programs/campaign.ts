@@ -64,7 +64,7 @@ export interface Recorded {
 
 /** The business key of one step end hook run: the step of the parent and the child that it released. */
 export function hookKey(step: number, child: string): string {
-  return `${String(step)}|CHILD_RELEASED|${child}`;
+  return `${String(step)}|CHILD_KEPT_RUNNING|${child}`;
 }
 
 export interface Program {
@@ -176,7 +176,7 @@ export function program(mode: Mode): Program {
   const recordChildEndBody = implement(recordChildEnd, async (attempt: Attempt, value) => {
     const end = value.end;
 
-    if (end.kind !== "NOT_COMPLETED" || end.reason.kind !== "CHILD_STEP_RELEASED") {
+    if (end.kind !== "NOT_COMPLETED" || end.reason.kind !== "CHILD_STEP_KEPT_RUNNING") {
       throw new Error(`record_child_end: an end that is not a child step release: ${JSON.stringify(value.end)}`);
     }
 

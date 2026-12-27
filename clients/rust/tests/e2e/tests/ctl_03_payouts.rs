@@ -74,13 +74,13 @@ async fn scenario(mode: Mode) {
             .iter()
             .enumerate()
             .filter_map(|(index, row)| match &row.event {
-                WorkflowRunEvent::StateChanged { run, cause, .. }
-                    if run == batch.root.id()
-                        && matches!(
-                            cause,
-                            StateChangeCause::EndingByOperatorFail
-                                | StateChangeCause::EndingByDeadline
-                        ) =>
+                WorkflowRunEvent::StateChanged {
+                    run_id: run, cause, ..
+                } if run == batch.root.id()
+                    && matches!(
+                        cause,
+                        StateChangeCause::EndingByOperatorFail | StateChangeCause::EndingByDeadline
+                    ) =>
                 {
                     Some(index)
                 }
@@ -91,7 +91,9 @@ async fn scenario(mode: Mode) {
             .iter()
             .enumerate()
             .filter_map(|(index, row)| match &row.event {
-                WorkflowRunEvent::Ended { run, .. } if run == batch.root.id() => Some(index),
+                WorkflowRunEvent::Ended { run_id: run, .. } if run == batch.root.id() => {
+                    Some(index)
+                }
                 _ => None,
             })
             .collect();

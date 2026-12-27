@@ -337,7 +337,7 @@ describe("CTL-05 a paused durable run takes signals, timers and ends but starts 
               if ("run" in facts && facts.run.kind === "RUN") {
                 taskRuns.set(
                   invariants.pairKey("assess", label),
-                  prog.assess.ref(facts.run.run as H.TaskRunId),
+                  prog.assess.ref(facts.run.runId as H.TaskRunId),
                 );
               }
             }
@@ -357,7 +357,7 @@ describe("CTL-05 a paused durable run takes signals, timers and ends but starts 
 
             await invariants.checkOrigin(app, childRun, {
               kind: "SENT_BY_RUN",
-              run: run.id,
+              runId: run.id,
               step: 2,
             });
             await invariants.checkCompletedIffEffect(app, url, childRun, 1, prog.verifyStep, {
@@ -374,7 +374,7 @@ describe("CTL-05 a paused durable run takes signals, timers and ends but starts 
               if (facts.state === "ENDED" && facts.run.kind === "RUN") {
                 taskRuns.set(
                   invariants.pairKey("verify", label),
-                  prog.verifyStep.ref(facts.run.run as H.TaskRunId),
+                  prog.verifyStep.ref(facts.run.runId as H.TaskRunId),
                 );
               }
             }
@@ -399,7 +399,7 @@ describe("CTL-05 a paused durable run takes signals, timers and ends but starts 
                 if ("run" in facts && facts.run.kind === "RUN") {
                   taskRuns.set(
                     invariants.pairKey("settle", "C1"),
-                    prog.settle.ref(facts.run.run as H.TaskRunId),
+                    prog.settle.ref(facts.run.runId as H.TaskRunId),
                   );
                 }
               }

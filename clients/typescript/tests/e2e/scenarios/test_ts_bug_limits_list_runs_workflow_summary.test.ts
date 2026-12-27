@@ -75,7 +75,7 @@ describe("TypeScript product finding: limits.listRuns of a workflow run summary"
         if (listed.kind === "FOUND") {
           assert.equal(listed.value.items.length, 1, JSON.stringify(listed.value.items));
           assert.ok(
-            listed.value.items[0] !== undefined && listed.value.items[0].run.toText() === started.run.id.toText(),
+            listed.value.items[0] !== undefined && listed.value.items[0].runId.toText() === started.run.id.toText(),
             JSON.stringify(listed.value.items),
           );
         }

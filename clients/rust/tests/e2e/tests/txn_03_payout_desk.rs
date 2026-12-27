@@ -231,7 +231,7 @@ async fn scenario_after_install(
     let listed: Vec<String> = listed
         .items
         .iter()
-        .map(|item| RunSummary::run(item).to_string())
+        .map(|item| RunSummary::run_id(item).to_string())
         .collect();
     assert_eq!(
         listed,

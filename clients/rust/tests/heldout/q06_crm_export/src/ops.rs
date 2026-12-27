@@ -65,7 +65,7 @@ async fn collect_filtered_exports(
                 RunSummary::Workflow(_) => continue,
             };
             out.push(ActiveExportItem {
-                run_id_text: row.run.to_string(),
+                run_id_text: row.run_id.to_string(),
                 lifecycle: lifecycle_from_task_state(&row.state),
                 sent_at: row.sent_at,
             });

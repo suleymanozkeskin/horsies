@@ -73,7 +73,7 @@
 //! - Every end of an attempt retries by one rule: the retry policy of the step
 //!   names the code of the end, and attempts are left. A stop is no exception.
 //! - When a later wake-up recovers a lost inline attempt whose owning wake-up
-//!   ended with `ended_how IN (26, 28, 29)` (a failed database call, a refused
+//!   ended with `ended_how IN (26, 28, 29, 30)` (a failed database call, a refused
 //!   statement, an unreadable record), the attempt ends with code **`27`**
 //!   ([`SeatEndCode::InlineStepStoppedByDatabaseFailure`] /
 //!   [`BuiltInCode::InlineStepStoppedByDatabaseFailure`]).
@@ -114,7 +114,7 @@ use crate::core::task::error::ErrorCodeText;
 use crate::core::task::unstorable_result::StorageRefusedBy;
 use crate::core::task::{
     AttemptLineage, AttemptOrigin, AttemptPlace, BuiltInTaskCode, ClaimedPlace, RerunEpoch,
-    RootOrigin, TaskAttempt, TaskRunOrigin,
+    TaskAttempt, TaskRunOrigin,
 };
 use crate::core::value_codec::{
     encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
@@ -348,7 +348,7 @@ pub struct InlineStepRequest {
     pub trace_carrier: Option<String>,
     /// The root origin of the run's tree, which the step attempt's lineage
     /// carries.
-    pub root_origin: RootOrigin,
+    pub root_origin: AttemptOrigin,
     /// The step's end hooks, written with the step row at its first attempt.
     pub end_hooks: DeclaredEndHooks,
 }
@@ -4098,7 +4098,8 @@ fn lost_inline_end(record: SeatEndCode) -> LostInlineEnd {
         },
         SeatEndCode::DatabaseCallFailed
         | SeatEndCode::DatabaseStatementRefused
-        | SeatEndCode::RecordUnreadable => LostInlineEnd::Recorded {
+        | SeatEndCode::RecordUnreadable
+        | SeatEndCode::ResultRefusedByValueCodec => LostInlineEnd::Recorded {
             seat_end: SeatEndCode::InlineStepStoppedByDatabaseFailure,
             code: BuiltInCode::InlineStepStoppedByDatabaseFailure,
         },
@@ -4292,6 +4293,7 @@ mod lost_attempt_tests {
             SeatEndCode::DatabaseCallFailed,
             SeatEndCode::DatabaseStatementRefused,
             SeatEndCode::RecordUnreadable,
+            SeatEndCode::ResultRefusedByValueCodec,
         ] {
             assert_eq!(
                 lost_inline_end(record),

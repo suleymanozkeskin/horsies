@@ -3,7 +3,7 @@
 //! A pass reads the ended runs of a range in `(ended_at, id)` order and
 //! handles a bounded count of them. The place of a range is the last run that
 //! a pass handled: deleted, kept, or refused by the server. The next pass goes
-//! on behind it, so runs that stay (a released child is still open, a row
+//! on behind it, so runs that stay (a kept child is still open, a row
 //! that the server does not delete) hide the runs behind them for a bounded
 //! count of passes. A pass that reaches the last ended run clears the place,
 //! and the next pass starts at the first ended run again.

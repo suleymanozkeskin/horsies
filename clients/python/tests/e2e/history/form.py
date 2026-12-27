@@ -246,8 +246,8 @@ class SignalNotConsumedAtEnd:
 
 
 @dataclass(frozen=True, slots=True)
-class ChildStepReleased:
-    """A child run released when its parent ended."""
+class ChildStepKeptRunning:
+    """A child run that kept running when its parent ended."""
 
     run_id: str
     step: int
@@ -331,7 +331,7 @@ CALL_DETAILS: Final = (
 ANSWER_DETAILS: Final = (ClientAnswer, DuplicateDropped, VersionMoveRefused, WaitOutcome, StateOutcome)
 ATTEMPT_DETAILS: Final = (BodyStart, AttemptFact)
 END_DETAILS: Final = (
-    HistoryRunEnd, WakeUpEnd, SignalNotConsumedAtEnd, ChildStepReleased, RunQuarantined, StateChanged,
+    HistoryRunEnd, WakeUpEnd, SignalNotConsumedAtEnd, ChildStepKeptRunning, RunQuarantined, StateChanged,
     EndHookNotStarted,
 )
 EFFECT_DETAILS: Final = (EffectApplied, EffectRepeat, EffectRefusal, EffectFence)
@@ -357,7 +357,7 @@ type EndDetail = (
     HistoryRunEnd
     | WakeUpEnd
     | SignalNotConsumedAtEnd
-    | ChildStepReleased
+    | ChildStepKeptRunning
     | RunQuarantined
     | StateChanged
     | EndHookNotStarted
@@ -424,7 +424,7 @@ DETAIL_TYPES: Final[dict[str, type[Detail]]] = {
         ClientCall, RunStarted, StepRecorded, SignalAccepted, SignalConsumed, CommandApplied, EndRequested,
         VersionMoved, TaskRunSent, RunForm, StepRead, ClientAnswer, DuplicateDropped, VersionMoveRefused,
         WaitOutcome, StateOutcome, BodyStart, AttemptFact, HistoryRunEnd, WakeUpEnd, SignalNotConsumedAtEnd,
-        ChildStepReleased, RunQuarantined, StateChanged, EndHookNotStarted, EffectApplied, EffectRepeat,
+        ChildStepKeptRunning, RunQuarantined, StateChanged, EndHookNotStarted, EffectApplied, EffectRepeat,
         EffectRefusal, EffectFence,
     )
 }

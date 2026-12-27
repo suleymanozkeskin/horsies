@@ -545,5 +545,9 @@ def test_a_value_that_nests_deeper_than_the_free_stack_is_a_value_that_does_not_
         return decode_bytes(stored, _Json) if frames == 0 else with_a_full_stack(frames - 1)
 
     free = sys.getrecursionlimit() - len(inspect.stack(context=0))
-    refused = with_a_full_stack(free - MAX_ENCODE_DEPTH)
+    # The native decoder uses an explicit heap stack instead of Python recursion per JSON level,
+    # so MAX_ENCODE_DEPTH still decodes cleanly when only MAX_ENCODE_DEPTH Python frames remain.
+    assert isinstance(with_a_full_stack(free - MAX_ENCODE_DEPTH), horsies.Ok)
+    # When the Python call stack itself is exhausted on entry, decode_bytes refuses cleanly instead of raising RecursionError.
+    refused = with_a_full_stack(free - 3)
     assert isinstance(refused, horsies.Err) and isinstance(refused.error, ValueRefused), refused

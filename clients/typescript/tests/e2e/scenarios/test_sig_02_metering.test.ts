@@ -85,7 +85,7 @@ async function checkSignalEvents(
         );
         leftSeen[event.signal] = (leftSeen[event.signal] ?? 0) + 1;
         break;
-      case "CHILD_STEP_RELEASED_EVENT":
+      case "CHILD_STEP_KEPT_RUNNING_EVENT":
       case "COMMAND_APPLIED_EVENT":
       case "DUPLICATE_INBOX_ITEM_DROPPED_EVENT":
       case "END_HOOK_NOT_STARTED_EVENT":
@@ -122,7 +122,7 @@ async function checkSignalEvents(
 }
 
 function runIds(items: readonly H.RunSummary[]): { toText(): string }[] {
-  return items.map((item) => item.run);
+  return items.map((item) => item.runId);
 }
 
 describe("SIG-02 signal_or_start keeps one run per customer on both forms", () => {

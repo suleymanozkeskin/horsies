@@ -10,21 +10,23 @@ use std::time::{Duration, Instant as StdInstant};
 
 use tokio::time::Instant;
 
-use super::dispatch::{CancelledEnd, TimeoutCancel, TimeoutSeen};
+use super::dispatch::CancelledEnd;
 use super::isolated::{ProgressNotGrowing, RunClock};
 use super::scripted::{
-    answer_of, boot, claimed_at, isolated_config, isolated_init, read_frame, reported,
-    result_frame, run_cancelled, send, shell, start_isolated, start_isolated_with_live, started_at,
-    submit_isolated, task, timeout_micros, until, SPAWNER_STOP_WAIT, STATE_WAIT,
+    answer_of, boot, claimed_at, exit_of, isolated_config, isolated_init, own_seat_end, read_frame,
+    reported, result_frame, run_cancelled, send, shell, start_isolated, start_isolated_with_live,
+    started_at, submit_isolated, task, timeout_micros, until, SPAWNER_STOP_WAIT, STATE_WAIT,
 };
 use super::seat_runs::SHARED_BACKSTOP_MARGIN;
 use super::*;
+use crate::catalog::SeatEndCode;
 use crate::events::{AttemptStart, OperatorCancelEnd};
 use crate::worker::cancel_router::{AttemptFenceKey, LiveDispatches, StopCause, StopRouting};
 use crate::worker::executor::protocol::{
     CancelledBody, CancelledLoop, ChildFrame, EndWork, IsolatedEndPathFrame, NoLeftWork,
 };
 use crate::worker::executor::supervisor::Spawner;
+use crate::worker::probation::AttemptStuck;
 
 fn end_path_frame(task: &ClaimedTask, work: u64) -> ChildFrame {
     ChildFrame::IsolatedEndPath(IsolatedEndPathFrame {
@@ -144,10 +146,10 @@ async fn a_deadline_after_the_latch_keeps_the_result() {
     stop_pool(pool, spawner).await;
 }
 
-/// A child that latched and then reports no work for one margin ends as at
-/// its deadline: `TimedOut`.
+/// A child that latched and then reports no work for one margin is killed, and
+/// its run is stuck after the return of its body. Its timeout did not end it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_frozen_end_path_past_the_progress_bound_is_a_timeout() {
+async fn a_frozen_end_path_past_the_progress_bound_is_stuck_after_the_return() {
     let first = task(1, ExecutionMode::Isolated);
     let script = format!(
         "{}{}sleep 60",
@@ -166,15 +168,9 @@ async fn a_frozen_end_path_past_the_progress_bound_is_a_timeout() {
     .await;
 
     assert!(started.elapsed() >= SHARED_BACKSTOP_MARGIN);
-    match answer {
-        AttemptEnd::TimedOut {
-            timeout,
-            cancel: TimeoutCancel::NoSignal,
-            seen: TimeoutSeen::AtKill,
-            ..
-        } => assert_eq!(timeout, timeout_micros(1_000_000)),
-        other => panic!("a timeout at the kill, not {other:?}"),
-    }
+    assert_eq!(own_seat_end(&answer), SeatEndCode::StuckChildKilled);
+    let (_exit, occupant) = exit_of(&answer, &first);
+    assert_eq!(occupant.stuck, AttemptStuck::AfterReturn);
     stop_pool(pool, spawner).await;
 }
 

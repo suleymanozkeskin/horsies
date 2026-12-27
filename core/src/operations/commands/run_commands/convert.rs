@@ -74,6 +74,10 @@ pub(crate) fn absence_failure(reason: WorkflowAbsenceReason) -> Failure {
             RefusalKind::RunDroppedByRetention,
             "retention dropped the run",
         ),
+        WorkflowAbsenceReason::RunDroppedOutsideRetention => (
+            RefusalKind::RunDroppedOutsideRetention,
+            "something other than retention dropped the partition of the run",
+        ),
         WorkflowAbsenceReason::RunNotFoundMayStillCommit => (
             RefusalKind::RunNotFoundMayStillCommit,
             "the run does not exist yet and its id range is open",

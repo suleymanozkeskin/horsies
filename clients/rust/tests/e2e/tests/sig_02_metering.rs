@@ -441,7 +441,7 @@ async fn scenario(mode: Mode) {
         .items
         .iter()
         .map(|item| match item {
-            RunSummary::Workflow(row) => row.run.to_string(),
+            RunSummary::Workflow(row) => row.run_id.to_string(),
             other => panic!("meter_session list row: {other:?}"),
         })
         .collect();
@@ -463,7 +463,7 @@ async fn scenario(mode: Mode) {
         .items
         .iter()
         .map(|item| match item {
-            RunSummary::Workflow(row) => row.run.to_string(),
+            RunSummary::Workflow(row) => row.run_id.to_string(),
             other => panic!("session_graph list row: {other:?}"),
         })
         .collect();

@@ -199,7 +199,7 @@ async fn check_listed<W: WorkflowRef>(
     let listed: BTreeSet<String> = page
         .items
         .iter()
-        .map(|item| RunSummary::run(item).to_string())
+        .map(|item| RunSummary::run_id(item).to_string())
         .collect();
     let wanted: BTreeSet<String> = expected
         .iter()

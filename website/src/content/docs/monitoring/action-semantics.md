@@ -60,6 +60,7 @@ A refusal has one status and one closed code. A refusal of the call has the code
 | 404 | `ROUTE_NOT_FOUND` | No route has this path. |
 | 404 | `QUEUE_NOT_REGISTERED`, `SCHEDULE_NOT_REGISTERED`, `RUN_LIMIT_NOT_REGISTERED`, `WORKER_NOT_FOUND` | The queue, the schedule, the run limit or the worker does not exist. |
 | 404 | `RUN_NOT_FOUND`, `RUN_DROPPED_BY_RETENTION` | The run does not exist, or retention deleted it. |
+| 404 | `RUN_DROPPED_OUTSIDE_RETENTION` | Something other than retention dropped the partition of the run. Find out what dropped it: the records of its runs are gone. |
 | 404 | `RUN_NOT_FOUND_MAY_STILL_COMMIT` | The run is not there yet. The send that makes it may still commit. |
 | 409 | `RUN_ALREADY_ENDED` | The run ended before the command applied. |
 | 409 | `COMMAND_NOT_ALLOWED_IN_STATE` | The state of the run does not allow the command. |

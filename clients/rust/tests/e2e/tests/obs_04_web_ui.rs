@@ -229,7 +229,7 @@ async fn obs_04_published_values_read_with_no_worker_through_app_sql_and_the_tas
     assert_eq!(send_steps.len(), 1, "{send_steps:?}");
     let task_id: TaskRunId = match send_steps[0] {
         StepFacts::Ended(ended) => match &ended.run {
-            StepRun::StepHasRun(made) => match &made.run {
+            StepRun::StepHasRun(made) => match &made.run_id {
                 RunId::Task(id) => id.clone(),
                 RunId::Workflow(id) => panic!("the send step made the workflow run {id}"),
             },

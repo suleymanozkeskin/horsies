@@ -2260,7 +2260,7 @@ mod proof_3_lost_answer {
 mod commit_bell_and_gating_tests {
     use super::*;
     use crate::broker::error::BrokerError;
-    use crate::core::task::RootOrigin;
+    use crate::core::task::AttemptOrigin;
     use crate::db::{FeedTap, TapFeedOutcome};
     use crate::workflow_engine::durable::frontier::StepAtCall;
     use crate::workflow_engine::durable::inline_step::{
@@ -2294,7 +2294,7 @@ mod commit_bell_and_gating_tests {
             stored_value_limit: 1024 * 1024,
             trace_id: None,
             trace_carrier: None,
-            root_origin: RootOrigin::NoLongerStored,
+            root_origin: AttemptOrigin::SentByCaller,
             end_hooks: DeclaredEndHooks::NoHooks,
         }
     }

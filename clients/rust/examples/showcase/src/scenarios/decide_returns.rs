@@ -66,7 +66,7 @@ async fn open_runs(app: &Client, name: &str) -> ScenarioResult<Vec<WorkflowRunId
             .await
             .map_err(|reason| format!("the runs of {name} were not read: {}", reason.code()))?;
         runs.extend(page.items.into_iter().filter_map(|row| match row {
-            RunSummary::Workflow(row) => Some(row.run),
+            RunSummary::Workflow(row) => Some(row.run_id),
             RunSummary::Task(_) => None,
         }));
         match page.next_page {

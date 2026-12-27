@@ -813,7 +813,7 @@ async fn scenario(mode: Mode) {
         invariants::every_workflow_run(&app, program::reconcile_definition()).await;
     assert_eq!(reconcile_runs.len(), 1, "{reconcile_runs:?}");
     let reconcile_id = match &reconcile_runs[0] {
-        RunSummary::Workflow(row) => row.run.clone(),
+        RunSummary::Workflow(row) => row.run_id.clone(),
         RunSummary::Task(_) => panic!("a reconcile run is no task"),
     };
     let reconcile = program::reconcile_ref(reconcile_id);
@@ -828,7 +828,7 @@ async fn scenario(mode: Mode) {
     )
     .await;
     let reconcile_origin = Origin::SentByRun {
-        run: RunId::Workflow(run.id().clone()),
+        run_id: RunId::Workflow(run.id().clone()),
         step: Some(db_numbers[0]),
     };
     invariants::check_origin(&app, &reconcile, &reconcile_origin).await;

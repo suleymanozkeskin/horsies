@@ -60,7 +60,7 @@ impl Task for Charge {
             Ending::DeclaresAnError => Err(declined().into()),
             Ending::Panics => panic!("the card reader broke"),
             Ending::ReturnsAFailedCall => {
-                let own = Charge::ref_of(attempt.run().clone());
+                let own = Charge::ref_of(attempt.run_id().clone());
                 match attempt
                     .app()
                     .cancel(&own, horsies::CancelScope::StopIfRunning, "own run")

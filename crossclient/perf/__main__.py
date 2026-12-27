@@ -68,7 +68,7 @@ from crossclient.perf.telemetry_levels import (
     WorkerOnlyLevel,
     producer_telemetry,
 )
-from horsies.core.types.result import Err, Ok
+from horsies import Err, Ok
 
 RESULTS_DIR = Path(__file__).parent / 'results'
 RAW_DIR = RESULTS_DIR / 'raw'
@@ -175,9 +175,9 @@ def main(argv: list[str] | None = None) -> int:
             case Ok():
                 print(f'schema applied at {target}')
                 return 0
-            case Err(err_value=error):
+            case Err(error=error):
                 print(
-                    f'schema install failed at {target}: {error.code.value}: '
+                    f'schema install failed at {target}: {error.code}: '
                     f'{error.message}',
                     file=sys.stderr,
                 )
@@ -463,19 +463,25 @@ def _control_disagreements(result: RunResult) -> list[str]:
     budgets enforce.
 
     A public call with tracing on its candidate side is held to the same
-    equality: tracing stores the trace carrier in the row that the call
-    writes anyway, so it adds no statement, no row and no write transaction.
+    client statement, client row, terminal row and write transaction counts:
+    tracing stores the trace carrier in the row that the call writes anyway,
+    so it adds no client statement, no client row and no write transaction.
+    Nested statements inside PostgreSQL functions are not held to exact
+    equality on a public call: ``horsies_owe_notice`` checks outbox depth once
+    every 1,024 notices, and workflow start takes a shorter path when the
+    caller supplies a trace id.
 
     A worker drain has no such counts: the claim passes, heartbeats and
     pauses of a worker run on its clocks, so two drains of one release send
     different numbers of statements. Each drain checks its own tasks: it
     fails the run unless every task is terminal and the worker stops clean.
     """
+    check_nested = True
     match result.scenario:
         case WorkerDrainScenario():
             return []
         case PublicCallScenario():
-            pass
+            check_nested = False
         case SingleRowScenario() | BatchScenario():
             if 'control' not in result.conditions.comparison:
                 return []
@@ -485,35 +491,41 @@ def _control_disagreements(result: RunResult) -> list[str]:
     operations = result.conditions.observations_per_side
     blocks = -(-operations // result.conditions.block_size)
 
+    pairs: list[tuple[str, int, int]] = [
+        (
+            'client statements',
+            baseline.client_statements,
+            candidate.client_statements,
+        ),
+        (
+            'client rows',
+            baseline.client_rows,
+            candidate.client_rows,
+        ),
+        (
+            'terminal rows',
+            baseline.terminal_rows,
+            candidate.terminal_rows,
+        ),
+    ]
+    if check_nested:
+        pairs.extend(
+            (
+                (
+                    'nested statements',
+                    baseline.nested_statements,
+                    candidate.nested_statements,
+                ),
+                (
+                    'nested rows',
+                    baseline.nested_rows,
+                    candidate.nested_rows,
+                ),
+            )
+        )
     disagreements = [
         f'{result.conditions.scenario}: {label} {left} vs {right}'
-        for label, left, right in (
-            (
-                'client statements',
-                baseline.client_statements,
-                candidate.client_statements,
-            ),
-            (
-                'client rows',
-                baseline.client_rows,
-                candidate.client_rows,
-            ),
-            (
-                'nested statements',
-                baseline.nested_statements,
-                candidate.nested_statements,
-            ),
-            (
-                'nested rows',
-                baseline.nested_rows,
-                candidate.nested_rows,
-            ),
-            (
-                'terminal rows',
-                baseline.terminal_rows,
-                candidate.terminal_rows,
-            ),
-        )
+        for label, left, right in pairs
         if left != right
     ]
     for side, counts in (('baseline', baseline), ('candidate', candidate)):

@@ -946,7 +946,7 @@ async fn rerun_of(runtime: &TestRuntime, source: Uuid) -> Uuid {
 /// of the chain.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_rerun_of_a_rerun_runs_and_its_attempt_sees_the_run_it_reruns_as_its_origin() {
-    use crate::core::task::lineage::{AttemptOrigin, RootOrigin};
+    use crate::core::task::lineage::AttemptOrigin;
     use crate::refusal::{RunId, TaskRunId};
 
     let database = TestDatabase::create_empty().await;
@@ -962,7 +962,7 @@ async fn a_rerun_of_a_rerun_runs_and_its_attempt_sees_the_run_it_reruns_as_its_o
     let third = rerun_of(&runtime, second).await;
     idle(&runtime).await;
 
-    let origins: Vec<(Uuid, AttemptOrigin, RootOrigin, Uuid)> = views
+    let origins: Vec<(Uuid, AttemptOrigin, AttemptOrigin, Uuid)> = views
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .iter()
@@ -983,7 +983,7 @@ async fn a_rerun_of_a_rerun_runs_and_its_attempt_sees_the_run_it_reruns_as_its_o
         (second, rerun_of_task(first)),
         (third, rerun_of_task(second)),
     ]
-    .map(|(run, origin)| (run, origin.clone(), RootOrigin::Known(origin), first));
+    .map(|(run, origin)| (run, origin.clone(), origin, first));
     assert_eq!(origins, expected);
     runtime.close().await.expect("close");
 }

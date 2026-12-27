@@ -84,7 +84,7 @@ async function runsAt(client: Horsies, role: "HOLDS_PLACE" | "WAITS_FOR_PLACE"):
 
   assert.equal(page.kind, "FOUND");
 
-  return page.kind === "FOUND" ? page.value.items.map((item) => item.run.toText()) : [];
+  return page.kind === "FOUND" ? page.value.items.map((item) => item.runId.toText()) : [];
 }
 
 async function until<T>(read: () => Promise<T | undefined>, label: string, stderr: () => string): Promise<T> {

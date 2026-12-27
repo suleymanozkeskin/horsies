@@ -74,7 +74,7 @@ def _digest(value: WorkIn) -> str | None:
 async def async_body(attempt: horsies.AsyncAttempt, value: WorkIn) -> horsies.TaskResult[WorkOut, GenError]:
     facts = facts_of(attempt)
     await ledger.record_start_async(
-        value.step_kind, value.path, facts, task_run_id=str(attempt.run), input_digest=_digest(value)
+        value.step_kind, value.path, facts, task_run_id=str(attempt.run_id), input_digest=_digest(value)
     )
     await hold_async('before_effect', value.path)
     result = scripted_result(value, attempt.number)
@@ -86,7 +86,7 @@ async def async_body(attempt: horsies.AsyncAttempt, value: WorkIn) -> horsies.Ta
 
 def blocking_body(attempt: horsies.Attempt, value: WorkIn) -> horsies.TaskResult[WorkOut, GenError]:
     facts = facts_of(attempt)
-    ledger.record_start(value.step_kind, value.path, facts, task_run_id=str(attempt.run), input_digest=_digest(value))
+    ledger.record_start(value.step_kind, value.path, facts, task_run_id=str(attempt.run_id), input_digest=_digest(value))
     hold_blocking('before_effect', value.path)
     result = scripted_result(value, attempt.number)
     if isinstance(result, horsies.Ok):
@@ -235,9 +235,9 @@ def define_hook_task(placement: Placement, hook_log: HookLog) -> horsies.Task[ho
         def blocking_hook(attempt: horsies.Attempt, value: horsies.StepEndHookInput[WorkIn, WorkOut, GenError]) -> horsies.TaskResult[WorkOut, GenError]:
             subject = value.input.path
             path = f'{subject}.hook'
-            hook_log.append(HookRecord(path, subject, horsies.TaskRunRef.of_id(attempt.run)))
+            hook_log.append(HookRecord(path, subject, horsies.TaskRunRef.of_id(attempt.run_id)))
             facts = facts_of(attempt)
-            ledger.record_start('hook', path, facts, task_run_id=str(attempt.run), input_digest=None)
+            ledger.record_start('hook', path, facts, task_run_id=str(attempt.run_id), input_digest=None)
             ledger.apply_effect('hook', path, facts)
             return horsies.Ok(WorkOut(path=path))
 
@@ -247,9 +247,9 @@ def define_hook_task(placement: Placement, hook_log: HookLog) -> horsies.Task[ho
     async def async_hook(attempt: horsies.AsyncAttempt, value: horsies.StepEndHookInput[WorkIn, WorkOut, GenError]) -> horsies.TaskResult[WorkOut, GenError]:
         subject = value.input.path
         path = f'{subject}.hook'
-        hook_log.append(HookRecord(path, subject, horsies.TaskRunRef.of_id(attempt.run)))
+        hook_log.append(HookRecord(path, subject, horsies.TaskRunRef.of_id(attempt.run_id)))
         facts = facts_of(attempt)
-        await ledger.record_start_async('hook', path, facts, task_run_id=str(attempt.run), input_digest=None)
+        await ledger.record_start_async('hook', path, facts, task_run_id=str(attempt.run_id), input_digest=None)
         await ledger.apply_effect_async('hook', path, facts)
         return horsies.Ok(WorkOut(path=path))
 

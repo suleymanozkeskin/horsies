@@ -80,7 +80,7 @@ async def test_the_run_lists_show_a_workflow_run_that_the_app_does_not_define(db
             ):
                 listed = await app.ops.list_runs(run_filter, page_size=10)
                 assert isinstance(listed, horsies.Found), listed
-                forms.update({item.run: item.form for item in listed.value.items})
+                forms.update({item.run_id: item.form for item in listed.value.items})
             assert forms == {
                 durable.run.id: horsies.RunForm.DURABLE_FUNCTION,
                 graph.run.id: horsies.RunForm.GRAPH,
@@ -88,4 +88,4 @@ async def test_the_run_lists_show_a_workflow_run_that_the_app_does_not_define(db
 
             holders = await app.limits.list_runs(_LIMIT_NAME, page_size=10)
             assert isinstance(holders, horsies.Found), holders
-            assert {item.run: item.form for item in holders.value.items}[durable.run.id] is horsies.RunForm.DURABLE_FUNCTION
+            assert {item.run_id: item.form for item in holders.value.items}[durable.run.id] is horsies.RunForm.DURABLE_FUNCTION

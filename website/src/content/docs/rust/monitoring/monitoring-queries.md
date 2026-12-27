@@ -38,7 +38,7 @@ pub async fn describe(app: &Client, run: &TaskRunRef<String, (), horsies::NoErro
 | `app.state(&run)` | `Ok(TaskRunFacts)` or `Ok(WorkflowRunFacts)`: state, origin, times, idempotency key, limit place and trace id. A task state adds the start bound, the queue, the operation key and the priority. A workflow state adds the deadline, `allowed_commands`, version, form and pending version move. |
 | `app.input(&run)` | `Ok(input)`, typed from the run ref. |
 | `app.attempts(&task_run)` | `Ok(Vec<AttemptFacts>)`: `Open`, `ReleasedAtDrain` or `Ended`, with the end and exit facts. |
-| `app.steps(&workflow_run, PageRequest::first(n))` | `Ok(Page<StepFacts>)` of step facts: `Open`, `Ended`, `Skipped`, `Released`. |
+| `app.steps(&workflow_run, PageRequest::first(n))` | `Ok(Page<StepFacts>)` of step facts: `Open`, `Ended`, `Skipped`, `KeptRunning`. |
 | `app.step(&workflow_run, step, Definition::definition())` | One step of a durable function by 1-based number, or one node of a graph by id. A step of another definition, or of none, gives `InvalidCall` with the code `StepOfAnotherDefinition`. A send step and a start step run no definition: `app.steps` gives the run that they made. |
 | `app.step(&graph_run, node, SIGNAL)` | One signal wait node of a graph: `Ok(payload)`, or `NotCompleted` with `SignalWaitTimedOut`, `CancelledByWorkflowEnding` or `NodeSkipped`. |
 | `app.history(&workflow_run, PageRequest::first(n))` | The events of a workflow run with UTC times, in order. |
@@ -89,7 +89,7 @@ pub async fn list_not_completed(app: &Client) -> Result<Vec<RunSummary>, String>
 - `PageRequest::first(size)` and `PageRequest::after(cursor, size)`: size is 1 to 1,000. Page until `next_page` is `None`.
 - No filter lists the open and the ended runs together. Read the open list first and the ended list after it: a run that ends in between is in both, and none is missed. Pass `.before(..)` from `app.ops().database_time().await` to pin the end of a list while you page.
 - `RunSummary` is `RunSummary::Task(..)` or `RunSummary::Workflow(..)`; a `match` on it names both.
-- A workflow row holds the id of its run and its `form`. Act on it with a ref from both, with no read for each run: `DurableRunRef::of_id(row.run)` for `WorkflowForm::DurableFunction`, `GraphRunRef::of_id(row.run)` for `WorkflowForm::Graph`. `TaskRunRef::of_id(row.run)` is the ref of a task row. These refs leave the values encoded; `Definition::ref_of(id)` gives a typed ref.
+- A workflow row holds the id of its run and its `form`. Act on it with a ref from both, with no read for each run: `DurableRunRef::of_id(row.run_id)` for `WorkflowForm::DurableFunction`, `GraphRunRef::of_id(row.run_id)` for `WorkflowForm::Graph`. `TaskRunRef::of_id(row.run_id)` is the ref of a task row. These refs leave the values encoded; `Definition::ref_of(id)` gives a typed ref.
 
 ## Event Feed
 
@@ -115,8 +115,8 @@ pub async fn drain_feed(app: &Client, after: Option<FeedPosition>) -> Result<Fee
     match app.feed().acknowledge_and_read("audit", &current, Duration::from_secs(1)).await {
         FeedReadOutcome::FeedWindow { events, last_position } => {
             for item in &events {
-                if let FeedEvent::TaskRun(TaskRunEvent::Ended { run, end, .. }) = &item.event {
-                    println!("{} {} {:?}", item.at.to_rfc3339(), run, end);
+                if let FeedEvent::TaskRun(TaskRunEvent::Ended { run_id, end, .. }) = &item.event {
+                    println!("{} {} {:?}", item.at.to_rfc3339(), run_id, end);
                 }
             }
             Ok(last_position)

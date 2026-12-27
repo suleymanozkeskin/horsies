@@ -40,6 +40,7 @@ use crate::workflow_engine::durable::recorded_calls::{
     RecordedSignalOrStart, RecordedSignalOrStartRefusal, RecordedSignalRefusal, RecordedStart,
     ReplayedRunState,
 };
+use crate::workflow_engine::durable::StepStopCause;
 use crate::workflow_engine::signals::{SignalRefusal, SignalSendAnswer};
 
 /// A name of PostgreSQL (a type name, a transaction control word).
@@ -95,6 +96,9 @@ context_union! {
         NoOpenStep = "no_open_step" {},
         TransactionControl = "transaction_control" { word: PostgresNameText },
         TransactionAborted = "transaction_aborted" {},
+        StepTimeoutPassed = "step_timeout_passed" {},
+        WakeUpStopped = "wake_up_stopped" {},
+        WorkflowRunEnding = "workflow_run_ending" {},
         AnswerTooLarge = "answer_too_large" { rows: Count },
         ColumnTypeNotSupported = "column_type_not_supported" {
             column: Count,
@@ -111,6 +115,11 @@ impl From<StepStatementRefusal> for StatementRefusalWire {
                 word: Text(word.to_owned()),
             },
             StepStatementRefusal::TransactionAborted { by: _ } => Self::TransactionAborted {},
+            StepStatementRefusal::StepStopped { by } => match by {
+                StepStopCause::StepTimeout => Self::StepTimeoutPassed {},
+                StepStopCause::WakeUpStopped => Self::WakeUpStopped {},
+                StepStopCause::RunEnding => Self::WorkflowRunEnding {},
+            },
             StepStatementRefusal::AnswerTooLarge { rows } => {
                 Self::AnswerTooLarge { rows: Count(rows) }
             }

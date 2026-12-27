@@ -173,7 +173,7 @@ async def test_txn_03_a_keyed_task_rerun_goes_through_the_outbox_relay(scenario:
 
             listed = await app.ops.list_runs(horsies.RunFilter.reruns_of(source), page_size=inv.PAGE_SIZE)
             assert isinstance(listed, horsies.Found), listed
-            assert [item.run for item in listed.value.items] == [rerun.run.id], listed.value.items
+            assert [item.run_id for item in listed.value.items] == [rerun.run.id], listed.value.items
             assert _payout_rows(app_db_url) == 1, 'the application transaction of the send committed its payout row'
             origins = sorted(effect.key for effect in ledger.effects(scenario.url) if effect.effect == 'origin')
             assert origins == [f'{REF}:0:{horsies.SentByCaller()!r}', f'{REF}:1:{horsies.RerunOf(source=source.id)!r}'], origins

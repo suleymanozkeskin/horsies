@@ -3,6 +3,7 @@ that returns nothing answers `None`."""
 
 from __future__ import annotations
 
+import asyncio
 from datetime import timedelta
 
 import pytest
@@ -33,6 +34,14 @@ async def _step(tx: horsies.AsyncCallerTransaction, statements: list[str]) -> ho
     return horsies.Ok('ran once')
 
 
+@horsies.database_step_task('fs_late', timeout=timedelta(seconds=1), retry=horsies.Retry.none())
+async def _late(tx: horsies.AsyncCallerTransaction, sql: str) -> horsies.DatabaseStepResult[str]:
+    """Runs its statement after the timeout of the step."""
+    await asyncio.sleep(1.5)
+    await _run(tx, sql)
+    return horsies.Ok('ran late')
+
+
 @horsies.database_step_task('fs_notify', timeout=timedelta(seconds=10), retry=horsies.Retry.none())
 async def _notify(tx: horsies.AsyncCallerTransaction, channel: str) -> horsies.DatabaseStepResult[str]:
     answer = await tx.connection.execute("SELECT pg_notify($1, 'x')", (channel,))
@@ -43,7 +52,13 @@ async def _notify(tx: horsies.AsyncCallerTransaction, channel: str) -> horsies.D
     'fs_flow', version=1, execution=horsies.Execution.SHARED, queue=_QUEUE, deadline=timedelta(hours=1), retention=WEEK
 )
 async def _flow(ctx: horsies.AsyncWorkflowContext, statements: list[str]) -> horsies.WorkflowResult[str]:
-    end = await (ctx.run_database_step(_step, statements) if statements else ctx.run_database_step(_notify, 'fs_channel'))
+    match statements:
+        case []:
+            end = await ctx.run_database_step(_notify, 'fs_channel')
+        case ['after the timeout', late]:
+            end = await ctx.run_database_step(_late, late)
+        case _:
+            end = await ctx.run_database_step(_step, statements)
     match end:
         case horsies.Completed(value):
             return horsies.Ok(value)
@@ -51,7 +66,7 @@ async def _flow(ctx: horsies.AsyncWorkflowContext, statements: list[str]) -> hor
             return horsies.Ok(f'NOT_COMPLETED {reason.code.value}')
 
 
-_DEFS = horsies.Definitions(tasks=(_step, _notify), workflows=(_flow,))
+_DEFS = horsies.Definitions(tasks=(_step, _late, _notify), workflows=(_flow,))
 
 
 async def _step_end(db_url: str, statements: list[str]) -> str:
@@ -88,6 +103,14 @@ async def test_a_statement_that_horsies_refuses_has_the_code_of_the_rule(db_url:
         horsies.StatementRefusedByHorsies(horsies.StatementRefusalCode.COLUMN_TYPE_NOT_SUPPORTED),
     ]
     assert end == 'ran once'
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_a_statement_after_the_timeout_of_the_step_names_the_timeout(db_url: str) -> None:
+    end = await _step_end(db_url, ['after the timeout', 'SELECT 1'])
+    assert _CAUSES == [horsies.StatementRefusedByHorsies(horsies.StatementRefusalCode.STEP_TIMEOUT_PASSED)]
+    assert end == 'NOT_COMPLETED TASK_TIMEOUT'
 
 
 @pytest.mark.integration

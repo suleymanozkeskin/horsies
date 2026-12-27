@@ -71,7 +71,7 @@ Rules of a definition:
 - A declared error is an enum with `#[derive(HorsiesError, Serialize, Deserialize)]`.
   Each variant has `#[horsies(code = "CODE")]`, and the code is unique in the enum.
   The code uses `A-Z`, `0-9` and `_`, starts with a letter, and has 1 to 64 bytes.
-  A code that is a built-in code, `WORKFLOW_STOPPED`, an outcome kind, or a reason name or code is refused by `check` and `create` (`ERROR_CODE_RESERVED`). The derive also makes one constant per variant: `ChargeError::CARD_DECLINED`.
+  A code that is a built-in code, `WORKFLOW_STOPPED`, another end code of a run (such as `CANCELLED_BY_RUN`), an outcome kind, or a reason name or code is refused by `check` and `create` (`ERROR_CODE_RESERVED`). The derive also makes one constant per variant: `ChargeError::CARD_DECLINED`.
   A task with no declared error has `type Error = NoError`.
 - `Err(AttemptStop::Failed(error))` and `Err(error.into())` are the same. `AttemptStop` also holds the failed outcome of a call (`CallFailed`) and a stop (`Stopped`).
 - A returned value belongs to horsies until the end of the run is stored. Other code must not change it. This matters for a value that shares its content, such as an `Arc<Mutex<T>>`: return a copy of the content.
@@ -82,6 +82,7 @@ Rules of a definition:
 - Wire types: the input, output, payload and reply types need `Serialize + DeserializeOwned + Send + Sync + 'static` (the `Value` bound).
   Values are stored as JSON. A type that does not meet the bound does not compile.
   A value that serde cannot encode is refused at the call with `InvalidCall` and the code `INPUT_REFUSED`.
+- `Serialize` and `Deserialize` of a type must be inverse: a value that is written and read gives an equal value. `#[serde(skip)]`, `#[serde(from = "..")]` or an own `Deserialize` can break this. A reader then gets another value, with no error. horsies cannot see it from the type and does not compare the values.
 - Change a stored type with care. Add a field with `#[serde(default)]`: a stored value that lacks a field with no default is refused, and the run ends `STORED_INPUT_UNREADABLE`.
   serde ignores a stored field that the type does not have, so a renamed field with a default loses the old value with no error. To rename or retype a field, declare a new task name or a new workflow version, and keep the old one until its runs have ended.
 - Rust does not send record unions to the check. A `#[serde(untagged)]` enum of structs must keep the required fields of its variants disjoint, or add a required literal tag field with a different value for each variant. The core check refuses a union whose members a decoder cannot tell apart (`RECORD_UNION_MEMBERS_OVERLAP`), but only for the clients that send their unions.
@@ -152,6 +153,7 @@ impl Task for RenderReport {
   An `async fn` body waits for a stop request with `attempt.wait_stop_request().await`, which gives its `StopRequested`. With no stop it does not end: put it in a `tokio::select!` beside the work or the sleep (a `Retry-After`). A blocking body sleeps in short parts and reads `attempt.stop_request()` between them. At a drain no grace runs: the worker waits for the body up to `shutdown_wait_limit`.
 - Shared thread: a blocking body cannot be cancelled in place. A `BlockingTaskSpec` with `Execution::Shared` takes no `cancel_grace` (`CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`).
 - An attempt over its timeout ends with `TASK_TIMEOUT`, or with `TASK_STUCK` when the body does not stop and horsies kills its child process.
+- A body that returned, and whose result horsies could not encode and send in time, ends `TASK_STUCK_AFTER_RETURN`. No timeout code retries it: name this code only for a body that can run twice.
 - Isolated: the process is the boundary. `cancel_grace` after a cancel it is killed (`OnStopRequest::KillAfterGrace`, the default),
   or it is left to the body (`OnStopRequest::LeaveToBody`): the body checks `attempt.stop_request()` in its loop, or waits with `attempt.wait_stop_request()`. `check` lists a body that never does (`STOP_REQUEST_NOT_READ`, a finding). Its timeout is a stop request too: a body that goes on is killed after `cancel_grace` (5 s with `LeaveToBody`). A shared task takes no `on_stop_request` (`ON_STOP_REQUEST_ON_SHARED_TASK`).
 - A shared child that dies with two or more runs in it and no known culprit ends each attempt in it with `AttemptLostWithSharedChildProcess` (a member of `PROCESS_LOSS_CODES`).
@@ -199,7 +201,7 @@ pub fn steady_policy() -> Retry<ChargeError> {
 - `max_attempts` counts every attempt (2 to 32,767). The delay before attempt `n` is `min(base * 2^(n-2), max_delay)`, moved by up to `jitter_pct` percent (0 to 100). The delay never exceeds `max_delay`, with its jitter too.
   A `delay` and a `max_delay` are at least 1 s.
 - `on(Error::CODE)` lists a declared error of this task. `on_built_in(codes)` lists built-in codes. Each call adds to the list.
-  A policy cannot list `StoredInputUnreadable`, `TaskRunRecordUnreadable`, `ResultTooLarge`, `StepInputRefused`, `RunLimitFull`, `ChildDepthLimitReached` or `SignalWaitTimedOut`: `create` refuses it.
+  A policy cannot list `StoredInputUnreadable`, `TaskRunRecordUnreadable`, `TaskRunBeginRefused`, `ResultTooLarge`, `StepInputRefused`, `RunLimitFull`, `ChildDepthLimitReached` or `SignalWaitTimedOut`: `create` refuses it.
   `on` takes only a code of the task's own error type, so a foreign code does not compile.
   `PROCESS_LOSS_CODES` are the codes of a lost process that the attempt did not cause.
   `TIMEOUT_CODES` are `TaskTimeout` and `TaskStuck`: a body that does not stop after its timeout ends with the second one, so write `on_built_in(TIMEOUT_CODES)` to retry after every timeout.
@@ -257,7 +259,7 @@ The first argument of a body is the attempt: `horsies::Attempt` for `async fn`, 
 |---|---|
 | `attempt.operation_key()` | Same in every attempt of the run. The equality key for outside systems. |
 | `attempt.fencing_token()` | Strictly grows per attempt. |
-| `attempt.number()`, `attempt.run()`, `attempt.worker()` | The 1-based attempt number, the run id, the worker id. |
+| `attempt.number()`, `attempt.run_id()`, `attempt.worker()` | The 1-based attempt number, the run id, the worker id. |
 | `attempt.origin()` | What made this run (`Origin::SentByCaller`, `ScheduledFire`, `SentByRun`, `RerunOf`, `EndHookOf`). |
 | `attempt.root_origin()` | The origin of the root run of the run tree of this attempt. A rerun starts a new tree: every attempt in it reads `RerunOf` with the direct source of the rerun. |
 | `attempt.app()` | The calls that a body may make (`NoWaitApp`). They never wait for another run. A call that writes commits only while the attempt holds its claim: after that it gives `AttemptLostClaim`, and nothing was written. |

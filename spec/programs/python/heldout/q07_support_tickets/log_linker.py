@@ -50,7 +50,7 @@ async def _link_workflow_run(app: AsyncHorsies, raw_id: str, wf_id: WorkflowRunI
                 note=f"state lookup refused: {refusal.code}",
             )
     match origin:
-        case SentByRun(run=parent_run, step=step_no):
+        case SentByRun(run_id=parent_run, step=step_no):
             match parent_run:
                 case WorkflowRunId() as parent_id:
                     return LogRecordLink(
@@ -68,7 +68,7 @@ async def _link_workflow_run(app: AsyncHorsies, raw_id: str, wf_id: WorkflowRunI
                         task_run_id=parent_task_id.to_text(),
                         note="workflow started by task run",
                     )
-        case EndHookOf(run=parent_id, step=step_no):
+        case EndHookOf(run_id=parent_id, step=step_no):
             return LogRecordLink(
                 log_id=raw_id,
                 workflow_run_id=parent_id.to_text(),
@@ -99,7 +99,7 @@ async def _link_task_run(app: AsyncHorsies, raw_id: str, task_id: TaskRunId) -> 
                 note=f"task state refused: {reason.code.value}",
             )
     match task_state.origin:
-        case SentByRun(run=parent_run, step=step_no):
+        case SentByRun(run_id=parent_run, step=step_no):
             match parent_run:
                 case WorkflowRunId() as parent_wf_id:
                     return LogRecordLink(
@@ -117,7 +117,7 @@ async def _link_task_run(app: AsyncHorsies, raw_id: str, task_id: TaskRunId) -> 
                         task_run_id=task_id.to_text(),
                         note=f"sent by task {parent_task_id.to_text()}",
                     )
-        case EndHookOf(run=parent_wf_id, step=step_no):
+        case EndHookOf(run_id=parent_wf_id, step=step_no):
             return LogRecordLink(
                 log_id=raw_id,
                 workflow_run_id=parent_wf_id.to_text(),

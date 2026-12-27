@@ -455,7 +455,7 @@ export function program(mode: Mode): Program {
 
     await ledger.recordStart("label_hook", value.input.orderId, facts);
 
-    const key = `${value.run.toText()}|${String(value.step)}|${value.input.orderId}|${value.endKind}|${outcomeTag(value.end)}`;
+    const key = `${value.runId.toText()}|${String(value.step)}|${value.input.orderId}|${value.endKind}|${outcomeTag(value.end)}`;
 
     await ledger.applyEffect("label_hook", key, facts);
     throw new Error("the label hook always fails");
@@ -466,7 +466,7 @@ export function program(mode: Mode): Program {
 
     await ledger.recordStart("charge_hook", value.input.orderId, facts);
 
-    const key = `${value.run.toText()}|${String(value.step)}|${value.input.orderId}|${value.endKind}|${outcomeTag(value.end)}`;
+    const key = `${value.runId.toText()}|${String(value.step)}|${value.input.orderId}|${value.endKind}|${outcomeTag(value.end)}`;
 
     await ledger.applyEffect("charge_hook", key, facts);
 

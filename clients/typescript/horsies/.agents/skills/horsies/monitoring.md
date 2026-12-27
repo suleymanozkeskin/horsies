@@ -60,7 +60,7 @@ async function describe(app: Horsies, run: RunRefOf<typeof checkedJob>): Promise
 | `app.state(run)` | `FOUND` with a task state or a workflow state: state, origin, times, idempotency key, limit place, trace id; a task adds the start bound, the queue, the operation key and the priority; a workflow adds the deadline, `allowedCommands`, version, form, pending version move. |
 | `app.input(run)` | `FOUND` with the input, typed from the ref. |
 | `app.attempts(taskRun)` | `FOUND` with an array of attempts: `OPEN`, `RELEASED_AT_DRAIN` or `ENDED` (`end`, `endedHow`, exit facts). Every state and attempt has a `text` form (`ENDED FAILED`). |
-| `app.steps(workflowRun, { pageSize })` | `FOUND` with a page of step facts: `OPEN` (state `PENDING`, `READY`, `STARTED`), `ENDED`, `SKIPPED`, `RELEASED`. |
+| `app.steps(workflowRun, { pageSize })` | `FOUND` with a page of step facts: `OPEN` (state `PENDING`, `READY`, `STARTED`), `ENDED`, `SKIPPED`, `KEPT_RUNNING`. |
 | `app.step(durableRun, 1, task)` / `app.step(graphRun, "nodeId", task)` | One step of a durable function by number, or one node of a graph by id, typed by the definition. A step of another definition, or of none (a recorded value, a sleep), gives `STEP_OF_ANOTHER_DEFINITION`. A send step and a start step run no definition: `app.steps` gives the run that they made. |
 | `app.step(graphRun, "nodeId", signal)` | One signal wait node of a graph: `COMPLETED` with the payload, or the failure `SIGNAL_WAIT_TIMED_OUT`. |
 | `app.history(workflowRun, { pageSize })` | The events of a workflow run with UTC times, in order. A task run has no history call: read its attempts. |
@@ -99,9 +99,9 @@ async function listFailed(app: Horsies): Promise<readonly RunSummary[]> {
 function runText(summary: RunSummary): string {
   switch (summary.kind) {
     case "TASK":
-      return `task ${summary.name} ${summary.run.toText()} ${summary.state.text}`;
+      return `task ${summary.name} ${summary.runId.toText()} ${summary.state.text}`;
     case "WORKFLOW":
-      return `workflow ${summary.name} v${summary.workflowVersion} ${summary.run.toText()} ${summary.state.text}`;
+      return `workflow ${summary.name} v${summary.workflowVersion} ${summary.runId.toText()} ${summary.state.text}`;
     default:
       return summary satisfies never;
   }
@@ -304,7 +304,7 @@ export async function runMonitoringExample(url: string): Promise<void> {
 
     assert.ok(failed.kind === "FOUND");
     assert.deepEqual(
-      failed.value.items.map((summary) => (summary.kind === "TASK" ? summary.run.toText() : "")),
+      failed.value.items.map((summary) => (summary.kind === "TASK" ? summary.runId.toText() : "")),
       [sent.run.id.toText()],
     );
     assert.match(runText(failed.value.items[0] as RunSummary), /^task checked_job /);
@@ -355,7 +355,7 @@ export async function runMonitoringExample(url: string): Promise<void> {
     assert.equal(row.state.quarantine.reason, "WORKFLOW_CODE_RAISED");
 
     CODE.broken = false;
-    assert.equal(await repairIfQuarantined(app, DurableRunRef.ofId(row.run)), "unblock: APPLIED");
+    assert.equal(await repairIfQuarantined(app, DurableRunRef.ofId(row.runId)), "unblock: APPLIED");
     ignore(await runtime.runUntilIdle({ maxItems: 50 }));
 
     const repaired = await app.wait(started.run, { maxWait: Duration.seconds(0) });

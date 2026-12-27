@@ -157,7 +157,7 @@ pub async fn bulk_unblock_before_cutoff(
                 RunSummary::Workflow(row) => row,
                 RunSummary::Task(_) => continue,
             };
-            let workflow_id = row.run;
+            let workflow_id = row.run_id;
             let quarantine = match row.state {
                 WorkflowRunState::Quarantined(quarantined) => quarantined.quarantine,
                 WorkflowRunState::QuarantinedWhilePaused(quarantined) => quarantined.quarantine,

@@ -14,6 +14,10 @@
       "postgres": ["../node_modules/postgres/types/index.d.ts"]
     }
   },
-  "include": ["../../../../crossclient/cross_language/*.ts", "../../../../faults/tier1/clients/typescript/*.ts"],
+  "include": [
+    "../../../../crossclient/cross_language/*.ts",
+    "../../../../faults/tier1/clients/typescript/*.ts",
+    "../../../../tools/end-path-bench/typescript/*.ts"
+  ],
   "exclude": []
 }
