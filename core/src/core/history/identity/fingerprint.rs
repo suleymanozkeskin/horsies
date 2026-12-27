@@ -393,10 +393,7 @@ impl Serialize for StackUuid {
     }
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "the members of the hashed command, in its order"
-)]
+#[allow(clippy::too_many_arguments)] // the members of the hashed command, in its order
 fn write_canonical_command<W: std::io::Write>(
     writer: W,
     task_name: &str,
@@ -433,10 +430,7 @@ fn write_canonical_command<W: std::io::Write>(
 /// Validates and streams the SHA-256 fingerprint of an enqueue command
 /// directly from borrowed fields with zero payload copies and zero heap
 /// allocations.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "the members of the hashed command, in its order"
-)]
+#[allow(clippy::too_many_arguments)] // the members of the hashed command, in its order
 pub(crate) fn fingerprint_enqueue_command_v1(
     task_name: &str,
     queue_name: &str,
