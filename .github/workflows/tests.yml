@@ -1290,13 +1290,25 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The caller names the majors. A run that nobody calls takes the
-        # oldest supported one.
-        postgres: ${{ fromJSON(inputs.postgres_majors || '["16"]') }}
+        # The first key changes slowest, so the first parts start on every major.
         part:
+          # Every order of two calls that run at once. The longest walks are in two
+          # modules of command_lock_order, each with a part of its own here. One test
+          # of a module runs the others in a process of its own, so a second module
+          # in a part would share its runner. These parts take longest, so they
+          # are the first in the list: the last job to start sets the end of the run.
+          - name: race walks of a recorded end request
+            threads: 4
+            tests: "sql_tests::v57::races::explore::pairs::command_lock_order::recorded_end_request::"
+          - name: race walks of a recorded cancel
+            threads: 4
+            tests: "sql_tests::v57::races::explore::pairs::command_lock_order::recorded_cancel_and_signal::"
+          - name: the other race walks
+            threads: 4
+            tests: "sql_tests::v57::races::explore:: --skip sql_tests::v57::races::explore::pairs::command_lock_order::recorded_end_request:: --skip sql_tests::v57::races::explore::pairs::command_lock_order::recorded_cancel_and_signal::"
           # A walk repeats a worker run for each statement of it, six runs at a
           # time, each with child processes: one walk at a time on a runner.
-          # The third part takes every walk that the first two do not name.
+          # The third of these parts takes every walk that the two before it do not name.
           - name: walk of every call
             threads: 1
             tests: "site_walk::a_function_with_every_call"
@@ -1312,21 +1324,15 @@ jobs:
           - name: workflow engine
             threads: 4
             tests: "workflow_engine:: --skip worker::"
-          # Every order of two calls that run at once. The seven longest walks are
-          # in two modules, one for each of these parts, and one test of each
-          # module runs the others in a process of its own.
-          - name: race walks of a recorded cancel
-            threads: 4
-            tests: "sql_tests::v57::races::explore::pairs::command_lock_order::recorded_cancel_and_signal::"
-          - name: the other race walks
-            threads: 4
-            tests: "sql_tests::v57::races::explore:: --skip sql_tests::v57::races::explore::pairs::command_lock_order::recorded_cancel_and_signal::"
           - name: broker and SQL
             threads: 4
             tests: "broker:: sql_tests:: --skip worker:: --skip workflow_engine:: --skip sql_tests::v57::races::explore::"
           - name: the other modules
             threads: 4
             tests: "--skip worker:: --skip workflow_engine:: --skip broker:: --skip sql_tests::"
+        # The caller names the majors. A run that nobody calls takes the
+        # oldest supported one.
+        postgres: ${{ fromJSON(inputs.postgres_majors || '["16"]') }}
     name: core-tests (${{ matrix.part.name }}, PostgreSQL ${{ matrix.postgres }})
     permissions:
       contents: read
