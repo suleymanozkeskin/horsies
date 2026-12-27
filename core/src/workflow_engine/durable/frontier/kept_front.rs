@@ -13,7 +13,8 @@
 //!
 //! The decoded input of the segment stays beside the front ([`KeptInput`]): no
 //! statement changes the input of a segment, so a later turn neither reads nor
-//! decodes it.
+//! decodes it. The bound of this memory: one decoded input for each open wake-up,
+//! at most the stored value limit of the cluster, for at most the linger window.
 
 #![deny(
     clippy::too_many_lines,
