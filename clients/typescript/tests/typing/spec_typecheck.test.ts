@@ -105,7 +105,7 @@ export const returnsUnkeyedMaybeBody = implement(notify, async (attempt, input):
 
 export const returnsKeyedMaybeBody = implement(notify, async (attempt, input): Promise<TaskResult<null>> => {
   const sent = await attempt.app.sendKeyed(notify, input, { key: Once("k", { keep: Duration.days(1) }) });
-  if (sent.kind === "SENT" || sent.kind === "KEY_CONFLICT") return ok(null);
+  if (sent.kind === "SENT" || sent.kind === "ALREADY_SENT" || sent.kind === "KEY_CONFLICT") return ok(null);
   return sent;
 });
 
