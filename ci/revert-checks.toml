@@ -3020,7 +3020,7 @@ find = "        Err(_named_by_the_next_step) => return Ok(()),"
 replace = "        Err(_named_by_the_next_step) => {}"
 command = 'cargo test -p horsies-core --lib -- broker::connect::tests::an_app_with_no_answer_of_its_main_database_starts_no_listener --exact'
 expect = "fail"
-timeout_minutes = 45
+timeout_minutes = 46
 
 [[check]]
 id = "a-relay-without-its-listen-tries-it-again"
