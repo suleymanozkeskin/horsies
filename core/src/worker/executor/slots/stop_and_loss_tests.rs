@@ -27,7 +27,7 @@ use super::scripted::{
     reported, result_frame, run_frame, send, serving, shell, start_isolated, submit_isolated, take,
     take_init, task, until, Shown, TestDir, SPAWNER_STOP_WAIT, STATE_WAIT,
 };
-use super::seat_runs::{LossSight, RunStopReport, RunWork, SeatRun, SeatRuns};
+use super::seat_runs::{BodyClock, LossSight, RunStopReport, RunWork, SeatRun, SeatRuns};
 use super::*;
 use crate::catalog::SeatEndCode;
 use crate::core::config::payload::PayloadPolicy;
@@ -70,7 +70,7 @@ fn a_timed_out_run_that_was_not_stuck_retries_in_its_class() {
         runs.add(SeatRun {
             run,
             work,
-            sent_at: tokio::time::Instant::now(),
+            clock: BodyClock::From(tokio::time::Instant::now()),
             report: report.clone(),
             attached: (),
         });

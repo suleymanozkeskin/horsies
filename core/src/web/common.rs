@@ -46,6 +46,8 @@ pub(crate) enum ApiCode {
     RunNotFound,
     /// The retention class of the run dropped it.
     RunDroppedByRetention,
+    /// Something other than retention dropped the partition of the run.
+    RunDroppedOutsideRetention,
     /// The run is not visible yet and may still commit.
     RunNotFoundMayStillCommit,
     /// A key value names no key of a run limit whose scope is not the input
@@ -97,6 +99,9 @@ pub(crate) enum ApiCode {
     TaskRunIsStepOfWorkflowRun,
     /// The database holds no horsies schema, or an empty one.
     DatabaseSchemaObjectMissing,
+    /// A required partition of a live run's window is missing and partition
+    /// maintenance does not cover that window.
+    DatabasePartitionMissing,
     /// The schema holds no version row: it is not the chain of this build.
     DatabaseSchemaNotOwnChain,
     /// The schema is of a version above the one of this build.
@@ -483,6 +488,7 @@ mod tests {
             ApiCode::RouteNotFound => "ROUTE_NOT_FOUND",
             ApiCode::RunNotFound => "RUN_NOT_FOUND",
             ApiCode::RunDroppedByRetention => "RUN_DROPPED_BY_RETENTION",
+            ApiCode::RunDroppedOutsideRetention => "RUN_DROPPED_OUTSIDE_RETENTION",
             ApiCode::RunNotFoundMayStillCommit => "RUN_NOT_FOUND_MAY_STILL_COMMIT",
             ApiCode::RunLimitHasNoKeyField => "RUN_LIMIT_HAS_NO_KEY_FIELD",
             ApiCode::RunLimitNotKeyedByCreatingRun => "RUN_LIMIT_NOT_KEYED_BY_CREATING_RUN",
@@ -507,6 +513,7 @@ mod tests {
             ApiCode::OutcomeUnknowable => "OUTCOME_UNKNOWABLE",
             ApiCode::TaskRunIsStepOfWorkflowRun => "TASK_RUN_IS_STEP_OF_WORKFLOW_RUN",
             ApiCode::DatabaseSchemaObjectMissing => "DATABASE_SCHEMA_OBJECT_MISSING",
+            ApiCode::DatabasePartitionMissing => "DATABASE_PARTITION_MISSING",
             ApiCode::DatabaseSchemaNotOwnChain => "DATABASE_SCHEMA_NOT_OWN_CHAIN",
             ApiCode::DatabaseSchemaNewerThanClient => "DATABASE_SCHEMA_NEWER_THAN_CLIENT",
             ApiCode::DatabaseSchemaOlderThanClient => "DATABASE_SCHEMA_OLDER_THAN_CLIENT",
@@ -532,7 +539,7 @@ mod tests {
         }
     }
 
-    const EVERY_CODE: [ApiCode; 48] = [
+    const EVERY_CODE: [ApiCode; 50] = [
         ApiCode::NotAuthorized,
         ApiCode::IntentHeaderMissing,
         ApiCode::InvalidInput,
@@ -540,6 +547,7 @@ mod tests {
         ApiCode::RouteNotFound,
         ApiCode::RunNotFound,
         ApiCode::RunDroppedByRetention,
+        ApiCode::RunDroppedOutsideRetention,
         ApiCode::RunNotFoundMayStillCommit,
         ApiCode::RunLimitHasNoKeyField,
         ApiCode::RunLimitNotKeyedByCreatingRun,
@@ -564,6 +572,7 @@ mod tests {
         ApiCode::OutcomeUnknowable,
         ApiCode::TaskRunIsStepOfWorkflowRun,
         ApiCode::DatabaseSchemaObjectMissing,
+        ApiCode::DatabasePartitionMissing,
         ApiCode::DatabaseSchemaNotOwnChain,
         ApiCode::DatabaseSchemaNewerThanClient,
         ApiCode::DatabaseSchemaOlderThanClient,
@@ -595,7 +604,7 @@ mod tests {
             serde_json::to_value(ApiCode::UnexpectedRefusal).expect("JSON"),
             wire_text(ApiCode::UnexpectedRefusal)
         );
-        assert_eq!(seen.len(), 48);
+        assert_eq!(seen.len(), 50);
     }
 
     #[test]

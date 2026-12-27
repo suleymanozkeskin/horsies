@@ -12,6 +12,8 @@
 //! - The value codec of the worker failed: its key service can answer later,
 //!   or a worker of the new deployment has the codec. The run is due after the
 //!   same delay, no crash is counted, and a warning names the setting.
+//!   A codec that failed on the end of the run is no deferred call: it stops the
+//!   engine, and the end counts (`crate::workflow_engine::engine_failure`).
 
 #![deny(
     clippy::too_many_lines,

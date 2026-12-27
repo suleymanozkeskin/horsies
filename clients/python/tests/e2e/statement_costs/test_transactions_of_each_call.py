@@ -34,6 +34,9 @@ from tests.e2e.statement_costs.measure import SHORT, main
 
 FEW: Final = 1
 MANY: Final = 11
+STEP_END_STATEMENT: Final = 'WITH iso AS MATERIALIZED (SELECT '
+"""The begin of the statement that ends an inline step and commits by itself, with no BEGIN and no COMMIT around it
+(`folded_end_success_sql` of the core). It is a write, so it is no read of the engine."""
 
 
 class Kind(Enum):
@@ -67,13 +70,15 @@ class Kind(Enum):
                 return process == 'parent' and first.startswith('SELECT begin_status, began_at, run_state')
             case Kind.ENGINE_COMMIT:
                 # The commit of a transaction that owes permits is one message: the return of the permits, and COMMIT.
-                return engine and (last == 'COMMIT' or last.endswith('; COMMIT'))
+                of_one_statement = alone and first.startswith(STEP_END_STATEMENT)
+                return engine and (last == 'COMMIT' or last.endswith('; COMMIT') or of_one_statement)
             case Kind.STOP_CHECK:
                 return engine and last == 'ROLLBACK'
             case Kind.SIGNAL_READ:
                 return alone and first.startswith('SELECT s.payload, s.match_key_text')
             case Kind.SINGLE_READ:
-                return alone and 'horsies_send_owed_notices' not in first and not Kind.SIGNAL_READ.matches(process, statements)
+                others = (Kind.SIGNAL_READ, Kind.NOTICE_DRAIN, Kind.ENGINE_COMMIT)
+                return alone and not any(other.matches(process, statements) for other in others)
             case Kind.STEP_COMMIT:
                 parts = (Kind.CLAIM_ROUND, Kind.ATTEMPT_BEGIN, Kind.ATTEMPT_END, Kind.WAKE_UP_BEGIN, Kind.ENGINE_COMMIT)
                 return any(part.matches(process, statements) for part in parts)
@@ -208,6 +213,19 @@ def by_the_clock(reports: pathlib.Path, operation: str, units: int, kind: Kind) 
 def _marked(case: Case) -> ParameterSet:
     marks = () if case.gap is None else (pytest.mark.xfail(strict=True, raises=AssertionError, reason=case.gap),)
     return pytest.param(case, id=case.name, marks=marks)
+
+
+@pytest.mark.parametrize(
+    ('statement', 'kind'),
+    [
+        (STEP_END_STATEMENT + "(current_setting('transaction_isolation') = 'read committed') AS ok)", Kind.ENGINE_COMMIT),
+        ('SELECT r.state FROM horsies.horsies_workflow_runs_LEAF r WHERE r.id = $1', Kind.SINGLE_READ),
+        ('SELECT count(*) FROM horsies.horsies_send_owed_notices($1)', Kind.NOTICE_DRAIN),
+    ],
+)
+def test_a_statement_alone_in_its_transaction_has_one_kind(statement: str, kind: Kind) -> None:
+    alone = (Kind.ENGINE_COMMIT, Kind.STOP_CHECK, Kind.SIGNAL_READ, Kind.SINGLE_READ, Kind.NOTICE_DRAIN)
+    assert [one for one in alone if one.matches('child', [statement])] == [kind]
 
 
 @pytest.mark.e2e

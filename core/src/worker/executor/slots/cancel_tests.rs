@@ -25,8 +25,8 @@ use super::scripted::{
     ticket, tickets, timeout_micros, until, TestDir, SPAWNER_STOP_WAIT, STATE_WAIT,
 };
 use super::seat_runs::{
-    CancelSend, CloseCulprit, CloseReason, LossSight, OutOfTurn, RunStopReport, RunStopSent,
-    RunWork, SeatRun, SeatRuns, SharedChildKind, StopReportFrame, StopStep,
+    BodyClock, CancelSend, CloseCulprit, CloseReason, LossSight, OutOfTurn, RunStopReport,
+    RunStopSent, RunWork, SeatRun, SeatRuns, SharedChildKind, StopReportFrame, StopStep,
 };
 use super::*;
 use crate::events::{AttemptStart, LostClaimEnd, OperatorCancelEnd};
@@ -99,7 +99,7 @@ fn seat(work: RunWork, report: RunStopReport) -> SeatRun<()> {
     SeatRun {
         run: run_ref(&task(1, ExecutionMode::SharedAsync), 1),
         work,
-        sent_at: tokio::time::Instant::now(),
+        clock: BodyClock::From(tokio::time::Instant::now()),
         report,
         attached: (),
     }
@@ -848,7 +848,7 @@ async fn a_neighbour_of_a_stuck_cancelled_run_ends_in_its_own_time() {
     let end = answer_of(stuck_answer).await;
     let (_exit, occupant) = exit_of(&end, &stuck_task);
     assert!(
-        occupant.is_stuck && occupant.is_stop_requested,
+        occupant.stuck.is_stuck() && occupant.is_stop_requested,
         "{occupant:?}"
     );
     assert_eq!(
@@ -924,7 +924,7 @@ async fn a_neighbour_that_outlasts_the_drain_of_a_stuck_cancelled_run_is_killed_
     let end = answer_of(stuck_answer).await;
     let (_exit, occupant) = exit_of(&end, &stuck_task);
     assert!(
-        occupant.is_stuck && occupant.is_stop_requested,
+        occupant.stuck.is_stuck() && occupant.is_stop_requested,
         "{occupant:?}"
     );
     assert_eq!(
@@ -957,7 +957,7 @@ async fn a_cancelled_thread_run_past_its_deadline_ends_with_the_kill_of_its_chil
     let end = answer_of(receiver).await;
     let (_exit, occupant) = exit_of(&end, &hangs);
     assert!(
-        occupant.is_stuck && occupant.is_stop_requested,
+        occupant.stuck.is_stuck() && occupant.is_stop_requested,
         "{occupant:?}"
     );
     assert_eq!(seat_end_of(&end, &hangs), SeatEndCode::StuckChildKilled);

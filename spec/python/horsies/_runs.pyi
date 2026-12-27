@@ -15,7 +15,7 @@ from ._codes import (
 from ._definitions import ExecutionKind, WhenFull
 from ._outcomes import Completed, Err, NotCompleted, Ok, SubjectNotEnded
 from ._reasons import (
-    BuiltInCode, CallName, CancelCause, Cancelled, ChildStepReleased, DeadlineCause, DeadlinePassed, DeployCode, EndJoinNotMet,
+    BuiltInCode, CallName, CancelCause, Cancelled, ChildStepKeptRunning, DeadlineCause, DeadlinePassed, DeployCode, EndJoinNotMet,
     FailedOutcomeReturned, InvalidCall, InvalidCallCode, NodeSkipped, QuarantineReason, BuiltInFailure, ValueErased,
     WorkflowFailureCause,
 )
@@ -108,13 +108,13 @@ class RunEndKind(Enum):
     DEADLINE_PASSED = "DEADLINE_PASSED"
 
 class StepEndKind(Enum):
-    """How a workflow step ended, as its step end hook sees it: the run end kinds, or `CHILD_RELEASED` (the parent run
-    ended and released the child run of the step, which keeps running)."""
+    """How a workflow step ended, as its step end hook sees it: the run end kinds, or `CHILD_KEPT_RUNNING` (the parent run
+    ended and left the child run of the step, which keeps running)."""
     COMPLETED = "COMPLETED"
     FAILED = "FAILED"
     CANCELLED = "CANCELLED"
     DEADLINE_PASSED = "DEADLINE_PASSED"
-    CHILD_RELEASED = "CHILD_RELEASED"
+    CHILD_KEPT_RUNNING = "CHILD_KEPT_RUNNING"
 
 PROCESS_LOSS_CODES: Final[tuple[BuiltInCode, ...]]
 """Process-loss codes not caused by the attempt itself (the six `ATTEMPT_LOST_*` codes, `NEIGHBOUR_BLOCKED_LOOP`, and
@@ -192,8 +192,8 @@ class ScheduledFire:
 @final
 @dataclass(frozen=True)
 class SentByRun:
-    """A run created this run: a workflow run (as a step, child, or recorded send/start; `step` is 1-based when from a step), or a task run whose attempt sent or started it through `attempt.app` (`run` is a `TaskRunId`, `step` is `None`)."""
-    run: WorkflowRunId | TaskRunId
+    """A run created this run: a workflow run (as a step, child, or recorded send/start; `step` is 1-based when from a step), or a task run whose attempt sent or started it through `attempt.app` (`run_id` is a `TaskRunId`, `step` is `None`)."""
+    run_id: WorkflowRunId | TaskRunId
     step: int | None
 
 @final
@@ -205,8 +205,8 @@ class RerunOf:
 @final
 @dataclass(frozen=True)
 class EndHookOf:
-    """An end hook started this run when `run` (or its 1-based `step`) ended."""
-    run: WorkflowRunId
+    """An end hook started this run when the run `run_id` (or its 1-based `step`) ended."""
+    run_id: WorkflowRunId
     step: int | None
 
 type Origin = SentByCaller | ScheduledFire | SentByRun | RerunOf | EndHookOf
@@ -381,7 +381,7 @@ class SignalDelivery(Enum):
 class SignalSent:
     """A signal committed. `buffered` is the buffered count for this signal name when `delivery == BUFFERED`, else `None`."""
     @property
-    def run(self) -> WorkflowRunId: ...
+    def run_id(self) -> WorkflowRunId: ...
     @property
     def delivery(self) -> SignalDelivery: ...
     @property
@@ -595,7 +595,7 @@ class StepStateCode(Enum):
     FAILED = "FAILED"
     SKIPPED = "SKIPPED"
     CANCELLED = "CANCELLED"
-    RELEASED = "RELEASED"
+    KEPT_RUNNING = "KEPT_RUNNING"
 
 @final
 @dataclass(frozen=True)
@@ -613,8 +613,8 @@ class StepOpen:
 @final
 @dataclass(frozen=True)
 class StepHasRun:
-    """The step made a run: `run` is its task run or child workflow run."""
-    run: TaskRunId | WorkflowRunId
+    """The step made a run: `run_id` is the id of its task run or child workflow run."""
+    run_id: TaskRunId | WorkflowRunId
 
 @final
 @dataclass(frozen=True)
@@ -662,20 +662,20 @@ class StepSkipped:
 
 @final
 @dataclass(frozen=True)
-class StepReleased:
-    """A child workflow step that the parent run released when it ended: `child` keeps running, so the step has no end."""
+class StepKeptRunning:
+    """A child workflow step that the parent run left running when it ended: `child` keeps running, so the step has no end."""
     number: int
     node: str | None
     kind: StepKind
-    state: Literal[StepStateCode.RELEASED]
+    state: Literal[StepStateCode.KEPT_RUNNING]
     child: WorkflowRunId
     recorded_at: datetime
-    released_at: datetime
+    parent_ended_at: datetime
     def __str__(self) -> str:
-        """The text form: `RELEASED`."""
+        """The text form: `KEPT_RUNNING`."""
 
-type StepFacts = StepOpen | StepEnded | StepSkipped | StepReleased
-"""One step of a workflow run: open, ended, skipped or released."""
+type StepFacts = StepOpen | StepEnded | StepSkipped | StepKeptRunning
+"""One step of a workflow run: open, ended, skipped or kept running."""
 
 type TaskStepReadEnd = (
     NotCompleted[BuiltInFailure[NodeEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[NodeEndCancel]]
@@ -684,7 +684,7 @@ type TaskStepReadEnd = (
 """The ends of a task step or a graph node of a task that `app.step` reads (the codes of the profile `node_end`)."""
 type DurableFunctionStepReadEnd = (
     NotCompleted[BuiltInFailure[ChildEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[ChildEndCancel]]
-    | NotCompleted[DeadlinePassed[ChildEndDeadline]] | NotCompleted[NodeSkipped] | NotCompleted[ChildStepReleased]
+    | NotCompleted[DeadlinePassed[ChildEndDeadline]] | NotCompleted[NodeSkipped] | NotCompleted[ChildStepKeptRunning]
 )
 """The ends of a durable-function child that `app.step` reads (the codes of the profile `child_end`)."""
 type GraphStepReadEnd = DurableFunctionStepReadEnd | NotCompleted[EndJoinNotMet]
@@ -724,7 +724,7 @@ class RunPage:
 @dataclass(frozen=True)
 class TaskRunSummary:
     """One task run of a run list (`sent_at`: when it was sent). `TaskRunRef.of_id(run)` makes its ref."""
-    run: TaskRunId
+    run_id: TaskRunId
     form: Literal[RunForm.TASK]
     name: str
     state: TaskRunState
@@ -735,7 +735,7 @@ class TaskRunSummary:
 class WorkflowRunSummary:
     """One workflow run of a run list (`sent_at`: when it was started). `form` names the kind of the run, so a tool
     makes the ref of that form with `of_id`."""
-    run: WorkflowRunId
+    run_id: WorkflowRunId
     form: Literal[RunForm.DURABLE_FUNCTION, RunForm.GRAPH]
     name: str
     workflow_version: int
@@ -812,7 +812,7 @@ class FiredRun:
     """One entry of the fire history: a fire time that made a run. `skipped_before` counts missed fire times beyond
     catch-up."""
     fire_time: datetime
-    run: TaskRunId | WorkflowRunId
+    run_id: TaskRunId | WorkflowRunId
     skipped_before: int
 
 class FireRefusalCode(StrEnum):
@@ -894,6 +894,15 @@ class ChildProcessFacts:
 
 @final
 @dataclass(frozen=True)
+class AppDatabaseWithoutListen:
+    """An app database whose relay should listen and has no LISTEN: the relay polls its outbox, and the worker tries the LISTEN again."""
+    name: str
+    """The name that the app declares for the database."""
+    since: datetime
+    """Since when: the start of the worker, or the time at which it lost the connection."""
+
+@final
+@dataclass(frozen=True)
 class WorkerFacts:
     """Typed worker snapshot (`tasks_without_body` and `child_processes` are each capped at 64 entries; `*_count` holds totals)."""
     id: WorkerId
@@ -924,6 +933,8 @@ class WorkerFacts:
     tasks_without_body_count: int
     child_processes: tuple[ChildProcessFacts, ...]
     child_process_count: int
+    app_databases_without_listen: tuple[AppDatabaseWithoutListen, ...]
+    """The app databases whose relay should listen and has no LISTEN at the time of the snapshot, in name order."""
 
 @final
 @dataclass(frozen=True)
@@ -952,6 +963,8 @@ class HealthCheckName(Enum):
     """Workflow runs in `ENDING` are making progress toward terminal state."""
     UNSERVED_ROUTES = "UNSERVED_ROUTES"
     """A live worker serves each queue and execution mode with due work."""
+    APP_DATABASE_RELAYS = "APP_DATABASE_RELAYS"
+    """Each relay of an app database that should listen has its LISTEN; without it the relay polls."""
 
 class HealthCheckStatus(Enum):
     PASSING = "PASSING"
@@ -1029,7 +1042,7 @@ class WorkerExitCode(Enum):
 @final
 @dataclass(frozen=True)
 class TaskRunSentEvent:
-    run: TaskRunId
+    run_id: TaskRunId
     task_name: str
     origin: Origin
 
@@ -1048,7 +1061,7 @@ class StoppedAtStopRequest:
 @dataclass(frozen=True)
 class TaskRunEndedEvent:
     """A task run ended (`cause` is `None` when `end == RunEndKind.COMPLETED`)."""
-    run: TaskRunId
+    run_id: TaskRunId
     end: RunEndKind
     cause: BuiltInCode | CancelCause | DeadlineCause | DeclaredErrorCode | StoppedAtStopRequest | None
 
@@ -1056,14 +1069,14 @@ class TaskRunEndedEvent:
 @dataclass(frozen=True)
 class AttemptSupersededEvent:
     """Attempt `attempt` (1-based) failed and was superseded by a retry."""
-    run: TaskRunId
+    run_id: TaskRunId
     attempt: int
     code: BuiltInCode | DeclaredErrorCode
 
 @final
 @dataclass(frozen=True)
 class WorkflowRunStartedEvent:
-    run: WorkflowRunId
+    run_id: WorkflowRunId
     workflow_name: str
     workflow_version: int
     origin: Origin
@@ -1073,28 +1086,28 @@ class WorkflowRunStartedEvent:
 class WorkflowRunEndedEvent:
     """A workflow run ended (`cause` is `None` when `end == RunEndKind.COMPLETED`). `BuiltInCode` appears when horsies fails
     a workflow run with a built-in code, for example `RESULT_TOO_LARGE`; it is the code that `BuiltInFailure.code` reports for that run."""
-    run: WorkflowRunId
+    run_id: WorkflowRunId
     end: RunEndKind
     cause: BuiltInCode | WorkflowFailureCause | CancelCause | DeadlineCause | DeclaredErrorCode | None
 
 @final
 @dataclass(frozen=True)
 class SignalAcceptedEvent:
-    run: WorkflowRunId
+    run_id: WorkflowRunId
     signal: str
     delivery: SignalDelivery
 
 @final
 @dataclass(frozen=True)
 class SignalConsumedEvent:
-    run: WorkflowRunId
+    run_id: WorkflowRunId
     signal: str
     step: int
 
 @final
 @dataclass(frozen=True)
 class SignalNotConsumedAtEndEvent:
-    run: WorkflowRunId
+    run_id: WorkflowRunId
     signal: str
 
 class WakeUpEndCode(Enum):
@@ -1147,12 +1160,14 @@ class WakeUpEndCode(Enum):
     """The database refused a statement of the wake-up for a cause that stays. The refused transaction writes nothing. The run is due again after a delay that grows with each failure in a row. This end counts toward `wake_up_crash_limit`. At the limit the run is quarantined with this reason."""
     RECORD_UNREADABLE = "RECORD_UNREADABLE"
     """A stored record of the run, or an answer of the database, broke the contract of its reader. The transaction that met it writes nothing. The run is due again after a delay that grows with each failure in a row. This end counts toward `wake_up_crash_limit`. At the limit the run is quarantined with this reason."""
+    RESULT_REFUSED_BY_VALUE_CODEC = "RESULT_REFUSED_BY_VALUE_CODEC"
+    """The value codec of the app failed on the value that ends the run: its output, or the data of its error. The run is due again after 30 seconds. This end counts toward `wake_up_crash_limit`. At the limit the run is quarantined with this reason."""
 
 @final
 @dataclass(frozen=True)
 class WakeUpEndedEvent:
     """One workflow wake-up finished on `worker`."""
-    run: WorkflowRunId
+    run_id: WorkflowRunId
     worker: WorkerId
     generation: int
     began_at: datetime
@@ -1196,7 +1211,7 @@ class StateChangeCause(Enum):
 @final
 @dataclass(frozen=True)
 class WorkflowRunStateChangedEvent:
-    run: WorkflowRunId
+    run_id: WorkflowRunId
     state: WorkflowRunStateCode
     cause: StateChangeCause
 
@@ -1204,7 +1219,7 @@ class WorkflowRunStateChangedEvent:
 @dataclass(frozen=True)
 class WorkflowRunQuarantinedEvent:
     """A workflow run was quarantined. The event has no `detail` (it can hold user exception text); read the run's `Quarantine` for it."""
-    run: WorkflowRunId
+    run_id: WorkflowRunId
     quarantine_id: QuarantineId
     reason: QuarantineReason
     since: datetime
@@ -1212,8 +1227,8 @@ class WorkflowRunQuarantinedEvent:
 @final
 @dataclass(frozen=True)
 class CommandAppliedEvent:
-    """A command that changed no state was applied to workflow run `run` (a `cancel` that only widened the policy of an ending run, or a `move_to_version`). A command that changes state is a `WorkflowRunStateChangedEvent` or a `TaskRunEndedEvent`. `issued_by` is `None` when issued by an operator. `reason` is `None` when the command gave none."""
-    run: WorkflowRunId
+    """A command that changed no state was applied to workflow run `run_id` (a `cancel` that only widened the policy of an ending run, or a `move_to_version`). A command that changes state is a `WorkflowRunStateChangedEvent` or a `TaskRunEndedEvent`. `issued_by` is `None` when issued by an operator. `reason` is `None` when the command gave none."""
+    run_id: WorkflowRunId
     command: WorkflowCommand
     reason: str | None
     issued_by: WorkflowRunId | TaskRunId | None
@@ -1227,7 +1242,7 @@ class EndRequestReasonErased:
 @dataclass(frozen=True)
 class EndRequestedEvent:
     """An end request was recorded. `reason` is the text of the request; only `app.history` can give it as `EndRequestReasonErased`."""
-    run: WorkflowRunId
+    run_id: WorkflowRunId
     window_ends_at: datetime
     reason: str | EndRequestReasonErased
 
@@ -1235,7 +1250,7 @@ class EndRequestedEvent:
 @dataclass(frozen=True)
 class EndHookNotStartedEvent:
     """An end hook started no run (`code`: depth limit > 32, a full `REFUSE` run limit, or a target task that a later deploy made a database step task). `step` is 1-based for a step hook (`None` for a run hook); `hook` is 1-based."""
-    run: WorkflowRunId
+    run_id: WorkflowRunId
     step: int | None
     hook: int
     code: Literal["DEPTH_LIMIT_REACHED", "RUN_LIMIT_FULL", "TARGET_IS_NOT_A_QUEUED_TASK"]
@@ -1244,24 +1259,24 @@ class EndHookNotStartedEvent:
 @dataclass(frozen=True)
 class StepRecordedEvent:
     """A step was recorded in `state` (a step has several records: for example `STARTED` then `SUCCEEDED`)."""
-    run: WorkflowRunId
+    run_id: WorkflowRunId
     step: int
     kind: StepKind
     state: StepStateCode
 
 @final
 @dataclass(frozen=True)
-class ChildStepReleasedEvent:
-    """A parent workflow run ended and released child `child` from 1-based `step` (`ChildAtParentEnd.KEEP_RUNNING`)."""
-    run: WorkflowRunId
+class ChildStepKeptRunningEvent:
+    """A parent workflow run ended and left child `child` from 1-based `step` (`ChildAtParentEnd.KEEP_RUNNING`)."""
+    run_id: WorkflowRunId
     step: int
     child: WorkflowRunId
 
 @final
 @dataclass(frozen=True)
 class DuplicateInboxItemDroppedEvent:
-    """A duplicate workflow inbox item of kind `item_kind` was dropped when applied to `run`."""
-    run: WorkflowRunId
+    """A duplicate workflow inbox item of kind `item_kind` was dropped when applied to the run `run_id`."""
+    run_id: WorkflowRunId
     item_kind: Literal["STEP_ENDED", "SIGNAL_ARRIVED", "CHILD_ENDED", "COMMAND", "OTHER_RUN_CHANGED", "REPLY_ARRIVED"]
 
 @final
@@ -1358,6 +1373,7 @@ type HeldCallRefusalCode = Literal[
     "RERUN_SOURCE_IS_CHILD",
     "RUN_NOT_FOUND",
     "RUN_DROPPED_BY_RETENTION",
+    "RUN_DROPPED_OUTSIDE_RETENTION",
     "RUN_NOT_FOUND_MAY_STILL_COMMIT",
     "RUN_OF_ANOTHER_DEFINITION",
     "RUN_ALREADY_ENDED",
@@ -1390,13 +1406,13 @@ class HeldCallRefusedEvent:
 @final
 @dataclass(frozen=True)
 class VersionMovedEvent:
-    run: WorkflowRunId
+    run_id: WorkflowRunId
     version: int
 
 @final
 @dataclass(frozen=True)
 class VersionMoveRefusedEvent:
-    run: WorkflowRunId
+    run_id: WorkflowRunId
     version: int
     detail: str
 
@@ -1404,7 +1420,7 @@ type TaskRunEvent = TaskRunSentEvent | TaskRunEndedEvent | AttemptSupersededEven
 type WorkflowRunEvent = (
     WorkflowRunStartedEvent | WorkflowRunEndedEvent | SignalAcceptedEvent | SignalConsumedEvent
     | SignalNotConsumedAtEndEvent | WakeUpEndedEvent | WorkflowRunStateChangedEvent | WorkflowRunQuarantinedEvent
-    | CommandAppliedEvent | EndRequestedEvent | EndHookNotStartedEvent | StepRecordedEvent | ChildStepReleasedEvent
+    | CommandAppliedEvent | EndRequestedEvent | EndHookNotStartedEvent | StepRecordedEvent | ChildStepKeptRunningEvent
     | DuplicateInboxItemDroppedEvent | VersionMovedEvent | VersionMoveRefusedEvent
 )
 type FeedEvent = (

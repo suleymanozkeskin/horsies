@@ -562,6 +562,12 @@ fn absence_refusal(
                 detail: "the run was dropped by retention".to_owned(),
             })
         }
+        WorkflowAbsenceReason::RunDroppedOutsideRetention => {
+            AnyRefusal::RunDroppedOutsideRetention(RunDroppedOutsideRetention {
+                subject,
+                detail: "the partition of the run was dropped outside retention".to_owned(),
+            })
+        }
         WorkflowAbsenceReason::RunNotFoundMayStillCommit => {
             AnyRefusal::RunNotFoundMayStillCommit(RunNotFoundMayStillCommit {
                 subject,
@@ -591,6 +597,11 @@ fn read_refusal_any(
         RecordedReadRefusal::RunDroppedByRetention => {
             absence_refusal(call, subject, WorkflowAbsenceReason::RunDroppedByRetention)
         }
+        RecordedReadRefusal::RunDroppedOutsideRetention => absence_refusal(
+            call,
+            subject,
+            WorkflowAbsenceReason::RunDroppedOutsideRetention,
+        ),
         RecordedReadRefusal::RunOfAnotherDefinition { found } => {
             run_of_another_definition(read_kind, &found, subject, call)
         }
@@ -750,7 +761,7 @@ fn signal_or_start_refusal_any(
     match refusal {
         RecordedSignalOrStartRefusal::KeyRunEnding { workflow_run_id } => {
             Ok(AnyRefusal::KeyRunEnding(KeyRunEnding {
-                run: workflow_id_of_core(workflow_run_id),
+                run_id: workflow_id_of_core(workflow_run_id),
                 subject,
                 detail: "the workflow run of the key is ending".to_owned(),
             }))

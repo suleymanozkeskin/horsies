@@ -902,6 +902,9 @@ function refusalCodeOf(name: string): StatementRefusalCode {
     case "NO_OPEN_STEP":
     case "TRANSACTION_CONTROL":
     case "TRANSACTION_ABORTED":
+    case "STEP_TIMEOUT_PASSED":
+    case "WAKE_UP_STOPPED":
+    case "WORKFLOW_RUN_ENDING":
     case "ANSWER_TOO_LARGE":
     case "COLUMN_TYPE_NOT_SUPPORTED":
       return name;

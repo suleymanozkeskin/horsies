@@ -45,7 +45,7 @@ from horsies._reasons import (
     ReturnedOutcome,
     TransientCode,
     WorkflowFailureCause,
-    ChildStepReleased,
+    ChildStepKeptRunning,
     DeadlinePassed,
     EndJoinNotMet,
     HorsiesDefect,
@@ -73,7 +73,6 @@ from horsies.core.codec_failures import (
     NoUnionBranch,
     NumberNotFinite,
     ObjectKeyNotText,
-    TextNotUtf8,
     TypeCannotCrossWire,
     ValueRefused,
     WrongJsonKind,
@@ -362,6 +361,25 @@ ends the read of an alias that only names itself."""
 
 
 # SAFETY: `tp` is a Python type expression (class, alias, generic, `Annotated`, union): the standard library has no type for it, and the function reads it only through `get_origin`, `get_args` and `isinstance` checks.
+def peel_qualifiers(tp: object) -> object:
+    """Unwrap `NewType` and qualifier layers (`Annotated`, `Required`, `NotRequired`, `ReadOnly`) without expanding
+    `TypeAliasType`, so a recursive alias keeps its identity."""
+    current = tp
+    for _ in range(_ALIAS_LAYERS_MAXIMUM):
+        if isinstance(current, typing.NewType):
+            current = current.__supertype__
+            continue
+        origin = get_origin(current)
+        if origin in _QUALIFIERS:
+            args = get_args(current)
+            if args:
+                current = args[0]
+                continue
+        break
+    return current
+
+
+# SAFETY: `tp` is a Python type expression (class, alias, generic, `Annotated`, union): the standard library has no type for it, and the function reads it only through `get_origin`, `get_args` and `isinstance` checks.
 def unwrap_type(tp: object) -> object:
     """Unwrap `TypeAliasType` (plain or parameterized) and `Annotated` layers until the underlying type. An alias that
     stands for nothing but itself (`type A = A`) stays an alias, which has no wire form."""
@@ -398,7 +416,12 @@ def is_none_type(tp: object) -> bool:
     return unwrapped is None or unwrapped is type(None)
 
 
-# SAFETY: `value` is a user value of any type: the function checks its type with `isinstance` and returns `Err(TypeCannotCrossWire)` for a type that has no wire form.
+ERROR_DATA_DEPTH_LIMIT: Final[int] = MAX_VALUE_JSON_DEPTH - 1
+"""The most levels of the data of a declared error: `ERROR_DATA_DEPTH_LIMIT` of the core (core/src/core/task/error.rs). The
+stored error object is one of the `MAX_VALUE_JSON_DEPTH` levels, and the core stores no deeper data."""
+
+
+# SAFETY: `value` is a user value of any type: the native encoder checks its type and returns `Err(TypeCannotCrossWire)` for a type that has no wire form.
 def encode_value(value: object) -> Ok[bytes] | Err[EncodeFailure]:
     """Encode a supported Python value into strict canonical UTF-8 JSON bytes.
 
@@ -418,19 +441,20 @@ def encode_value_up_to(text_limit: int | None, value: object) -> Ok[bytes] | Err
 
 
 # SAFETY: `value` is a value of the user of any type, as in `encode_value`: the walk checks the type of each part.
-def encode_in_pieces(value: object, work: WalkWork) -> Pieces[Ok[bytes] | Err[EncodeFailure]]:
-    """`encode_value_up_to` in pieces, with the limit of `work`. The write of the JSON text of the whole value is one piece."""
+def encode_in_pieces(value: object, work: WalkWork, *, depth: int = 0) -> Pieces[Ok[bytes] | Err[EncodeFailure]]:
+    """`encode_value_up_to` in ~5 ms pieces, with the limit of `work`.
+
+    `depth`: the arrays and objects that the stored form puts around the value."""
     if isinstance(value, EncodedValue):
-        return Ok(value.text.encode('utf-8'))
-    native = yield from native_in_pieces(value, work)
-    if isinstance(native, Err):
-        return native
-    try:
-        return Ok(_core.encode_user_value(native.value))
-    except OverflowError:
-        return Err(AboveStoredMaximum(STORED_VALUE_MAXIMUM))
-    except (TypeError, ValueError) as err:
-        return Err(CoreRefusedValue(str(err), path=_place_of_a_text_that_is_not_utf8(value)))
+        raw = value.text.encode('utf-8')
+        if work.limit is not None and len(raw) > work.limit:
+            return Err(TextAboveLimit(work.limit))
+        if len(raw) > STORED_VALUE_MAXIMUM:
+            return Err(AboveStoredMaximum(STORED_VALUE_MAXIMUM))
+        return Ok(raw)
+    from horsies.core.codec_plan import encode_any_bytes_in_pieces
+
+    return (yield from encode_any_bytes_in_pieces(value, limit=work.limit, depth=depth))
 
 
 _SURROGATE: Final[re.Pattern[str]] = re.compile('[\ud800-\udfff]')
@@ -720,7 +744,7 @@ def _workflow_run_ref_to_json(
 # SAFETY: `value` is a user value of any type: the function checks its type with `isinstance` and returns `Err(TypeCannotCrossWire)` for a type that has no wire form.
 def _compound_in_pieces(value: object, work: WalkWork, *, depth: int) -> EncodeWalk:
     if isinstance(value, enum.Enum):
-        return (yield from native_in_pieces(value.value, work, depth=depth + 1))
+        return (yield from native_in_pieces(value.value, work, depth=depth))  # an enum member is its value: it adds no level
     if isinstance(value, (TaskRunId, WorkflowRunId, QuarantineId, WorkerId, ChildProcessIncidentId, FeedPosition, ChangeToken, PageCursor)):
         return Ok(value.to_text())
     if depth >= MAX_ENCODE_DEPTH:
@@ -784,7 +808,7 @@ _RUN_END_REASON_TYPES: Final = (
     NodeSkipped,
     Cancelled,
     DeadlinePassed,
-    ChildStepReleased,
+    ChildStepKeptRunning,
     BuiltInFailure,
     EndJoinNotMet,
     FailedOutcomeReturned,
@@ -800,11 +824,22 @@ def _not_completed_to_json(reason: object, *, depth: int) -> Ok[object] | Err[En
     return _known_not_completed_to_json(known, depth=depth)
 
 
+def _utc_iso_or_err(value: datetime) -> Ok[str] | Err[EncodeFailure]:
+    if value.tzinfo is None or value.utcoffset() is None:
+        return Err(DatetimeNotTimezoneAware())
+    try:
+        in_utc = value.astimezone(timezone.utc)
+    except OverflowError:
+        return Err(DatetimeOutsideUtcYears())
+    return Ok(in_utc.isoformat())
+
+
 def _known_not_completed_to_json(reason: RunEndReason, *, depth: int) -> Ok[object] | Err[EncodeFailure]:
+    _ = depth
     if isinstance(reason, NodeSkipped):
         return Ok({'kind': 'skipped', 'code': 'NODE_SKIPPED', 'node_id': reason.node})
     if isinstance(reason, Cancelled):
-        ended_at = to_json_native(reason.ended_at, depth=depth)
+        ended_at = _utc_iso_or_err(reason.ended_at)
         if isinstance(ended_at, Err):
             return ended_at
         return Ok(
@@ -817,7 +852,7 @@ def _known_not_completed_to_json(reason: RunEndReason, *, depth: int) -> Ok[obje
             }
         )
     if isinstance(reason, DeadlinePassed):
-        ended_at = to_json_native(reason.ended_at, depth=depth)
+        ended_at = _utc_iso_or_err(reason.ended_at)
         if isinstance(ended_at, Err):
             return ended_at
         return Ok(
@@ -829,20 +864,20 @@ def _known_not_completed_to_json(reason: RunEndReason, *, depth: int) -> Ok[obje
                 'deadline_cause': reason.code.value,
             }
         )
-    if isinstance(reason, ChildStepReleased):
-        released_at = to_json_native(reason.released_at, depth=depth)
-        if isinstance(released_at, Err):
-            return released_at
+    if isinstance(reason, ChildStepKeptRunning):
+        parent_ended_at = _utc_iso_or_err(reason.parent_ended_at)
+        if isinstance(parent_ended_at, Err):
+            return parent_ended_at
         return Ok(
             {
-                'kind': 'released',
-                'code': 'CHILD_STEP_RELEASED',
+                'kind': 'kept_running',
+                'code': 'CHILD_STEP_KEPT_RUNNING',
                 'child_run': str(reason.child._uuid),
-                'released_at': released_at.value,
+                'parent_ended_at': parent_ended_at.value,
             }
         )
     if isinstance(reason, BuiltInFailure):
-        ended_at = to_json_native(reason.ended_at, depth=depth)
+        ended_at = _utc_iso_or_err(reason.ended_at)
         if isinstance(ended_at, Err):
             return ended_at
         return Ok(
@@ -855,7 +890,7 @@ def _known_not_completed_to_json(reason: RunEndReason, *, depth: int) -> Ok[obje
             }
         )
     if isinstance(reason, EndJoinNotMet):
-        ended_at = to_json_native(reason.ended_at, depth=depth)
+        ended_at = _utc_iso_or_err(reason.ended_at)
         if isinstance(ended_at, Err):
             return ended_at
         return Ok(
@@ -870,7 +905,7 @@ def _known_not_completed_to_json(reason: RunEndReason, *, depth: int) -> Ok[obje
                 'ended_at': ended_at.value,
             }
         )
-    ended_at = to_json_native(reason.ended_at, depth=depth)
+    ended_at = _utc_iso_or_err(reason.ended_at)
     if isinstance(ended_at, Err):
         return ended_at
     return Ok(
@@ -887,14 +922,13 @@ def _known_not_completed_to_json(reason: RunEndReason, *, depth: int) -> Ok[obje
 def parse_json_bytes(raw: bytes) -> Ok[object] | Err[BytesNotJson]:
     """Parse UTF-8 JSON bytes into Python primitives.
 
-    `Err`: bytes that are not UTF-8, a text that is not JSON, and an integer above the digit limit of Python
-    (`sys.get_int_max_str_digits`), which are all a `ValueError`; and a text that nests too deep for the parser."""
-    try:
-        return Ok(json.loads(raw.decode('utf-8')))
-    except UnicodeDecodeError as err:
-        return Err(BytesNotJson(f'byte {err.start} does not start a valid UTF-8 sequence'))
-    except (ValueError, RecursionError) as err:
-        return Err(BytesNotJson(str(err)))
+    `Err`: bytes that are not UTF-8, a text that is not JSON, an integer above the digit limit of Python
+    (`sys.get_int_max_str_digits`), or nesting beyond `MAX_STORED_JSON_DEPTH`."""
+    ok, payload = _core.parse_json_bytes(raw)
+    if ok:
+        return Ok(payload)
+    # SAFETY: `_core.parse_json_bytes` returns `(False, detail_str)` when `ok` is `False`.
+    return Err(BytesNotJson(cast('str', payload)))
 
 
 # SAFETY: the function reads only the class name of the value, for an error message.
@@ -902,7 +936,7 @@ def _found(value: object) -> str:
     return type(value).__name__
 
 
-# SAFETY: `target_type` is a Python type expression (class, alias, generic, `Annotated`, union): the standard library has no type for it, and the function reads it only through `get_origin`, `get_args` and `isinstance` checks. The bytes are parsed to JSON and decoded by `decode_parsed`.
+# SAFETY: `target_type` is a Python type expression (class, alias, generic, `Annotated`, union): the standard library has no type for it, and the native compiled plan reads it directly from bytes.
 def decode_bytes(
     raw: bytes,
     target_type: object,
@@ -914,45 +948,26 @@ def decode_bytes(
     Failure: `Err(DecodeFailure)` names why the bytes do not fit the type. A target type that the codec cannot
     decode at all is a `HorsiesDefect` (registration checks every declared type with `check_wire_type`).
     """
-    return at_once(decode_in_pieces(raw, target_type, WalkWork(limit=None), error_map=error_map), None)
+    from horsies.core.codec_plan import decode_typed_bytes
+
+    try:
+        return decode_typed_bytes(raw, target_type, error_map=error_map)
+    except RecursionError:
+        return Err(ValueRefused('value', 'the value nests too deep for the stack of this thread'))
 
 
 # SAFETY: `target_type` is a Python type expression, as in `decode_bytes`; the value that comes out has that type, which is known only at run time.
 def decode_in_pieces(
     raw: bytes, target_type: object, work: WalkWork, *, error_map: Mapping[str, type] | None = None
 ) -> _ReadWalk:
-    """`decode_bytes` in pieces (`WalkWork`). The parse of the JSON text is one piece, and so is the check of a pydantic model."""
-    unwrapped = unwrap_type(target_type)
-    if unwrapped is EncodedValue:
-        try:
-            text = raw.decode('utf-8')
-        except UnicodeDecodeError as err:
-            return Err(TextNotUtf8(err.start))
-        return Ok(EncodedValue(text=text, size_bytes=len(raw)))
-    parsed = parse_json_bytes(raw)
-    if isinstance(parsed, Err):
-        return parsed
+    """`decode_bytes` in ~5 ms pieces (`WalkWork`)."""
+    _ = work
+    from horsies.core.codec_plan import decode_typed_bytes_in_pieces
+
     try:
-        reader = _reader_of(unwrapped)
-        value = parsed.value
-        decoded = (
-            (yield from reader.in_pieces(value, error_map, work)) if isinstance(reader, _PausingReader) else reader(value, error_map)
-        )
+        return (yield from decode_typed_bytes_in_pieces(raw, target_type, error_map=error_map))
     except RecursionError:
         return Err(ValueRefused('value', 'the value nests too deep for the stack of this thread'))
-    if isinstance(decoded, Ok):
-        _keep_text_of_hook_input(decoded.value, raw)
-    return decoded
-
-
-# SAFETY: `value` is a decoded value of any type: the function reads its class and changes only the input of an end hook.
-def _keep_text_of_hook_input(value: object, text: bytes) -> None:
-    """Keeps with the input of an end hook the JSON text that it was read from. horsies writes that form itself, and a new
-    segment of a run carries it on (`stored_text_of_hook_input`)."""
-    from horsies._context import RunEndHookInput, StepEndHookInput
-
-    if isinstance(value, (RunEndHookInput, StepEndHookInput)):
-        value._stored_text = text
 
 
 # SAFETY: `value` is a value that a caller gives, of any type: the function reads its class.
@@ -964,7 +979,7 @@ def stored_text_of_hook_input(value: object) -> bytes | None:
     return value._stored_text if isinstance(value, (RunEndHookInput, StepEndHookInput)) else None
 
 
-# SAFETY: `value` is parsed JSON of unknown shape and `target_type` is a Python type expression, which the standard library has no type for: the reader of the type checks the value before it uses a part of it.
+# SAFETY: `value` is parsed JSON of unknown shape and `target_type` is a Python type expression, which the standard library has no type for: the native compiled plan checks the value before it uses a part of it.
 def decode_parsed(
     value: object,
     target_type: object,
@@ -972,7 +987,12 @@ def decode_parsed(
     error_map: Mapping[str, type] | None = None,
 ) -> Ok[object] | Err[DecodeFailure]:
     """Decode an already-parsed JSON value into `target_type`."""
-    return _reader_of(target_type)(value, error_map)
+    from horsies.core.codec_plan import decode_typed_parsed
+
+    try:
+        return decode_typed_parsed(value, target_type, error_map=error_map)
+    except RecursionError:
+        return Err(ValueRefused('value', 'the value nests too deep for the stack of this thread'))
 
 
 # --- Readers: a reader is made once for a declared type, and then reads each value with no look at the type expression
@@ -1392,7 +1412,7 @@ def _try_decode_graph_outcome_union(
     error_map: Mapping[str, type] | None,
 ) -> Ok[object] | Err[DecodeFailure] | _Sentinel:
     """The outcome of a graph node in its wire form, when `members` is a union of outcomes. A union of the author whose
-    member has its own `kind` field (`'err'`, `'released'`, `'cancelled'`) is decoded as any other union."""
+    member has its own `kind` field (`'err'`, `'kept_running'`, `'cancelled'`) is decoded as any other union."""
     kind = d.get('kind')
     if not isinstance(kind, str) or not _is_outcome_union(members):
         return _NOT_HANDLED
@@ -1454,9 +1474,9 @@ def _try_decode_graph_outcome_union(
                 if reason is not None and not _has_not_completed_member(members, type(reason)):
                     return _NOT_HANDLED
             return result
-        case 'released':
-            decoded = _decode_released_node_outcome(d)
-            if not _has_not_completed_member(members, ChildStepReleased):
+        case 'kept_running':
+            decoded = _decode_kept_running_node_outcome(d)
+            if not _has_not_completed_member(members, ChildStepKeptRunning):
                 return _NOT_HANDLED
             return Ok(decoded)
         case _:
@@ -1464,25 +1484,25 @@ def _try_decode_graph_outcome_union(
 
 
 # SAFETY: `d` is a JSON object from the core with fixed keys: each key is read with `.get` and checked with `isinstance` before use.
-def _decode_released_node_outcome(d: dict[str, object]) -> NotCompleted[ChildStepReleased]:
+def _decode_kept_running_node_outcome(d: dict[str, object]) -> NotCompleted[ChildStepKeptRunning]:
     child_text = d.get('child_run')
     if not isinstance(child_text, str):
         raise HorsiesDefect(
             'graph.node_outcome',
-            "core fact missing: the 'released' graph node outcome carries no child run id",
+            "core fact missing: the 'kept_running' graph node outcome carries no child run id",
         )
-    released_at = _optional_instant(d.get('released_at'), 'graph.node_outcome')
-    if released_at is None:
+    parent_ended_at = _optional_instant(d.get('parent_ended_at'), 'graph.node_outcome')
+    if parent_ended_at is None:
         raise HorsiesDefect(
             'graph.node_outcome',
-            "core fact missing: the 'released' graph node outcome carries no released_at instant",
+            "core fact missing: the 'kept_running' graph node outcome carries no parent_ended_at instant",
         )
     return NotCompleted(
-        ChildStepReleased(
+        ChildStepKeptRunning(
             child=WorkflowRunId._from_uuid(uuid.UUID(child_text)),
-            released_at=released_at,
+            parent_ended_at=parent_ended_at,
             subject=_END_SUBJECT,
-            detail='the parent run ended and released the child run of this step',
+            detail='the parent run ended and the child run of this step kept running',
         )
     )
 
@@ -1829,14 +1849,31 @@ def model_problems(err: ValueError, models: Sequence[type[object]], value: objec
 def _declared_place(declared: object, loc: Sequence[object], value: object) -> str:
     """The place `loc` of a pydantic problem, as far as `declared` names it: a field by its name, an item by its position, an
     entry of a mapping by its position in `value`. It ends at the first part that the type does not declare."""
-    place, below, held = '', declared, value
+    return place_in_record(declared, loc, value).place
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class PlaceInRecord:
+    """A place in a value (`path_under`), and the name of the record class that has it: the last one on the way. `record` is
+    empty when no record is on the way."""
+
+    place: str
+    record: str
+
+
+# SAFETY: as in `_declared_place`.
+def place_in_record(declared: object, loc: Sequence[object], value: object) -> PlaceInRecord:
+    """The place `loc` of a part of `value`, as far as `declared` names it, with its record (`PlaceInRecord`). Pure."""
+    place, record, below, held = '', '', declared, value
     for part in loc:
         step = _declared_step(below, part, held)
         if step is None:
             break
+        if is_record_class(type(held)):
+            record = type(held).__name__
         name, below, held = step
         place = path_under(place, name) if place else name
-    return place
+    return PlaceInRecord(place, record)
 
 
 # SAFETY: as in `_declared_place`; the answer holds the name of the part in a path, its declared type and its value (`None`: not known).
@@ -2599,26 +2636,26 @@ def _decode_step_end_hook_input(
     end_cause = d.get('end_cause')
     end_kind = _step_end_kind_from_hook(step_state, end_cause)
     ended_at = _required_hook_instant(d, 'StepEndHookInput')
-    if step_state == 'RELEASED':
+    if step_state == 'KEPT_RUNNING':
         work = d.get('work')
         if not isinstance(work, dict):
             raise HorsiesDefect(
-                'StepEndHookInput', "core fact missing: the hook input of a RELEASED step carries no 'work' member"
+                'StepEndHookInput', "core fact missing: the hook input of a KEPT_RUNNING step carries no 'work' member"
             )
         # SAFETY: `isinstance(work, dict)` above; the key read next is checked with `isinstance`.
         child_id_str = cast('dict[str, object]', work).get('id')
         if not isinstance(child_id_str, str):
             raise HorsiesDefect(
                 'StepEndHookInput',
-                "core fact missing: the hook input of a RELEASED step carries no child run id in its 'work' member",
+                "core fact missing: the hook input of a KEPT_RUNNING step carries no child run id in its 'work' member",
             )
         child_id = WorkflowRunId._from_uuid(uuid.UUID(child_id_str))
         end_val: object = NotCompleted(
-            ChildStepReleased(
+            ChildStepKeptRunning(
                 child=child_id,
-                released_at=ended_at,
+                parent_ended_at=ended_at,
                 subject=_END_SUBJECT,
-                detail='the parent run ended and released the child run of this step',
+                detail='the parent run ended and the child run of this step kept running',
             )
         )
     else:
@@ -2636,7 +2673,7 @@ def _decode_step_end_hook_input(
     return Ok(
         StepEndHookInput[Any, Any, Any](
             # SAFETY: the generic parameters of `StepEndHookInput` are the declared types of the step, which exist only at run time; the end value was decoded for them.
-            run=run_id, step=step_seq, input=decoded_input.value, end=cast('Any', end_val), end_kind=end_kind
+            run_id=run_id, step=step_seq, input=decoded_input.value, end=cast('Any', end_val), end_kind=end_kind
         )
     )
 
@@ -2651,8 +2688,8 @@ def _step_end_kind_from_hook(step_state: str, end_cause: object) -> StepEndKind:
     match (step_state, cause):
         case ('SUCCEEDED', _):
             return StepEndKind.COMPLETED
-        case ('RELEASED', _):
-            return StepEndKind.CHILD_RELEASED
+        case ('KEPT_RUNNING', _):
+            return StepEndKind.CHILD_KEPT_RUNNING
         case ('FAILED' | 'CANCELLED', 'DEADLINE'):
             return StepEndKind.DEADLINE_PASSED
         case ('CANCELLED', _) | ('FAILED', 'CANCEL'):
@@ -2867,7 +2904,7 @@ def declared_error_payload_in_pieces(
     code = error_code_of(cls)
     if code is None:
         raise HorsiesDefect('codec.error_payload', f'Err value of type {cls.__name__} is not decorated with @horsies.error')
-    data_bytes = yield from encode_in_pieces(err_obj, work)
+    data_bytes = yield from encode_in_pieces(err_obj, work, depth=MAX_VALUE_JSON_DEPTH - ERROR_DATA_DEPTH_LIMIT)
     if isinstance(data_bytes, Err):
         return data_bytes
     raw_message = getattr(err_obj, 'message', None)
@@ -2901,9 +2938,9 @@ def _reason_extra_data_text(reason: object) -> str | None:
         )
     if isinstance(reason, NodeSkipped):
         return json.dumps({'node': reason.node}, separators=(',', ':'), sort_keys=True)
-    if isinstance(reason, ChildStepReleased):
+    if isinstance(reason, ChildStepKeptRunning):
         return json.dumps(
-            {'child': str(reason.child), 'released_at_micros': _epoch_micros(reason.released_at)},
+            {'child': str(reason.child), 'parent_ended_at_micros': _epoch_micros(reason.parent_ended_at)},
             separators=(',', ':'),
             sort_keys=True,
         )
@@ -3308,9 +3345,17 @@ def _cannot_cross_wire(part: object) -> str | None:
         if key_type is not str and key_type is not Any and key_type is not object:
             return f'JSON object keys must be str, not {key_type!r}'
         return None
+    if origin is tuple and any(_is_unpacked(arg) for arg in get_args(part)):
+        return f'type {part!r} has an unpacked part, so its items have no fixed types; use `tuple[T, ...]`, a list, or one type for each item'
     if _is_pydantic_model_class(part):
         return _field_not_read_back(part)
     return None if _is_scalar_wire_type(part) or _is_compound_wire_type(part) else f'type {part!r} cannot cross the wire'
+
+
+# SAFETY: `arg` is a type argument, which the standard library has no type for: the function reads its typing form only.
+def _is_unpacked(arg: object) -> bool:
+    """Whether `arg` is an unpacked type in the arguments of another one (`*tuple[int, ...]`)."""
+    return isinstance(arg, types.GenericAlias) and arg.__unpacked__
 
 
 def _field_not_read_back(model: type[_PydanticModel]) -> str | None:
@@ -3389,7 +3434,7 @@ _SCALAR_WIRE_TYPES: Final[tuple[object, ...]] = (
     EndJoinNotMet,
     NodeSkipped,
     NodeNotEnded,
-    ChildStepReleased,
+    ChildStepKeptRunning,
 )
 """The declared types that the codec writes and reads as one value: `wire_type_parts` looks at none of their fields."""
 
@@ -3679,3 +3724,55 @@ class ValueCodecBridgeAdapter:
             log_codec_failure('decode', ctx, error)
             raise
         return decoded
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class CodecPlanSupport:
+    """Package-internal hooks from `codec` consumed once by `codec_plan` to build native `_core.TypePlan`s."""
+
+    decode_graph_outcome_union: Callable[[dict[str, object], tuple[object, ...], Mapping[str, type] | None], Ok[object] | Err[DecodeFailure] | None]
+    refusal_of_class: Callable[[ValueError, type[object], object], str]
+    encode_not_completed: Callable[..., Ok[object] | Err[EncodeFailure]]
+    hook_input_reader: Callable[[type[object], tuple[object, ...]], _Reader | None]
+    unsupported_reader: Callable[[object], _Reader]
+    reader_of: Callable[[object], _Reader]
+    types_of_fields: Callable[[type[object], tuple[object, ...]], _TypesOfFields]
+    is_literal: Callable[[object], bool]
+    model_reader_cls: type[_ModelReader]
+    is_outcome_union: Callable[[tuple[object, ...]], bool]
+    union_forms_of: Callable[[tuple[object, ...]], _UnionForms]
+    is_pydantic_model_class: Callable[[object], TypeIs[type[_PydanticModel]]]
+    place_of_non_utf8: Callable[[object], str]
+
+
+# SAFETY: `raw_obj` is a parsed JSON object dict handed from the Rust decoder for graph outcome union decoding.
+def _decode_graph_outcome_or_none(
+    raw_obj: dict[str, object],
+    members: tuple[object, ...],
+    error_map: Mapping[str, type] | None,
+) -> Ok[object] | Err[DecodeFailure] | None:
+    res = _try_decode_graph_outcome_union(raw_obj, members, error_map=error_map)
+    return None if isinstance(res, _Sentinel) else res
+
+
+def _encode_not_completed_at_depth(reason: RunEndReason, depth: int) -> Ok[object] | Err[EncodeFailure]:
+    return _not_completed_to_json(reason, depth=depth)
+
+
+def codec_plan_support() -> CodecPlanSupport:
+    """Return the package-internal codec hooks for compiling native `_core.TypePlan`s."""
+    return CodecPlanSupport(
+        decode_graph_outcome_union=_decode_graph_outcome_or_none,
+        refusal_of_class=_refusal_of_a_class,
+        encode_not_completed=_encode_not_completed_at_depth,
+        hook_input_reader=_hook_input_reader,
+        unsupported_reader=_unsupported_reader,
+        reader_of=_reader_of,
+        types_of_fields=_types_of_fields,
+        is_literal=_is_literal,
+        model_reader_cls=_ModelReader,
+        is_outcome_union=_is_outcome_union,
+        union_forms_of=_UnionForms.of,
+        is_pydantic_model_class=_is_pydantic_model_class,
+        place_of_non_utf8=_place_of_a_text_that_is_not_utf8,
+    )

@@ -268,7 +268,7 @@ pub enum ChildAtParentEnd {
     /// Cancel the open child workflow when the parent ends (default for graphs).
     #[default]
     Cancel,
-    /// Release the child workflow to finish independently.
+    /// The child workflow keeps running and ends by itself.
     KeepRunning,
 }
 

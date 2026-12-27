@@ -41,7 +41,7 @@ async fn runs_at(suite: &Suite, role: LimitRole) -> Vec<String> {
         .must("list the runs of the key");
     page.items
         .iter()
-        .map(|item| item.run().to_string())
+        .map(|item| item.run_id().to_string())
         .collect()
 }
 

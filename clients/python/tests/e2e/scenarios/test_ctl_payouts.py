@@ -168,10 +168,10 @@ async def check_cancelled_children(app: horsies.AsyncHorsies, prog: Program, bat
     step = await app.step(batch.root, CHILD_STEP_NUMBER['keep'], prog.child_definition(batch.form))
     assert isinstance(step, horsies.Found), step
     released = step.value.facts
-    assert isinstance(released, horsies.StepReleased), f'{batch.label} keep: {released}'
+    assert isinstance(released, horsies.StepKeptRunning), f'{batch.label} keep: {released}'
     assert released.child == keep.id, f'{batch.label}: released {released.child}, the keep child is {keep.id}'
     events = await inv.history(app, batch.root)
-    release_events = inv.events_of(events, horsies.ChildStepReleasedEvent)
+    release_events = inv.events_of(events, horsies.ChildStepKeptRunningEvent)
     assert [(e.step, e.child) for e in release_events] == [(CHILD_STEP_NUMBER['keep'], keep.id)], (
         f'{batch.label}: release events {release_events}'
     )
@@ -191,7 +191,7 @@ async def check_paused_batch(app: horsies.AsyncHorsies, url: str, batch: Batch) 
     pause_cycle = [horsies.StateChangeCause.PAUSED_BY_OPERATOR, horsies.StateChangeCause.RESUMED_BY_OPERATOR]
     causes = await inv.state_causes(app, batch.root)
     assert [c for c in causes if c in pause_cycle] == pause_cycle, f'{batch.label}: {causes}'
-    assert not inv.events_of(await inv.history(app, batch.root), horsies.ChildStepReleasedEvent)
+    assert not inv.events_of(await inv.history(app, batch.root), horsies.ChildStepKeptRunningEvent)
     close_starts = ledger.start_times(url, 'close')
     for role, child in batch.children.items():
         done = await wait_end(app, child)
@@ -212,7 +212,7 @@ async def check_lineage(app: horsies.AsyncHorsies, prog: Program, batch: Batch) 
     for role, child in batch.children.items():
         found = await app.step(batch.root, CHILD_STEP_NUMBER[role], prog.child_definition(batch.form))
         assert isinstance(found, horsies.Found), found
-        await inv.check_origin(app, child, horsies.SentByRun(run=batch.root.id, step=found.value.facts.number))
+        await inv.check_origin(app, child, horsies.SentByRun(run_id=batch.root.id, step=found.value.facts.number))
 
 
 async def check_payout_steps_match_effects(app: horsies.AsyncHorsies, prog: Program, url: str, batch: Batch) -> None:
@@ -378,7 +378,7 @@ async def test_ctl_03_durable_parents_with_every_kind_of_child_failed_by_the_ope
             events = await inv.history(app, batch.root)
             ending = [
                 i for i, (_, e) in enumerate(events)
-                if isinstance(e, horsies.WorkflowRunStateChangedEvent) and e.run == batch.root.id
+                if isinstance(e, horsies.WorkflowRunStateChangedEvent) and e.run_id == batch.root.id
                 and e.cause in (horsies.StateChangeCause.ENDING_BY_OPERATOR_FAIL, horsies.StateChangeCause.ENDING_BY_DEADLINE)
             ]
             ended = [i for i, (_, e) in enumerate(events) if isinstance(e, horsies.WorkflowRunEndedEvent)]

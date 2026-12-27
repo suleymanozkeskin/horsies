@@ -79,7 +79,7 @@ fn every_set_holds_each_transient_and_each_deploy_code() {
 }
 
 #[test]
-fn every_read_of_a_run_holds_the_three_absences_and_the_other_definition() {
+fn every_read_of_a_run_holds_the_four_absences_and_the_other_definition() {
     for (name, set) in every_set() {
         if name == "WaitReply" {
             continue;
@@ -88,6 +88,7 @@ fn every_read_of_a_run_holds_the_three_absences_and_the_other_definition() {
         for code in [
             RefusalCode::RunNotFound,
             RefusalCode::RunDroppedByRetention,
+            RefusalCode::RunDroppedOutsideRetention,
             RefusalCode::RunNotFoundMayStillCommit,
         ] {
             assert!(held.contains(&code), "{name} lacks {code:?}");
@@ -102,9 +103,10 @@ fn every_read_of_a_run_holds_the_three_absences_and_the_other_definition() {
 }
 
 #[test]
-fn the_reply_wait_holds_the_retention_drop_but_no_other_absence() {
+fn the_reply_wait_holds_the_two_drops_but_no_other_absence() {
     let held = codes_of(WaitReply::REFUSALS);
     assert!(held.contains(&RefusalCode::RunDroppedByRetention));
+    assert!(held.contains(&RefusalCode::RunDroppedOutsideRetention));
     assert!(!held.contains(&RefusalCode::RunNotFound));
     assert!(!held.contains(&RefusalCode::RunNotFoundMayStillCommit));
     assert!(held.contains(&RefusalCode::ValueErased));

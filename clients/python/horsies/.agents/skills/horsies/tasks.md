@@ -58,7 +58,7 @@ Rules of a definition:
   A body that raises ends the attempt with `UNHANDLED_EXCEPTION`. The attempt retries only when the retry policy lists that code.
 - A returned value belongs to horsies until the end of the run is stored. Other code must not change it: a large value is encoded in pieces, and other code of the process runs between them. Return a copy when other code keeps the object.
 - A declared error is a subclass of `horsies.Error` with a `code=` keyword and typed fields. It is a frozen dataclass.
-  The code starts with `A-Z` and then uses `A-Z`, `0-9` and `_` (1 to 64 bytes). It is not a `BuiltInCode`, `WORKFLOW_STOPPED`, an `OutcomeKind`, or a reason name or `ReasonCode` (`ERROR_CODE_RESERVED`). Never mark the class `@final`.
+  The code starts with `A-Z` and then uses `A-Z`, `0-9` and `_` (1 to 64 bytes). It is not a `BuiltInCode`, `WORKFLOW_STOPPED`, another end code of a run (such as `CANCELLED_BY_RUN`), an `OutcomeKind`, or a reason name or `ReasonCode` (`ERROR_CODE_RESERVED`). Never mark the class `@final`.
   `error.code` tells the code of the instance. Give no field the name `code` or `passed_up`: `check` refuses it (`ERROR_DATA_MEMBER_RESERVED`).
 - Required arguments: the name, `execution` and `timeout` (1 s to 49.7 days).
   Defaults: `queue=Queue.DEFAULT`, `retry=Retry.none()` (at most one attempt), retention from `Definitions` (7 days), `cancel_grace` 5 s.
@@ -67,6 +67,7 @@ Rules of a definition:
 - Wire types: `None`, `bool`, `int`, `float`, `str`, `bytes`, `UUID`, aware `datetime`, `date`, `time`, `Decimal`, `timedelta`,
   enums, `Literal`, lists, tuples, sets, `dict[str, ...]`, dataclasses, `TypedDict` types, pydantic models, unions of these, run ids and run refs.
   A type that cannot cross the wire is refused at `create` (`TYPE_CANNOT_CROSS_WIRE`). A value that does not fit the input type is refused at the call, before any write: `NotSent(InvalidCall)` with `INPUT_REFUSED`.
+- A value must read back equal. A class whose `__post_init__`, validator or own `__init__` changes a field again at each read is refused, and so is a set field with `init=False`: a returned value ends the attempt with `RESULT_DOES_NOT_READ_BACK`, and a call answers `INPUT_REFUSED`.
 - Change a stored type with care. Add a field with a default, and deploy the workers before the producers: a build refuses a stored value that has a field its type does not have, and the run then ends `STORED_INPUT_UNREADABLE`.
   To remove, rename or retype a field, declare a new task name or a new workflow version, and keep the old one until its runs have ended.
 
@@ -112,6 +113,7 @@ async def render_report(attempt: AsyncAttempt, input: ChargeInput) -> TaskResult
 - An `async def` body waits for a stop request with `await attempt.wait_stop_request()`. To sleep (a `Retry-After`) and wake at a stop: `await asyncio.wait_for(attempt.wait_stop_request(), seconds)`, where `TimeoutError` means that no stop came. horsies cancels a wait that is open when the body returns. A `def` body sleeps in short parts and reads `attempt.stop_request()` between them. At a drain no grace runs: the worker waits for the body up to `shutdown_wait_limit`.
 - Shared thread: a `def` body cannot be cancelled in place. It takes no `cancel_grace` (`CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`).
 - An attempt over its `timeout` ends with `TASK_TIMEOUT`, or with `TASK_STUCK` when the body does not stop and horsies kills its child process.
+- A body that returned, and whose result horsies could not encode and send in time, ends `TASK_STUCK_AFTER_RETURN`. No timeout code retries it: name this code only for a body that can run twice.
 - Isolated: the process is the boundary. `cancel_grace` after a cancel it is killed (`KILL_AFTER_GRACE`, the default),
   or it is left to the body (`LEAVE_TO_BODY`): the body checks `attempt.stop_request()` in its loop, or waits with `attempt.wait_stop_request()`. `check` lists a body that never does (`STOP_REQUEST_NOT_READ`, a finding). Its timeout is a stop request too: a body that goes on is killed after `cancel_grace` (5 s with `LEAVE_TO_BODY`).
 - Every `async def` body awaits the asyncio tasks and the `asyncio.to_thread` calls that it starts. The attempt ends only after they have ended.
@@ -141,7 +143,7 @@ STEADY = Retry.fixed(max_attempts=3, delay=timedelta(seconds=5), on=(CardDecline
 - `max_attempts` counts every attempt (2 to 32,767). The delay before attempt `n` is `min(base * 2^(n-2), max_delay)`, moved by up to `jitter_pct` percent. The delay never exceeds `max_delay`, with its jitter too.
 - `on` lists declared errors of this task and built-in codes. `PROCESS_LOSS_CODES` are the codes of a lost process that the attempt did not cause. `TIMEOUT_CODES` are `TASK_TIMEOUT` and `TASK_STUCK`: a body that does not stop after its timeout ends with the second one, so write `on=(*TIMEOUT_CODES,)` to retry after every timeout.
 - `UNHANDLED_FAILED_OUTCOME` and `FAILED_OUTCOME_RETURNED` retry only when listed. `UNHANDLED_MAYBE_OUTCOME` never retries: `create` refuses a policy that names it.
-  `create` also refuses `STORED_INPUT_UNREADABLE`, `TASK_RUN_RECORD_UNREADABLE`, `RESULT_TOO_LARGE`, `STEP_INPUT_REFUSED`, `RUN_LIMIT_FULL`, `CHILD_DEPTH_LIMIT_REACHED` and `SIGNAL_WAIT_TIMED_OUT`.
+  `create` also refuses `STORED_INPUT_UNREADABLE`, `TASK_RUN_RECORD_UNREADABLE`, `TASK_RUN_BEGIN_REFUSED`, `RESULT_TOO_LARGE`, `STEP_INPUT_REFUSED`, `RUN_LIMIT_FULL`, `CHILD_DEPTH_LIMIT_REACHED` and `SIGNAL_WAIT_TIMED_OUT`.
 - `attempt.operation_key` is the same in every attempt of a run. Pass it to an outside system as its idempotency key.
 - `attempt.fencing_token` grows with every attempt. Pass it only to a store that refuses a lower token.
 
@@ -181,7 +183,7 @@ The first argument of a body is the attempt. It is `AsyncAttempt` for `async def
 |---|---|
 | `attempt.operation_key` | Same in every attempt of the run. The equality key for outside systems. |
 | `attempt.fencing_token` | Strictly grows per attempt. |
-| `attempt.number`, `attempt.run`, `attempt.worker` | The 1-based attempt number, the run id, the worker id (`WorkerId`, or `RanOnTestRuntime` on the test runtime). |
+| `attempt.number`, `attempt.run_id`, `attempt.worker` | The 1-based attempt number, the run id, the worker id (`WorkerId`, or `RanOnTestRuntime` on the test runtime). |
 | `attempt.origin` | What made this run (`SentByCaller`, `ScheduledFire`, `SentByRun`, `RerunOf`, `EndHookOf`). |
 | `attempt.root_origin` | The origin of the root run of the run tree of this attempt. A rerun starts a new tree: every attempt in it reads `RerunOf` with the direct source of the rerun. |
 | `attempt.app` | The calls that a body may make. They never wait for another run. In a worker child, call only `attempt.app`: a call on the module-level app raises `HorsiesDefect`. The test runtime does not show this. A call that writes commits only while the attempt holds its claim: after that it gives `AttemptLostClaim`, and nothing was written. |

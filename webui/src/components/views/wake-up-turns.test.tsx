@@ -55,6 +55,7 @@ describe('the turns of a run', () => {
     expect(WAKE_UP_ENDS.filter(end => turnOutcome(end) === 'cannot_go_on')).toEqual([
       'DATABASE_STATEMENT_REFUSED',
       'RECORD_UNREADABLE',
+      'RESULT_REFUSED_BY_VALUE_CODEC',
     ]);
   });
 

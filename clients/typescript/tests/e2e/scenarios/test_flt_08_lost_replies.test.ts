@@ -103,7 +103,7 @@ async function listedTaskRuns(app: H.Horsies): Promise<H.TaskRunId[]> {
     assert.equal(row.kind, "TASK", JSON.stringify(row));
 
     if (row.kind === "TASK") {
-      ids.push(row.run);
+      ids.push(row.runId);
     }
   }
 
@@ -126,7 +126,7 @@ async function listedWorkflowRuns(app: H.Horsies): Promise<H.WorkflowRunId[]> {
       assert.equal(row.kind, "WORKFLOW", JSON.stringify(row));
 
       if (row.kind === "WORKFLOW") {
-        ids.set(row.run.toText(), row.run);
+        ids.set(row.runId.toText(), row.runId);
       }
     }
   }

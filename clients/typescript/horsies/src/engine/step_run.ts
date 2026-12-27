@@ -77,7 +77,7 @@ export function endedStepRun(columns: StepRunColumns): StepRun {
     case "NEVER_MAKES_A_RUN":
       return run === undefined ? { kind: "NO_RUN" } : namedRunOfNoRunKind(columns);
     case "MAY_MAKE_A_RUN":
-      return run === undefined ? { kind: "NO_RUN" } : { kind: "RUN", run };
+      return run === undefined ? { kind: "NO_RUN" } : { kind: "RUN", runId: run };
   }
 }
 
@@ -89,7 +89,7 @@ export function openStepRun(columns: StepRunColumns): OpenStepRun {
     case "NEVER_MAKES_A_RUN":
       return run === undefined ? { kind: "NO_RUN" } : namedRunOfNoRunKind(columns);
     case "MAY_MAKE_A_RUN":
-      return run === undefined ? { kind: "NOT_MADE_YET" } : { kind: "RUN", run };
+      return run === undefined ? { kind: "NOT_MADE_YET" } : { kind: "RUN", runId: run };
   }
 }
 
@@ -106,7 +106,7 @@ export function stateWordOfEnd(end: RunEndKind): "SUCCEEDED" | "FAILED" | "CANCE
   }
 }
 
-/** One step row of the core's step read as the facts of its state (open, ended, skipped or released). */
+/** One step row of the core's step read as the facts of its state (open, ended, skipped or kept running). */
 export function decodeStepFacts(item: ReadStepsAnsItemsItem | ReadStepAns): StepFacts {
   const common = {
     number: item.stepSeq,
@@ -141,17 +141,17 @@ export function decodeStepFacts(item: ReadStepsAnsItemsItem | ReadStepAns): Step
       };
     case "SKIPPED":
       return { ...common, state: item.state, text: "SKIPPED" };
-    case "RELEASED":
+    case "KEPT_RUNNING":
       if (item.childWorkflowRunId === null || item.endedAt === null) {
-        throw new HorsiesDefect("app.steps", `the core read the step ${item.stepSeq} in RELEASED and named no child run or release time`);
+        throw new HorsiesDefect("app.steps", `the core read the step ${item.stepSeq} in KEPT_RUNNING and named no child run or no end of the parent run`);
       }
 
       return {
         ...common,
         state: item.state,
         child: makeWorkflowRunIdFromUuid(item.childWorkflowRunId),
-        releasedAt: microsToInstant(item.endedAt),
-        text: "RELEASED",
+        parentEndedAt: microsToInstant(item.endedAt),
+        text: "KEPT_RUNNING",
       };
   }
 }

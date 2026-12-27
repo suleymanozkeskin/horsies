@@ -15,8 +15,8 @@ from typing import TYPE_CHECKING, Final, cast
 from horsies._outcomes import Err, Ok
 from horsies._reasons import HorsiesDefect
 from horsies._runs import EncodedValue
-from horsies.core.codec import encode_value, to_json_native
-from horsies.core.codec_failures import KeyKindNotCanonical, LimitKeyFieldMissing
+from horsies.core.codec import encode_value, parse_json_bytes
+from horsies.core.codec_failures import CoreRefusedValue, KeyKindNotCanonical, LimitKeyFieldMissing
 from horsies.core.input_fields import top_level_fields
 
 if TYPE_CHECKING:
@@ -27,7 +27,7 @@ _KEY_INTEGER_MINIMUM: Final[int] = -(2**63)
 _KEY_INTEGER_MAXIMUM: Final[int] = 2**63 - 1
 
 
-# SAFETY: `input_val` is the caller's input of any type; `top_level_fields` and `to_json_native` read it as the encoder of an input does.
+# SAFETY: `input_val` is the caller's input of any type; `top_level_fields` and `encode_value` read it as the encoder of an input does.
 def limit_key_json(run_limit: KeyedRunLimit, input_val: object, subject: str) -> Ok[bytes] | Err[EncodeFailure]:
     """The plain canonical JSON of the key value of the `INPUT_FIELD` limit `run_limit`: the value of its key field in the
     JSON form of `input_val`, or why the input gives no key. Each path maps that failure as it maps a refused input. Pure.
@@ -55,15 +55,23 @@ def _native_field(input_val: object, field: str) -> Ok[object] | Err[EncodeFailu
     if fields is not None:
         if field not in fields:
             return Err(LimitKeyFieldMissing(field))
-        native = to_json_native(fields[field])
-        return Err(native.error.under(field)) if isinstance(native, Err) else native
-    whole = to_json_native(input_val)
-    if isinstance(whole, Err):
-        return whole
-    native_input = whole.value
+        encoded = encode_value(fields[field])
+        if isinstance(encoded, Err):
+            return Err(encoded.error.under(field))
+        parsed = parse_json_bytes(encoded.value)
+        if isinstance(parsed, Err):
+            return Err(CoreRefusedValue(parsed.error.detail, path=field))
+        return parsed
+    whole_encoded = encode_value(input_val)
+    if isinstance(whole_encoded, Err):
+        return whole_encoded
+    whole_parsed = parse_json_bytes(whole_encoded.value)
+    if isinstance(whole_parsed, Err):
+        return Err(CoreRefusedValue(whole_parsed.error.detail))
+    native_input = whole_parsed.value
     if not isinstance(native_input, dict):
         return Err(LimitKeyFieldMissing(field))
-    # SAFETY: `to_json_native` gives a JSON object as a `dict` with text keys and JSON-native values.
+    # SAFETY: `parse_json_bytes` gives a JSON object as a `dict` with text keys and JSON-native values.
     members = cast('dict[str, object]', native_input)
     return Ok(members[field]) if field in members else Err(LimitKeyFieldMissing(field))
 

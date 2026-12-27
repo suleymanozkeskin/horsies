@@ -7,9 +7,8 @@ its harness. Each folder here holds one patch for the `tests/perf` folder of
 one released tag. The patch makes that harness run on the schema of that
 release. The patch changes the harness only. It changes no product code.
 
-The harness in `crossclient/perf/` is the one of `v0.8.2`. It runs on that
-release from the package index (`crossclient/perf/requirements.txt`), not on
-the client of this checkout, which has another API and another schema.
+The harness in `crossclient/perf/` runs on the 0.9.0 Python client of this
+checkout (`clients/python/`).
 
 The package of the harnesses is `tests` in `v0.7.0` and `crossclient` in the
 current checkout. A path or a module name of the v0.7.0 checkout starts with
@@ -492,12 +491,8 @@ that each constant is defined in the file of its row.
 | `MAX_EVENT_WIRE_BYTES` | `core/src/worker/executor/protocol/bounds.rs` | 8 KiB | The wire form of one event. | No cell: the bounds of the fields of the largest event set it (its comment). |
 | `MAX_TRACE_CARRIER_KEYS` | `core/src/telemetry/trace_carrier.rs` | 8 keys | The keys of a stored trace carrier. Over it, the send stores NULL. | `claim-finish` `tracing`: the PostgreSQL CPU per task with a W3C carrier. The carrier fault test checks the bound. |
 | `MAX_TRACE_CARRIER_BYTES` | `core/src/telemetry/trace_carrier.rs` | 2,048 bytes | The text of a stored trace carrier. Over it, the send stores NULL. | As `MAX_TRACE_CARRIER_KEYS`. |
-| `HANDLER_QUEUE_EVENTS` | `clients/python/horsies/core/worker/handler_child.py` | 10,000 events | The inbox of one handler in the Python handler child. An event that does not fit drops for that handler and counts `horsies.telemetry.handler.dropped`. | `claim-finish` `handler`: handler events dropped = 0 at full drain speed. |
-| `HANDLER_STATISTICS_INTERVAL_SECONDS` | `clients/python/horsies/core/worker/handler_child.py` | 5 s | The time between two `handler_stats` frames. | `claim-finish` `handler` against `tracing`: the children CPU per task. |
-| `HANDLER_DRAIN_S` | `clients/python/horsies/core/worker/handler_child.py` | 2 s | At the stop: the time of the handler threads for the events left in their inboxes. | `claim-finish` `handler` against `tracing`: the worker stop time. |
-| `HANDLER_ERROR_LOG_EVERY` | `clients/python/horsies/core/worker/handler_child.py` | 1,000 failures | One log line per this many failures of a handler, after the first. | No cell: a log volume bound; the handler of the cells does not fail. |
-| `HANDLER_QUEUE_EVENTS` | `core/src/worker/executor/child_host/handlers.rs` | 10,000 events | The inbox of one handler in the Rust handler runtime. | No cell of this harness: its drain runs the Python worker. The Python row sets the value of both. |
-| `HANDLER_STATISTICS_INTERVAL` | `core/src/worker/executor/child_host/handlers.rs` | 5 s | As `HANDLER_STATISTICS_INTERVAL_SECONDS`, in the Rust handler runtime. | As the Rust `HANDLER_QUEUE_EVENTS`. |
-| `HANDLER_DRAIN` | `core/src/worker/executor/child_host/handlers.rs` | 2 s | As `HANDLER_DRAIN_S`, in the Rust handler runtime. | As the Rust `HANDLER_QUEUE_EVENTS`. |
-| `HANDLER_ERROR_LOG_EVERY` | `core/src/worker/executor/child_host/handlers.rs` | 1,000 failures | As the Python row, in the Rust handler runtime. | No cell: a log volume bound. |
-| `ATTEMPT_SPAN_FLUSH_BOUND_S` | `clients/python/horsies/core/telemetry/attempt_span.py` | 1.0 s | The flush of the attempt spans at the stop of a task child. | `claim-finish` `tracing` against `scraped`: the worker stop time. The hung exporter fault test checks the bound. |
+| `HANDLER_QUEUE_EVENTS` | `core/src/worker/executor/child_host/handlers.rs` | 10,000 events | The inbox of one handler in the handler child host. An event that does not fit drops for that handler and counts `horsies.telemetry.handler.dropped`. | `claim-finish` `handler`: handler events dropped = 0 at full drain speed. |
+| `HANDLER_STATISTICS_INTERVAL` | `core/src/worker/executor/child_host/handlers.rs` | 5 s | The time between two `handler_stats` frames. | `claim-finish` `handler` against `tracing`: the children CPU per task. |
+| `HANDLER_DRAIN` | `core/src/worker/executor/child_host/handlers.rs` | 2 s | At the stop: the time of the handler threads for the events left in their inboxes. | `claim-finish` `handler` against `tracing`: the worker stop time. |
+| `HANDLER_ERROR_LOG_EVERY` | `core/src/worker/executor/child_host/handlers.rs` | 1,000 failures | One log line per this many failures of a handler, after the first. | No cell: a log volume bound; the handler of the cells does not fail. |
+| `STOP_FLUSH_BOUND` | `core/src/telemetry/otlp.rs` | 2 s | The flush of the OTLP attempt spans at the stop of a child process. | `claim-finish` `tracing` against `scraped`: the worker stop time. The hung exporter fault test checks the bound. |

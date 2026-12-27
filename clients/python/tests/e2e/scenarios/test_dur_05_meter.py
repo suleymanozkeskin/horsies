@@ -135,7 +135,7 @@ async def test_dur_05_a_meter_rolls_into_a_new_segment_on_version_2_through_a_ki
         run_id_before_roll = run.id
         before_roll = await inv.history(app, run)
         # guarantee: D03p
-        assert before_roll and all(e.run == run_id_before_roll for _, e in before_roll), before_roll
+        assert before_roll and all(e.run_id == run_id_before_roll for _, e in before_roll), before_roll
         # guarantee: D48p
         assert len(inv.events_of(before_roll, horsies.WorkflowRunStartedEvent)) == 1, before_roll
         first.kill_tree()
@@ -164,7 +164,7 @@ async def test_dur_05_a_meter_rolls_into_a_new_segment_on_version_2_through_a_ki
         # history_matches_effects: one roll; no quarantine; the wake-ups that the kill ended name the killed worker.
         events = await inv.history(app, run)
         assert run.id == run_id_before_roll
-        assert events and all(e.run == run.id for _, e in events), events
+        assert events and all(e.run_id == run.id for _, e in events), events
         assert len(inv.events_of(events, horsies.WorkflowRunStartedEvent)) == 1, events
         wake_ups = inv.events_of(events, horsies.WakeUpEndedEvent)
         rolls = [w for w in wake_ups if w.ended_how is horsies.WakeUpEndCode.NEW_SEGMENT]

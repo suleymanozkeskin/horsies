@@ -1376,11 +1376,11 @@ CREATE FUNCTION horsies_workflow_run_quarantines_row_rules(
     LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
     AS $rules$
 BEGIN
-    IF (quarantine_reason BETWEEN 1 AND 23) IS NOT FALSE
+    IF (quarantine_reason BETWEEN 1 AND 25) IS NOT FALSE
     THEN
         RETURN true;
     END IF;
-    IF NOT (quarantine_reason BETWEEN 1 AND 23) THEN
+    IF NOT (quarantine_reason BETWEEN 1 AND 25) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_run_quarantines',
             CONSTRAINT = 'horsies_workflow_run_quarantines_reason_known',
             MESSAGE = 'new row for relation "horsies_workflow_run_quarantines" violates check constraint "horsies_workflow_run_quarantines_reason_known"';
@@ -1889,7 +1889,7 @@ BEGIN
        AND (final_attempt BETWEEN 1 AND 32767 AND claims >= 1) IS NOT FALSE
        AND (began_at <= ended_at AND claimed_at <= began_at) IS NOT FALSE
        AND ((outcome = 1) = (error_code_id IS NULL)) IS NOT FALSE
-       AND (ended_by BETWEEN 1 AND 9) IS NOT FALSE
+       AND (ended_by BETWEEN 1 AND 10) IS NOT FALSE
        AND (ended_how IN (7, 8, 9, 10, 11, 12, 13, 14, 16, 19, 20, 21, 22, 23, 24, 25, 27)) IS NOT FALSE
        AND (error_data IS NULL OR outcome = 2) IS NOT FALSE
        AND (octet_length(error_data) <= 269484032) IS NOT FALSE
@@ -1903,7 +1903,7 @@ BEGIN
        AND (result IS NULL OR outcome = 1) IS NOT FALSE
        AND (octet_length(result) <= 268435456) IS NOT FALSE
        AND ((ended_by NOT IN (3, 4, 6, 7, 8) OR outcome = 3) AND (ended_how IS NULL OR ended_how <> 20 OR ended_by IN (3, 4, 6, 7))) IS NOT FALSE
-       AND (ended_by <> 9 OR (outcome = 2 AND final_attempt IS NULL)) IS NOT FALSE
+       AND (ended_by NOT IN (9, 10) OR (outcome = 2 AND final_attempt IS NULL)) IS NOT FALSE
        AND (ended_by NOT IN (1, 2) OR final_attempt IS NOT NULL) IS NOT FALSE
     THEN
         RETURN true;
@@ -1928,7 +1928,7 @@ BEGIN
             CONSTRAINT = 'horsies_task_run_ends_code_by_outcome',
             MESSAGE = 'new row for relation "horsies_task_run_ends" violates check constraint "horsies_task_run_ends_code_by_outcome"';
     END IF;
-    IF NOT (ended_by BETWEEN 1 AND 9) THEN
+    IF NOT (ended_by BETWEEN 1 AND 10) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_task_run_ends',
             CONSTRAINT = 'horsies_task_run_ends_ended_by_known',
             MESSAGE = 'new row for relation "horsies_task_run_ends" violates check constraint "horsies_task_run_ends_ended_by_known"';
@@ -1998,10 +1998,10 @@ BEGIN
             CONSTRAINT = 'horsies_task_run_ends_stop_ends_cancelled',
             MESSAGE = 'new row for relation "horsies_task_run_ends" violates check constraint "horsies_task_run_ends_stop_ends_cancelled"';
     END IF;
-    IF NOT (ended_by <> 9 OR (outcome = 2 AND final_attempt IS NULL)) THEN
+    IF NOT (ended_by NOT IN (9, 10) OR (outcome = 2 AND final_attempt IS NULL)) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_task_run_ends',
-            CONSTRAINT = 'horsies_task_run_ends_unreadable_never_began',
-            MESSAGE = 'new row for relation "horsies_task_run_ends" violates check constraint "horsies_task_run_ends_unreadable_never_began"';
+            CONSTRAINT = 'horsies_task_run_ends_unbegun_never_began',
+            MESSAGE = 'new row for relation "horsies_task_run_ends" violates check constraint "horsies_task_run_ends_unbegun_never_began"';
     END IF;
     IF NOT (ended_by NOT IN (1, 2) OR final_attempt IS NOT NULL) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_task_run_ends',
@@ -2031,7 +2031,7 @@ ALTER TABLE horsies_task_run_ends
     DROP CONSTRAINT horsies_task_run_ends_result_by_outcome,
     DROP CONSTRAINT horsies_task_run_ends_result_length,
     DROP CONSTRAINT horsies_task_run_ends_stop_ends_cancelled,
-    DROP CONSTRAINT horsies_task_run_ends_unreadable_never_began,
+    DROP CONSTRAINT horsies_task_run_ends_unbegun_never_began,
     DROP CONSTRAINT horsies_task_run_ends_worker_end_names_attempt,
     ADD CONSTRAINT horsies_task_run_ends_row_rules CHECK (horsies_task_run_ends_row_rules(ended_at, claimed_at, began_at, claim_generation, worker_id, error_code_id, exit_value, final_attempt, claims, ended_how, exit_kind, outcome, ended_by, origin, error_message, result, error_data));
 COMMENT ON CONSTRAINT horsies_task_run_ends_row_rules ON horsies_task_run_ends IS
@@ -2310,7 +2310,7 @@ BEGIN
        AND ((state IN (2, 6)) = (pause_reason IS NOT NULL) AND (pause_reason IS NULL OR pause_reason IN (1, 2, 3)) AND (pause_reason IS NULL) = (pause_event_seq IS NULL)) IS NOT FALSE
        AND (pending_version_id IS NULL OR (form = 2 AND pending_version_id <> workflow_version_id AND state IN (1, 2, 3, 6))) IS NOT FALSE
        AND (wake_up_placement IN (1, 2) AND (wake_up_placement = 2 OR (wake_up_suspect_count < 2 AND quarantine_reason IS DISTINCT FROM 4))) IS NOT FALSE
-       AND (((state = 3 AND quarantine_reason IS NOT NULL AND quarantine_reason BETWEEN 1 AND 23) OR (state IN (5, 6) AND quarantine_reason IS NOT NULL AND quarantine_reason IN (4, 7, 9, 17)) OR (state NOT IN (3, 5, 6) AND quarantine_reason IS NULL)) AND (quarantine_reason IS NULL) = (quarantine_detail IS NULL) AND (quarantine_reason IS NULL) = (quarantine_event_seq IS NULL) AND (quarantine_reason IS NULL) = (quarantined_at IS NULL)) IS NOT FALSE
+       AND (((state = 3 AND quarantine_reason IS NOT NULL AND quarantine_reason BETWEEN 1 AND 25) OR (state IN (5, 6) AND quarantine_reason IS NOT NULL AND quarantine_reason IN (4, 7, 9, 17)) OR (state NOT IN (3, 5, 6) AND quarantine_reason IS NULL)) AND (quarantine_reason IS NULL) = (quarantine_detail IS NULL) AND (quarantine_reason IS NULL) = (quarantine_event_seq IS NULL) AND (quarantine_reason IS NULL) = (quarantined_at IS NULL)) IS NOT FALSE
        AND (quarantine_detail IS NULL OR octet_length(quarantine_detail) BETWEEN 1 AND 65536) IS NOT FALSE
        AND (octet_length(result_or_error) <= 269484032) IS NOT FALSE
        AND (run_span_id <> 0) IS NOT FALSE
@@ -2442,7 +2442,7 @@ BEGIN
             CONSTRAINT = 'horsies_workflow_runs_placement',
             MESSAGE = 'new row for relation "horsies_workflow_runs" violates check constraint "horsies_workflow_runs_placement"';
     END IF;
-    IF NOT (((state = 3 AND quarantine_reason IS NOT NULL AND quarantine_reason BETWEEN 1 AND 23) OR (state IN (5, 6) AND quarantine_reason IS NOT NULL AND quarantine_reason IN (4, 7, 9, 17)) OR (state NOT IN (3, 5, 6) AND quarantine_reason IS NULL)) AND (quarantine_reason IS NULL) = (quarantine_detail IS NULL) AND (quarantine_reason IS NULL) = (quarantine_event_seq IS NULL) AND (quarantine_reason IS NULL) = (quarantined_at IS NULL)) THEN
+    IF NOT (((state = 3 AND quarantine_reason IS NOT NULL AND quarantine_reason BETWEEN 1 AND 25) OR (state IN (5, 6) AND quarantine_reason IS NOT NULL AND quarantine_reason IN (4, 7, 9, 17)) OR (state NOT IN (3, 5, 6) AND quarantine_reason IS NULL)) AND (quarantine_reason IS NULL) = (quarantine_detail IS NULL) AND (quarantine_reason IS NULL) = (quarantine_event_seq IS NULL) AND (quarantine_reason IS NULL) = (quarantined_at IS NULL)) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_runs',
             CONSTRAINT = 'horsies_workflow_runs_quarantine_by_state',
             MESSAGE = 'new row for relation "horsies_workflow_runs" violates check constraint "horsies_workflow_runs_quarantine_by_state"';
@@ -2959,7 +2959,7 @@ CREATE FUNCTION horsies_workflow_run_wake_ups_row_rules(
     AS $rules$
 BEGIN
     IF ((exit_kind IS NULL OR (exit_kind BETWEEN 1 AND 5 AND (exit_kind IN (1, 2, 3)) = (exit_value IS NOT NULL))) AND (exit_kind IS NOT NULL OR exit_value IS NULL) AND (ended_how NOT IN (7, 8, 11, 12, 13, 14, 16, 21, 24, 25) OR exit_kind IS NOT NULL) AND (exit_kind IS NULL OR (ended_how IS NOT NULL AND ended_how IN (7, 8, 9, 11, 12, 13, 14, 16, 17, 20, 21, 24, 25)))) IS NOT FALSE
-       AND (ended_how BETWEEN 1 AND 18 OR ended_how IN (21, 24, 25, 26, 28, 29)) IS NOT FALSE
+       AND (ended_how BETWEEN 1 AND 18 OR ended_how IN (21, 24, 25, 26, 28, 29, 30)) IS NOT FALSE
        AND (span_id <> 0) IS NOT FALSE
        AND (began_at <= ended_at AND steps_recorded >= 0) IS NOT FALSE
     THEN
@@ -2970,7 +2970,7 @@ BEGIN
             CONSTRAINT = 'horsies_workflow_run_wake_ups_exit_by_seat_end',
             MESSAGE = 'new row for relation "horsies_workflow_run_wake_ups" violates check constraint "horsies_workflow_run_wake_ups_exit_by_seat_end"';
     END IF;
-    IF NOT (ended_how BETWEEN 1 AND 18 OR ended_how IN (21, 24, 25, 26, 28, 29)) THEN
+    IF NOT (ended_how BETWEEN 1 AND 18 OR ended_how IN (21, 24, 25, 26, 28, 29, 30)) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_run_wake_ups',
             CONSTRAINT = 'horsies_workflow_run_wake_ups_how_known',
             MESSAGE = 'new row for relation "horsies_workflow_run_wake_ups" violates check constraint "horsies_workflow_run_wake_ups_how_known"';
@@ -3009,14 +3009,14 @@ CREATE FUNCTION horsies_workflow_run_events_row_rules(
     LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
     AS $rules$
 BEGIN
-    IF ((kind <> 1 OR (code IS NOT NULL AND code BETWEEN 1 AND 25)) AND (kind <> 2 OR (code IS NOT NULL AND code BETWEEN 1 AND 23)) AND (kind <> 10 OR (code IS NOT NULL AND code IN (1, 2, 3))) AND (kind <> 11 OR (code IS NULL AND step_seq IS NOT NULL))) IS NOT FALSE
+    IF ((kind <> 1 OR (code IS NOT NULL AND code BETWEEN 1 AND 25)) AND (kind <> 2 OR (code IS NOT NULL AND code BETWEEN 1 AND 25)) AND (kind <> 10 OR (code IS NOT NULL AND code IN (1, 2, 3))) AND (kind <> 11 OR (code IS NULL AND step_seq IS NOT NULL))) IS NOT FALSE
        AND (octet_length(data) <= 1018) IS NOT FALSE
        AND (kind BETWEEN 1 AND 11) IS NOT FALSE
        AND (octet_length(operator_reason) <= 1024) IS NOT FALSE
     THEN
         RETURN true;
     END IF;
-    IF NOT ((kind <> 1 OR (code IS NOT NULL AND code BETWEEN 1 AND 25)) AND (kind <> 2 OR (code IS NOT NULL AND code BETWEEN 1 AND 23)) AND (kind <> 10 OR (code IS NOT NULL AND code IN (1, 2, 3))) AND (kind <> 11 OR (code IS NULL AND step_seq IS NOT NULL))) THEN
+    IF NOT ((kind <> 1 OR (code IS NOT NULL AND code BETWEEN 1 AND 25)) AND (kind <> 2 OR (code IS NOT NULL AND code BETWEEN 1 AND 25)) AND (kind <> 10 OR (code IS NOT NULL AND code IN (1, 2, 3))) AND (kind <> 11 OR (code IS NULL AND step_seq IS NOT NULL))) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_run_events',
             CONSTRAINT = 'horsies_workflow_run_events_code_by_kind',
             MESSAGE = 'new row for relation "horsies_workflow_run_events" violates check constraint "horsies_workflow_run_events_code_by_kind"';
@@ -3375,7 +3375,7 @@ ALTER TABLE horsies_child_process_incidents
 COMMENT ON CONSTRAINT horsies_child_process_incidents_row_rules ON horsies_child_process_incidents IS
     'the 4 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
--- horsies_worker_states: 8 rules
+-- horsies_worker_states: 9 rules
 CREATE FUNCTION horsies_worker_states_row_rules(
     "memory_bytes" bigint,
     "children_memory_bytes" bigint,
@@ -3402,12 +3402,15 @@ CREATE FUNCTION horsies_worker_states_row_rules(
     "child_drain_deadline" timestamptz[],
     "tasks_without_body" integer[],
     "hostname" text,
-    "profile_name" text
+    "profile_name" text,
+    "app_databases_without_listen" text[],
+    "app_databases_without_listen_since" timestamptz[]
 ) RETURNS boolean
     LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
     AS $rules$
 BEGIN
-    IF (array_ndims(child_drain_started_at) IS NOT DISTINCT FROM (CASE WHEN cardinality(child_drain_started_at) = 0 THEN NULL ELSE 1 END) AND array_ndims(child_drain_deadline) IS NOT DISTINCT FROM (CASE WHEN cardinality(child_drain_deadline) = 0 THEN NULL ELSE 1 END) AND cardinality(child_drain_started_at) = cardinality(array_positions(child_states, 2::smallint)) AND cardinality(child_drain_deadline) = cardinality(child_drain_started_at) AND array_position(child_drain_started_at, NULL) IS NULL AND array_position(child_drain_deadline, NULL) IS NULL) IS NOT FALSE
+    IF (array_ndims(app_databases_without_listen) IS NOT DISTINCT FROM (CASE WHEN cardinality(app_databases_without_listen) = 0 THEN NULL ELSE 1 END) AND cardinality(app_databases_without_listen) <= 64 AND array_position(app_databases_without_listen, NULL) IS NULL AND array_ndims(app_databases_without_listen_since) IS NOT DISTINCT FROM (CASE WHEN cardinality(app_databases_without_listen_since) = 0 THEN NULL ELSE 1 END) AND cardinality(app_databases_without_listen_since) = cardinality(app_databases_without_listen) AND array_position(app_databases_without_listen_since, NULL) IS NULL) IS NOT FALSE
+       AND (array_ndims(child_drain_started_at) IS NOT DISTINCT FROM (CASE WHEN cardinality(child_drain_started_at) = 0 THEN NULL ELSE 1 END) AND array_ndims(child_drain_deadline) IS NOT DISTINCT FROM (CASE WHEN cardinality(child_drain_deadline) = 0 THEN NULL ELSE 1 END) AND cardinality(child_drain_started_at) = cardinality(array_positions(child_states, 2::smallint)) AND cardinality(child_drain_deadline) = cardinality(child_drain_started_at) AND array_position(child_drain_started_at, NULL) IS NULL AND array_position(child_drain_deadline, NULL) IS NULL) IS NOT FALSE
        AND (array_ndims(child_pids) IS NOT DISTINCT FROM (CASE WHEN cardinality(child_pids) = 0 THEN NULL ELSE 1 END) AND cardinality(child_pids) <= 64 AND cardinality(child_pids) <= child_process_count AND cardinality(child_modes) = cardinality(child_pids) AND cardinality(child_states) = cardinality(child_pids) AND cardinality(child_occupants) = cardinality(child_pids) AND cardinality(child_stuck) = cardinality(child_pids) AND array_position(child_pids, NULL) IS NULL AND array_position(child_modes, NULL) IS NULL AND array_position(child_states, NULL) IS NULL AND array_position(child_occupants, NULL) IS NULL AND array_position(child_stuck, NULL) IS NULL AND child_modes <@ ARRAY[1, 2, 3]::smallint[] AND child_states <@ ARRAY[1, 2, 3, 4]::smallint[] AND 0 <= ALL (child_occupants) AND 1000 >= ALL (child_occupants) AND 0 <= ALL (child_stuck)) IS NOT FALSE
        AND (attempts_running >= 0 AND attempts_claimed >= 0 AND wake_ups_running >= 0 AND seats_isolated >= 0 AND seats_shared_async >= 0 AND seats_shared_thread >= 0 AND seats_down >= 0 AND child_process_count >= 0 AND tasks_without_body_count >= 0 AND (memory_bytes IS NULL OR memory_bytes >= 0) AND (children_memory_bytes IS NULL OR children_memory_bytes >= 0) AND (cpu_millicores IS NULL OR cpu_millicores >= 0) AND (children_cpu_millicores IS NULL OR children_cpu_millicores >= 0)) IS NOT FALSE
        AND (handler_child_state BETWEEN 1 AND 4) IS NOT FALSE
@@ -3417,6 +3420,11 @@ BEGIN
        AND (telemetry_state BETWEEN 1 AND 4) IS NOT FALSE
     THEN
         RETURN true;
+    END IF;
+    IF NOT (array_ndims(app_databases_without_listen) IS NOT DISTINCT FROM (CASE WHEN cardinality(app_databases_without_listen) = 0 THEN NULL ELSE 1 END) AND cardinality(app_databases_without_listen) <= 64 AND array_position(app_databases_without_listen, NULL) IS NULL AND array_ndims(app_databases_without_listen_since) IS NOT DISTINCT FROM (CASE WHEN cardinality(app_databases_without_listen_since) = 0 THEN NULL ELSE 1 END) AND cardinality(app_databases_without_listen_since) = cardinality(app_databases_without_listen) AND array_position(app_databases_without_listen_since, NULL) IS NULL) THEN
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_worker_states',
+            CONSTRAINT = 'horsies_worker_states_app_databases_list',
+            MESSAGE = 'new row for relation "horsies_worker_states" violates check constraint "horsies_worker_states_app_databases_list"';
     END IF;
     IF NOT (array_ndims(child_drain_started_at) IS NOT DISTINCT FROM (CASE WHEN cardinality(child_drain_started_at) = 0 THEN NULL ELSE 1 END) AND array_ndims(child_drain_deadline) IS NOT DISTINCT FROM (CASE WHEN cardinality(child_drain_deadline) = 0 THEN NULL ELSE 1 END) AND cardinality(child_drain_started_at) = cardinality(array_positions(child_states, 2::smallint)) AND cardinality(child_drain_deadline) = cardinality(child_drain_started_at) AND array_position(child_drain_started_at, NULL) IS NULL AND array_position(child_drain_deadline, NULL) IS NULL) THEN
         RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_worker_states',
@@ -3463,6 +3471,7 @@ BEGIN
 END
 $rules$;
 ALTER TABLE horsies_worker_states
+    DROP CONSTRAINT horsies_worker_states_app_databases_list,
     DROP CONSTRAINT horsies_worker_states_child_drain_clocks,
     DROP CONSTRAINT horsies_worker_states_child_list,
     DROP CONSTRAINT horsies_worker_states_counts,
@@ -3471,9 +3480,9 @@ ALTER TABLE horsies_worker_states
     DROP CONSTRAINT horsies_worker_states_queues_list,
     DROP CONSTRAINT horsies_worker_states_tasks_without_body_list,
     DROP CONSTRAINT horsies_worker_states_telemetry_known,
-    ADD CONSTRAINT horsies_worker_states_row_rules CHECK (horsies_worker_states_row_rules(memory_bytes, children_memory_bytes, cpu_millicores, children_cpu_millicores, attempts_running, attempts_claimed, wake_ups_running, seats_isolated, seats_shared_async, seats_shared_thread, seats_down, child_process_count, tasks_without_body_count, telemetry_state, handler_child_state, queue_ids, child_pids, child_modes, child_states, child_occupants, child_stuck, child_drain_started_at, child_drain_deadline, tasks_without_body, hostname, profile_name));
+    ADD CONSTRAINT horsies_worker_states_row_rules CHECK (horsies_worker_states_row_rules(memory_bytes, children_memory_bytes, cpu_millicores, children_cpu_millicores, attempts_running, attempts_claimed, wake_ups_running, seats_isolated, seats_shared_async, seats_shared_thread, seats_down, child_process_count, tasks_without_body_count, telemetry_state, handler_child_state, queue_ids, child_pids, child_modes, child_states, child_occupants, child_stuck, child_drain_started_at, child_drain_deadline, tasks_without_body, hostname, profile_name, app_databases_without_listen, app_databases_without_listen_since));
 COMMENT ON CONSTRAINT horsies_worker_states_row_rules ON horsies_worker_states IS
-    'the 8 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
+    'the 9 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
 -- horsies_schedule_state: 5 rules
 CREATE FUNCTION horsies_schedule_state_row_rules(

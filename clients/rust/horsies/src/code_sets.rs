@@ -30,6 +30,7 @@ pub enum ReasonCode {
     RunLimitFull,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     RunAlreadyEnded,
@@ -74,7 +75,7 @@ pub enum ReasonCode {
     ItemLimitReached,
     EndJoinNotMet,
     NodeSkipped,
-    ChildStepReleased,
+    ChildStepKeptRunning,
     DatabaseUnreachable,
     DatabaseConnectionLost,
     DatabasePoolWaitTimedOut,
@@ -183,6 +184,7 @@ pub enum ReasonCode {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
     InputRefused,
     PayloadRefused,
     ValueTooLarge,
@@ -238,13 +240,16 @@ pub enum ReasonCode {
     UnhandledException,
     ReturnTypeMismatch,
     ReturnNotATaskResult,
+    ResultDoesNotReadBack,
     ReturnValueNotStorable,
     ReturnTextNotJson,
     StoredInputUnreadable,
     TaskRunRecordUnreadable,
+    TaskRunBeginRefused,
     ResultTooLarge,
     TaskTimeout,
     TaskStuck,
+    TaskStuckAfterReturn,
     InlineStepStoppedByWakeUpTimeLimit,
     InlineStepStoppedByDatabaseFailure,
     StepTransactionAborted,
@@ -255,6 +260,8 @@ pub enum ReasonCode {
     AttemptLostAtWorkerShutdown,
     AttemptLostSeatLeaseExpired,
     AttemptLostSeatDefect,
+    AttemptLostSeatStartTimedOut,
+    AttemptLostSeatStartFailed,
     NeighbourBlockedLoop,
     NeighbourStuck,
     TaskBlockedEventLoop,
@@ -303,6 +310,7 @@ impl ReasonCode {
         ReasonCode::RunLimitFull,
         ReasonCode::RunNotFound,
         ReasonCode::RunDroppedByRetention,
+        ReasonCode::RunDroppedOutsideRetention,
         ReasonCode::RunNotFoundMayStillCommit,
         ReasonCode::RunOfAnotherDefinition,
         ReasonCode::RunAlreadyEnded,
@@ -347,7 +355,7 @@ impl ReasonCode {
         ReasonCode::ItemLimitReached,
         ReasonCode::EndJoinNotMet,
         ReasonCode::NodeSkipped,
-        ReasonCode::ChildStepReleased,
+        ReasonCode::ChildStepKeptRunning,
         ReasonCode::DatabaseUnreachable,
         ReasonCode::DatabaseConnectionLost,
         ReasonCode::DatabasePoolWaitTimedOut,
@@ -456,6 +464,7 @@ impl ReasonCode {
         ReasonCode::DatabaseConnectionVariableRefused,
         ReasonCode::DatabasePasswordMissing,
         ReasonCode::DatabaseAuthenticationFailedInClient,
+        ReasonCode::DatabasePartitionMissing,
         ReasonCode::InputRefused,
         ReasonCode::PayloadRefused,
         ReasonCode::ValueTooLarge,
@@ -511,13 +520,16 @@ impl ReasonCode {
         ReasonCode::UnhandledException,
         ReasonCode::ReturnTypeMismatch,
         ReasonCode::ReturnNotATaskResult,
+        ReasonCode::ResultDoesNotReadBack,
         ReasonCode::ReturnValueNotStorable,
         ReasonCode::ReturnTextNotJson,
         ReasonCode::StoredInputUnreadable,
         ReasonCode::TaskRunRecordUnreadable,
+        ReasonCode::TaskRunBeginRefused,
         ReasonCode::ResultTooLarge,
         ReasonCode::TaskTimeout,
         ReasonCode::TaskStuck,
+        ReasonCode::TaskStuckAfterReturn,
         ReasonCode::InlineStepStoppedByWakeUpTimeLimit,
         ReasonCode::InlineStepStoppedByDatabaseFailure,
         ReasonCode::StepTransactionAborted,
@@ -528,6 +540,8 @@ impl ReasonCode {
         ReasonCode::AttemptLostAtWorkerShutdown,
         ReasonCode::AttemptLostSeatLeaseExpired,
         ReasonCode::AttemptLostSeatDefect,
+        ReasonCode::AttemptLostSeatStartTimedOut,
+        ReasonCode::AttemptLostSeatStartFailed,
         ReasonCode::NeighbourBlockedLoop,
         ReasonCode::NeighbourStuck,
         ReasonCode::TaskBlockedEventLoop,
@@ -576,6 +590,7 @@ impl ReasonCode {
             ReasonCode::RunLimitFull => "RUN_LIMIT_FULL",
             ReasonCode::RunNotFound => "RUN_NOT_FOUND",
             ReasonCode::RunDroppedByRetention => "RUN_DROPPED_BY_RETENTION",
+            ReasonCode::RunDroppedOutsideRetention => "RUN_DROPPED_OUTSIDE_RETENTION",
             ReasonCode::RunNotFoundMayStillCommit => "RUN_NOT_FOUND_MAY_STILL_COMMIT",
             ReasonCode::RunOfAnotherDefinition => "RUN_OF_ANOTHER_DEFINITION",
             ReasonCode::RunAlreadyEnded => "RUN_ALREADY_ENDED",
@@ -622,7 +637,7 @@ impl ReasonCode {
             ReasonCode::ItemLimitReached => "ITEM_LIMIT_REACHED",
             ReasonCode::EndJoinNotMet => "END_JOIN_NOT_MET",
             ReasonCode::NodeSkipped => "NODE_SKIPPED",
-            ReasonCode::ChildStepReleased => "CHILD_STEP_RELEASED",
+            ReasonCode::ChildStepKeptRunning => "CHILD_STEP_KEPT_RUNNING",
             ReasonCode::DatabaseUnreachable => "DATABASE_UNREACHABLE",
             ReasonCode::DatabaseConnectionLost => "DATABASE_CONNECTION_LOST",
             ReasonCode::DatabasePoolWaitTimedOut => "DATABASE_POOL_WAIT_TIMED_OUT",
@@ -757,6 +772,7 @@ impl ReasonCode {
             ReasonCode::DatabaseAuthenticationFailedInClient => {
                 "DATABASE_AUTHENTICATION_FAILED_IN_CLIENT"
             }
+            ReasonCode::DatabasePartitionMissing => "DATABASE_PARTITION_MISSING",
             ReasonCode::InputRefused => "INPUT_REFUSED",
             ReasonCode::PayloadRefused => "PAYLOAD_REFUSED",
             ReasonCode::ValueTooLarge => "VALUE_TOO_LARGE",
@@ -812,13 +828,16 @@ impl ReasonCode {
             ReasonCode::UnhandledException => "UNHANDLED_EXCEPTION",
             ReasonCode::ReturnTypeMismatch => "RETURN_TYPE_MISMATCH",
             ReasonCode::ReturnNotATaskResult => "RETURN_NOT_A_TASK_RESULT",
+            ReasonCode::ResultDoesNotReadBack => "RESULT_DOES_NOT_READ_BACK",
             ReasonCode::ReturnValueNotStorable => "RETURN_VALUE_NOT_STORABLE",
             ReasonCode::ReturnTextNotJson => "RETURN_TEXT_NOT_JSON",
             ReasonCode::StoredInputUnreadable => "STORED_INPUT_UNREADABLE",
             ReasonCode::TaskRunRecordUnreadable => "TASK_RUN_RECORD_UNREADABLE",
+            ReasonCode::TaskRunBeginRefused => "TASK_RUN_BEGIN_REFUSED",
             ReasonCode::ResultTooLarge => "RESULT_TOO_LARGE",
             ReasonCode::TaskTimeout => "TASK_TIMEOUT",
             ReasonCode::TaskStuck => "TASK_STUCK",
+            ReasonCode::TaskStuckAfterReturn => "TASK_STUCK_AFTER_RETURN",
             ReasonCode::InlineStepStoppedByWakeUpTimeLimit => {
                 "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT"
             }
@@ -837,6 +856,8 @@ impl ReasonCode {
             ReasonCode::AttemptLostAtWorkerShutdown => "ATTEMPT_LOST_AT_WORKER_SHUTDOWN",
             ReasonCode::AttemptLostSeatLeaseExpired => "ATTEMPT_LOST_SEAT_LEASE_EXPIRED",
             ReasonCode::AttemptLostSeatDefect => "ATTEMPT_LOST_SEAT_DEFECT",
+            ReasonCode::AttemptLostSeatStartTimedOut => "ATTEMPT_LOST_SEAT_START_TIMED_OUT",
+            ReasonCode::AttemptLostSeatStartFailed => "ATTEMPT_LOST_SEAT_START_FAILED",
             ReasonCode::NeighbourBlockedLoop => "NEIGHBOUR_BLOCKED_LOOP",
             ReasonCode::NeighbourStuck => "NEIGHBOUR_STUCK",
             ReasonCode::TaskBlockedEventLoop => "TASK_BLOCKED_EVENT_LOOP",
@@ -896,13 +917,16 @@ pub enum FailureCause {
     UnhandledException,
     ReturnTypeMismatch,
     ReturnNotATaskResult,
+    ResultDoesNotReadBack,
     ReturnValueNotStorable,
     ReturnTextNotJson,
     StoredInputUnreadable,
     TaskRunRecordUnreadable,
+    TaskRunBeginRefused,
     ResultTooLarge,
     TaskTimeout,
     TaskStuck,
+    TaskStuckAfterReturn,
     InlineStepStoppedByWakeUpTimeLimit,
     InlineStepStoppedByDatabaseFailure,
     StepTransactionAborted,
@@ -913,6 +937,8 @@ pub enum FailureCause {
     AttemptLostAtWorkerShutdown,
     AttemptLostSeatLeaseExpired,
     AttemptLostSeatDefect,
+    AttemptLostSeatStartTimedOut,
+    AttemptLostSeatStartFailed,
     NeighbourBlockedLoop,
     NeighbourStuck,
     TaskBlockedEventLoop,
@@ -1055,6 +1081,7 @@ pub enum CallerStatementCause {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
     TransactionAlreadyAborted,
 }
 
@@ -1171,6 +1198,7 @@ into_reason_code!(DeployCode {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 });
 into_reason_code!(InvalidCallCode {
     InputRefused,
@@ -1230,13 +1258,16 @@ into_reason_code!(BuiltInCode {
     UnhandledException,
     ReturnTypeMismatch,
     ReturnNotATaskResult,
+    ResultDoesNotReadBack,
     ReturnValueNotStorable,
     ReturnTextNotJson,
     StoredInputUnreadable,
     TaskRunRecordUnreadable,
+    TaskRunBeginRefused,
     ResultTooLarge,
     TaskTimeout,
     TaskStuck,
+    TaskStuckAfterReturn,
     InlineStepStoppedByWakeUpTimeLimit,
     InlineStepStoppedByDatabaseFailure,
     StepTransactionAborted,
@@ -1247,6 +1278,8 @@ into_reason_code!(BuiltInCode {
     AttemptLostAtWorkerShutdown,
     AttemptLostSeatLeaseExpired,
     AttemptLostSeatDefect,
+    AttemptLostSeatStartTimedOut,
+    AttemptLostSeatStartFailed,
     NeighbourBlockedLoop,
     NeighbourStuck,
     TaskBlockedEventLoop,
@@ -1273,13 +1306,16 @@ into_reason_code!(FailureCause {
     UnhandledException,
     ReturnTypeMismatch,
     ReturnNotATaskResult,
+    ResultDoesNotReadBack,
     ReturnValueNotStorable,
     ReturnTextNotJson,
     StoredInputUnreadable,
     TaskRunRecordUnreadable,
+    TaskRunBeginRefused,
     ResultTooLarge,
     TaskTimeout,
     TaskStuck,
+    TaskStuckAfterReturn,
     InlineStepStoppedByWakeUpTimeLimit,
     InlineStepStoppedByDatabaseFailure,
     StepTransactionAborted,
@@ -1290,6 +1326,8 @@ into_reason_code!(FailureCause {
     AttemptLostAtWorkerShutdown,
     AttemptLostSeatLeaseExpired,
     AttemptLostSeatDefect,
+    AttemptLostSeatStartTimedOut,
+    AttemptLostSeatStartFailed,
     NeighbourBlockedLoop,
     NeighbourStuck,
     TaskBlockedEventLoop,
@@ -1422,6 +1460,7 @@ into_reason_code!(CallerStatementCause {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
     TransactionAlreadyAborted,
 });
 into_reason_code!(CancelCause {
@@ -1474,6 +1513,8 @@ impl QuarantineReason {
             QuarantineReason::ReturnNotATaskResult => "RETURN_NOT_A_TASK_RESULT",
             QuarantineReason::ReturnValueNotStorable => "RETURN_VALUE_NOT_STORABLE",
             QuarantineReason::ReturnTextNotJson => "RETURN_TEXT_NOT_JSON",
+            QuarantineReason::ResultDoesNotReadBack => "RESULT_DOES_NOT_READ_BACK",
+            QuarantineReason::ResultRefusedByValueCodec => "RESULT_REFUSED_BY_VALUE_CODEC",
         }
     }
 }
@@ -1498,11 +1539,12 @@ catalog_codes!(
 );
 
 code_parts!(BuiltInCode => FailureCause {
-    UnhandledException, ReturnTypeMismatch, ReturnNotATaskResult, ReturnValueNotStorable, ReturnTextNotJson,
-    StoredInputUnreadable, TaskRunRecordUnreadable, ResultTooLarge, TaskTimeout, TaskStuck,
-    InlineStepStoppedByWakeUpTimeLimit, InlineStepStoppedByDatabaseFailure, StepTransactionAborted,
-    AttemptCrashedItsChildProcess, AttemptLostWithSharedChildProcess, AttemptLostWhenReusedChildProcessDied,
-    AttemptLostWithWorker, AttemptLostAtWorkerShutdown, AttemptLostSeatLeaseExpired, AttemptLostSeatDefect,
+    UnhandledException, ReturnTypeMismatch, ReturnNotATaskResult, ResultDoesNotReadBack, ReturnValueNotStorable,
+    ReturnTextNotJson, StoredInputUnreadable, TaskRunRecordUnreadable, TaskRunBeginRefused, ResultTooLarge, TaskTimeout,
+    TaskStuck, TaskStuckAfterReturn, InlineStepStoppedByWakeUpTimeLimit, InlineStepStoppedByDatabaseFailure,
+    StepTransactionAborted, AttemptCrashedItsChildProcess, AttemptLostWithSharedChildProcess,
+    AttemptLostWhenReusedChildProcessDied, AttemptLostWithWorker, AttemptLostAtWorkerShutdown,
+    AttemptLostSeatLeaseExpired, AttemptLostSeatDefect, AttemptLostSeatStartTimedOut, AttemptLostSeatStartFailed,
     NeighbourBlockedLoop, NeighbourStuck, TaskBlockedEventLoop, StepInputRefused, RunLimitFull, ChildDepthLimitReached,
     SignalWaitTimedOut, UnhandledFailedOutcome, FailedOutcomeReturned, UnhandledMaybeOutcome, WorkerResolutionError,
     ResultRefusedByValueCodec, ResultRefusedByDatabase, TaskCancelled, ValueTooLargeToRecord, ValueTooLargeToPublish,
@@ -1542,7 +1584,7 @@ code_parts!(DeployCode => CallerStatementCause {
     DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing, WorkerStoppedDuringCheck, DatabaseServerVersionUnsupported,
     WakeUpRouteNotRegistered, TaskNotQueued, DatabaseConnectionVariableRefused, DatabasePasswordMissing,
-    DatabaseAuthenticationFailedInClient,
+    DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
 });
 code_parts!(CallerTransactionCode => CallerStatementCause {
     TransactionAlreadyAborted,
@@ -1658,6 +1700,7 @@ pub enum BatchSendDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 }
 
 code_set!(BatchSendDeploy => DeployCode {
@@ -1671,7 +1714,7 @@ code_set!(BatchSendDeploy => DeployCode {
     SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, TaskNotQueued, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `batch_send`.
@@ -1784,6 +1827,7 @@ pub enum BatchStartDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 }
 
 code_set!(BatchStartDeploy => DeployCode {
@@ -1797,6 +1841,7 @@ code_set!(BatchStartDeploy => DeployCode {
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, WakeUpRouteNotRegistered,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `batch_start`.
@@ -1899,6 +1944,7 @@ pub enum ChangeWaitDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 }
 
 code_set!(ChangeWaitDeploy => DeployCode {
@@ -1909,7 +1955,7 @@ code_set!(ChangeWaitDeploy => DeployCode {
     SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `change_wait`.
@@ -2046,6 +2092,7 @@ pub enum CommandDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 }
 
 code_set!(CommandDeploy => DeployCode {
@@ -2056,7 +2103,7 @@ code_set!(CommandDeploy => DeployCode {
     SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `command`.
@@ -2104,6 +2151,7 @@ pub enum CommandRequestEndDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 }
 
 code_set!(CommandRequestEndDeploy => DeployCode {
@@ -2115,7 +2163,7 @@ code_set!(CommandRequestEndDeploy => DeployCode {
     SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `command_request_end`.
@@ -2249,6 +2297,7 @@ pub enum DurableStepEndHooksReadDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 }
 
 code_set!(DurableStepEndHooksReadDeploy => DeployCode {
@@ -2259,7 +2308,7 @@ code_set!(DurableStepEndHooksReadDeploy => DeployCode {
     SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `durable_step_end_hooks_read`.
@@ -2350,6 +2399,7 @@ pub enum DurableStepReadDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 }
 
 code_set!(DurableStepReadDeploy => DeployCode {
@@ -2360,7 +2410,7 @@ code_set!(DurableStepReadDeploy => DeployCode {
     SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `durable_step_read`.
@@ -2449,6 +2499,7 @@ pub enum FeedReadDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 }
 
 code_set!(FeedReadDeploy => DeployCode {
@@ -2459,7 +2510,7 @@ code_set!(FeedReadDeploy => DeployCode {
     SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `feed_read`.
@@ -2546,6 +2597,7 @@ pub enum FeedRegisterDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 }
 
 code_set!(FeedRegisterDeploy => DeployCode {
@@ -2556,7 +2608,7 @@ code_set!(FeedRegisterDeploy => DeployCode {
     SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `feed_register`.
@@ -2645,6 +2697,7 @@ pub enum FeedUnregisterDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 }
 
 code_set!(FeedUnregisterDeploy => DeployCode {
@@ -2655,7 +2708,7 @@ code_set!(FeedUnregisterDeploy => DeployCode {
     SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `feed_unregister`.
@@ -2763,6 +2816,7 @@ pub enum GraphStepEndHooksReadDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 }
 
 code_set!(GraphStepEndHooksReadDeploy => DeployCode {
@@ -2773,7 +2827,7 @@ code_set!(GraphStepEndHooksReadDeploy => DeployCode {
     SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `graph_step_end_hooks_read`.
@@ -2864,6 +2918,7 @@ pub enum GraphStepReadDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 }
 
 code_set!(GraphStepReadDeploy => DeployCode {
@@ -2874,7 +2929,7 @@ code_set!(GraphStepReadDeploy => DeployCode {
     SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `graph_step_read`.
@@ -2966,6 +3021,7 @@ pub enum HeldAnswerDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 }
 
 code_set!(HeldAnswerDeploy => DeployCode {
@@ -2977,6 +3033,7 @@ code_set!(HeldAnswerDeploy => DeployCode {
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `held_answer`.
@@ -3065,6 +3122,7 @@ pub enum InputReadDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 }
 
 code_set!(InputReadDeploy => DeployCode {
@@ -3075,7 +3133,7 @@ code_set!(InputReadDeploy => DeployCode {
     SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `input_read`.
@@ -3175,6 +3233,7 @@ pub enum KeyedBatchSendDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 }
 
 code_set!(KeyedBatchSendDeploy => DeployCode {
@@ -3189,6 +3248,7 @@ code_set!(KeyedBatchSendDeploy => DeployCode {
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, TaskNotQueued,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `keyed_batch_send`.
@@ -3304,6 +3364,7 @@ pub enum KeyedBatchStartDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 }
 
 code_set!(KeyedBatchStartDeploy => DeployCode {
@@ -3317,6 +3378,7 @@ code_set!(KeyedBatchStartDeploy => DeployCode {
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, WakeUpRouteNotRegistered,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `keyed_batch_start`.
@@ -3434,6 +3496,7 @@ pub enum KeyedSendDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 }
 
 code_set!(KeyedSendDeploy => DeployCode {
@@ -3447,7 +3510,7 @@ code_set!(KeyedSendDeploy => DeployCode {
     SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, TaskNotQueued, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `keyed_send`.
@@ -3559,6 +3622,7 @@ pub enum KeyedStartDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 }
 
 code_set!(KeyedStartDeploy => DeployCode {
@@ -3572,6 +3636,7 @@ code_set!(KeyedStartDeploy => DeployCode {
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, WakeUpRouteNotRegistered,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `keyed_start`.
@@ -3684,6 +3749,7 @@ pub enum KeyedTaskRerunDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 }
 
 code_set!(KeyedTaskRerunDeploy => DeployCode {
@@ -3697,6 +3763,7 @@ code_set!(KeyedTaskRerunDeploy => DeployCode {
     DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
     DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     TaskNotQueued, DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `keyed_task_rerun`.
@@ -3798,6 +3865,7 @@ pub enum KeyedWorkflowRerunDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 }
 
 code_set!(KeyedWorkflowRerunDeploy => DeployCode {
@@ -3811,6 +3879,7 @@ code_set!(KeyedWorkflowRerunDeploy => DeployCode {
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, WakeUpRouteNotRegistered,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `keyed_workflow_rerun`.
@@ -3899,6 +3968,7 @@ pub enum LimitReadDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 }
 
 code_set!(LimitReadDeploy => DeployCode {
@@ -3909,6 +3979,7 @@ code_set!(LimitReadDeploy => DeployCode {
     DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
     DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `limit_read`.
@@ -3993,6 +4064,7 @@ pub enum LimitRunsReadDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 }
 
 code_set!(LimitRunsReadDeploy => DeployCode {
@@ -4003,6 +4075,7 @@ code_set!(LimitRunsReadDeploy => DeployCode {
     DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
     DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `limit_runs_read`.
@@ -4098,6 +4171,7 @@ pub enum LimitSetMaxOpenDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 }
 
 code_set!(LimitSetMaxOpenDeploy => DeployCode {
@@ -4109,6 +4183,7 @@ code_set!(LimitSetMaxOpenDeploy => DeployCode {
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `limit_set_max_open`.
@@ -4193,6 +4268,7 @@ pub enum ListRunsDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 }
 
 code_set!(ListRunsDeploy => DeployCode {
@@ -4203,6 +4279,7 @@ code_set!(ListRunsDeploy => DeployCode {
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `list_runs`.
@@ -4312,13 +4389,16 @@ pub enum NodeEndFailure {
     UnhandledException,
     ReturnTypeMismatch,
     ReturnNotATaskResult,
+    ResultDoesNotReadBack,
     ReturnValueNotStorable,
     ReturnTextNotJson,
     StoredInputUnreadable,
     TaskRunRecordUnreadable,
+    TaskRunBeginRefused,
     ResultTooLarge,
     TaskTimeout,
     TaskStuck,
+    TaskStuckAfterReturn,
     InlineStepStoppedByWakeUpTimeLimit,
     InlineStepStoppedByDatabaseFailure,
     StepTransactionAborted,
@@ -4329,6 +4409,8 @@ pub enum NodeEndFailure {
     AttemptLostAtWorkerShutdown,
     AttemptLostSeatLeaseExpired,
     AttemptLostSeatDefect,
+    AttemptLostSeatStartTimedOut,
+    AttemptLostSeatStartFailed,
     NeighbourBlockedLoop,
     NeighbourStuck,
     TaskBlockedEventLoop,
@@ -4349,11 +4431,12 @@ pub enum NodeEndFailure {
 }
 
 code_set!(NodeEndFailure => FailureCause {
-    UnhandledException, ReturnTypeMismatch, ReturnNotATaskResult, ReturnValueNotStorable, ReturnTextNotJson,
-    StoredInputUnreadable, TaskRunRecordUnreadable, ResultTooLarge, TaskTimeout, TaskStuck,
-    InlineStepStoppedByWakeUpTimeLimit, InlineStepStoppedByDatabaseFailure, StepTransactionAborted,
-    AttemptCrashedItsChildProcess, AttemptLostWithSharedChildProcess, AttemptLostWhenReusedChildProcessDied,
-    AttemptLostWithWorker, AttemptLostAtWorkerShutdown, AttemptLostSeatLeaseExpired, AttemptLostSeatDefect,
+    UnhandledException, ReturnTypeMismatch, ReturnNotATaskResult, ResultDoesNotReadBack, ReturnValueNotStorable,
+    ReturnTextNotJson, StoredInputUnreadable, TaskRunRecordUnreadable, TaskRunBeginRefused, ResultTooLarge, TaskTimeout,
+    TaskStuck, TaskStuckAfterReturn, InlineStepStoppedByWakeUpTimeLimit, InlineStepStoppedByDatabaseFailure,
+    StepTransactionAborted, AttemptCrashedItsChildProcess, AttemptLostWithSharedChildProcess,
+    AttemptLostWhenReusedChildProcessDied, AttemptLostWithWorker, AttemptLostAtWorkerShutdown,
+    AttemptLostSeatLeaseExpired, AttemptLostSeatDefect, AttemptLostSeatStartTimedOut, AttemptLostSeatStartFailed,
     NeighbourBlockedLoop, NeighbourStuck, TaskBlockedEventLoop, StepInputRefused, RunLimitFull, ChildDepthLimitReached,
     SignalWaitTimedOut, UnhandledFailedOutcome, UnhandledMaybeOutcome, WorkerResolutionError, ResultRefusedByValueCodec,
     ResultRefusedByDatabase, TaskCancelled, ValueTooLargeToRecord, ValueTooLargeToPublish, FailedByOperator,
@@ -4387,6 +4470,7 @@ pub enum OpsReadDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 }
 
 code_set!(OpsReadDeploy => DeployCode {
@@ -4397,6 +4481,7 @@ code_set!(OpsReadDeploy => DeployCode {
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 });
 
 /// The `TransientError` codes of the calls of profile `ops_read`.
@@ -4471,6 +4556,7 @@ pub enum OpsRegisteredWorkflowDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 }
 
 code_set!(OpsRegisteredWorkflowDeploy => DeployCode {
@@ -4481,7 +4567,7 @@ code_set!(OpsRegisteredWorkflowDeploy => DeployCode {
     SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `ops_registered_workflow`.
@@ -4582,6 +4668,7 @@ pub enum OutboxCallCallerCause {
     DatabaseColumnMissing,
     DatabaseFunctionMissing,
     DatabaseSchemaMissing,
+    DatabasePartitionMissing,
     TransactionAlreadyAborted,
 }
 
@@ -4597,7 +4684,7 @@ code_set!(OutboxCallCallerCause => CallerStatementCause {
     DatabasePermissionDenied, DatabaseSchemaObjectMissing, DatabaseReadOnly, DatabaseConfigurationLimitReached,
     DatabaseDropped, AppDatabaseReadRefused, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    TransactionAlreadyAborted,
+    DatabasePartitionMissing, TransactionAlreadyAborted,
 });
 
 /// The `DeployError` codes of the calls of profile `outbox_call`.
@@ -4684,6 +4771,7 @@ pub enum OutboxInstallDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 }
 
 code_set!(OutboxInstallDeploy => DeployCode {
@@ -4695,7 +4783,7 @@ code_set!(OutboxInstallDeploy => DeployCode {
     AppDatabaseOutboxOfAnotherInstallation, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing,
     DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded,
     DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused, DatabasePasswordMissing,
-    DatabaseAuthenticationFailedInClient,
+    DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `outbox_install`.
@@ -4783,6 +4871,7 @@ pub enum OutputWaitDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 }
 
 code_set!(OutputWaitDeploy => DeployCode {
@@ -4793,7 +4882,7 @@ code_set!(OutputWaitDeploy => DeployCode {
     SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `output_wait`.
@@ -4923,6 +5012,7 @@ pub enum PublishedReadDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 }
 
 code_set!(PublishedReadDeploy => DeployCode {
@@ -4933,7 +5023,7 @@ code_set!(PublishedReadDeploy => DeployCode {
     SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `published_read`.
@@ -5021,6 +5111,7 @@ pub enum PublishedWaitDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 }
 
 code_set!(PublishedWaitDeploy => DeployCode {
@@ -5031,7 +5122,7 @@ code_set!(PublishedWaitDeploy => DeployCode {
     SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `published_wait`.
@@ -5123,6 +5214,7 @@ pub enum QueueCommandDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 }
 
 code_set!(QueueCommandDeploy => DeployCode {
@@ -5134,6 +5226,7 @@ code_set!(QueueCommandDeploy => DeployCode {
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `queue_command`.
@@ -5218,6 +5311,7 @@ pub enum QueueReadDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 }
 
 code_set!(QueueReadDeploy => DeployCode {
@@ -5228,6 +5322,7 @@ code_set!(QueueReadDeploy => DeployCode {
     DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
     DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `queue_read`.
@@ -5311,6 +5406,7 @@ pub enum ReadByIdDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 }
 
 code_set!(ReadByIdDeploy => DeployCode {
@@ -5321,6 +5417,7 @@ code_set!(ReadByIdDeploy => DeployCode {
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 });
 
 /// The `TransientError` codes of the calls of profile `read_by_id`.
@@ -5396,6 +5493,7 @@ pub enum ReadPagesDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 }
 
 code_set!(ReadPagesDeploy => DeployCode {
@@ -5406,7 +5504,7 @@ code_set!(ReadPagesDeploy => DeployCode {
     SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `read_pages`.
@@ -5907,6 +6005,7 @@ pub enum ReplayTestDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 }
 
 code_set!(ReplayTestDeploy => DeployCode {
@@ -5917,6 +6016,7 @@ code_set!(ReplayTestDeploy => DeployCode {
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `replay_test`.
@@ -6002,6 +6102,7 @@ pub enum ReplyWaitDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 }
 
 code_set!(ReplyWaitDeploy => DeployCode {
@@ -6012,7 +6113,7 @@ code_set!(ReplyWaitDeploy => DeployCode {
     SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `reply_wait`.
@@ -6100,6 +6201,7 @@ pub enum RunForKeyDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 }
 
 code_set!(RunForKeyDeploy => DeployCode {
@@ -6110,7 +6212,7 @@ code_set!(RunForKeyDeploy => DeployCode {
     SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `run_for_key`.
@@ -6198,6 +6300,7 @@ pub enum RunWaitDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 }
 
 code_set!(RunWaitDeploy => DeployCode {
@@ -6208,7 +6311,7 @@ code_set!(RunWaitDeploy => DeployCode {
     SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `run_wait`.
@@ -6304,6 +6407,7 @@ pub enum ScheduleChangeDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 }
 
 code_set!(ScheduleChangeDeploy => DeployCode {
@@ -6316,6 +6420,7 @@ code_set!(ScheduleChangeDeploy => DeployCode {
     DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
     DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `schedule_change`.
@@ -6417,6 +6522,7 @@ pub enum ScheduleCreateDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 }
 
 code_set!(ScheduleCreateDeploy => DeployCode {
@@ -6429,6 +6535,7 @@ code_set!(ScheduleCreateDeploy => DeployCode {
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `schedule_create`.
@@ -6530,6 +6637,7 @@ pub enum ScheduleFireDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 }
 
 code_set!(ScheduleFireDeploy => DeployCode {
@@ -6542,6 +6650,7 @@ code_set!(ScheduleFireDeploy => DeployCode {
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `schedule_fire`.
@@ -6637,6 +6746,7 @@ pub enum ScheduleFiresDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 }
 
 code_set!(ScheduleFiresDeploy => DeployCode {
@@ -6647,7 +6757,7 @@ code_set!(ScheduleFiresDeploy => DeployCode {
     SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `schedule_fires`.
@@ -6744,6 +6854,7 @@ pub enum SchedulePauseDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 }
 
 code_set!(SchedulePauseDeploy => DeployCode {
@@ -6755,6 +6866,7 @@ code_set!(SchedulePauseDeploy => DeployCode {
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `schedule_pause`.
@@ -6840,6 +6952,7 @@ pub enum ScheduleReadDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 }
 
 code_set!(ScheduleReadDeploy => DeployCode {
@@ -6850,7 +6963,7 @@ code_set!(ScheduleReadDeploy => DeployCode {
     SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `schedule_read`.
@@ -6948,6 +7061,7 @@ pub enum SendDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 }
 
 code_set!(SendDeploy => DeployCode {
@@ -6961,6 +7075,7 @@ code_set!(SendDeploy => DeployCode {
     DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
     DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     TaskNotQueued, DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `send`.
@@ -7090,6 +7205,7 @@ pub enum ServeDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 }
 
 code_set!(ServeDeploy => DeployCode {
@@ -7108,7 +7224,7 @@ code_set!(ServeDeploy => DeployCode {
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, WorkerStoppedDuringCheck,
     DatabaseServerVersionUnsupported, DatabaseConnectionVariableRefused, DatabasePasswordMissing,
-    DatabaseAuthenticationFailedInClient,
+    DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `serve`.
@@ -7197,6 +7313,7 @@ pub enum SignalDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 }
 
 code_set!(SignalDeploy => DeployCode {
@@ -7208,7 +7325,7 @@ code_set!(SignalDeploy => DeployCode {
     SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `signal`.
@@ -7269,6 +7386,7 @@ pub enum SignalOrStartDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 }
 
 code_set!(SignalOrStartDeploy => DeployCode {
@@ -7282,6 +7400,7 @@ code_set!(SignalOrStartDeploy => DeployCode {
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, WakeUpRouteNotRegistered,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `signal_or_start`.
@@ -7462,6 +7581,7 @@ pub enum StartDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 }
 
 code_set!(StartDeploy => DeployCode {
@@ -7475,6 +7595,7 @@ code_set!(StartDeploy => DeployCode {
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, WakeUpRouteNotRegistered,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `start`.
@@ -7574,6 +7695,7 @@ pub enum StateReadDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 }
 
 code_set!(StateReadDeploy => DeployCode {
@@ -7584,7 +7706,7 @@ code_set!(StateReadDeploy => DeployCode {
     SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `state_read`.
@@ -7673,13 +7795,16 @@ pub enum StepEndFailure {
     UnhandledException,
     ReturnTypeMismatch,
     ReturnNotATaskResult,
+    ResultDoesNotReadBack,
     ReturnValueNotStorable,
     ReturnTextNotJson,
     StoredInputUnreadable,
     TaskRunRecordUnreadable,
+    TaskRunBeginRefused,
     ResultTooLarge,
     TaskTimeout,
     TaskStuck,
+    TaskStuckAfterReturn,
     InlineStepStoppedByWakeUpTimeLimit,
     InlineStepStoppedByDatabaseFailure,
     StepTransactionAborted,
@@ -7690,6 +7815,8 @@ pub enum StepEndFailure {
     AttemptLostAtWorkerShutdown,
     AttemptLostSeatLeaseExpired,
     AttemptLostSeatDefect,
+    AttemptLostSeatStartTimedOut,
+    AttemptLostSeatStartFailed,
     NeighbourBlockedLoop,
     NeighbourStuck,
     TaskBlockedEventLoop,
@@ -7706,11 +7833,12 @@ pub enum StepEndFailure {
 }
 
 code_set!(StepEndFailure => FailureCause {
-    UnhandledException, ReturnTypeMismatch, ReturnNotATaskResult, ReturnValueNotStorable, ReturnTextNotJson,
-    StoredInputUnreadable, TaskRunRecordUnreadable, ResultTooLarge, TaskTimeout, TaskStuck,
-    InlineStepStoppedByWakeUpTimeLimit, InlineStepStoppedByDatabaseFailure, StepTransactionAborted,
-    AttemptCrashedItsChildProcess, AttemptLostWithSharedChildProcess, AttemptLostWhenReusedChildProcessDied,
-    AttemptLostWithWorker, AttemptLostAtWorkerShutdown, AttemptLostSeatLeaseExpired, AttemptLostSeatDefect,
+    UnhandledException, ReturnTypeMismatch, ReturnNotATaskResult, ResultDoesNotReadBack, ReturnValueNotStorable,
+    ReturnTextNotJson, StoredInputUnreadable, TaskRunRecordUnreadable, TaskRunBeginRefused, ResultTooLarge, TaskTimeout,
+    TaskStuck, TaskStuckAfterReturn, InlineStepStoppedByWakeUpTimeLimit, InlineStepStoppedByDatabaseFailure,
+    StepTransactionAborted, AttemptCrashedItsChildProcess, AttemptLostWithSharedChildProcess,
+    AttemptLostWhenReusedChildProcessDied, AttemptLostWithWorker, AttemptLostAtWorkerShutdown,
+    AttemptLostSeatLeaseExpired, AttemptLostSeatDefect, AttemptLostSeatStartTimedOut, AttemptLostSeatStartFailed,
     NeighbourBlockedLoop, NeighbourStuck, TaskBlockedEventLoop, StepInputRefused, RunLimitFull, UnhandledFailedOutcome,
     UnhandledMaybeOutcome, WorkerResolutionError, ResultRefusedByValueCodec, ResultRefusedByDatabase, TaskCancelled,
     ValueTooLargeToRecord, ValueTooLargeToPublish,
@@ -7757,6 +7885,7 @@ pub enum TaskRerunDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 }
 
 code_set!(TaskRerunDeploy => DeployCode {
@@ -7770,6 +7899,7 @@ code_set!(TaskRerunDeploy => DeployCode {
     DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing,
     DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     TaskNotQueued, DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `task_rerun`.
@@ -7860,13 +7990,16 @@ pub enum TaskRunEndFailure {
     UnhandledException,
     ReturnTypeMismatch,
     ReturnNotATaskResult,
+    ResultDoesNotReadBack,
     ReturnValueNotStorable,
     ReturnTextNotJson,
     StoredInputUnreadable,
     TaskRunRecordUnreadable,
+    TaskRunBeginRefused,
     ResultTooLarge,
     TaskTimeout,
     TaskStuck,
+    TaskStuckAfterReturn,
     InlineStepStoppedByWakeUpTimeLimit,
     InlineStepStoppedByDatabaseFailure,
     StepTransactionAborted,
@@ -7877,6 +8010,8 @@ pub enum TaskRunEndFailure {
     AttemptLostAtWorkerShutdown,
     AttemptLostSeatLeaseExpired,
     AttemptLostSeatDefect,
+    AttemptLostSeatStartTimedOut,
+    AttemptLostSeatStartFailed,
     NeighbourBlockedLoop,
     NeighbourStuck,
     TaskBlockedEventLoop,
@@ -7891,11 +8026,12 @@ pub enum TaskRunEndFailure {
 }
 
 code_set!(TaskRunEndFailure => FailureCause {
-    UnhandledException, ReturnTypeMismatch, ReturnNotATaskResult, ReturnValueNotStorable, ReturnTextNotJson,
-    StoredInputUnreadable, TaskRunRecordUnreadable, ResultTooLarge, TaskTimeout, TaskStuck,
-    InlineStepStoppedByWakeUpTimeLimit, InlineStepStoppedByDatabaseFailure, StepTransactionAborted,
-    AttemptCrashedItsChildProcess, AttemptLostWithSharedChildProcess, AttemptLostWhenReusedChildProcessDied,
-    AttemptLostWithWorker, AttemptLostAtWorkerShutdown, AttemptLostSeatLeaseExpired, AttemptLostSeatDefect,
+    UnhandledException, ReturnTypeMismatch, ReturnNotATaskResult, ResultDoesNotReadBack, ReturnValueNotStorable,
+    ReturnTextNotJson, StoredInputUnreadable, TaskRunRecordUnreadable, TaskRunBeginRefused, ResultTooLarge, TaskTimeout,
+    TaskStuck, TaskStuckAfterReturn, InlineStepStoppedByWakeUpTimeLimit, InlineStepStoppedByDatabaseFailure,
+    StepTransactionAborted, AttemptCrashedItsChildProcess, AttemptLostWithSharedChildProcess,
+    AttemptLostWhenReusedChildProcessDied, AttemptLostWithWorker, AttemptLostAtWorkerShutdown,
+    AttemptLostSeatLeaseExpired, AttemptLostSeatDefect, AttemptLostSeatStartTimedOut, AttemptLostSeatStartFailed,
     NeighbourBlockedLoop, NeighbourStuck, TaskBlockedEventLoop, UnhandledFailedOutcome, UnhandledMaybeOutcome,
     WorkerResolutionError, ResultRefusedByValueCodec, ResultRefusedByDatabase, TaskCancelled, ValueTooLargeToRecord,
     ValueTooLargeToPublish,
@@ -7929,6 +8065,7 @@ pub enum TestClockAdvanceDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 }
 
 code_set!(TestClockAdvanceDeploy => DeployCode {
@@ -7939,7 +8076,7 @@ code_set!(TestClockAdvanceDeploy => DeployCode {
     SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `test_clock_advance`.
@@ -8023,6 +8160,7 @@ pub enum TestClockNowDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 }
 
 code_set!(TestClockNowDeploy => DeployCode {
@@ -8033,6 +8171,7 @@ code_set!(TestClockNowDeploy => DeployCode {
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 });
 
 /// The `TransientError` codes of the calls of profile `test_clock_now`.
@@ -8117,6 +8256,7 @@ pub enum TestCreateDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 }
 
 code_set!(TestCreateDeploy => DeployCode {
@@ -8130,7 +8270,7 @@ code_set!(TestCreateDeploy => DeployCode {
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseServerVersionUnsupported, DatabaseConnectionVariableRefused, DatabasePasswordMissing,
-    DatabaseAuthenticationFailedInClient,
+    DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `test_create`.
@@ -8215,6 +8355,7 @@ pub enum TestRunDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 }
 
 code_set!(TestRunDeploy => DeployCode {
@@ -8225,7 +8366,7 @@ code_set!(TestRunDeploy => DeployCode {
     SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
 });
 
 /// The `TransientError` codes of the calls of profile `test_run`.
@@ -8298,6 +8439,7 @@ pub enum TestRunUntilIdleDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 }
 
 code_set!(TestRunUntilIdleDeploy => DeployCode {
@@ -8308,7 +8450,7 @@ code_set!(TestRunUntilIdleDeploy => DeployCode {
     SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `test_run_until_idle`.
@@ -8393,6 +8535,7 @@ pub enum TokenChangeWaitDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 }
 
 code_set!(TokenChangeWaitDeploy => DeployCode {
@@ -8403,7 +8546,7 @@ code_set!(TokenChangeWaitDeploy => DeployCode {
     SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `token_change_wait`.
@@ -8494,6 +8637,7 @@ pub enum TokenPublishedWaitDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 }
 
 code_set!(TokenPublishedWaitDeploy => DeployCode {
@@ -8504,7 +8648,7 @@ code_set!(TokenPublishedWaitDeploy => DeployCode {
     SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `token_published_wait`.
@@ -8623,6 +8767,7 @@ pub enum TxBatchSendCallerCause {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
     TransactionAlreadyAborted,
 }
 
@@ -8642,7 +8787,7 @@ code_set!(TxBatchSendCallerCause => CallerStatementCause {
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    TransactionAlreadyAborted,
+    DatabasePartitionMissing, TransactionAlreadyAborted,
 });
 
 /// The `DeployError` codes of the calls of profile `tx_batch_send`.
@@ -8754,6 +8899,7 @@ pub enum TxBatchStartCallerCause {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
     TransactionAlreadyAborted,
 }
 
@@ -8773,7 +8919,7 @@ code_set!(TxBatchStartCallerCause => CallerStatementCause {
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    TransactionAlreadyAborted,
+    DatabasePartitionMissing, TransactionAlreadyAborted,
 });
 
 /// The `DeployError` codes of the calls of profile `tx_batch_start`.
@@ -8884,6 +9030,7 @@ pub enum TxKeyedBatchSendCallerCause {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
     TransactionAlreadyAborted,
 }
 
@@ -8903,7 +9050,7 @@ code_set!(TxKeyedBatchSendCallerCause => CallerStatementCause {
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    TransactionAlreadyAborted,
+    DatabasePartitionMissing, TransactionAlreadyAborted,
 });
 
 /// The `DeployError` codes of the calls of profile `tx_keyed_batch_send`.
@@ -9018,6 +9165,7 @@ pub enum TxKeyedRerunCallerCause {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
     TransactionAlreadyAborted,
 }
 
@@ -9037,7 +9185,7 @@ code_set!(TxKeyedRerunCallerCause => CallerStatementCause {
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    TransactionAlreadyAborted,
+    DatabasePartitionMissing, TransactionAlreadyAborted,
 });
 
 /// The `DeployError` codes of the calls of profile `tx_keyed_rerun`.
@@ -9129,6 +9277,7 @@ pub enum TxKeyedSendCallerCause {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
     TransactionAlreadyAborted,
 }
 
@@ -9148,7 +9297,7 @@ code_set!(TxKeyedSendCallerCause => CallerStatementCause {
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    TransactionAlreadyAborted,
+    DatabasePartitionMissing, TransactionAlreadyAborted,
 });
 
 /// The `DeployError` codes of the calls of profile `tx_keyed_send`.
@@ -9258,6 +9407,7 @@ pub enum TxKeyedStartCallerCause {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
     TransactionAlreadyAborted,
 }
 
@@ -9277,7 +9427,7 @@ code_set!(TxKeyedStartCallerCause => CallerStatementCause {
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    TransactionAlreadyAborted,
+    DatabasePartitionMissing, TransactionAlreadyAborted,
 });
 
 /// The `DeployError` codes of the calls of profile `tx_keyed_start`.
@@ -9384,6 +9534,7 @@ pub enum TxRerunCallerCause {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
     TransactionAlreadyAborted,
 }
 
@@ -9403,7 +9554,7 @@ code_set!(TxRerunCallerCause => CallerStatementCause {
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    TransactionAlreadyAborted,
+    DatabasePartitionMissing, TransactionAlreadyAborted,
 });
 
 /// The `DeployError` codes of the calls of profile `tx_rerun`.
@@ -9491,6 +9642,7 @@ pub enum TxSendCallerCause {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
     TransactionAlreadyAborted,
 }
 
@@ -9510,7 +9662,7 @@ code_set!(TxSendCallerCause => CallerStatementCause {
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    TransactionAlreadyAborted,
+    DatabasePartitionMissing, TransactionAlreadyAborted,
 });
 
 /// The `DeployError` codes of the calls of profile `tx_send`.
@@ -9617,6 +9769,7 @@ pub enum TxSignalCallerCause {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
     TransactionAlreadyAborted,
 }
 
@@ -9636,7 +9789,7 @@ code_set!(TxSignalCallerCause => CallerStatementCause {
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    TransactionAlreadyAborted,
+    DatabasePartitionMissing, TransactionAlreadyAborted,
 });
 
 /// The `DeployError` codes of the calls of profile `tx_signal`.
@@ -9729,6 +9882,7 @@ pub enum TxSignalOrStartCallerCause {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
     TransactionAlreadyAborted,
 }
 
@@ -9748,7 +9902,7 @@ code_set!(TxSignalOrStartCallerCause => CallerStatementCause {
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    TransactionAlreadyAborted,
+    DatabasePartitionMissing, TransactionAlreadyAborted,
 });
 
 /// The `DeployError` codes of the calls of profile `tx_signal_or_start`.
@@ -9860,6 +10014,7 @@ pub enum TxStartCallerCause {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
     TransactionAlreadyAborted,
 }
 
@@ -9879,7 +10034,7 @@ code_set!(TxStartCallerCause => CallerStatementCause {
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
-    TransactionAlreadyAborted,
+    DatabasePartitionMissing, TransactionAlreadyAborted,
 });
 
 /// The `DeployError` codes of the calls of profile `tx_start`.
@@ -9958,6 +10113,7 @@ pub enum VersionMoveDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 }
 
 code_set!(VersionMoveDeploy => DeployCode {
@@ -9969,6 +10125,7 @@ code_set!(VersionMoveDeploy => DeployCode {
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `version_move`.
@@ -10056,6 +10213,7 @@ pub enum WorkerDrainDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 }
 
 code_set!(WorkerDrainDeploy => DeployCode {
@@ -10066,7 +10224,7 @@ code_set!(WorkerDrainDeploy => DeployCode {
     SessionUrlKeepsNoSessionState, DatabaseDataCorrupted, DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
     DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, DatabaseConnectionVariableRefused,
-    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabasePasswordMissing, DatabaseAuthenticationFailedInClient, DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `worker_drain`.
@@ -10161,6 +10319,7 @@ pub enum WorkflowRerunDeploy {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 }
 
 code_set!(WorkflowRerunDeploy => DeployCode {
@@ -10174,6 +10333,7 @@ code_set!(WorkflowRerunDeploy => DeployCode {
     DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
     DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, WakeUpRouteNotRegistered,
     DatabaseConnectionVariableRefused, DatabasePasswordMissing, DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `workflow_rerun`.
@@ -10336,6 +10496,7 @@ impl FromAnyRefusal for SendReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -10427,6 +10588,7 @@ impl FromAnyRefusal for NoWaitSendReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -10516,6 +10678,7 @@ impl FromAnyRefusal for KeyedSendReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -10609,6 +10772,7 @@ impl FromAnyRefusal for NoWaitKeyedSendReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -10702,6 +10866,7 @@ impl FromAnyRefusal for BatchSendReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -10801,6 +10966,7 @@ impl FromAnyRefusal for NoWaitBatchSendReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -10900,6 +11066,7 @@ impl FromAnyRefusal for KeyedBatchSendReason {
             | AnyRefusal::ScheduleOwnedByCode(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -11003,6 +11170,7 @@ impl FromAnyRefusal for NoWaitKeyedBatchSendReason {
             | AnyRefusal::ScheduleOwnedByCode(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -11092,6 +11260,7 @@ impl FromAnyRefusal for StartReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -11183,6 +11352,7 @@ impl FromAnyRefusal for NoWaitStartReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -11272,6 +11442,7 @@ impl FromAnyRefusal for KeyedStartReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -11365,6 +11536,7 @@ impl FromAnyRefusal for NoWaitKeyedStartReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -11458,6 +11630,7 @@ impl FromAnyRefusal for BatchStartReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -11557,6 +11730,7 @@ impl FromAnyRefusal for NoWaitBatchStartReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -11656,6 +11830,7 @@ impl FromAnyRefusal for KeyedBatchStartReason {
             | AnyRefusal::ScheduleOwnedByCode(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -11759,6 +11934,7 @@ impl FromAnyRefusal for NoWaitKeyedBatchStartReason {
             | AnyRefusal::ScheduleOwnedByCode(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -11796,6 +11972,7 @@ impl FromAnyRefusal for NoWaitKeyedBatchStartReason {
 pub enum SignalReason {
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     RunAlreadyEnded(RunAlreadyEnded),
@@ -11810,6 +11987,7 @@ pub enum SignalReason {
 reason_set!(SignalReason {
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     RunAlreadyEnded,
@@ -11827,6 +12005,9 @@ impl FromAnyRefusal for SignalReason {
             AnyRefusal::RunNotFound(found) => Ok(SignalReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(SignalReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(SignalReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(SignalReason::RunNotFoundMayStillCommit(found))
@@ -11909,6 +12090,7 @@ impl FromAnyRefusal for SignalReason {
 pub enum NoWaitSignalReason {
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     RunAlreadyEnded(RunAlreadyEnded),
@@ -11924,6 +12106,7 @@ pub enum NoWaitSignalReason {
 reason_set!(NoWaitSignalReason {
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     RunAlreadyEnded,
@@ -11942,6 +12125,9 @@ impl FromAnyRefusal for NoWaitSignalReason {
             AnyRefusal::RunNotFound(found) => Ok(NoWaitSignalReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(NoWaitSignalReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(NoWaitSignalReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(NoWaitSignalReason::RunNotFoundMayStillCommit(found))
@@ -12096,6 +12282,7 @@ impl FromAnyRefusal for SignalOrStartReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -12207,6 +12394,7 @@ impl FromAnyRefusal for NoWaitSignalOrStartReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -12243,6 +12431,7 @@ pub enum TaskRerunReason {
     RunLimitFull(RunLimitFull),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     InvalidCall(InvalidCall<TaskRerunInvalid>),
@@ -12256,6 +12445,7 @@ reason_set!(TaskRerunReason {
     RunLimitFull,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     InvalidCall,
@@ -12276,6 +12466,9 @@ impl FromAnyRefusal for TaskRerunReason {
             AnyRefusal::RunNotFound(found) => Ok(TaskRerunReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(TaskRerunReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(TaskRerunReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(TaskRerunReason::RunNotFoundMayStillCommit(found))
@@ -12355,6 +12548,7 @@ pub enum WorkflowRerunReason {
     RunLimitFull(RunLimitFull),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     InvalidCall(InvalidCall<WorkflowRerunInvalid>),
@@ -12369,6 +12563,7 @@ reason_set!(WorkflowRerunReason {
     RunLimitFull,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     InvalidCall,
@@ -12392,6 +12587,9 @@ impl FromAnyRefusal for WorkflowRerunReason {
             AnyRefusal::RunNotFound(found) => Ok(WorkflowRerunReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(WorkflowRerunReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(WorkflowRerunReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(WorkflowRerunReason::RunNotFoundMayStillCommit(found))
@@ -12469,6 +12667,7 @@ pub enum KeyedTaskRerunReason {
     RunLimitFull(RunLimitFull),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     InvalidCall(InvalidCall<KeyedTaskRerunInvalid>),
@@ -12482,6 +12681,7 @@ reason_set!(KeyedTaskRerunReason {
     RunLimitFull,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     InvalidCall,
@@ -12502,6 +12702,9 @@ impl FromAnyRefusal for KeyedTaskRerunReason {
             AnyRefusal::RunNotFound(found) => Ok(KeyedTaskRerunReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(KeyedTaskRerunReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(KeyedTaskRerunReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(KeyedTaskRerunReason::RunNotFoundMayStillCommit(found))
@@ -12581,6 +12784,7 @@ pub enum KeyedWorkflowRerunReason {
     RunLimitFull(RunLimitFull),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     InvalidCall(InvalidCall<KeyedWorkflowRerunInvalid>),
@@ -12595,6 +12799,7 @@ reason_set!(KeyedWorkflowRerunReason {
     RunLimitFull,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     InvalidCall,
@@ -12618,6 +12823,9 @@ impl FromAnyRefusal for KeyedWorkflowRerunReason {
             AnyRefusal::RunNotFound(found) => Ok(KeyedWorkflowRerunReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(KeyedWorkflowRerunReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(KeyedWorkflowRerunReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(KeyedWorkflowRerunReason::RunNotFoundMayStillCommit(found))
@@ -12744,6 +12952,7 @@ impl FromAnyRefusal for RepeatSendReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -12819,6 +13028,7 @@ impl FromAnyRefusal for MaybeReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -12912,6 +13122,7 @@ impl FromAnyRefusal for NoWaitRepeatSendReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -13006,6 +13217,7 @@ impl FromAnyRefusal for RepeatBatchSendReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -13104,6 +13316,7 @@ impl FromAnyRefusal for NoWaitRepeatBatchSendReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -13192,6 +13405,7 @@ impl FromAnyRefusal for RepeatStartReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -13284,6 +13498,7 @@ impl FromAnyRefusal for NoWaitRepeatStartReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -13378,6 +13593,7 @@ impl FromAnyRefusal for RepeatBatchStartReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -13476,6 +13692,7 @@ impl FromAnyRefusal for NoWaitRepeatBatchStartReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -13513,6 +13730,7 @@ pub enum RepeatSignalReason {
     RepeatRefusedFirstCallNotCommitted(RepeatRefusedFirstCallNotCommitted),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     RunAlreadyEnded(RunAlreadyEnded),
@@ -13527,6 +13745,7 @@ reason_set!(RepeatSignalReason {
     RepeatRefusedFirstCallNotCommitted,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     RunAlreadyEnded,
@@ -13546,6 +13765,9 @@ impl FromAnyRefusal for RepeatSignalReason {
             AnyRefusal::RunNotFound(found) => Ok(RepeatSignalReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(RepeatSignalReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(RepeatSignalReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(RepeatSignalReason::RunNotFoundMayStillCommit(found))
@@ -13698,6 +13920,7 @@ impl FromAnyRefusal for RepeatSignalOrStartReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -13731,6 +13954,7 @@ pub enum NoWaitRepeatSignalReason {
     RepeatRefusedFirstCallNotCommitted(RepeatRefusedFirstCallNotCommitted),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     RunAlreadyEnded(RunAlreadyEnded),
@@ -13746,6 +13970,7 @@ reason_set!(NoWaitRepeatSignalReason {
     RepeatRefusedFirstCallNotCommitted,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     RunAlreadyEnded,
@@ -13766,6 +13991,9 @@ impl FromAnyRefusal for NoWaitRepeatSignalReason {
             AnyRefusal::RunNotFound(found) => Ok(NoWaitRepeatSignalReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(NoWaitRepeatSignalReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(NoWaitRepeatSignalReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(NoWaitRepeatSignalReason::RunNotFoundMayStillCommit(found))
@@ -13932,6 +14160,7 @@ impl FromAnyRefusal for NoWaitRepeatSignalOrStartReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -13968,6 +14197,7 @@ pub enum RepeatTaskRerunReason {
     RunLimitFull(RunLimitFull),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     DeployError(DeployError<RepeatTaskRerunDeploy>),
@@ -13980,6 +14210,7 @@ reason_set!(RepeatTaskRerunReason {
     RunLimitFull,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     DeployError
@@ -14001,6 +14232,9 @@ impl FromAnyRefusal for RepeatTaskRerunReason {
             AnyRefusal::RunNotFound(found) => Ok(RepeatTaskRerunReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(RepeatTaskRerunReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(RepeatTaskRerunReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(RepeatTaskRerunReason::RunNotFoundMayStillCommit(found))
@@ -14074,6 +14308,7 @@ pub enum RepeatWorkflowRerunReason {
     RunLimitFull(RunLimitFull),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     DeployError(DeployError<RepeatWorkflowRerunDeploy>),
@@ -14087,6 +14322,7 @@ reason_set!(RepeatWorkflowRerunReason {
     RunLimitFull,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     DeployError
@@ -14111,6 +14347,9 @@ impl FromAnyRefusal for RepeatWorkflowRerunReason {
             AnyRefusal::RunNotFound(found) => Ok(RepeatWorkflowRerunReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(RepeatWorkflowRerunReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(RepeatWorkflowRerunReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(RepeatWorkflowRerunReason::RunNotFoundMayStillCommit(found))
@@ -14227,6 +14466,7 @@ impl FromAnyRefusal for RunForKeyReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -14315,6 +14555,7 @@ impl FromAnyRefusal for TxSendReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -14402,6 +14643,7 @@ impl FromAnyRefusal for TxKeyedSendReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -14491,6 +14733,7 @@ impl FromAnyRefusal for TxBatchSendReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -14582,6 +14825,7 @@ impl FromAnyRefusal for TxKeyedBatchSendReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -14669,6 +14913,7 @@ impl FromAnyRefusal for TxStartReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -14756,6 +15001,7 @@ impl FromAnyRefusal for TxKeyedStartReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -14845,6 +15091,7 @@ impl FromAnyRefusal for TxBatchStartReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -14932,6 +15179,7 @@ impl FromAnyRefusal for TxSignalReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -15019,6 +15267,7 @@ impl FromAnyRefusal for TxSignalOrStartReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -15058,6 +15307,7 @@ pub enum TxTaskRerunReason {
     RerunRefusedSourceNotEnded(RerunRefusedSourceNotEnded),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     CallerTransactionFailed(CallerTransactionFailed<TxRerunCallerCause>),
@@ -15070,6 +15320,7 @@ reason_set!(TxTaskRerunReason {
     RerunRefusedSourceNotEnded,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     CallerTransactionFailed,
@@ -15089,6 +15340,9 @@ impl FromAnyRefusal for TxTaskRerunReason {
             AnyRefusal::RunNotFound(found) => Ok(TxTaskRerunReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(TxTaskRerunReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(TxTaskRerunReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(TxTaskRerunReason::RunNotFoundMayStillCommit(found))
@@ -15168,6 +15422,7 @@ pub enum TxWorkflowRerunReason {
     RerunSourceIsChild(RerunSourceIsChild),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     CallerTransactionFailed(CallerTransactionFailed<TxRerunCallerCause>),
@@ -15181,6 +15436,7 @@ reason_set!(TxWorkflowRerunReason {
     RerunSourceIsChild,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     CallerTransactionFailed,
@@ -15203,6 +15459,9 @@ impl FromAnyRefusal for TxWorkflowRerunReason {
             AnyRefusal::RunNotFound(found) => Ok(TxWorkflowRerunReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(TxWorkflowRerunReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(TxWorkflowRerunReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(TxWorkflowRerunReason::RunNotFoundMayStillCommit(found))
@@ -15281,6 +15540,7 @@ pub enum TxKeyedRerunReason {
     RerunSourceIsChild(RerunSourceIsChild),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     CallerTransactionFailed(CallerTransactionFailed<TxKeyedRerunCallerCause>),
@@ -15294,6 +15554,7 @@ reason_set!(TxKeyedRerunReason {
     RerunSourceIsChild,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     CallerTransactionFailed,
@@ -15316,6 +15577,9 @@ impl FromAnyRefusal for TxKeyedRerunReason {
             AnyRefusal::RunNotFound(found) => Ok(TxKeyedRerunReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(TxKeyedRerunReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(TxKeyedRerunReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(TxKeyedRerunReason::RunNotFoundMayStillCommit(found))
@@ -15441,6 +15705,7 @@ impl FromAnyRefusal for OutboxCallReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -15530,6 +15795,7 @@ impl FromAnyRefusal for OutboxBatchReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -15616,6 +15882,7 @@ impl FromAnyRefusal for HeldAnswerReadReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -15654,6 +15921,7 @@ impl FromAnyRefusal for HeldAnswerReadReason {
 pub enum ReadReason {
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     InvalidCall(InvalidCall<StateReadInvalid>),
@@ -15664,6 +15932,7 @@ pub enum ReadReason {
 reason_set!(ReadReason {
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     InvalidCall,
@@ -15677,6 +15946,9 @@ impl FromAnyRefusal for ReadReason {
             AnyRefusal::RunNotFound(found) => Ok(ReadReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(ReadReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(ReadReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(ReadReason::RunNotFoundMayStillCommit(found))
@@ -15755,6 +16027,7 @@ impl FromAnyRefusal for ReadReason {
 pub enum WorkflowRunReadReason {
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     DeployError(DeployError<ReadByIdDeploy>),
     TransientError(TransientError<ReadByIdTransient>),
@@ -15763,6 +16036,7 @@ pub enum WorkflowRunReadReason {
 reason_set!(WorkflowRunReadReason {
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     DeployError,
     TransientError
@@ -15774,6 +16048,9 @@ impl FromAnyRefusal for WorkflowRunReadReason {
             AnyRefusal::RunNotFound(found) => Ok(WorkflowRunReadReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(WorkflowRunReadReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(WorkflowRunReadReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(WorkflowRunReadReason::RunNotFoundMayStillCommit(found))
@@ -15847,6 +16124,7 @@ impl FromAnyRefusal for WorkflowRunReadReason {
 pub enum InputReadReason {
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     ValueErased(ValueErased),
@@ -15858,6 +16136,7 @@ pub enum InputReadReason {
 reason_set!(InputReadReason {
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     ValueErased,
@@ -15872,6 +16151,9 @@ impl FromAnyRefusal for InputReadReason {
             AnyRefusal::RunNotFound(found) => Ok(InputReadReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(InputReadReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(InputReadReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(InputReadReason::RunNotFoundMayStillCommit(found))
@@ -15950,6 +16232,7 @@ impl FromAnyRefusal for InputReadReason {
 pub enum PublishedReadReason {
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     ValueErased(ValueErased),
@@ -15961,6 +16244,7 @@ pub enum PublishedReadReason {
 reason_set!(PublishedReadReason {
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     ValueErased,
@@ -15975,6 +16259,9 @@ impl FromAnyRefusal for PublishedReadReason {
             AnyRefusal::RunNotFound(found) => Ok(PublishedReadReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(PublishedReadReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(PublishedReadReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(PublishedReadReason::RunNotFoundMayStillCommit(found))
@@ -16053,6 +16340,7 @@ impl FromAnyRefusal for PublishedReadReason {
 pub enum PageReadReason {
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     InvalidCall(InvalidCall<ReadPagesInvalid>),
@@ -16063,6 +16351,7 @@ pub enum PageReadReason {
 reason_set!(PageReadReason {
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     InvalidCall,
@@ -16076,6 +16365,9 @@ impl FromAnyRefusal for PageReadReason {
             AnyRefusal::RunNotFound(found) => Ok(PageReadReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(PageReadReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(PageReadReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(PageReadReason::RunNotFoundMayStillCommit(found))
@@ -16155,6 +16447,7 @@ pub enum GraphStepsReadReason {
     GraphNotBuiltYet(GraphNotBuiltYet),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     InvalidCall(InvalidCall<ReadPagesInvalid>),
@@ -16166,6 +16459,7 @@ reason_set!(GraphStepsReadReason {
     GraphNotBuiltYet,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     InvalidCall,
@@ -16182,6 +16476,9 @@ impl FromAnyRefusal for GraphStepsReadReason {
             AnyRefusal::RunNotFound(found) => Ok(GraphStepsReadReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(GraphStepsReadReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(GraphStepsReadReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(GraphStepsReadReason::RunNotFoundMayStillCommit(found))
@@ -16260,6 +16557,7 @@ pub enum DurableStepReadReason {
     StepNotRecordedYet(StepNotRecordedYet),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     ValueErased(ValueErased),
@@ -16272,6 +16570,7 @@ reason_set!(DurableStepReadReason {
     StepNotRecordedYet,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     ValueErased,
@@ -16289,6 +16588,9 @@ impl FromAnyRefusal for DurableStepReadReason {
             AnyRefusal::RunNotFound(found) => Ok(DurableStepReadReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(DurableStepReadReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(DurableStepReadReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(DurableStepReadReason::RunNotFoundMayStillCommit(found))
@@ -16368,6 +16670,7 @@ pub enum GraphStepReadReason {
     GraphNotBuiltYet(GraphNotBuiltYet),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     ValueErased(ValueErased),
@@ -16381,6 +16684,7 @@ reason_set!(GraphStepReadReason {
     GraphNotBuiltYet,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     ValueErased,
@@ -16397,6 +16701,9 @@ impl FromAnyRefusal for GraphStepReadReason {
             AnyRefusal::RunNotFound(found) => Ok(GraphStepReadReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(GraphStepReadReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(GraphStepReadReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(GraphStepReadReason::RunNotFoundMayStillCommit(found))
@@ -16474,6 +16781,7 @@ pub enum DurableStepEndHooksReadReason {
     StepNotRecordedYet(StepNotRecordedYet),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     InvalidCall(InvalidCall<DurableStepEndHooksReadInvalid>),
@@ -16485,6 +16793,7 @@ reason_set!(DurableStepEndHooksReadReason {
     StepNotRecordedYet,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     InvalidCall,
@@ -16502,6 +16811,9 @@ impl FromAnyRefusal for DurableStepEndHooksReadReason {
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(DurableStepEndHooksReadReason::RunDroppedByRetention(found))
             }
+            AnyRefusal::RunDroppedOutsideRetention(found) => Ok(
+                DurableStepEndHooksReadReason::RunDroppedOutsideRetention(found),
+            ),
             AnyRefusal::RunNotFoundMayStillCommit(found) => Ok(
                 DurableStepEndHooksReadReason::RunNotFoundMayStillCommit(found),
             ),
@@ -16580,6 +16892,7 @@ pub enum GraphStepEndHooksReadReason {
     GraphNotBuiltYet(GraphNotBuiltYet),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     InvalidCall(InvalidCall<GraphStepEndHooksReadInvalid>),
@@ -16592,6 +16905,7 @@ reason_set!(GraphStepEndHooksReadReason {
     GraphNotBuiltYet,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     InvalidCall,
@@ -16612,6 +16926,9 @@ impl FromAnyRefusal for GraphStepEndHooksReadReason {
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(GraphStepEndHooksReadReason::RunDroppedByRetention(found))
             }
+            AnyRefusal::RunDroppedOutsideRetention(found) => Ok(
+                GraphStepEndHooksReadReason::RunDroppedOutsideRetention(found),
+            ),
             AnyRefusal::RunNotFoundMayStillCommit(found) => Ok(
                 GraphStepEndHooksReadReason::RunNotFoundMayStillCommit(found),
             ),
@@ -16736,6 +17053,7 @@ impl FromAnyRefusal for ListRunsReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -16792,6 +17110,7 @@ end_reason_wire! { TaskRunEndReason { BuiltInFailure, FailedOutcomeReturned, Can
 pub enum WaitReadReason {
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     ValueErased(ValueErased),
@@ -16803,6 +17122,7 @@ pub enum WaitReadReason {
 reason_set!(WaitReadReason {
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     ValueErased,
@@ -16817,6 +17137,9 @@ impl FromAnyRefusal for WaitReadReason {
             AnyRefusal::RunNotFound(found) => Ok(WaitReadReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(WaitReadReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(WaitReadReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(WaitReadReason::RunNotFoundMayStillCommit(found))
@@ -16933,6 +17256,7 @@ end_reason_wire! { GraphRunEndReason { BuiltInFailure, FailedOutcomeReturned, Ca
 pub enum ChangeWaitReason {
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     InvalidCall(InvalidCall<ChangeWaitInvalid>),
@@ -16943,6 +17267,7 @@ pub enum ChangeWaitReason {
 reason_set!(ChangeWaitReason {
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     InvalidCall,
@@ -16956,6 +17281,9 @@ impl FromAnyRefusal for ChangeWaitReason {
             AnyRefusal::RunNotFound(found) => Ok(ChangeWaitReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(ChangeWaitReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(ChangeWaitReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(ChangeWaitReason::RunNotFoundMayStillCommit(found))
@@ -17035,6 +17363,7 @@ pub enum TokenChangeWaitReason {
     TokenOfAnotherRun(TokenOfAnotherRun),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     InvalidCall(InvalidCall<TokenChangeWaitInvalid>),
@@ -17046,6 +17375,7 @@ reason_set!(TokenChangeWaitReason {
     TokenOfAnotherRun,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     InvalidCall,
@@ -17062,6 +17392,9 @@ impl FromAnyRefusal for TokenChangeWaitReason {
             AnyRefusal::RunNotFound(found) => Ok(TokenChangeWaitReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(TokenChangeWaitReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(TokenChangeWaitReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(TokenChangeWaitReason::RunNotFoundMayStillCommit(found))
@@ -17138,6 +17471,7 @@ impl FromAnyRefusal for TokenChangeWaitReason {
 #[derive(Debug, Clone, PartialEq)]
 pub enum ReplyWaitReason {
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     ValueErased(ValueErased),
     InvalidCall(InvalidCall<ReplyWaitInvalid>),
     DeployError(DeployError<ReplyWaitDeploy>),
@@ -17146,6 +17480,7 @@ pub enum ReplyWaitReason {
 
 reason_set!(ReplyWaitReason {
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     ValueErased,
     InvalidCall,
     DeployError,
@@ -17157,6 +17492,9 @@ impl FromAnyRefusal for ReplyWaitReason {
         match any {
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(ReplyWaitReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(ReplyWaitReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::ValueErased(found) => Ok(ReplyWaitReason::ValueErased(found)),
             AnyRefusal::InvalidCall(found) => found
@@ -17232,6 +17570,7 @@ impl FromAnyRefusal for ReplyWaitReason {
 pub enum PublishedWaitReason {
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     ValueErased(ValueErased),
@@ -17243,6 +17582,7 @@ pub enum PublishedWaitReason {
 reason_set!(PublishedWaitReason {
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     ValueErased,
@@ -17257,6 +17597,9 @@ impl FromAnyRefusal for PublishedWaitReason {
             AnyRefusal::RunNotFound(found) => Ok(PublishedWaitReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(PublishedWaitReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(PublishedWaitReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(PublishedWaitReason::RunNotFoundMayStillCommit(found))
@@ -17336,6 +17679,7 @@ pub enum TokenPublishedWaitReason {
     TokenOfAnotherRun(TokenOfAnotherRun),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     ValueErased(ValueErased),
@@ -17348,6 +17692,7 @@ reason_set!(TokenPublishedWaitReason {
     TokenOfAnotherRun,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     ValueErased,
@@ -17365,6 +17710,9 @@ impl FromAnyRefusal for TokenPublishedWaitReason {
             AnyRefusal::RunNotFound(found) => Ok(TokenPublishedWaitReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(TokenPublishedWaitReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(TokenPublishedWaitReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(TokenPublishedWaitReason::RunNotFoundMayStillCommit(found))
@@ -17442,6 +17790,7 @@ impl FromAnyRefusal for TokenPublishedWaitReason {
 pub enum OutputWaitReason {
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     ValueErased(ValueErased),
@@ -17453,6 +17802,7 @@ pub enum OutputWaitReason {
 reason_set!(OutputWaitReason {
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     ValueErased,
@@ -17467,6 +17817,9 @@ impl FromAnyRefusal for OutputWaitReason {
             AnyRefusal::RunNotFound(found) => Ok(OutputWaitReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(OutputWaitReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(OutputWaitReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(OutputWaitReason::RunNotFoundMayStillCommit(found))
@@ -17548,6 +17901,7 @@ pub enum TaskCancelReason {
     RunAlreadyEnded(RunAlreadyEnded),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     InvalidCall(InvalidCall<CommandInvalid>),
@@ -17561,6 +17915,7 @@ reason_set!(TaskCancelReason {
     RunAlreadyEnded,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     InvalidCall,
@@ -17581,6 +17936,9 @@ impl FromAnyRefusal for TaskCancelReason {
             AnyRefusal::RunNotFound(found) => Ok(TaskCancelReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(TaskCancelReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(TaskCancelReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(TaskCancelReason::RunNotFoundMayStillCommit(found))
@@ -17661,6 +18019,7 @@ pub enum NoWaitTaskCancelReason {
     RunAlreadyEnded(RunAlreadyEnded),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     InvalidCall(InvalidCall<CommandInvalid>),
@@ -17676,6 +18035,7 @@ reason_set!(NoWaitTaskCancelReason {
     RunAlreadyEnded,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     InvalidCall,
@@ -17704,6 +18064,9 @@ impl FromAnyRefusal for NoWaitTaskCancelReason {
             AnyRefusal::RunNotFound(found) => Ok(NoWaitTaskCancelReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(NoWaitTaskCancelReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(NoWaitTaskCancelReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(NoWaitTaskCancelReason::RunNotFoundMayStillCommit(found))
@@ -17781,6 +18144,7 @@ pub enum RecordedTaskCancelReason {
     RunAlreadyEnded(RunAlreadyEnded),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     InvalidCall(InvalidCall<RecordedCommandInvalid>),
@@ -17793,6 +18157,7 @@ reason_set!(RecordedTaskCancelReason {
     RunAlreadyEnded,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     InvalidCall
@@ -17816,6 +18181,9 @@ impl FromAnyRefusal for RecordedTaskCancelReason {
             AnyRefusal::RunNotFound(found) => Ok(RecordedTaskCancelReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(RecordedTaskCancelReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(RecordedTaskCancelReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(RecordedTaskCancelReason::RunNotFoundMayStillCommit(found))
@@ -17886,6 +18254,7 @@ pub enum WorkflowCommandReason {
     RunAlreadyEnded(RunAlreadyEnded),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     InvalidCall(InvalidCall<CommandInvalid>),
@@ -17898,6 +18267,7 @@ reason_set!(WorkflowCommandReason {
     RunAlreadyEnded,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     InvalidCall,
@@ -17915,6 +18285,9 @@ impl FromAnyRefusal for WorkflowCommandReason {
             AnyRefusal::RunNotFound(found) => Ok(WorkflowCommandReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(WorkflowCommandReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(WorkflowCommandReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(WorkflowCommandReason::RunNotFoundMayStillCommit(found))
@@ -17995,6 +18368,7 @@ pub enum NoWaitWorkflowCommandReason {
     RunAlreadyEnded(RunAlreadyEnded),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     InvalidCall(InvalidCall<CommandInvalid>),
@@ -18009,6 +18383,7 @@ reason_set!(NoWaitWorkflowCommandReason {
     RunAlreadyEnded,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     InvalidCall,
@@ -18035,6 +18410,9 @@ impl FromAnyRefusal for NoWaitWorkflowCommandReason {
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(NoWaitWorkflowCommandReason::RunDroppedByRetention(found))
             }
+            AnyRefusal::RunDroppedOutsideRetention(found) => Ok(
+                NoWaitWorkflowCommandReason::RunDroppedOutsideRetention(found),
+            ),
             AnyRefusal::RunNotFoundMayStillCommit(found) => Ok(
                 NoWaitWorkflowCommandReason::RunNotFoundMayStillCommit(found),
             ),
@@ -18111,6 +18489,7 @@ pub enum RecordedWorkflowCommandReason {
     RunAlreadyEnded(RunAlreadyEnded),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     InvalidCall(InvalidCall<RecordedCommandInvalid>),
@@ -18122,6 +18501,7 @@ reason_set!(RecordedWorkflowCommandReason {
     RunAlreadyEnded,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     InvalidCall
@@ -18143,6 +18523,9 @@ impl FromAnyRefusal for RecordedWorkflowCommandReason {
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(RecordedWorkflowCommandReason::RunDroppedByRetention(found))
             }
+            AnyRefusal::RunDroppedOutsideRetention(found) => Ok(
+                RecordedWorkflowCommandReason::RunDroppedOutsideRetention(found),
+            ),
             AnyRefusal::RunNotFoundMayStillCommit(found) => Ok(
                 RecordedWorkflowCommandReason::RunNotFoundMayStillCommit(found),
             ),
@@ -18215,6 +18598,7 @@ pub enum UnblockReason {
     RunAlreadyEnded(RunAlreadyEnded),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     InvalidCall(InvalidCall<CommandInvalid>),
@@ -18229,6 +18613,7 @@ reason_set!(UnblockReason {
     RunAlreadyEnded,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     InvalidCall,
@@ -18250,6 +18635,9 @@ impl FromAnyRefusal for UnblockReason {
             AnyRefusal::RunNotFound(found) => Ok(UnblockReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(UnblockReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(UnblockReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(UnblockReason::RunNotFoundMayStillCommit(found))
@@ -18330,6 +18718,7 @@ pub enum NoWaitUnblockReason {
     RunAlreadyEnded(RunAlreadyEnded),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     InvalidCall(InvalidCall<CommandInvalid>),
@@ -18346,6 +18735,7 @@ reason_set!(NoWaitUnblockReason {
     RunAlreadyEnded,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     InvalidCall,
@@ -18369,6 +18759,9 @@ impl FromAnyRefusal for NoWaitUnblockReason {
             AnyRefusal::RunNotFound(found) => Ok(NoWaitUnblockReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(NoWaitUnblockReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(NoWaitUnblockReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(NoWaitUnblockReason::RunNotFoundMayStillCommit(found))
@@ -18446,6 +18839,7 @@ pub enum RecordedUnblockReason {
     RunAlreadyEnded(RunAlreadyEnded),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     InvalidCall(InvalidCall<RecordedCommandInvalid>),
@@ -18459,6 +18853,7 @@ reason_set!(RecordedUnblockReason {
     RunAlreadyEnded,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     InvalidCall
@@ -18479,6 +18874,9 @@ impl FromAnyRefusal for RecordedUnblockReason {
             AnyRefusal::RunNotFound(found) => Ok(RecordedUnblockReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(RecordedUnblockReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(RecordedUnblockReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(RecordedUnblockReason::RunNotFoundMayStillCommit(found))
@@ -18548,6 +18946,7 @@ pub enum RequestEndReason {
     RunAlreadyEnded(RunAlreadyEnded),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     InvalidCall(InvalidCall<CommandRequestEndInvalid>),
@@ -18560,6 +18959,7 @@ reason_set!(RequestEndReason {
     RunAlreadyEnded,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     InvalidCall,
@@ -18577,6 +18977,9 @@ impl FromAnyRefusal for RequestEndReason {
             AnyRefusal::RunNotFound(found) => Ok(RequestEndReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(RequestEndReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(RequestEndReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(RequestEndReason::RunNotFoundMayStillCommit(found))
@@ -18657,6 +19060,7 @@ pub enum NoWaitRequestEndReason {
     RunAlreadyEnded(RunAlreadyEnded),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     InvalidCall(InvalidCall<CommandRequestEndInvalid>),
@@ -18671,6 +19075,7 @@ reason_set!(NoWaitRequestEndReason {
     RunAlreadyEnded,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     InvalidCall,
@@ -18696,6 +19101,9 @@ impl FromAnyRefusal for NoWaitRequestEndReason {
             AnyRefusal::RunNotFound(found) => Ok(NoWaitRequestEndReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(NoWaitRequestEndReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(NoWaitRequestEndReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(NoWaitRequestEndReason::RunNotFoundMayStillCommit(found))
@@ -18773,6 +19181,7 @@ pub enum RecordedRequestEndReason {
     RunAlreadyEnded(RunAlreadyEnded),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     InvalidCall(InvalidCall<RecordedRequestEndInvalid>),
@@ -18784,6 +19193,7 @@ reason_set!(RecordedRequestEndReason {
     RunAlreadyEnded,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     InvalidCall
@@ -18804,6 +19214,9 @@ impl FromAnyRefusal for RecordedRequestEndReason {
             AnyRefusal::RunNotFound(found) => Ok(RecordedRequestEndReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(RecordedRequestEndReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(RecordedRequestEndReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(RecordedRequestEndReason::RunNotFoundMayStillCommit(found))
@@ -18877,6 +19290,7 @@ pub enum VersionMoveReason {
     RunAlreadyEnded(RunAlreadyEnded),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     InvalidCall(InvalidCall<VersionMoveInvalid>),
@@ -18891,6 +19305,7 @@ reason_set!(VersionMoveReason {
     RunAlreadyEnded,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     InvalidCall,
@@ -18914,6 +19329,9 @@ impl FromAnyRefusal for VersionMoveReason {
             AnyRefusal::RunNotFound(found) => Ok(VersionMoveReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(VersionMoveReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(VersionMoveReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(VersionMoveReason::RunNotFoundMayStillCommit(found))
@@ -18994,6 +19412,7 @@ pub enum NoWaitVersionMoveReason {
     RunAlreadyEnded(RunAlreadyEnded),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     InvalidCall(InvalidCall<VersionMoveInvalid>),
@@ -19010,6 +19429,7 @@ reason_set!(NoWaitVersionMoveReason {
     RunAlreadyEnded,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     InvalidCall,
@@ -19041,6 +19461,9 @@ impl FromAnyRefusal for NoWaitVersionMoveReason {
             AnyRefusal::RunNotFound(found) => Ok(NoWaitVersionMoveReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(NoWaitVersionMoveReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(NoWaitVersionMoveReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(NoWaitVersionMoveReason::RunNotFoundMayStillCommit(found))
@@ -19118,6 +19541,7 @@ pub enum RecordedVersionMoveReason {
     RunAlreadyEnded(RunAlreadyEnded),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     InvalidCall(InvalidCall<RecordedVersionMoveInvalid>),
@@ -19131,6 +19555,7 @@ reason_set!(RecordedVersionMoveReason {
     RunAlreadyEnded,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     InvalidCall
@@ -19157,6 +19582,9 @@ impl FromAnyRefusal for RecordedVersionMoveReason {
             AnyRefusal::RunNotFound(found) => Ok(RecordedVersionMoveReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(RecordedVersionMoveReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(RecordedVersionMoveReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(RecordedVersionMoveReason::RunNotFoundMayStillCommit(found))
@@ -19273,6 +19701,7 @@ impl FromAnyRefusal for ScheduleCreateReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -19369,6 +19798,7 @@ impl FromAnyRefusal for ScheduleChangeReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::RepeatRefusedFirstCallNotCommitted(_)
@@ -19464,6 +19894,7 @@ impl FromAnyRefusal for ScheduleRemoveReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::RepeatRefusedFirstCallNotCommitted(_)
@@ -19555,6 +19986,7 @@ impl FromAnyRefusal for SchedulePauseReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::RepeatRefusedFirstCallNotCommitted(_)
@@ -19656,6 +20088,7 @@ impl FromAnyRefusal for ScheduleFireReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::RepeatRefusedFirstCallNotCommitted(_)
@@ -19745,6 +20178,7 @@ impl FromAnyRefusal for ScheduleReadReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::RepeatRefusedFirstCallNotCommitted(_)
@@ -19836,6 +20270,7 @@ impl FromAnyRefusal for ScheduleFiresReadReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::RepeatRefusedFirstCallNotCommitted(_)
@@ -19922,6 +20357,7 @@ impl FromAnyRefusal for QueueReadReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -20009,6 +20445,7 @@ impl FromAnyRefusal for QueueCommandReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -20096,6 +20533,7 @@ impl FromAnyRefusal for LimitSetMaxOpenReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -20183,6 +20621,7 @@ impl FromAnyRefusal for LimitReadReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -20270,6 +20709,7 @@ impl FromAnyRefusal for LimitRunsReadReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -20357,6 +20797,7 @@ impl FromAnyRefusal for FeedRegisterReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -20444,6 +20885,7 @@ impl FromAnyRefusal for FeedUnregisterReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -20543,6 +20985,7 @@ impl FromAnyRefusal for FeedReadReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -20623,6 +21066,7 @@ impl FromAnyRefusal for OpsReadReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -20718,6 +21162,7 @@ impl FromAnyRefusal for WorkerDrainReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -20803,6 +21248,7 @@ impl FromAnyRefusal for RegisteredWorkflowReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -20890,6 +21336,7 @@ impl FromAnyRefusal for OutboxInstallReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -20977,6 +21424,7 @@ impl FromAnyRefusal for ReplayTestReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -21067,6 +21515,7 @@ impl FromAnyRefusal for AttemptReadReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -21202,6 +21651,7 @@ impl FromAnyRefusal for RecordedNewRunReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -21281,6 +21731,7 @@ impl FromAnyRefusal for RecordedKeyedNewRunReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -21318,6 +21769,7 @@ impl FromAnyRefusal for RecordedKeyedNewRunReason {
 pub enum RecordedSignalReason {
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     RunAlreadyEnded(RunAlreadyEnded),
@@ -21330,6 +21782,7 @@ pub enum RecordedSignalReason {
 reason_set!(RecordedSignalReason {
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     RunAlreadyEnded,
@@ -21345,6 +21798,9 @@ impl FromAnyRefusal for RecordedSignalReason {
             AnyRefusal::RunNotFound(found) => Ok(RecordedSignalReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(RecordedSignalReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(RecordedSignalReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(RecordedSignalReason::RunNotFoundMayStillCommit(found))
@@ -21487,6 +21943,7 @@ impl FromAnyRefusal for RecordedSignalOrStartReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -21520,6 +21977,7 @@ impl FromAnyRefusal for RecordedSignalOrStartReason {
 pub enum RecordedReadReason {
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     InvalidCall(InvalidCall<RecordedReadInvalid>),
@@ -21528,6 +21986,7 @@ pub enum RecordedReadReason {
 reason_set!(RecordedReadReason {
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     InvalidCall
@@ -21539,6 +21998,9 @@ impl FromAnyRefusal for RecordedReadReason {
             AnyRefusal::RunNotFound(found) => Ok(RecordedReadReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(RecordedReadReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(RecordedReadReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(RecordedReadReason::RunNotFoundMayStillCommit(found))
@@ -21611,6 +22073,7 @@ impl FromAnyRefusal for RecordedReadReason {
 pub enum RecordedPublishedReadReason {
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     ValueErased(ValueErased),
@@ -21620,6 +22083,7 @@ pub enum RecordedPublishedReadReason {
 reason_set!(RecordedPublishedReadReason {
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     ValueErased,
@@ -21633,6 +22097,9 @@ impl FromAnyRefusal for RecordedPublishedReadReason {
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(RecordedPublishedReadReason::RunDroppedByRetention(found))
             }
+            AnyRefusal::RunDroppedOutsideRetention(found) => Ok(
+                RecordedPublishedReadReason::RunDroppedOutsideRetention(found),
+            ),
             AnyRefusal::RunNotFoundMayStillCommit(found) => Ok(
                 RecordedPublishedReadReason::RunNotFoundMayStillCommit(found),
             ),
@@ -21747,6 +22214,7 @@ impl FromAnyRefusal for NewSegmentReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -21787,6 +22255,7 @@ pub enum ChangeOfTaskEndReason {
     ValueErased(ValueErased),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     InvalidCall(InvalidCall<RecordedReadInvalid>),
@@ -21797,6 +22266,7 @@ reason_set!(ChangeOfTaskEndReason {
     ValueErased,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     InvalidCall
@@ -21812,6 +22282,9 @@ impl FromAnyRefusal for ChangeOfTaskEndReason {
             AnyRefusal::RunNotFound(found) => Ok(ChangeOfTaskEndReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(ChangeOfTaskEndReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(ChangeOfTaskEndReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(ChangeOfTaskEndReason::RunNotFoundMayStillCommit(found))
@@ -21883,6 +22356,7 @@ pub enum ChangeOfWorkflowEndReason {
     ValueErased(ValueErased),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     InvalidCall(InvalidCall<RecordedReadInvalid>),
@@ -21892,6 +22366,7 @@ reason_set!(ChangeOfWorkflowEndReason {
     ValueErased,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     InvalidCall
@@ -21904,6 +22379,9 @@ impl FromAnyRefusal for ChangeOfWorkflowEndReason {
             AnyRefusal::RunNotFound(found) => Ok(ChangeOfWorkflowEndReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(ChangeOfWorkflowEndReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(ChangeOfWorkflowEndReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(ChangeOfWorkflowEndReason::RunNotFoundMayStillCommit(found))
@@ -21976,6 +22454,7 @@ pub enum ChangeOfStateAfterReason {
     TokenOfAnotherRun(TokenOfAnotherRun),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     InvalidCall(InvalidCall<RecordedReadInvalid>),
@@ -21985,6 +22464,7 @@ reason_set!(ChangeOfStateAfterReason {
     TokenOfAnotherRun,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     InvalidCall
@@ -21999,6 +22479,9 @@ impl FromAnyRefusal for ChangeOfStateAfterReason {
             AnyRefusal::RunNotFound(found) => Ok(ChangeOfStateAfterReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(ChangeOfStateAfterReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(ChangeOfStateAfterReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(ChangeOfStateAfterReason::RunNotFoundMayStillCommit(found))
@@ -22073,6 +22556,7 @@ pub enum ChangeOfPublishedAfterReason {
     ValueErased(ValueErased),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     InvalidCall(InvalidCall<RecordedPublishedReadInvalid>),
@@ -22084,6 +22568,7 @@ reason_set!(ChangeOfPublishedAfterReason {
     ValueErased,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     InvalidCall
@@ -22103,6 +22588,9 @@ impl FromAnyRefusal for ChangeOfPublishedAfterReason {
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(ChangeOfPublishedAfterReason::RunDroppedByRetention(found))
             }
+            AnyRefusal::RunDroppedOutsideRetention(found) => Ok(
+                ChangeOfPublishedAfterReason::RunDroppedOutsideRetention(found),
+            ),
             AnyRefusal::RunNotFoundMayStillCommit(found) => Ok(
                 ChangeOfPublishedAfterReason::RunNotFoundMayStillCommit(found),
             ),
@@ -22173,6 +22661,7 @@ pub enum ChangeOfPublishedReason {
     ValueErased(ValueErased),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     InvalidCall(InvalidCall<RecordedPublishedReadInvalid>),
@@ -22183,6 +22672,7 @@ reason_set!(ChangeOfPublishedReason {
     ValueErased,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     InvalidCall
@@ -22198,6 +22688,9 @@ impl FromAnyRefusal for ChangeOfPublishedReason {
             AnyRefusal::RunNotFound(found) => Ok(ChangeOfPublishedReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(ChangeOfPublishedReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(ChangeOfPublishedReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(ChangeOfPublishedReason::RunNotFoundMayStillCommit(found))
@@ -22267,11 +22760,13 @@ impl FromAnyRefusal for ChangeOfPublishedReason {
 #[derive(Debug, Clone, PartialEq)]
 pub enum ChangeOfReplyReason {
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     ValueErased(ValueErased),
 }
 
 reason_set!(ChangeOfReplyReason {
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     ValueErased
 });
 
@@ -22280,6 +22775,9 @@ impl FromAnyRefusal for ChangeOfReplyReason {
         match any {
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(ChangeOfReplyReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(ChangeOfReplyReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::ValueErased(found) => Ok(ChangeOfReplyReason::ValueErased(found)),
             other @ (AnyRefusal::TransientError(_)
@@ -22437,6 +22935,7 @@ impl FromAnyRefusal for ServeReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -22526,6 +23025,7 @@ impl FromAnyRefusal for TestRuntimeReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -22613,6 +23113,7 @@ impl FromAnyRefusal for ClockAdvanceReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -22695,6 +23196,7 @@ impl FromAnyRefusal for ClockNowReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -22784,6 +23286,7 @@ impl FromAnyRefusal for RunUntilIdleReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -22866,6 +23369,7 @@ impl FromAnyRefusal for TestServiceReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -22950,6 +23454,7 @@ impl FromAnyRefusal for HeldNewRunReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -23032,6 +23537,7 @@ impl FromAnyRefusal for HeldBatchReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -23118,6 +23624,7 @@ impl FromAnyRefusal for HeldKeyedBatchReason {
             | AnyRefusal::BatchItemRefused(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -23152,6 +23659,7 @@ impl FromAnyRefusal for HeldKeyedBatchReason {
 pub enum HeldSignalReason {
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     RunAlreadyEnded(RunAlreadyEnded),
@@ -23165,6 +23673,7 @@ pub enum HeldSignalReason {
 reason_set!(HeldSignalReason {
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     RunAlreadyEnded,
@@ -23181,6 +23690,9 @@ impl FromAnyRefusal for HeldSignalReason {
             AnyRefusal::RunNotFound(found) => Ok(HeldSignalReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(HeldSignalReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(HeldSignalReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunNotFoundMayStillCommit(found) => {
                 Ok(HeldSignalReason::RunNotFoundMayStillCommit(found))
@@ -23322,6 +23834,7 @@ impl FromAnyRefusal for HeldSignalOrStartReason {
             | AnyRefusal::BatchItemKeyConflict(_)
             | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunDroppedOutsideRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -23356,6 +23869,7 @@ pub enum HeldRerunReason {
     RunLimitFull(RunLimitFull),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     IdRangeClosed(IdRangeClosed),
     ApplyRefused(ApplyRefused),
@@ -23368,6 +23882,7 @@ reason_set!(HeldRerunReason {
     RunLimitFull,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunOfAnotherDefinition,
     IdRangeClosed,
     ApplyRefused
@@ -23387,6 +23902,9 @@ impl FromAnyRefusal for HeldRerunReason {
             AnyRefusal::RunNotFound(found) => Ok(HeldRerunReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(HeldRerunReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(HeldRerunReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunOfAnotherDefinition(found) => {
                 Ok(HeldRerunReason::RunOfAnotherDefinition(found))
@@ -23454,6 +23972,7 @@ pub enum HeldKeyedRerunReason {
     RunLimitFull(RunLimitFull),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
+    RunDroppedOutsideRetention(RunDroppedOutsideRetention),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     IdRangeClosed(IdRangeClosed),
     ValueErased(ValueErased),
@@ -23467,6 +23986,7 @@ reason_set!(HeldKeyedRerunReason {
     RunLimitFull,
     RunNotFound,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunOfAnotherDefinition,
     IdRangeClosed,
     ValueErased,
@@ -23489,6 +24009,9 @@ impl FromAnyRefusal for HeldKeyedRerunReason {
             AnyRefusal::RunNotFound(found) => Ok(HeldKeyedRerunReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(HeldKeyedRerunReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunDroppedOutsideRetention(found) => {
+                Ok(HeldKeyedRerunReason::RunDroppedOutsideRetention(found))
             }
             AnyRefusal::RunOfAnotherDefinition(found) => {
                 Ok(HeldKeyedRerunReason::RunOfAnotherDefinition(found))
@@ -23555,7 +24078,7 @@ pub enum ChildStepEndReason {
     Cancelled(Cancelled<ChildEndCancel>),
     DeadlinePassed(DeadlinePassed<ChildEndDeadline>),
     NodeSkipped(NodeSkipped),
-    ChildStepReleased(ChildStepReleased),
+    ChildStepKeptRunning(ChildStepKeptRunning),
 }
 
 reason_set!(ChildStepEndReason {
@@ -23564,10 +24087,10 @@ reason_set!(ChildStepEndReason {
     Cancelled,
     DeadlinePassed,
     NodeSkipped,
-    ChildStepReleased
+    ChildStepKeptRunning
 });
 
-end_reason_wire! { ChildStepEndReason { BuiltInFailure, FailedOutcomeReturned, Cancelled, DeadlinePassed, NodeSkipped, ChildStepReleased } }
+end_reason_wire! { ChildStepEndReason { BuiltInFailure, FailedOutcomeReturned, Cancelled, DeadlinePassed, NodeSkipped, ChildStepKeptRunning } }
 
 /// The reasons of `value.step_graph`.
 #[derive(Debug, Clone, PartialEq)]
@@ -23578,7 +24101,7 @@ pub enum GraphChildStepEndReason {
     DeadlinePassed(DeadlinePassed<ChildEndDeadline>),
     EndJoinNotMet(EndJoinNotMet),
     NodeSkipped(NodeSkipped),
-    ChildStepReleased(ChildStepReleased),
+    ChildStepKeptRunning(ChildStepKeptRunning),
 }
 
 reason_set!(GraphChildStepEndReason {
@@ -23588,10 +24111,10 @@ reason_set!(GraphChildStepEndReason {
     DeadlinePassed,
     EndJoinNotMet,
     NodeSkipped,
-    ChildStepReleased
+    ChildStepKeptRunning
 });
 
-end_reason_wire! { GraphChildStepEndReason { BuiltInFailure, FailedOutcomeReturned, Cancelled, DeadlinePassed, EndJoinNotMet, NodeSkipped, ChildStepReleased } }
+end_reason_wire! { GraphChildStepEndReason { BuiltInFailure, FailedOutcomeReturned, Cancelled, DeadlinePassed, EndJoinNotMet, NodeSkipped, ChildStepKeptRunning } }
 
 /// The reasons of `value.step_signal`.
 #[derive(Debug, Clone, PartialEq)]

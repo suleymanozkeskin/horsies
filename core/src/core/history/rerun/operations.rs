@@ -7,7 +7,7 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::broker::core_rows::{
-    checkout_batch, column, execute_in, first_row, query_on, roll_back, StatementLog,
+    checkout_batch, column, execute_in, first_row, query_in, query_on, roll_back, StatementLog,
 };
 use crate::broker::enqueue_task::{
     apply_rerun_item_on_tx, ReplayedRunEnd, RerunLineage, SendItemOutcome, SendLimitDisposition,
@@ -27,7 +27,7 @@ use crate::core::history::enqueue::PrepareSendConfig;
 use crate::core::history::identity::uuid7::is_client_uuid7;
 use crate::core::history::reads::{TaskReadOutcome, TaskRunLifecycleState, TaskRunRecord};
 use crate::db::{
-    CorePool, FailedTransactionOutcome, IsolationLevel, ParameterType, RefusalCause,
+    CorePool, FailedTransactionOutcome, IsolationLevel, ParameterType, RefusalCause, Row,
     StatementFailure, Transaction, TypedStatement, WorkDeadline,
 };
 
@@ -109,8 +109,21 @@ pub enum TaskRerunAnswer {
     Refused(TaskRerunRefusal),
 }
 
-/// Reads the source of a rerun on a connection of `pool`, in one snapshot: see
-/// [`read_rerun_source_in`].
+/// Reads the source of a rerun on a connection of `pool`: see [`read_rerun_source_in`].
+///
+/// The transaction is at `READ COMMITTED`, so an absent source is judged by the present
+/// state of its id range. No single statement can read the source: the class names its
+/// partitions. The reads stay right when another transaction commits between them,
+/// because of their order:
+///
+/// 1. The row of the run. It is written once, and only retention removes it.
+/// 2. The attempt queue. A run leaves it in the transaction that writes its end, so a run
+///    that is not there any more shows its end to the next statement. A run that ends
+///    after this look is answered as live, as it was at the look.
+/// 3. The end. It is written once and never changes.
+/// 4. The input, which is part of the row of the run. When retention removed the run
+///    since the first read, the source is absent.
+/// 5. What the task registers now. A newer registration is the right one.
 pub(crate) async fn read_rerun_source_on_pool(
     pool: &CorePool,
     log: StatementLog,
@@ -120,7 +133,7 @@ pub(crate) async fn read_rerun_source_on_pool(
     let deadline = pool.caller_work_deadline();
     let mut conn = checkout_batch(pool, &READ_RERUN_SOURCE_CHECKOUT, deadline).await?;
     let mut tx = conn
-        .begin(IsolationLevel::RepeatableRead, deadline)
+        .begin(IsolationLevel::ReadCommitted, deadline)
         .await
         .map_err(BrokerError::from)?;
     let source = read_rerun_source_in(&mut tx, log, request, config, deadline).await;
@@ -227,6 +240,29 @@ pub(crate) async fn retention_class_of_rerun(
     }
 }
 
+/// As [`retention_class_of_rerun`], in the open transaction `tx`. Reads only,
+/// and does not end `tx`.
+///
+/// Errors: as there. After a failed statement `tx` is aborted.
+pub(crate) async fn retention_class_of_rerun_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    source: &TaskRunRecord,
+    outcome: Option<RunEndKind>,
+    deadline: WorkDeadline,
+) -> Result<i16, TaskRerunError> {
+    match rerun_retention(source, outcome) {
+        RerunRetention::OfSource(class) => Ok(class),
+        RerunRetention::OfTask => {
+            let read = READ_CLASS_OF_TASK.bind().value(&source.task_name).finish();
+            let rows = query_in(tx, log, &read, deadline)
+                .await
+                .map_err(BrokerError::from)?;
+            class_of_registered_task(rows, &source.task_name)
+        }
+    }
+}
+
 async fn registered_class_of_task(
     pool: &CorePool,
     log: StatementLog,
@@ -239,18 +275,26 @@ async fn registered_class_of_task(
     let rows = query_on(&mut conn, log, &read, deadline)
         .await
         .map_err(BrokerError::from)?;
+    class_of_registered_task(rows, &task_name)
+}
+
+/// The class of the task `task_name` from the rows of [`READ_CLASS_OF_TASK`].
+/// Pure.
+fn class_of_registered_task(rows: Vec<Row>, task_name: &str) -> Result<i16, TaskRerunError> {
     let Some(row) = first_row(rows) else {
         return Err(TaskRerunError::Send(SendTaskError::TaskNotRegistered {
             item_index: 0,
-            task_name,
+            task_name: task_name.to_owned(),
         }));
     };
     let class: Option<i16> =
         column(&row, &READ_CLASS_OF_TASK, "retention_class_id").map_err(BrokerError::from)?;
-    class.ok_or(TaskRerunError::Send(SendTaskError::TaskNotQueued {
-        item_index: 0,
-        task_name,
-    }))
+    class.ok_or_else(|| {
+        TaskRerunError::Send(SendTaskError::TaskNotQueued {
+            item_index: 0,
+            task_name: task_name.to_owned(),
+        })
+    })
 }
 
 /// Executes a direct task rerun (`origin = 3`) in a single synchronous

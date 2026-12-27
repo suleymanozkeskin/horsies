@@ -100,7 +100,7 @@ The core names these fields to find a record again:
 | `worker_id` | The worker that the record is about (`wk_...`) |
 | `trace_id`, `span_id` | The trace of the task row, when the row has one |
 
-- An id field holds the text form of the id of the API, the same text as `to_text()` of the id: a workflow run id reads `wr_...`, a task run id `tr_...`, and a worker id `wk_...`. In Python, the attribute of the record holds the same text. A log query on `task_run_id` finds the records of the core and the records of your task body that use `attempt.run.to_text()`.
+- An id field holds the text form of the id of the API, the same text as `to_text()` of the id: a workflow run id reads `wr_...`, a task run id `tr_...`, and a worker id `wk_...`. In Python, the attribute of the record holds the same text. A log query on `task_run_id` finds the records of the core and the records of your task body that use `attempt.run_id.to_text()`.
 - A record sets only the fields that it is about. Read a field that may be absent with `getattr(record, "name", None)`.
 - A record about an attempt sets `task_run_id` and `attempt`. When the attempt runs a step, the record also sets `workflow_run_id` and `step_seq`. Three kinds of records name a task run without its step:
   - the WARNING record of a claim that the worker could not give back
@@ -139,7 +139,7 @@ It shows the stack, the `cause` of the error and the errors of an `AggregateErro
 
 ## The Context of a Task Body
 
-The Python client adds no run id to the records that your task body writes. A record of the body has the fields that you give in `extra`. `attempt.run` is the id of the task run and `attempt.number` is the attempt number:
+The Python client adds no run id to the records that your task body writes. A record of the body has the fields that you give in `extra`. `attempt.run_id` is the id of the task run and `attempt.number` is the attempt number:
 
 ```text
 {"ts": "2026-12-18 15:26:05,529", "level": "INFO", "logger": "billing", "message": "charging invoice 7", "process": 54567, "workflow_run_id": null, "step_seq": null, "wake_up_generation": null, "task_run_id": "tr_AQEBoomLujVwAJySBpDMJO7hmq4M-A", "attempt": 1, "worker_id": null, "trace_id": null, "span_id": null}

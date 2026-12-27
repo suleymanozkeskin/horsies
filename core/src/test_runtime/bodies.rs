@@ -34,7 +34,7 @@ use uuid::Uuid;
 use crate::catalog::BuiltInCode;
 use crate::client::AttemptHandle;
 use crate::core::codec::JsonText;
-use crate::core::task::lineage::{AttemptOrigin, RerunEpoch, RootOrigin};
+use crate::core::task::lineage::{AttemptOrigin, RerunEpoch};
 use crate::core::task::{
     AsyncTaskFn, AttemptPlace, BlockingTaskFn, BuiltInTaskCode, FencingToken, OperationalCode,
     RawTaskResult, RegisteredTask, ResultBlocks, TaskAttempt, TaskError, TestRunPlace,
@@ -68,7 +68,7 @@ pub struct AttemptView {
     /// What made the run: for a rerun, the run it reruns.
     pub origin: AttemptOrigin,
     /// What made the first run of the chain of the run.
-    pub root_origin: RootOrigin,
+    pub root_origin: AttemptOrigin,
     /// The id of the first task run of the chain of the run: its own id for
     /// a run that is not a rerun.
     pub operation_key: Uuid,

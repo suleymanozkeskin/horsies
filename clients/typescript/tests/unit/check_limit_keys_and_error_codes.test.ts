@@ -6,7 +6,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { unionSchema } from "../../horsies/src/engine/schema.ts";
 import { serializeDefinitions } from "../../horsies/src/engine/serialize.ts";
 import {
   AllOf,
@@ -55,7 +54,7 @@ describe("the key field of a run limit", () => {
   it("is a member of the input", () => {
     assert.deepEqual(problemsOfKey(h.object({ tenant: h.string(), amount: h.int() }), "tenant"), []);
     assert.deepEqual(problemsOfKey(h.optional(Card), "tenant"), []);
-    assert.deepEqual(problemsOfKey(unionSchema([Card, Cash]), "tenant"), []);
+    assert.deepEqual(problemsOfKey(h.union([Card, Cash]), "tenant"), []);
   });
 
   it("that an object does not have is RUN_LIMIT_KEY_OF_ANOTHER_INPUT, with the members that it has", () => {
@@ -66,7 +65,7 @@ describe("the key field of a run limit", () => {
   });
 
   it("that one form of the input does not have is the same problem", () => {
-    assert.deepEqual(problemsOfKey(unionSchema([Card, Free]), "tenant").map((problem) => problem.code), ["RUN_LIMIT_KEY_OF_ANOTHER_INPUT"]);
+    assert.deepEqual(problemsOfKey(h.union([Card, Free]), "tenant").map((problem) => problem.code), ["RUN_LIMIT_KEY_OF_ANOTHER_INPUT"]);
   });
 
   it("of an input with no members is the same problem", () => {
@@ -112,7 +111,7 @@ describe("the key field of a run limit", () => {
 
 describe("an error whose data has the member `kind`", () => {
   const Labelled = defineError("LABELLED", h.object({ kind: h.string(), reason: h.string() }));
-  const LabelledForm = defineError("LABELLED_FORM", unionSchema([Free, h.object({ kind: h.string() })]));
+  const LabelledForm = defineError("LABELLED_FORM", h.union([Free, h.object({ kind: h.string() })]));
   const Plain = defineError("PLAIN", h.object({ reason: h.string(), inner: h.object({ kind: h.string() }) }));
 
   it("is ERROR_DATA_MEMBER_RESERVED once: the member would replace the code of the error", () => {

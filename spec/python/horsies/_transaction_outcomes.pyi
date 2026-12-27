@@ -17,7 +17,7 @@ from ._reasons import (
     ApplyRefused, BatchItemKeyConflict, BatchItemRefused, BatchItemRunLimitFull, CallerTransactionFailed,
     DeployError, IdRangeClosed, InvalidCall, KeyRunEndedInsideWindow, KeyRunEndedKeyKeptForever, KeyRunEnding,
     OutcomeUnknowable, RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild,
-    RunDroppedByRetention, RunLimitFull, RunNotFound, RunOfAnotherDefinition, SignalBufferFull,
+    RunDroppedByRetention, RunDroppedOutsideRetention, RunLimitFull, RunNotFound, RunOfAnotherDefinition, SignalBufferFull,
     SignalDedupKeyConflict, TransientError, ValueErased,
 )
 from ._transaction_codes import (
@@ -78,7 +78,7 @@ type HeldSignalOrStartAnswer[R, S] = (
 )
 type HeldRerunAnswer[R] = (
     Rerun[R] | NotRerun[RerunRefusedSourceCompleted] | NotRerun[RerunRefusedSourceNotEnded]
-    | NotRerun[RerunSourceIsChild] | NotRerun[RunLimitFull] | NotRerun[RunNotFound] | NotRerun[RunDroppedByRetention]
+    | NotRerun[RerunSourceIsChild] | NotRerun[RunLimitFull] | NotRerun[RunNotFound] | NotRerun[RunDroppedByRetention] | NotRerun[RunDroppedOutsideRetention]
     | NotRerun[RunOfAnotherDefinition] | NotRerun[IdRangeClosed] | NotRerun[ApplyRefused]
     | MaybeRerun[R, OutcomeUnknowable]
 )

@@ -81,15 +81,6 @@ pub enum AttemptOrigin {
     EndHookOf { run: RunId, step: Option<i32> },
 }
 
-/// What made the top of the lineage of a task run.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum RootOrigin {
-    /// The top of the lineage is stored, and this made it.
-    Known(AttemptOrigin),
-    /// The row of the top of the lineage is gone: its retention ended.
-    NoLongerStored,
-}
-
 /// The lineage facts of one attempt: its rerun epoch, its origin and its root
 /// origin. The facts are shared: a copy is one pointer, so the frames and the
 /// attempt facts that carry them stay small.
@@ -102,13 +93,13 @@ pub struct AttemptLineage {
 struct LineageFacts {
     rerun_epoch: RerunEpoch,
     origin: AttemptOrigin,
-    root_origin: RootOrigin,
+    root_origin: AttemptOrigin,
 }
 
 impl AttemptLineage {
     /// The lineage of a task run with the rerun epoch `rerun_epoch`, made by
     /// `origin`, whose lineage starts at `root_origin`.
-    pub fn new(rerun_epoch: RerunEpoch, origin: AttemptOrigin, root_origin: RootOrigin) -> Self {
+    pub fn new(rerun_epoch: RerunEpoch, origin: AttemptOrigin, root_origin: AttemptOrigin) -> Self {
         Self {
             facts: Arc::new(LineageFacts {
                 rerun_epoch,
@@ -124,13 +115,8 @@ impl AttemptLineage {
         Self::new(
             RerunEpoch::NotARerun,
             AttemptOrigin::SentByCaller,
-            RootOrigin::Known(AttemptOrigin::SentByCaller),
+            AttemptOrigin::SentByCaller,
         )
-    }
-
-    /// This lineage with the root origin `root_origin`.
-    pub fn with_root_origin(&self, root_origin: RootOrigin) -> Self {
-        Self::new(self.rerun_epoch(), self.origin().clone(), root_origin)
     }
 
     /// The rerun epoch of the task run.
@@ -144,7 +130,7 @@ impl AttemptLineage {
     }
 
     /// What made the top of the lineage of the task run.
-    pub fn root_origin(&self) -> &RootOrigin {
+    pub fn root_origin(&self) -> &AttemptOrigin {
         &self.facts.root_origin
     }
 }

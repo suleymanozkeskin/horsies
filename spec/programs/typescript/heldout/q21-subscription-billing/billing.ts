@@ -571,6 +571,7 @@ async function lookupRunById(
     case "NOT_READ":
       switch (stateRes.reason.kind) {
         case "RUN_DROPPED_BY_RETENTION":
+        case "RUN_DROPPED_OUTSIDE_RETENTION":
           return { kind: "NO_LONGER_KEPT", runId };
         case "RUN_NOT_FOUND":
           return runNotFound(stateRes.reason);

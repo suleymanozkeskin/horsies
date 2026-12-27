@@ -226,6 +226,8 @@ pub enum DeployCode {
     DatabasePasswordMissing,
     /// The client could not complete the login exchange the server asked for. The detail names what to check.
     DatabaseAuthenticationFailedInClient,
+    /// A required partition of a live run's window is missing and partition maintenance does not cover that window.
+    DatabasePartitionMissing,
 }
 
 /// The causes of an [`InvalidCall`]: a value refused at the boundary. Nothing was written.
@@ -623,7 +625,7 @@ domain_reasons! {
     /// (`move_to_version`) The target version does not declare a signal that the run holds in its buffer.
     VersionMoveDropsBufferedSignal { signal: String } => AfterCallChange;
     /// (`fire`) Another run took this fire time.
-    FireTimeTakenByAnotherRun { run: RunId } => AfterCallChange;
+    FireTimeTakenByAnotherRun { run_id: RunId } => AfterCallChange;
     /// (feed read) The position is ahead of what the reader has read.
     FeedPositionAheadOfReader {} => AfterCallChange;
     /// (`change`, `remove`) Only a code change changes a code schedule.
@@ -640,6 +642,8 @@ domain_reasons! {
     RunNotFound {} => Never;
     /// The run's id range was dropped by retention: if the run existed, its record is gone.
     RunDroppedByRetention {} => Never;
+    /// Something other than retention dropped the partition of the run; if the run existed, its record is gone.
+    RunDroppedOutsideRetention {} => Never;
     /// The run has ended. The one name for an ended run, for commands and signals alike. Commands are refused also
     /// when the run ended in the state that the command asks for.
     RunAlreadyEnded { end: RunEndKind, ended_at: Timestamp } => Never;
@@ -682,7 +686,7 @@ domain_reasons! {
     /// (`rerun`) The source run has not ended.
     RerunRefusedSourceNotEnded {} => AfterTargetStateChange;
     /// (`signal_or_start`) The key's run is ending.
-    KeyRunEnding { run: WorkflowRunId } => AfterTargetStateChange;
+    KeyRunEnding { run_id: WorkflowRunId } => AfterTargetStateChange;
     /// (`signal_or_start`) The key's run ended inside its key window.
     KeyRunEndedInsideWindow { ended_run: WorkflowRunId, window_ends_at: Timestamp } => AfterTargetStateChange;
     /// The durable function has not recorded this step yet.
@@ -1041,9 +1045,9 @@ end_reasons! {
     EndJoinNotMet { not_completed: Vec<String>, total: u32, ended_at: Timestamp } => Never;
     /// (graph node) The node never ran: its `waits_for` join can no longer hold.
     NodeSkipped { node: String } => Never;
-    /// (child workflow step) The parent run ended and released the child run (`ChildAtParentEnd::KeepRunning`), which
+    /// (child workflow step) The parent run ended and left the child run (`ChildAtParentEnd::KeepRunning`), which
     /// keeps running.
-    ChildStepReleased { child: WorkflowRunId, released_at: Timestamp } => Never;
+    ChildStepKeptRunning { child: WorkflowRunId, parent_ended_at: Timestamp } => Never;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

@@ -94,8 +94,8 @@ async def test_sch_02_a_worker_killed_mid_fire_leaves_no_partial_fire_write(scen
         # guarantee: SC1
         assert len({f.fire_time for f in fires}) == len(fires), f'duplicate fire time: {fires}'
         for fire in fires:
-            assert isinstance(fire.run, horsies.TaskRunId), fire
-            ref = prog.atomic_task.ref(fire.run)
+            assert isinstance(fire.run_id, horsies.TaskRunId), fire
+            ref = prog.atomic_task.ref(fire.run_id)
             state = await app.state(ref)
             # guarantee: SC1
             assert isinstance(state, horsies.Found), (fire, state)
@@ -153,8 +153,8 @@ async def test_sch_02_the_scheduler_fires_due_slots_by_the_database_clock(scenar
         assert (fire := await wait_until(fired_due, bound=timedelta(seconds=30), what='daily_tick fired on database clock'))
         client_after = datetime.now(timezone.utc)
         assert client_after < due_at - timedelta(hours=12), (client_after, due_at)
-        assert isinstance(fire.run, horsies.TaskRunId), fire
-        assert await app.wait(prog.daily_task.ref(fire.run), max_wait=STEP_BOUND) == horsies.Completed(
+        assert isinstance(fire.run_id, horsies.TaskRunId), fire
+        assert await app.wait(prog.daily_task.ref(fire.run_id), max_wait=STEP_BOUND) == horsies.Completed(
             Done(label='daily')
         )
         await inv.check_no_stuck_run(app)

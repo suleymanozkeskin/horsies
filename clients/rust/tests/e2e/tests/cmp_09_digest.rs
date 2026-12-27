@@ -163,7 +163,7 @@ async fn scenario_detail(mode: Mode) -> String {
         "the steps of the digest"
     );
     let rollups = invariants::every_workflow_run(&app, program::rollup_definition()).await;
-    let rollup_runs: Vec<RunId> = rollups.iter().map(RunSummary::run).collect();
+    let rollup_runs: Vec<RunId> = rollups.iter().map(RunSummary::run_id).collect();
     // guarantee: C18
     assert_eq!(
         rollup_runs,
@@ -193,7 +193,7 @@ async fn scenario_detail(mode: Mode) -> String {
             "email {number}"
         );
         let expected_origin = Origin::SentByRun {
-            run: RunId::Workflow(root.id().clone()),
+            run_id: RunId::Workflow(root.id().clone()),
             step: Some(number),
         };
         invariants::check_task_origin(&app, &email, &expected_origin).await;
@@ -222,7 +222,7 @@ async fn scenario_detail(mode: Mode) -> String {
     )
     .await;
     let rollup_origin = Origin::SentByRun {
-        run: RunId::Workflow(root.id().clone()),
+        run_id: RunId::Workflow(root.id().clone()),
         step: Some(ROLLUP_STEP),
     };
     invariants::check_origin(&app, &rollup, &rollup_origin).await;
@@ -292,7 +292,7 @@ async fn scenario_detail(mode: Mode) -> String {
     let cleanups = invariants::every_workflow_run(&app, program::cleanup_definition()).await;
     assert_eq!(cleanups.len(), 1, "the cleanup runs: {cleanups:?}");
     let cleanup_id = match &cleanups[0] {
-        RunSummary::Workflow(row) => row.run.clone(),
+        RunSummary::Workflow(row) => row.run_id.clone(),
         RunSummary::Task(_) => panic!("a cleanup run is no task"),
     };
     let cleanup = program::cleanup_ref(cleanup_id);
@@ -307,13 +307,13 @@ async fn scenario_detail(mode: Mode) -> String {
         }
     );
     let origin = Origin::SentByRun {
-        run: RunId::Task(aggregate_id.clone()),
+        run_id: RunId::Task(aggregate_id.clone()),
         step: None,
     };
     invariants::check_origin(&app, &cleanup, &origin).await;
     let origin_string = origin_text(&origin);
     let node_origin = origin_text(&Origin::SentByRun {
-        run: RunId::Workflow(rollup.id().clone()),
+        run_id: RunId::Workflow(rollup.id().clone()),
         step: Some(1),
     });
     let rollup_origin_text = origin_text(&rollup_origin);
@@ -490,15 +490,22 @@ async fn sent_run_untouched(mode: Mode) {
             "email {number} of the returned sender: {emailed:?}"
         );
     }
-    // The digest did not wait for its rollup, and the rollup starts a clean-up that nobody waits for: both end alone.
+    // The digest did not wait for its rollup, and the rollup starts a clean-up and sends an archive that nobody waits for:
+    // each ends alone. The workflow runs are read first: only an open one can still send a task run.
     wait_until(
         async || {
             let open =
                 RunFilter::open_workflow_runs().states(&[horsies::OpenWorkflowRunState::Active]);
-            list_runs(&app, open).await.is_empty().then_some(())
+            if !list_runs(&app, open).await.is_empty() {
+                return None;
+            }
+            list_runs(&app, RunFilter::open_task_runs())
+                .await
+                .is_empty()
+                .then_some(())
         },
         STEP_BOUND,
-        "the rollup and its clean-up ended",
+        "the rollup, its clean-up and its archive ended",
     )
     .await;
     invariants::check_no_stuck_run(&app).await;

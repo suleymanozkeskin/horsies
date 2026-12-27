@@ -165,6 +165,7 @@ class DeployCode(StrEnum):
     DATABASE_CONNECTION_VARIABLE_REFUSED = "DATABASE_CONNECTION_VARIABLE_REFUSED"
     DATABASE_PASSWORD_MISSING = "DATABASE_PASSWORD_MISSING"
     DATABASE_AUTHENTICATION_FAILED_IN_CLIENT = "DATABASE_AUTHENTICATION_FAILED_IN_CLIENT"
+    DATABASE_PARTITION_MISSING = "DATABASE_PARTITION_MISSING"
 
 class CallerTransactionCode(StrEnum):
     """The causes of `CallerTransactionFailed` that are neither a transient nor a deployment code."""
@@ -239,6 +240,7 @@ class ReasonCode(StrEnum):
     RUN_LIMIT_FULL = "RUN_LIMIT_FULL"
     RUN_NOT_FOUND = "RUN_NOT_FOUND"
     RUN_DROPPED_BY_RETENTION = "RUN_DROPPED_BY_RETENTION"
+    RUN_DROPPED_OUTSIDE_RETENTION = "RUN_DROPPED_OUTSIDE_RETENTION"
     RUN_NOT_FOUND_MAY_STILL_COMMIT = "RUN_NOT_FOUND_MAY_STILL_COMMIT"
     RUN_OF_ANOTHER_DEFINITION = "RUN_OF_ANOTHER_DEFINITION"
     RUN_ALREADY_ENDED = "RUN_ALREADY_ENDED"
@@ -283,22 +285,29 @@ class ReasonCode(StrEnum):
     ITEM_LIMIT_REACHED = "ITEM_LIMIT_REACHED"
     END_JOIN_NOT_MET = "END_JOIN_NOT_MET"
     NODE_SKIPPED = "NODE_SKIPPED"
-    CHILD_STEP_RELEASED = "CHILD_STEP_RELEASED"
+    CHILD_STEP_KEPT_RUNNING = "CHILD_STEP_KEPT_RUNNING"
 
 class BuiltInCode(StrEnum):
     """Failure codes that horsies writes (never declared by user code)."""
     UNHANDLED_EXCEPTION = "UNHANDLED_EXCEPTION"
     RETURN_TYPE_MISMATCH = "RETURN_TYPE_MISMATCH"
     RETURN_NOT_A_TASK_RESULT = "RETURN_NOT_A_TASK_RESULT"
+    RESULT_DOES_NOT_READ_BACK = "RESULT_DOES_NOT_READ_BACK"
+    """The stored form of the returned value reads back as another value: a class of it changes a field when it is made.
+    Nothing is stored."""
     RETURN_VALUE_NOT_STORABLE = "RETURN_VALUE_NOT_STORABLE"
     """The body returned a value, or the data of a declared error, of the declared type that has no stored form: it breaks a rule of a stored value, such as a float that is not finite."""
     RETURN_TEXT_NOT_JSON = "RETURN_TEXT_NOT_JSON"
     """The body ran, but the text that the client writer gave for the returned value is not valid JSON. A retry policy can name it."""
     STORED_INPUT_UNREADABLE = "STORED_INPUT_UNREADABLE"
     TASK_RUN_RECORD_UNREADABLE = "TASK_RUN_RECORD_UNREADABLE"
+    TASK_RUN_BEGIN_REFUSED = "TASK_RUN_BEGIN_REFUSED"
     RESULT_TOO_LARGE = "RESULT_TOO_LARGE"
     TASK_TIMEOUT = "TASK_TIMEOUT"
     TASK_STUCK = "TASK_STUCK"
+    TASK_STUCK_AFTER_RETURN = "TASK_STUCK_AFTER_RETURN"
+    """The body returned, and the encode and the send of its result made no progress, so the worker ended the child
+    process. A retry runs a body again that had returned: `Retry` must name this code."""
     INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT = "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT"
     INLINE_STEP_STOPPED_BY_DATABASE_FAILURE = "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE"
     """The end of an inline step was not written, because a database call of its wake-up failed."""
@@ -311,6 +320,8 @@ class BuiltInCode(StrEnum):
     ATTEMPT_LOST_AT_WORKER_SHUTDOWN = "ATTEMPT_LOST_AT_WORKER_SHUTDOWN"
     ATTEMPT_LOST_SEAT_LEASE_EXPIRED = "ATTEMPT_LOST_SEAT_LEASE_EXPIRED"
     ATTEMPT_LOST_SEAT_DEFECT = "ATTEMPT_LOST_SEAT_DEFECT"
+    ATTEMPT_LOST_SEAT_START_TIMED_OUT = "ATTEMPT_LOST_SEAT_START_TIMED_OUT"
+    ATTEMPT_LOST_SEAT_START_FAILED = "ATTEMPT_LOST_SEAT_START_FAILED"
     NEIGHBOUR_BLOCKED_LOOP = "NEIGHBOUR_BLOCKED_LOOP"
     NEIGHBOUR_STUCK = "NEIGHBOUR_STUCK"
     TASK_BLOCKED_EVENT_LOOP = "TASK_BLOCKED_EVENT_LOOP"
@@ -393,6 +404,10 @@ class QuarantineReason(StrEnum):
     """The function returned a value, or the data of a declared error, of the declared type that has no stored form."""
     RETURN_TEXT_NOT_JSON = "RETURN_TEXT_NOT_JSON"
     """The text of the returned value is no JSON, so no row can hold it: the writer of the text has a fault. A corrected build and `unblock` complete the run."""
+    RESULT_DOES_NOT_READ_BACK = "RESULT_DOES_NOT_READ_BACK"
+    """The function returned a value, or the data of a declared error, that reads back from its stored form as another value: a class of it changes a field when it is made. Only the Python client gives it. A corrected build and `unblock` complete the run."""
+    RESULT_REFUSED_BY_VALUE_CODEC = "RESULT_REFUSED_BY_VALUE_CODEC"
+    """The value codec of the app failed on the value that ends the run, in the wake-up that reached `wake_up_crash_limit`. The detail names what the codec did. `unblock` completes the run when the codec works again."""
 class CallName(Enum):
     """The call named by a reason subject, or targeted by `TestRuntime.lose_next_reply`. A refusal of `create` or
     `check` names `CREATE` or `CHECK`."""
@@ -677,6 +692,12 @@ class RunDroppedByRetention(_RetryNever):
     def code(self) -> Literal[ReasonCode.RUN_DROPPED_BY_RETENTION]: ...
 
 @final
+class RunDroppedOutsideRetention(_RetryNever):
+    """Something other than retention dropped the partition of the run; if the run existed, its record is gone."""
+    @property
+    def code(self) -> Literal[ReasonCode.RUN_DROPPED_OUTSIDE_RETENTION]: ...
+
+@final
 class RunNotFoundMayStillCommit(_RetryAfterTargetStateChange):
     """No run has this id yet, and its id window is still open."""
     @property
@@ -857,11 +878,11 @@ class RerunRefusedSourceNotEnded(_RetryAfterTargetStateChange):
 
 @final
 class KeyRunEnding(_RetryAfterTargetStateChange):
-    """`signal_or_start`: the run of the key (`run`) is ending."""
+    """`signal_or_start`: the run of the key (`run_id`) is ending."""
     @property
     def code(self) -> Literal[ReasonCode.KEY_RUN_ENDING]: ...
     @property
-    def run(self) -> WorkflowRunId: ...
+    def run_id(self) -> WorkflowRunId: ...
 
 @final
 class KeyRunEndedInsideWindow(_RetryAfterTargetStateChange):
@@ -904,11 +925,11 @@ class NewSegmentWithOpenSteps(_RetryAfterCallChange):
 
 @final
 class FireTimeTakenByAnotherRun(_RetryAfterCallChange):
-    """`schedules.fire`: another run (`run`) holds this fire time."""
+    """`schedules.fire`: another run (`run_id`) holds this fire time."""
     @property
     def code(self) -> Literal[ReasonCode.FIRE_TIME_TAKEN_BY_ANOTHER_RUN]: ...
     @property
-    def run(self) -> TaskRunId | WorkflowRunId: ...
+    def run_id(self) -> TaskRunId | WorkflowRunId: ...
 
 @final
 class ScheduleOwnedByCode(_RetryAfterCallChange):
@@ -1068,18 +1089,18 @@ class NodeSkipped(_RetryNever):
     def node(self) -> str: ...
 
 @final
-class ChildStepReleased(_RetryNever):
-    """Child workflow step: the parent run ended and released the child run (`ChildAtParentEnd.KEEP_RUNNING`), which
+class ChildStepKeptRunning(_RetryNever):
+    """Child workflow step: the parent run ended and left the child run (`ChildAtParentEnd.KEEP_RUNNING`), which
     keeps running."""
     @property
-    def code(self) -> Literal[ReasonCode.CHILD_STEP_RELEASED]: ...
+    def code(self) -> Literal[ReasonCode.CHILD_STEP_KEPT_RUNNING]: ...
     @property
     def child(self) -> WorkflowRunId: ...
     @property
-    def released_at(self) -> datetime: ...
+    def parent_ended_at(self) -> datetime: ...
 
 type RunEndReason = (
-    BuiltInFailure | FailedOutcomeReturned | Cancelled | DeadlinePassed | EndJoinNotMet | NodeSkipped | ChildStepReleased
+    BuiltInFailure | FailedOutcomeReturned | Cancelled | DeadlinePassed | EndJoinNotMet | NodeSkipped | ChildStepKeptRunning
 )
 """The reasons that `NotCompleted` can carry."""
 

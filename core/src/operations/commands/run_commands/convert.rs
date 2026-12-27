@@ -74,6 +74,10 @@ pub(crate) fn absence_failure(reason: WorkflowAbsenceReason) -> Failure {
             RefusalKind::RunDroppedByRetention,
             "retention dropped the run",
         ),
+        WorkflowAbsenceReason::RunDroppedOutsideRetention => (
+            RefusalKind::RunDroppedOutsideRetention,
+            "something other than retention dropped the partition of the run",
+        ),
         WorkflowAbsenceReason::RunNotFoundMayStillCommit => (
             RefusalKind::RunNotFoundMayStillCommit,
             "the run does not exist yet and its id range is open",
@@ -357,6 +361,13 @@ pub(crate) fn cancel_outcome(
         CancelTaskRunOutcome::MissingLeaf { .. } => Err(Failure::refused(
             RefusalKind::Transient(crate::catalog::TransientCode::IdRangeNotOpen),
             &detail,
+        )),
+        CancelTaskRunOutcome::EndLeafNotCovered { leaf_name } => Err(Failure::refused(
+            RefusalKind::Deploy(crate::catalog::DeployCode::DatabasePartitionMissing),
+            &format!(
+                "the end partition {leaf_name} of the task run is missing and partition \
+                 maintenance does not cover its window"
+            ),
         )),
     }
 }

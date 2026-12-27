@@ -486,7 +486,7 @@ async fn workflow_tree_pins_range_until_all_ended() {
     let pool = session_core_pool_for_test_url(h.db.url(), 4);
     let root = h.start_graph(KEEP, 1, br#"{}"#).await;
     let report = h.drive_until_quiescent(None, 80).await;
-    assert_eq!(report.running_attempts.len(), 1, "the released child runs");
+    assert_eq!(report.running_attempts.len(), 1, "the kept child runs");
     h.command_applies(
         root,
         WorkflowRunCommandAction::Cancel {

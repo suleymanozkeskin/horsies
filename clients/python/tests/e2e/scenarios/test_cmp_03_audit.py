@@ -203,17 +203,17 @@ async def test_cmp_03_audit_graph_reads_every_end_of_child_graphs_and_child_dura
             assert isinstance(step, horsies.Found) and isinstance(step.value.facts, horsies.StepEnded), step
             task_runs[child_name] = task.ref(inv.task_run_id_of_step(step.value.facts))
             task_ends[child_name] = horsies.RunEndKind.COMPLETED if child_name == 'g_ok' else horsies.RunEndKind.FAILED
-            task_origins[child_name] = horsies.SentByRun(run=graph.id, step=step.value.facts.number)
+            task_origins[child_name] = horsies.SentByRun(run_id=graph.id, step=step.value.facts.number)
         d_failed_node = await app.step(children['d_failed'], 1, prog.explode)
         assert isinstance(d_failed_node, horsies.Found) and isinstance(d_failed_node.value.facts, horsies.StepEnded), d_failed_node
         task_runs['d_failed'] = prog.explode.ref(inv.task_run_id_of_step(d_failed_node.value.facts))
         task_ends['d_failed'] = horsies.RunEndKind.FAILED
-        task_origins['d_failed'] = horsies.SentByRun(run=children['d_failed'].id, step=1)
+        task_origins['d_failed'] = horsies.SentByRun(run_id=children['d_failed'].id, step=1)
         tally_node = await app.step(root, 'tally', prog.tally_task)
         assert isinstance(tally_node, horsies.Found) and isinstance(tally_node.value.facts, horsies.StepEnded), tally_node
         task_runs['tally'] = prog.tally_task.ref(inv.task_run_id_of_step(tally_node.value.facts))
         task_ends['tally'] = horsies.RunEndKind.COMPLETED
-        task_origins['tally'] = horsies.SentByRun(run=root.id, step=tally_node.value.facts.number)
+        task_origins['tally'] = horsies.SentByRun(run_id=root.id, step=tally_node.value.facts.number)
         task_expected: dict[str, tuple[int, str | None]] = {
             'g_ok': (1, None), 'g_join': (1, 'BAD_WORK'), 'd_failed': (1, 'UNHANDLED_EXCEPTION'), 'tally': (1, None),
         }
@@ -249,7 +249,7 @@ async def test_cmp_03_audit_graph_reads_every_end_of_child_graphs_and_child_dura
             node = await app.step(root, name, definition_of(prog, name))  # pyright: ignore[reportCallIssue, reportArgumentType]  # SAFETY: the definition is a task, durable function or graph; each overload of app.step returns the step state of that definition kind, and all step states carry facts and outcomes
             assert isinstance(node, horsies.Found), node
             assert node.value.facts.number == position, f'{name}: step number {node.value.facts.number}, declared {position}th'
-            await inv.check_origin(app, child, horsies.SentByRun(run=root.id, step=position))
+            await inv.check_origin(app, child, horsies.SentByRun(run_id=root.id, step=position))
         await inv.check_origin(app, root, horsies.SentByCaller())
         for name in ('g_ok', 'g_join', 'g_failed', 'g_cancel', 'g_late', 'd_failed', 'd_cancel', 'd_late'):
             assert not await open_step_of_kind(app, children[name], horsies.StepKind.SIGNAL_WAIT)

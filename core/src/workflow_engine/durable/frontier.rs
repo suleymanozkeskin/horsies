@@ -2943,7 +2943,7 @@ impl DurableContext {
             }),
             other @ (DurableStepOutcome::Succeeded(_)
             | DurableStepOutcome::Cancelled { .. }
-            | DurableStepOutcome::Released { .. }) => Err(DurableBodyError::Quarantine(
+            | DurableStepOutcome::KeptRunning { .. }) => Err(DurableBodyError::Quarantine(
                 QuarantineDetail::record_unreadable(
                     UnreadableRecord::StepOutcome,
                     &format!("child step {step_seq} has no run and the outcome {other:?}"),
@@ -3914,7 +3914,7 @@ impl DurableContext {
             DurableStepOutcome::Succeeded(_)
             | DurableStepOutcome::Failed { .. }
             | DurableStepOutcome::Cancelled { .. }
-            | DurableStepOutcome::Released { .. } => Err(DurableBodyError::Quarantine(
+            | DurableStepOutcome::KeptRunning { .. } => Err(DurableBodyError::Quarantine(
                 QuarantineDetail::record_unreadable(
                     UnreadableRecord::RecordedValue,
                     &format!(
@@ -4287,7 +4287,7 @@ impl DurableContext {
             stored_value_limit: self.stored_value_limit,
             trace_id: self.trace_id,
             trace_carrier: self.trace_carrier.clone(),
-            root_origin: crate::core::task::RootOrigin::Known(self.root_origin().attempt_origin()),
+            root_origin: self.root_origin().attempt_origin(),
             end_hooks,
         };
 
@@ -4871,7 +4871,7 @@ impl DurableContext {
             DurableStepOutcome::Succeeded(bytes) => decode_segment_refusal(&bytes),
             DurableStepOutcome::Failed { .. }
             | DurableStepOutcome::Cancelled { .. }
-            | DurableStepOutcome::Released { .. } => None,
+            | DurableStepOutcome::KeptRunning { .. } => None,
         };
         refusal.ok_or_else(|| unreadable_segment_refusal(row.step_seq))
     }
@@ -7488,15 +7488,7 @@ async fn settle_durable_terminal_return(
         Err(cause) if meets == ReturnMeets::OpenRun => {
             roll_back(tx, deadline).await?;
             drop(conn);
-            tracing::warn!(
-                workflow_run_id = %begun.workflow_run_id,
-                wake_up_generation = begun.claim_generation,
-                error = %cause,
-                "the value codec of this worker failed on the value that a durable run returned \
-                 ({cause})"
-            );
-            let cause = DeferredCallCause::ValueCodecRefused;
-            return end_wake_up_of_deferred_call(pool, log, begun, cause, steps_recorded).await;
+            return Err(BrokerError::EndNotEncoded(cause));
         }
         // The run is not open: it drops the return, and with it the value.
         Err(_) => None,

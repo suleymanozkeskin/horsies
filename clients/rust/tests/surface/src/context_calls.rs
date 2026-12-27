@@ -43,7 +43,7 @@ pub async fn attempt_calls(attempt: &Attempt) -> Result<String, AttemptStop<NoEr
         AttemptWorker::Worker(id) => id.to_string(),
         AttemptWorker::RanOnTestRuntime => "test runtime".to_owned(),
     };
-    let known = (attempt.run(), attempt.number(), attempt.fencing_token());
+    let known = (attempt.run_id(), attempt.number(), attempt.fencing_token());
     let origins = (
         origin_text(attempt.origin()),
         origin_text(attempt.root_origin()),
@@ -146,13 +146,13 @@ pub async fn no_wait_other_calls(
 ) {
     let app = attempt.app();
     match app.signal(&run, NUDGE.with(nudge())).await {
-        SignalOutcome::Signaled(signaled) => read(signaled.run),
+        SignalOutcome::Signaled(signaled) => read(signaled.run_id),
         SignalOutcome::NotSignaled(reason) => {
-            reasons!(reason, NoWaitSignalReason::{RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, RunAlreadyEnded, SignalRefusedWorkflowRunEnding, SignalBufferFull, SignalDedupKeyConflict, AttemptLostClaim, InvalidCall, DeployError, TransientError})
+            reasons!(reason, NoWaitSignalReason::{RunNotFound, RunDroppedByRetention, RunDroppedOutsideRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, RunAlreadyEnded, SignalRefusedWorkflowRunEnding, SignalBufferFull, SignalDedupKeyConflict, AttemptLostClaim, InvalidCall, DeployError, TransientError})
         }
         SignalOutcome::MaybeSignaled(maybe) => {
             if let SignalOutcome::NotSignaled(reason) = app.repeat(maybe).await {
-                reasons!(reason, NoWaitRepeatSignalReason::{RepeatRefusedFirstCallNotCommitted, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, RunAlreadyEnded, SignalRefusedWorkflowRunEnding, SignalBufferFull, SignalDedupKeyConflict, AttemptLostClaim, InvalidCall, DeployError});
+                reasons!(reason, NoWaitRepeatSignalReason::{RepeatRefusedFirstCallNotCommitted, RunNotFound, RunDroppedByRetention, RunDroppedOutsideRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, RunAlreadyEnded, SignalRefusedWorkflowRunEnding, SignalBufferFull, SignalDedupKeyConflict, AttemptLostClaim, InvalidCall, DeployError});
             }
         }
     }
@@ -175,25 +175,25 @@ pub async fn no_wait_other_calls(
         .cancel(&task_run, CancelScope::StopIfRunning, "stop")
         .await;
     if let CommandOutcome::NotApplied(reason) = cancel {
-        reasons!(reason, NoWaitTaskCancelReason::{CancelRefusedTaskRunning, TaskRunIsStepOfWorkflowRun, CommandOnOwnRun, AttemptLostClaim, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError});
+        reasons!(reason, NoWaitTaskCancelReason::{CancelRefusedTaskRunning, TaskRunIsStepOfWorkflowRun, CommandOnOwnRun, AttemptLostClaim, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunDroppedOutsideRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError});
     }
     let _cancelled = app
         .cancel(&run, RunningSteps::LetRunningStepsFinish, "stop")
         .await;
     if let CommandOutcome::NotApplied(reason) = app.pause(&run, "pause").await {
-        reasons!(reason, NoWaitWorkflowCommandReason::{CommandNotAllowedInState, CommandOnOwnRun, AttemptLostClaim, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError});
+        reasons!(reason, NoWaitWorkflowCommandReason::{CommandNotAllowedInState, CommandOnOwnRun, AttemptLostClaim, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunDroppedOutsideRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError});
     }
     let _resumed = app.resume(&run, "resume").await;
     let _failed = app.fail(&run, RunningSteps::StopRunningSteps, "fail").await;
     if let CommandOutcome::NotApplied(reason) = app.unblock(&run, &quarantine, "fixed").await {
-        reasons!(reason, NoWaitUnblockReason::{CommandNotAllowedInState, NotQuarantined, QuarantineNotCurrent, CommandOnOwnRun, AttemptLostClaim, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError});
+        reasons!(reason, NoWaitUnblockReason::{CommandNotAllowedInState, NotQuarantined, QuarantineNotCurrent, CommandOnOwnRun, AttemptLostClaim, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunDroppedOutsideRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError});
     }
     let end = app.request_end(&run, Duration::from_secs(60), "end").await;
     if let RequestEndOutcome::NotApplied(reason) = end {
-        reasons!(reason, NoWaitRequestEndReason::{CommandNotAllowedInState, CommandOnOwnRun, AttemptLostClaim, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError});
+        reasons!(reason, NoWaitRequestEndReason::{CommandNotAllowedInState, CommandOnOwnRun, AttemptLostClaim, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunDroppedOutsideRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError});
     }
     if let VersionMoveOutcome::NotApplied(reason) = app.move_to_version(&run, 2, "move").await {
-        reasons!(reason, NoWaitVersionMoveReason::{CommandNotAllowedInState, VersionMoveChangesRunLimit, VersionMoveDropsBufferedSignal, CommandOnOwnRun, AttemptLostClaim, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError});
+        reasons!(reason, NoWaitVersionMoveReason::{CommandNotAllowedInState, VersionMoveChangesRunLimit, VersionMoveDropsBufferedSignal, CommandOnOwnRun, AttemptLostClaim, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunDroppedOutsideRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError});
     }
     let _facts = app.state(&run).await;
     let _found = app.workflow_run(run.id()).await;
@@ -307,9 +307,9 @@ pub async fn recorded_writes(
         KeyedStarted::KeyConflict(conflict) => read(conflict.run),
     }
     match ctx.signal(&run, NUDGE.with(nudge())).await {
-        Ok(signaled) => read(signaled.run),
+        Ok(signaled) => read(signaled.run_id),
         Err(reason) => {
-            reasons!(reason, RecordedSignalReason::{RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, RunAlreadyEnded, SignalRefusedWorkflowRunEnding, SignalBufferFull, SignalDedupKeyConflict, InvalidCall})
+            reasons!(reason, RecordedSignalReason::{RunNotFound, RunDroppedByRetention, RunDroppedOutsideRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, RunAlreadyEnded, SignalRefusedWorkflowRunEnding, SignalBufferFull, SignalDedupKeyConflict, InvalidCall})
         }
     }
     let start = Fulfill::call(order);
@@ -331,21 +331,21 @@ pub async fn recorded_writes(
         Ok(CommandApplied::Applied { applied_at }) => read(applied_at),
         Ok(CommandApplied::AlreadyInTargetState) => {}
         Err(reason) => {
-            reasons!(reason, RecordedTaskCancelReason::{CancelRefusedTaskRunning, TaskRunIsStepOfWorkflowRun, CommandOnOwnRun, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall})
+            reasons!(reason, RecordedTaskCancelReason::{CancelRefusedTaskRunning, TaskRunIsStepOfWorkflowRun, CommandOnOwnRun, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunDroppedOutsideRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall})
         }
     }
     let _cancelled = ctx
         .cancel(&run, RunningSteps::LetRunningStepsFinish, "stop")
         .await?;
     if let Err(reason) = ctx.pause(&run, "pause").await {
-        reasons!(reason, RecordedWorkflowCommandReason::{CommandNotAllowedInState, CommandOnOwnRun, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall});
+        reasons!(reason, RecordedWorkflowCommandReason::{CommandNotAllowedInState, CommandOnOwnRun, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunDroppedOutsideRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall});
     }
     let _resumed = ctx.resume(&run, "resume").await?;
     let _failed = ctx
         .fail(&run, RunningSteps::StopRunningSteps, "fail")
         .await?;
     if let Err(reason) = ctx.unblock(&run, &quarantine, "fixed").await {
-        reasons!(reason, RecordedUnblockReason::{CommandNotAllowedInState, NotQuarantined, QuarantineNotCurrent, CommandOnOwnRun, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall});
+        reasons!(reason, RecordedUnblockReason::{CommandNotAllowedInState, NotQuarantined, QuarantineNotCurrent, CommandOnOwnRun, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunDroppedOutsideRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall});
     }
     match ctx.request_end(&run, Duration::from_secs(60), "end").await {
         Ok(
@@ -353,13 +353,13 @@ pub async fn recorded_writes(
             | EndRequestAnswer::EarlierEndRequestKept { window_ends_at },
         ) => read(window_ends_at),
         Err(reason) => {
-            reasons!(reason, RecordedRequestEndReason::{CommandNotAllowedInState, CommandOnOwnRun, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall})
+            reasons!(reason, RecordedRequestEndReason::{CommandNotAllowedInState, CommandOnOwnRun, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunDroppedOutsideRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall})
         }
     }
     match ctx.move_to_version(&run, 2, "move").await {
         Ok(moved) => read(moved.version),
         Err(reason) => {
-            reasons!(reason, RecordedVersionMoveReason::{CommandNotAllowedInState, VersionMoveChangesRunLimit, VersionMoveDropsBufferedSignal, CommandOnOwnRun, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall})
+            reasons!(reason, RecordedVersionMoveReason::{CommandNotAllowedInState, VersionMoveChangesRunLimit, VersionMoveDropsBufferedSignal, CommandOnOwnRun, RunAlreadyEnded, RunNotFound, RunDroppedByRetention, RunDroppedOutsideRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall})
         }
     }
     Ok(())
@@ -373,14 +373,14 @@ pub async fn recorded_values(
     match ctx.state(&run).await {
         Ok(facts) => read(facts.state),
         Err(reason) => {
-            reasons!(reason, RecordedReadReason::{RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall})
+            reasons!(reason, RecordedReadReason::{RunNotFound, RunDroppedByRetention, RunDroppedOutsideRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall})
         }
     }
     match ctx.published(&run, STAGE).await {
         Ok(PublishedReadAnswer::Published(stage)) => read(stage),
         Ok(PublishedReadAnswer::NotPublishedYet) => {}
         Err(reason) => {
-            reasons!(reason, RecordedPublishedReadReason::{RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, ValueErased, InvalidCall})
+            reasons!(reason, RecordedPublishedReadReason::{RunNotFound, RunDroppedByRetention, RunDroppedOutsideRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, ValueErased, InvalidCall})
         }
     }
     ctx.publish(STAGE, "packing".to_owned()).await;
@@ -492,13 +492,13 @@ pub async fn change_waits(
             Ok(RunEndAnswer::Ended(outcome)) => read(outcome.is_ok()),
             Ok(RunEndAnswer::RunEndedValueTooLarge(large)) => read(large.end),
             Err(reason) => {
-                reasons!(reason, ChangeOfTaskEndReason::{WaitTargetRunsInsideWakeUp, ValueErased, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall})
+                reasons!(reason, ChangeOfTaskEndReason::{WaitTargetRunsInsideWakeUp, ValueErased, RunNotFound, RunDroppedByRetention, RunDroppedOutsideRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall})
             }
         }
     }
     let end = ctx.wait(ChangeOf::end(&run), until).await;
     if let BoundedWaitAnswer::Member(Err(reason)) = end {
-        reasons!(reason, ChangeOfWorkflowEndReason::{ValueErased, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall});
+        reasons!(reason, ChangeOfWorkflowEndReason::{ValueErased, RunNotFound, RunDroppedByRetention, RunDroppedOutsideRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall});
     }
     let state = ctx.wait(ChangeOf::state(&run), until).await;
     if let BoundedWaitAnswer::Member(Ok(seen)) = state {
@@ -508,17 +508,17 @@ pub async fn change_waits(
         .wait(ChangeOf::state_after(&run, token.clone()), until)
         .await;
     if let BoundedWaitAnswer::Member(Err(reason)) = after {
-        reasons!(reason, ChangeOfStateAfterReason::{TokenOfAnotherRun, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall});
+        reasons!(reason, ChangeOfStateAfterReason::{TokenOfAnotherRun, RunNotFound, RunDroppedByRetention, RunDroppedOutsideRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall});
     }
     let value = ctx.wait(ChangeOf::published(&run, STAGE), until).await;
     if let BoundedWaitAnswer::Member(Err(reason)) = value {
-        reasons!(reason, ChangeOfPublishedReason::{WaitTargetRunsInsideWakeUp, ValueErased, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall});
+        reasons!(reason, ChangeOfPublishedReason::{WaitTargetRunsInsideWakeUp, ValueErased, RunNotFound, RunDroppedByRetention, RunDroppedOutsideRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall});
     }
     let value = ctx
         .wait(ChangeOf::published_after(&run, STAGE, token), until)
         .await;
     if let BoundedWaitAnswer::Member(Err(reason)) = value {
-        reasons!(reason, ChangeOfPublishedAfterReason::{TokenOfAnotherRun, WaitTargetRunsInsideWakeUp, ValueErased, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall});
+        reasons!(reason, ChangeOfPublishedAfterReason::{TokenOfAnotherRun, WaitTargetRunsInsideWakeUp, ValueErased, RunNotFound, RunDroppedByRetention, RunDroppedOutsideRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall});
     }
     let Ok(signaled) = ctx
         .signal(&run, APPROVAL.with(Approval { approved: true }))
@@ -531,7 +531,7 @@ pub async fn change_waits(
             Ok(ReplyAnswer::Replied(ack)) => read(ack.accepted),
             Ok(ReplyAnswer::ReplyNotComing(not_coming)) => read(not_coming.receiver_end),
             Err(reason) => {
-                reasons!(reason, ChangeOfReplyReason::{RunDroppedByRetention, ValueErased})
+                reasons!(reason, ChangeOfReplyReason::{RunDroppedByRetention, RunDroppedOutsideRetention, ValueErased})
             }
         }
     }
@@ -631,7 +631,7 @@ pub fn end_hook_inputs(order: Order, receipt: Receipt) -> (RunEndKind, RunEndKin
     let kinds = (durable.end_kind(), graph.end_kind(), step.end_kind());
     match step.end {
         StepEnd::Ended(outcome) => step_ended(outcome),
-        StepEnd::ChildReleased { child, released_at } => read((child, released_at)),
+        StepEnd::ChildKeptRunning { child, parent_ended_at } => read((child, parent_ended_at)),
     }
     kinds
 }

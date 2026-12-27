@@ -166,9 +166,9 @@ export function originText(origin: Origin): string {
     case "SENT_BY_CALLER":
       return "SentByCaller()";
     case "SENT_BY_RUN":
-      return `SentByRun(run=${origin.run.toText()}, step=${origin.step === undefined ? "None" : String(origin.step)})`;
+      return `SentByRun(run=${origin.runId.toText()}, step=${origin.step === undefined ? "None" : String(origin.step)})`;
     case "END_HOOK_OF":
-      return `EndHookOf(run=${origin.run.toText()}, step=${origin.step === undefined ? "None" : String(origin.step)})`;
+      return `EndHookOf(run=${origin.runId.toText()}, step=${origin.step === undefined ? "None" : String(origin.step)})`;
     case "RERUN_OF":
       return `RerunOf(source=${origin.source.toText()})`;
     case "SCHEDULED_FIRE":

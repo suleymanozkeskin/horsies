@@ -300,7 +300,7 @@ pub enum SignalDelivery {
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct Signaled<R> {
-    pub run: WorkflowRunId,
+    pub run_id: WorkflowRunId,
     pub delivery: SignalDelivery,
     pub buffered: Option<u32>,
     reply: PhantomData<fn() -> R>,
@@ -310,7 +310,7 @@ pub struct Signaled<R> {
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct MaybeSignaled<R, M = LostReply> {
-    pub run: WorkflowRunId,
+    pub run_id: WorkflowRunId,
     pub reason: M,
     reply: PhantomData<fn() -> R>,
 }

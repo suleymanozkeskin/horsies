@@ -21,7 +21,7 @@ use crate::core::defaults::DECLARED_ERROR_CODE_MAX_BYTES;
 /// One list, read by the declared-code rule of
 /// [`super::DeclaredErrorCodes::parse`] and [`super::CustomCode::parse`]: the
 /// outcome kinds and the names and codes of the reasons of the model, sorted.
-pub const RESERVED_DECLARED_ERROR_CODES: [&str; 179] = [
+pub const RESERVED_DECLARED_ERROR_CODES: &[&str] = &[
     "ALREADY_FIRED",
     "ALREADY_IN_TARGET_STATE",
     "ALREADY_RERUN",
@@ -29,6 +29,7 @@ pub const RESERVED_DECLARED_ERROR_CODES: [&str; 179] = [
     "ALREADY_STARTED",
     "APPLIED",
     "APPLY_REFUSED",
+    "ATTEMPT_LOST_CLAIM",
     "BATCH_ITEM_KEY_CONFLICT",
     "BATCH_ITEM_REFUSED",
     "BATCH_ITEM_RUN_LIMIT_FULL",
@@ -43,7 +44,7 @@ pub const RESERVED_DECLARED_ERROR_CODES: [&str; 179] = [
     "CALL_NOT_YET_APPLIED",
     "CANCELLED",
     "CANCEL_REFUSED_TASK_RUNNING",
-    "CHILD_STEP_RELEASED",
+    "CHILD_STEP_KEPT_RUNNING",
     "COMMAND_ID_REUSED",
     "COMMAND_NOT_ALLOWED_IN_STATE",
     "COMMAND_ON_OWN_RUN",
@@ -152,6 +153,7 @@ pub const RESERVED_DECLARED_ERROR_CODES: [&str; 179] = [
     "ROLLED_BACK",
     "RUN_ALREADY_ENDED",
     "RUN_DROPPED_BY_RETENTION",
+    "RUN_DROPPED_OUTSIDE_RETENTION",
     "RUN_ENDED_VALUE_TOO_LARGE",
     "RUN_LIMIT_FULL",
     "RUN_NOT_FOUND",
@@ -450,10 +452,32 @@ mod tests {
             "ALREADY_RERUN",
             "KEYED_BATCH_SENT",
             "KEYED_BATCH_STARTED",
+            "ATTEMPT_LOST_CLAIM",
         ] {
             assert_eq!(
                 CustomCode::parse(code),
                 Err(super::super::CustomCodeRefused::ReservedName(code)),
+                "{code}"
+            );
+        }
+    }
+
+    /// A run can end with each of these codes, so a declared error with one of them would read as that end. The
+    /// list comes from the code enums: a new end code is reserved with no change here.
+    #[test]
+    fn every_end_code_that_the_engine_writes_is_refused_as_a_declared_error_code() {
+        let codes = crate::catalog::engine_written_error_codes();
+        for expected in [
+            "FAILED_BY_OPERATOR",
+            "CANCELLED_BY_RUN",
+            "DEADLINE_PASSED_BEFORE_ATTEMPT",
+        ] {
+            assert!(codes.contains(&expected), "{expected}");
+        }
+        for code in codes {
+            assert!(CustomCode::parse(code).is_err(), "{code}");
+            assert!(
+                super::super::DeclaredErrorCodes::parse([code]).is_err(),
                 "{code}"
             );
         }

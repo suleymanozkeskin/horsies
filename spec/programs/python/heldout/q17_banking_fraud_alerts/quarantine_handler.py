@@ -130,10 +130,10 @@ async def handle_quarantined_run(
     known_fixes: tuple[KnownFixRule, ...],
     escalation_ref: AnyWorkflowRunRef | None,
 ) -> TriageDecision:
-    run_id_text = event.run.to_text()
+    run_id_text = event.run_id.to_text()
     # The event carries the quarantine id, reason and time but no detail and no workflow name, so one
     # state read gives the detail of the current quarantine and the name of the workflow.
-    match await _read_state(app, event.run):
+    match await _read_state(app, event.run_id):
         case Found(state):
             pass
         case NotRead(refused):
@@ -159,7 +159,7 @@ async def handle_quarantined_run(
     if matched_fix is not None:
         return await _unblock_known_fix(
             app,
-            _ref_of_form(event.run, state),
+            _ref_of_form(event.run_id, state),
             event.quarantine_id,
             run_id_text=run_id_text,
             fix_ticket_id=matched_fix.fix_ticket_id,

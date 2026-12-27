@@ -37,16 +37,15 @@ use crate::catalog::ChildProcessExitKind;
 use crate::core::lifecycle::ExitFacts;
 use crate::worker::executor::protocol::{BlockedWhere, FailureDetail};
 use crate::worker::executor::supervisor::{ChildLost, LossCause};
-use crate::worker::probation::ChildExitTrigger;
+use crate::worker::probation::{AttemptStuck, ChildExitTrigger};
 use crate::workflow_engine::wake_up::{FreshConfirmationOutcome, WakeUpReleaseOutcome};
 
 /// One occupant of an exited child, as its slot saw it at the exit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SlotOccupant {
     pub task_run_id: Uuid,
-    /// The occupant was stuck: it did not stop after its cancel rounds,
-    /// or a thread seat ran it past its limit.
-    pub is_stuck: bool,
+    /// Whether the occupant was stuck, in its body or after the return.
+    pub stuck: AttemptStuck,
     /// The worker sent the occupant the stop of a stop request.
     pub is_stop_requested: bool,
     /// The occupant's own timeout had passed at the exit.

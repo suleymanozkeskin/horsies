@@ -125,7 +125,7 @@ def _runtime_of(attempt: horsies.Attempt | horsies.AsyncAttempt) -> _LegacyRunti
     from faults.tier1.harness.public_api import db_uuid_of
 
     return _LegacyRuntime(
-        task_id=db_uuid_of(attempt.run),
+        task_id=db_uuid_of(attempt.run_id),
         attempt=_AttemptNumberView(attempt.number),
         fencing_token=_AttemptNumberView(attempt.fencing_token),
         _stop_request=attempt.stop_request,
@@ -1086,6 +1086,8 @@ def fault_l7_blackhole(
         horsies.BuiltInCode.ATTEMPT_LOST_AT_WORKER_SHUTDOWN,
         horsies.BuiltInCode.ATTEMPT_LOST_SEAT_LEASE_EXPIRED,
         horsies.BuiltInCode.ATTEMPT_LOST_SEAT_DEFECT,
+        horsies.BuiltInCode.ATTEMPT_LOST_SEAT_START_TIMED_OUT,
+        horsies.BuiltInCode.ATTEMPT_LOST_SEAT_START_FAILED,
         horsies.BuiltInCode.NEIGHBOUR_BLOCKED_LOOP,
         horsies.BuiltInCode.NEIGHBOUR_STUCK,
     ),

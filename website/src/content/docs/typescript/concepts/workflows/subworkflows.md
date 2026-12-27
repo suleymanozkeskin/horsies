@@ -229,7 +229,7 @@ A node that reads the value of the child must wait for it, as for a task node (s
 | Value | When the parent ends first |
 |-------|----------------------------|
 | `"CANCEL"` | The child is cancelled (`CANCELLED_BY_PARENT`). |
-| `"KEEP_RUNNING"` | The child keeps running. The parent step ends `RELEASED`. |
+| `"KEEP_RUNNING"` | The child keeps running. The parent step ends `KEPT_RUNNING`. |
 
 A full run limit with `whenFull: "REFUSE"`, or the nesting depth, can refuse a child at its start. The child then has no run, and its outcome names the cause. `runChild` returns that outcome, and a wait on the `ChildPending` gives it. A parent that neither waits for a refused child nor passes it to `stopSteps` ends with `UNHANDLED_FAILED_OUTCOME`.
 

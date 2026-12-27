@@ -96,7 +96,7 @@ __all__ = [
     'CtxRunStepAnsSucceeded',
     'CtxRunStepAnsFailed',
     'CtxRunStepAnsCancelled',
-    'CtxRunStepAnsReleased',
+    'CtxRunStepAnsKeptRunning',
     'CtxRunStepAns',
     'CtxStartStepReqPlainInputJson',
     'CtxStartStepReqPlainInputAboveStoredMaximum',
@@ -132,7 +132,7 @@ __all__ = [
     'CtxAwaitStepAnsSucceeded',
     'CtxAwaitStepAnsFailed',
     'CtxAwaitStepAnsCancelled',
-    'CtxAwaitStepAnsReleased',
+    'CtxAwaitStepAnsKeptRunning',
     'CtxAwaitStepAns',
     'CtxRunInlineStepReqPlainInputJson',
     'CtxRunInlineStepReqPlainInputAboveStoredMaximum',
@@ -151,7 +151,7 @@ __all__ = [
     'CtxRunInlineStepAnsSucceeded',
     'CtxRunInlineStepAnsFailed',
     'CtxRunInlineStepAnsCancelled',
-    'CtxRunInlineStepAnsReleased',
+    'CtxRunInlineStepAnsKeptRunning',
     'CtxRunInlineStepAns',
     'CtxRunDatabaseStepReqPlainInputJson',
     'CtxRunDatabaseStepReqPlainInputAboveStoredMaximum',
@@ -170,7 +170,7 @@ __all__ = [
     'CtxRunDatabaseStepAnsSucceeded',
     'CtxRunDatabaseStepAnsFailed',
     'CtxRunDatabaseStepAnsCancelled',
-    'CtxRunDatabaseStepAnsReleased',
+    'CtxRunDatabaseStepAnsKeptRunning',
     'CtxRunDatabaseStepAns',
     'CtxStepStatementReqStatementParamsItemNull',
     'CtxStepStatementReqStatementParamsItemText',
@@ -204,6 +204,9 @@ __all__ = [
     'CtxStepStatementAnsRefusedRefusalNoOpenStep',
     'CtxStepStatementAnsRefusedRefusalTransactionControl',
     'CtxStepStatementAnsRefusedRefusalTransactionAborted',
+    'CtxStepStatementAnsRefusedRefusalStepTimeoutPassed',
+    'CtxStepStatementAnsRefusedRefusalWakeUpStopped',
+    'CtxStepStatementAnsRefusedRefusalWorkflowRunEnding',
     'CtxStepStatementAnsRefusedRefusalAnswerTooLarge',
     'CtxStepStatementAnsRefusedRefusalColumnTypeNotSupported',
     'CtxStepStatementAnsRefusedRefusal',
@@ -226,7 +229,7 @@ __all__ = [
     'CtxRunChildAnsSucceeded',
     'CtxRunChildAnsFailed',
     'CtxRunChildAnsCancelled',
-    'CtxRunChildAnsReleased',
+    'CtxRunChildAnsKeptRunning',
     'CtxRunChildAns',
     'CtxStartChildReqPlainInputJson',
     'CtxStartChildReqPlainInputAboveStoredMaximum',
@@ -256,7 +259,7 @@ __all__ = [
     'CtxRecordBeginAnsRecordedOutcomeSucceeded',
     'CtxRecordBeginAnsRecordedOutcomeFailed',
     'CtxRecordBeginAnsRecordedOutcomeCancelled',
-    'CtxRecordBeginAnsRecordedOutcomeReleased',
+    'CtxRecordBeginAnsRecordedOutcomeKeptRunning',
     'CtxRecordBeginAnsRecordedOutcome',
     'CtxRecordBeginAnsRecorded',
     'CtxRecordBeginAnsComputeNow',
@@ -269,7 +272,7 @@ __all__ = [
     'CtxRecordFinishAnsSucceeded',
     'CtxRecordFinishAnsFailed',
     'CtxRecordFinishAnsCancelled',
-    'CtxRecordFinishAnsReleased',
+    'CtxRecordFinishAnsKeptRunning',
     'CtxRecordFinishAns',
     'CtxPatchAppliesReq',
     'CtxNowReq',
@@ -706,6 +709,7 @@ __all__ = [
     'CtxReadOtherRunAnsRefusedRefusalRunNotFound',
     'CtxReadOtherRunAnsRefusedRefusalRunNotFoundMayStillCommit',
     'CtxReadOtherRunAnsRefusedRefusalRunDroppedByRetention',
+    'CtxReadOtherRunAnsRefusedRefusalRunDroppedOutsideRetention',
     'CtxReadOtherRunAnsRefusedRefusalRunOfAnotherDefinition',
     'CtxReadOtherRunAnsRefusedRefusal',
     'CtxReadOtherRunAnsRefused',
@@ -769,7 +773,7 @@ __all__ = [
     'CtxWaitFirstAnsStepEndedOutcomeSucceeded',
     'CtxWaitFirstAnsStepEndedOutcomeFailed',
     'CtxWaitFirstAnsStepEndedOutcomeCancelled',
-    'CtxWaitFirstAnsStepEndedOutcomeReleased',
+    'CtxWaitFirstAnsStepEndedOutcomeKeptRunning',
     'CtxWaitFirstAnsStepEndedOutcome',
     'CtxWaitFirstAnsStepEnded',
     'CtxWaitFirstAnsSignalReceivedSignal',
@@ -860,6 +864,7 @@ __all__ = [
     'CtxWaitFirstAnsChangedAnswerRefusedRefusalRunNotFound',
     'CtxWaitFirstAnsChangedAnswerRefusedRefusalRunNotFoundMayStillCommit',
     'CtxWaitFirstAnsChangedAnswerRefusedRefusalRunDroppedByRetention',
+    'CtxWaitFirstAnsChangedAnswerRefusedRefusalRunDroppedOutsideRetention',
     'CtxWaitFirstAnsChangedAnswerRefusedRefusalWaitTargetRunsInsideWakeUp',
     'CtxWaitFirstAnsChangedAnswerRefusedRefusalRunOfAnotherDefinition',
     'CtxWaitFirstAnsChangedAnswerRefusedRefusalPublishedValueNotDeclared',
@@ -937,7 +942,7 @@ __all__ = [
     'CtxWaitAllAnsAllEndedMembersItemStepOutcomeSucceeded',
     'CtxWaitAllAnsAllEndedMembersItemStepOutcomeFailed',
     'CtxWaitAllAnsAllEndedMembersItemStepOutcomeCancelled',
-    'CtxWaitAllAnsAllEndedMembersItemStepOutcomeReleased',
+    'CtxWaitAllAnsAllEndedMembersItemStepOutcomeKeptRunning',
     'CtxWaitAllAnsAllEndedMembersItemStepOutcome',
     'CtxWaitAllAnsAllEndedMembersItemStep',
     'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailureMessageGiven',
@@ -1024,6 +1029,7 @@ __all__ = [
     'CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunNotFound',
     'CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunNotFoundMayStillCommit',
     'CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunDroppedByRetention',
+    'CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunDroppedOutsideRetention',
     'CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalWaitTargetRunsInsideWakeUp',
     'CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunOfAnotherDefinition',
     'CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalPublishedValueNotDeclared',
@@ -1170,12 +1176,12 @@ class CtxRunStepAnsCancelled(WireRecord):
     deadline_cause: Literal['DEADLINE_PASSED_BEFORE_ATTEMPT', 'DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'DEADLINE_PASSED_WHILE_QUEUE_PAUSED', 'WORKFLOW_RUN_DEADLINE_PASSED', 'WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED'] | None = None
 
 
-class CtxRunStepAnsReleased(WireRecord):
+class CtxRunStepAnsKeptRunning(WireRecord):
     child_run: uuid.UUID
-    released_at: datetime
+    parent_ended_at: datetime
 
 
-type CtxRunStepAns = CtxRunStepAnsSucceeded | CtxRunStepAnsFailed | CtxRunStepAnsCancelled | CtxRunStepAnsReleased
+type CtxRunStepAns = CtxRunStepAnsSucceeded | CtxRunStepAnsFailed | CtxRunStepAnsCancelled | CtxRunStepAnsKeptRunning
 
 
 class CtxStartStepAns(WireRecord):
@@ -1383,6 +1389,18 @@ class CtxStepStatementAnsRefusedRefusalTransactionAborted(WireRecord):
     pass
 
 
+class CtxStepStatementAnsRefusedRefusalStepTimeoutPassed(WireRecord):
+    pass
+
+
+class CtxStepStatementAnsRefusedRefusalWakeUpStopped(WireRecord):
+    pass
+
+
+class CtxStepStatementAnsRefusedRefusalWorkflowRunEnding(WireRecord):
+    pass
+
+
 class CtxStepStatementAnsRefusedRefusalAnswerTooLarge(WireRecord):
     rows: int
 
@@ -1392,7 +1410,7 @@ class CtxStepStatementAnsRefusedRefusalColumnTypeNotSupported(WireRecord):
     type_name: str
 
 
-type CtxStepStatementAnsRefusedRefusal = CtxStepStatementAnsRefusedRefusalNoOpenStep | CtxStepStatementAnsRefusedRefusalTransactionControl | CtxStepStatementAnsRefusedRefusalTransactionAborted | CtxStepStatementAnsRefusedRefusalAnswerTooLarge | CtxStepStatementAnsRefusedRefusalColumnTypeNotSupported
+type CtxStepStatementAnsRefusedRefusal = CtxStepStatementAnsRefusedRefusalNoOpenStep | CtxStepStatementAnsRefusedRefusalTransactionControl | CtxStepStatementAnsRefusedRefusalTransactionAborted | CtxStepStatementAnsRefusedRefusalStepTimeoutPassed | CtxStepStatementAnsRefusedRefusalWakeUpStopped | CtxStepStatementAnsRefusedRefusalWorkflowRunEnding | CtxStepStatementAnsRefusedRefusalAnswerTooLarge | CtxStepStatementAnsRefusedRefusalColumnTypeNotSupported
 
 
 class CtxStepStatementAnsRefused(WireRecord):
@@ -1491,12 +1509,12 @@ class CtxRecordBeginAnsRecordedOutcomeCancelled(WireRecord):
     deadline_cause: Literal['DEADLINE_PASSED_BEFORE_ATTEMPT', 'DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'DEADLINE_PASSED_WHILE_QUEUE_PAUSED', 'WORKFLOW_RUN_DEADLINE_PASSED', 'WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED'] | None = None
 
 
-class CtxRecordBeginAnsRecordedOutcomeReleased(WireRecord):
+class CtxRecordBeginAnsRecordedOutcomeKeptRunning(WireRecord):
     child_run: uuid.UUID
-    released_at: datetime
+    parent_ended_at: datetime
 
 
-type CtxRecordBeginAnsRecordedOutcome = CtxRecordBeginAnsRecordedOutcomeSucceeded | CtxRecordBeginAnsRecordedOutcomeFailed | CtxRecordBeginAnsRecordedOutcomeCancelled | CtxRecordBeginAnsRecordedOutcomeReleased
+type CtxRecordBeginAnsRecordedOutcome = CtxRecordBeginAnsRecordedOutcomeSucceeded | CtxRecordBeginAnsRecordedOutcomeFailed | CtxRecordBeginAnsRecordedOutcomeCancelled | CtxRecordBeginAnsRecordedOutcomeKeptRunning
 
 
 class CtxRecordBeginAnsRecorded(WireRecord):
@@ -1886,7 +1904,7 @@ class CtxSignalAnsRefusedRefusalSignal(WireRecord):
 
 
 class CtxSignalAnsRefusedRefusalAbsent(WireRecord):
-    reason: Literal['RUN_NOT_FOUND', 'RUN_DROPPED_BY_RETENTION', 'RUN_NOT_FOUND_MAY_STILL_COMMIT']
+    reason: Literal['RUN_NOT_FOUND', 'RUN_DROPPED_BY_RETENTION', 'RUN_DROPPED_OUTSIDE_RETENTION', 'RUN_NOT_FOUND_MAY_STILL_COMMIT']
 
 
 type CtxSignalAnsRefusedRefusal = CtxSignalAnsRefusedRefusalSignal | CtxSignalAnsRefusedRefusalAbsent
@@ -2024,7 +2042,7 @@ class CtxRequestEndAnsRefused(WireRecord):
 
 
 class CtxRequestEndAnsAbsent(WireRecord):
-    reason: Literal['RUN_NOT_FOUND', 'RUN_DROPPED_BY_RETENTION', 'RUN_NOT_FOUND_MAY_STILL_COMMIT']
+    reason: Literal['RUN_NOT_FOUND', 'RUN_DROPPED_BY_RETENTION', 'RUN_DROPPED_OUTSIDE_RETENTION', 'RUN_NOT_FOUND_MAY_STILL_COMMIT']
 
 
 type CtxRequestEndAns = CtxRequestEndAnsAnswered | CtxRequestEndAnsRefused | CtxRequestEndAnsAbsent
@@ -2287,7 +2305,7 @@ type CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKey = CtxReadOtherRunAnsW
 
 class CtxReadOtherRunAnsWorkflowStateStateRunQuarantine(WireRecord):
     id: int
-    reason: Literal['WORKFLOW_CODE_RAISED', 'JOURNAL_MISMATCH', 'STEP_INPUT_CHANGED', 'WAKE_UP_CRASH_LIMIT_REACHED', 'STEP_NOT_IN_DEFINITIONS', 'SENT_RUN_NOT_IN_DEFINITIONS', 'OBSERVED_RUN_NOT_IN_DEFINITIONS', 'SEGMENT_FULL', 'RECORD_UNREADABLE', 'GRAPH_BUILD_REFUSED', 'WAKE_UP_END_NOT_RECORDED', 'END_HOOK_TARGET_NOT_IN_DEFINITIONS', 'NEW_SEGMENT_VERSION_NOT_REGISTERED', 'DURABLE_SUSPEND_SWALLOWED', 'STEP_START_DEPLOYMENT_PROBLEM', 'DATABASE_STATEMENT_REFUSED', 'NEW_SEGMENT_DROPS_BUFFERED_SIGNAL', 'NEW_SEGMENT_CHANGES_RUN_LIMIT', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'RETURN_VALUE_NOT_STORABLE', 'RETURN_TEXT_NOT_JSON']
+    reason: Literal['WORKFLOW_CODE_RAISED', 'JOURNAL_MISMATCH', 'STEP_INPUT_CHANGED', 'WAKE_UP_CRASH_LIMIT_REACHED', 'STEP_NOT_IN_DEFINITIONS', 'SENT_RUN_NOT_IN_DEFINITIONS', 'OBSERVED_RUN_NOT_IN_DEFINITIONS', 'SEGMENT_FULL', 'RECORD_UNREADABLE', 'GRAPH_BUILD_REFUSED', 'WAKE_UP_END_NOT_RECORDED', 'END_HOOK_TARGET_NOT_IN_DEFINITIONS', 'NEW_SEGMENT_VERSION_NOT_REGISTERED', 'DURABLE_SUSPEND_SWALLOWED', 'STEP_START_DEPLOYMENT_PROBLEM', 'DATABASE_STATEMENT_REFUSED', 'NEW_SEGMENT_DROPS_BUFFERED_SIGNAL', 'NEW_SEGMENT_CHANGES_RUN_LIMIT', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'RETURN_VALUE_NOT_STORABLE', 'RETURN_TEXT_NOT_JSON', 'RESULT_DOES_NOT_READ_BACK', 'RESULT_REFUSED_BY_VALUE_CODEC']
     detail: str
     since: datetime
 
@@ -2377,7 +2395,7 @@ class CtxReadOtherRunAnsWorkflowStateStateEndFailed(WireRecord):
 
 
 class CtxReadOtherRunAnsWorkflowStateStateEndSystemFailureCodeBuiltIn(WireRecord):
-    code: Literal['UNHANDLED_EXCEPTION', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'RETURN_VALUE_NOT_STORABLE', 'RETURN_TEXT_NOT_JSON', 'STORED_INPUT_UNREADABLE', 'TASK_RUN_RECORD_UNREADABLE', 'RESULT_TOO_LARGE', 'TASK_TIMEOUT', 'TASK_STUCK', 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT', 'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE', 'STEP_TRANSACTION_ABORTED', 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS', 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS', 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED', 'ATTEMPT_LOST_WITH_WORKER', 'ATTEMPT_LOST_AT_WORKER_SHUTDOWN', 'ATTEMPT_LOST_SEAT_LEASE_EXPIRED', 'ATTEMPT_LOST_SEAT_DEFECT', 'NEIGHBOUR_BLOCKED_LOOP', 'NEIGHBOUR_STUCK', 'TASK_BLOCKED_EVENT_LOOP', 'STEP_INPUT_REFUSED', 'RUN_LIMIT_FULL', 'CHILD_DEPTH_LIMIT_REACHED', 'SIGNAL_WAIT_TIMED_OUT', 'UNHANDLED_FAILED_OUTCOME', 'FAILED_OUTCOME_RETURNED', 'UNHANDLED_MAYBE_OUTCOME', 'WORKER_RESOLUTION_ERROR', 'RESULT_REFUSED_BY_VALUE_CODEC', 'RESULT_REFUSED_BY_DATABASE', 'TASK_CANCELLED', 'VALUE_TOO_LARGE_TO_RECORD', 'VALUE_TOO_LARGE_TO_PUBLISH']
+    code: Literal['UNHANDLED_EXCEPTION', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'RESULT_DOES_NOT_READ_BACK', 'RETURN_VALUE_NOT_STORABLE', 'RETURN_TEXT_NOT_JSON', 'STORED_INPUT_UNREADABLE', 'TASK_RUN_RECORD_UNREADABLE', 'TASK_RUN_BEGIN_REFUSED', 'RESULT_TOO_LARGE', 'TASK_TIMEOUT', 'TASK_STUCK', 'TASK_STUCK_AFTER_RETURN', 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT', 'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE', 'STEP_TRANSACTION_ABORTED', 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS', 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS', 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED', 'ATTEMPT_LOST_WITH_WORKER', 'ATTEMPT_LOST_AT_WORKER_SHUTDOWN', 'ATTEMPT_LOST_SEAT_LEASE_EXPIRED', 'ATTEMPT_LOST_SEAT_DEFECT', 'ATTEMPT_LOST_SEAT_START_TIMED_OUT', 'ATTEMPT_LOST_SEAT_START_FAILED', 'NEIGHBOUR_BLOCKED_LOOP', 'NEIGHBOUR_STUCK', 'TASK_BLOCKED_EVENT_LOOP', 'STEP_INPUT_REFUSED', 'RUN_LIMIT_FULL', 'CHILD_DEPTH_LIMIT_REACHED', 'SIGNAL_WAIT_TIMED_OUT', 'UNHANDLED_FAILED_OUTCOME', 'FAILED_OUTCOME_RETURNED', 'UNHANDLED_MAYBE_OUTCOME', 'WORKER_RESOLUTION_ERROR', 'RESULT_REFUSED_BY_VALUE_CODEC', 'RESULT_REFUSED_BY_DATABASE', 'TASK_CANCELLED', 'VALUE_TOO_LARGE_TO_RECORD', 'VALUE_TOO_LARGE_TO_PUBLISH']
 
 
 class CtxReadOtherRunAnsWorkflowStateStateEndSystemFailureCodeWorkflowFailureCause(WireRecord):
@@ -2486,7 +2504,7 @@ class CtxReadOtherRunAnsTaskStateStateStateEndedEndCauseNoCause(WireRecord):
 
 
 class CtxReadOtherRunAnsTaskStateStateStateEndedEndCauseBuiltIn(WireRecord):
-    code: Literal['UNHANDLED_EXCEPTION', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'RETURN_VALUE_NOT_STORABLE', 'RETURN_TEXT_NOT_JSON', 'STORED_INPUT_UNREADABLE', 'TASK_RUN_RECORD_UNREADABLE', 'RESULT_TOO_LARGE', 'TASK_TIMEOUT', 'TASK_STUCK', 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT', 'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE', 'STEP_TRANSACTION_ABORTED', 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS', 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS', 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED', 'ATTEMPT_LOST_WITH_WORKER', 'ATTEMPT_LOST_AT_WORKER_SHUTDOWN', 'ATTEMPT_LOST_SEAT_LEASE_EXPIRED', 'ATTEMPT_LOST_SEAT_DEFECT', 'NEIGHBOUR_BLOCKED_LOOP', 'NEIGHBOUR_STUCK', 'TASK_BLOCKED_EVENT_LOOP', 'STEP_INPUT_REFUSED', 'RUN_LIMIT_FULL', 'CHILD_DEPTH_LIMIT_REACHED', 'SIGNAL_WAIT_TIMED_OUT', 'UNHANDLED_FAILED_OUTCOME', 'FAILED_OUTCOME_RETURNED', 'UNHANDLED_MAYBE_OUTCOME', 'WORKER_RESOLUTION_ERROR', 'RESULT_REFUSED_BY_VALUE_CODEC', 'RESULT_REFUSED_BY_DATABASE', 'TASK_CANCELLED', 'VALUE_TOO_LARGE_TO_RECORD', 'VALUE_TOO_LARGE_TO_PUBLISH']
+    code: Literal['UNHANDLED_EXCEPTION', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'RESULT_DOES_NOT_READ_BACK', 'RETURN_VALUE_NOT_STORABLE', 'RETURN_TEXT_NOT_JSON', 'STORED_INPUT_UNREADABLE', 'TASK_RUN_RECORD_UNREADABLE', 'TASK_RUN_BEGIN_REFUSED', 'RESULT_TOO_LARGE', 'TASK_TIMEOUT', 'TASK_STUCK', 'TASK_STUCK_AFTER_RETURN', 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT', 'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE', 'STEP_TRANSACTION_ABORTED', 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS', 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS', 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED', 'ATTEMPT_LOST_WITH_WORKER', 'ATTEMPT_LOST_AT_WORKER_SHUTDOWN', 'ATTEMPT_LOST_SEAT_LEASE_EXPIRED', 'ATTEMPT_LOST_SEAT_DEFECT', 'ATTEMPT_LOST_SEAT_START_TIMED_OUT', 'ATTEMPT_LOST_SEAT_START_FAILED', 'NEIGHBOUR_BLOCKED_LOOP', 'NEIGHBOUR_STUCK', 'TASK_BLOCKED_EVENT_LOOP', 'STEP_INPUT_REFUSED', 'RUN_LIMIT_FULL', 'CHILD_DEPTH_LIMIT_REACHED', 'SIGNAL_WAIT_TIMED_OUT', 'UNHANDLED_FAILED_OUTCOME', 'FAILED_OUTCOME_RETURNED', 'UNHANDLED_MAYBE_OUTCOME', 'WORKER_RESOLUTION_ERROR', 'RESULT_REFUSED_BY_VALUE_CODEC', 'RESULT_REFUSED_BY_DATABASE', 'TASK_CANCELLED', 'VALUE_TOO_LARGE_TO_RECORD', 'VALUE_TOO_LARGE_TO_PUBLISH']
 
 
 class CtxReadOtherRunAnsTaskStateStateStateEndedEndCauseCancel(WireRecord):
@@ -2545,7 +2563,7 @@ class CtxReadOtherRunAnsTaskStateStateStateEndedEnd(WireRecord):
     worker_id: int | None = None
     claimed_at: datetime | None = None
     began_at: datetime | None = None
-    ended_how: Literal['UNHANDLED_EXCEPTION', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'RETURN_VALUE_NOT_STORABLE', 'RETURN_TEXT_NOT_JSON', 'STORED_INPUT_UNREADABLE', 'TASK_RUN_RECORD_UNREADABLE', 'RESULT_TOO_LARGE', 'TASK_TIMEOUT', 'TASK_STUCK', 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT', 'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE', 'STEP_TRANSACTION_ABORTED', 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS', 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS', 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED', 'ATTEMPT_LOST_WITH_WORKER', 'ATTEMPT_LOST_AT_WORKER_SHUTDOWN', 'ATTEMPT_LOST_SEAT_LEASE_EXPIRED', 'ATTEMPT_LOST_SEAT_DEFECT', 'NEIGHBOUR_BLOCKED_LOOP', 'NEIGHBOUR_STUCK', 'TASK_BLOCKED_EVENT_LOOP', 'STEP_INPUT_REFUSED', 'RUN_LIMIT_FULL', 'CHILD_DEPTH_LIMIT_REACHED', 'SIGNAL_WAIT_TIMED_OUT', 'UNHANDLED_FAILED_OUTCOME', 'FAILED_OUTCOME_RETURNED', 'UNHANDLED_MAYBE_OUTCOME', 'WORKER_RESOLUTION_ERROR', 'RESULT_REFUSED_BY_VALUE_CODEC', 'RESULT_REFUSED_BY_DATABASE', 'TASK_CANCELLED', 'VALUE_TOO_LARGE_TO_RECORD', 'VALUE_TOO_LARGE_TO_PUBLISH'] | None = None
+    ended_how: Literal['UNHANDLED_EXCEPTION', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'RESULT_DOES_NOT_READ_BACK', 'RETURN_VALUE_NOT_STORABLE', 'RETURN_TEXT_NOT_JSON', 'STORED_INPUT_UNREADABLE', 'TASK_RUN_RECORD_UNREADABLE', 'TASK_RUN_BEGIN_REFUSED', 'RESULT_TOO_LARGE', 'TASK_TIMEOUT', 'TASK_STUCK', 'TASK_STUCK_AFTER_RETURN', 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT', 'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE', 'STEP_TRANSACTION_ABORTED', 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS', 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS', 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED', 'ATTEMPT_LOST_WITH_WORKER', 'ATTEMPT_LOST_AT_WORKER_SHUTDOWN', 'ATTEMPT_LOST_SEAT_LEASE_EXPIRED', 'ATTEMPT_LOST_SEAT_DEFECT', 'ATTEMPT_LOST_SEAT_START_TIMED_OUT', 'ATTEMPT_LOST_SEAT_START_FAILED', 'NEIGHBOUR_BLOCKED_LOOP', 'NEIGHBOUR_STUCK', 'TASK_BLOCKED_EVENT_LOOP', 'STEP_INPUT_REFUSED', 'RUN_LIMIT_FULL', 'CHILD_DEPTH_LIMIT_REACHED', 'SIGNAL_WAIT_TIMED_OUT', 'UNHANDLED_FAILED_OUTCOME', 'FAILED_OUTCOME_RETURNED', 'UNHANDLED_MAYBE_OUTCOME', 'WORKER_RESOLUTION_ERROR', 'RESULT_REFUSED_BY_VALUE_CODEC', 'RESULT_REFUSED_BY_DATABASE', 'TASK_CANCELLED', 'VALUE_TOO_LARGE_TO_RECORD', 'VALUE_TOO_LARGE_TO_PUBLISH'] | None = None
     exit_kind: Literal['OS_SIGNAL', 'CORE_STOPPED', 'EXIT_CODE', 'PROTOCOL_VIOLATION', 'NOT_SEEN'] | None = None
     exit_value: int | None = None
     cause: CtxReadOtherRunAnsTaskStateStateStateEndedEndCause
@@ -2620,7 +2638,11 @@ class CtxReadOtherRunAnsRefusedRefusalRunDroppedByRetention(WireRecord):
     pass
 
 
-type CtxReadOtherRunAnsRefusedRefusal = CtxReadOtherRunAnsRefusedRefusalRunNotFound | CtxReadOtherRunAnsRefusedRefusalRunNotFoundMayStillCommit | CtxReadOtherRunAnsRefusedRefusalRunDroppedByRetention | CtxSignalAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition
+class CtxReadOtherRunAnsRefusedRefusalRunDroppedOutsideRetention(WireRecord):
+    pass
+
+
+type CtxReadOtherRunAnsRefusedRefusal = CtxReadOtherRunAnsRefusedRefusalRunNotFound | CtxReadOtherRunAnsRefusedRefusalRunNotFoundMayStillCommit | CtxReadOtherRunAnsRefusedRefusalRunDroppedByRetention | CtxReadOtherRunAnsRefusedRefusalRunDroppedOutsideRetention | CtxSignalAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition
 
 
 class CtxReadOtherRunAnsRefused(WireRecord):
@@ -2857,7 +2879,7 @@ class CtxWaitFirstAnsChangedAnswerRefusedRefusalTokenOfAnotherRun(WireRecord):
     cause: Literal['ANOTHER_RUN', 'OF_PUBLISHED_VALUE', 'OF_STATE', 'ANOTHER_VALUE', 'NOT_READABLE']
 
 
-type CtxWaitFirstAnsChangedAnswerRefusedRefusal = CtxReadOtherRunAnsRefusedRefusalRunNotFound | CtxReadOtherRunAnsRefusedRefusalRunNotFoundMayStillCommit | CtxReadOtherRunAnsRefusedRefusalRunDroppedByRetention | CtxWaitFirstAnsChangedAnswerRefusedRefusalWaitTargetRunsInsideWakeUp | CtxSignalAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition | CtxWaitFirstAnsChangedAnswerRefusedRefusalPublishedValueNotDeclared | CtxWaitFirstAnsChangedAnswerRefusedRefusalTokenOfAnotherRun
+type CtxWaitFirstAnsChangedAnswerRefusedRefusal = CtxReadOtherRunAnsRefusedRefusalRunNotFound | CtxReadOtherRunAnsRefusedRefusalRunNotFoundMayStillCommit | CtxReadOtherRunAnsRefusedRefusalRunDroppedByRetention | CtxReadOtherRunAnsRefusedRefusalRunDroppedOutsideRetention | CtxWaitFirstAnsChangedAnswerRefusedRefusalWaitTargetRunsInsideWakeUp | CtxSignalAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition | CtxWaitFirstAnsChangedAnswerRefusedRefusalPublishedValueNotDeclared | CtxWaitFirstAnsChangedAnswerRefusedRefusalTokenOfAnotherRun
 
 
 class CtxWaitFirstAnsChangedAnswerRefused(WireRecord):
@@ -3004,7 +3026,7 @@ class CtxUnansweredReplyFailedErrorSuspend(WireRecord):
 
 class CtxUnansweredReplyFailedErrorQuarantine(WireRecord):
     detail: str
-    reason: Literal['WORKFLOW_CODE_RAISED', 'JOURNAL_MISMATCH', 'STEP_INPUT_CHANGED', 'WAKE_UP_CRASH_LIMIT_REACHED', 'STEP_NOT_IN_DEFINITIONS', 'SENT_RUN_NOT_IN_DEFINITIONS', 'OBSERVED_RUN_NOT_IN_DEFINITIONS', 'SEGMENT_FULL', 'RECORD_UNREADABLE', 'GRAPH_BUILD_REFUSED', 'WAKE_UP_END_NOT_RECORDED', 'END_HOOK_TARGET_NOT_IN_DEFINITIONS', 'NEW_SEGMENT_VERSION_NOT_REGISTERED', 'DURABLE_SUSPEND_SWALLOWED', 'STEP_START_DEPLOYMENT_PROBLEM', 'DATABASE_STATEMENT_REFUSED', 'NEW_SEGMENT_DROPS_BUFFERED_SIGNAL', 'NEW_SEGMENT_CHANGES_RUN_LIMIT', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'RETURN_VALUE_NOT_STORABLE', 'RETURN_TEXT_NOT_JSON']
+    reason: Literal['WORKFLOW_CODE_RAISED', 'JOURNAL_MISMATCH', 'STEP_INPUT_CHANGED', 'WAKE_UP_CRASH_LIMIT_REACHED', 'STEP_NOT_IN_DEFINITIONS', 'SENT_RUN_NOT_IN_DEFINITIONS', 'OBSERVED_RUN_NOT_IN_DEFINITIONS', 'SEGMENT_FULL', 'RECORD_UNREADABLE', 'GRAPH_BUILD_REFUSED', 'WAKE_UP_END_NOT_RECORDED', 'END_HOOK_TARGET_NOT_IN_DEFINITIONS', 'NEW_SEGMENT_VERSION_NOT_REGISTERED', 'DURABLE_SUSPEND_SWALLOWED', 'STEP_START_DEPLOYMENT_PROBLEM', 'DATABASE_STATEMENT_REFUSED', 'NEW_SEGMENT_DROPS_BUFFERED_SIGNAL', 'NEW_SEGMENT_CHANGES_RUN_LIMIT', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'RETURN_VALUE_NOT_STORABLE', 'RETURN_TEXT_NOT_JSON', 'RESULT_DOES_NOT_READ_BACK', 'RESULT_REFUSED_BY_VALUE_CODEC']
 
 
 class CtxUnansweredReplyFailedErrorNewSegmentRefusalNewSegmentWithOpenSteps(WireRecord):
@@ -3168,7 +3190,7 @@ CtxStartStepsReqItemsItemDeadline = CtxRunStepReqDeadline
 CtxAwaitStepAnsSucceeded = CtxRunStepAnsSucceeded
 CtxAwaitStepAnsFailed = CtxRunStepAnsFailed
 CtxAwaitStepAnsCancelled = CtxRunStepAnsCancelled
-CtxAwaitStepAnsReleased = CtxRunStepAnsReleased
+CtxAwaitStepAnsKeptRunning = CtxRunStepAnsKeptRunning
 CtxAwaitStepAns = CtxRunStepAns
 CtxRunInlineStepReqPlainInputJson = CtxRunStepReqPlainInputJson
 CtxRunInlineStepReqPlainInputAboveStoredMaximum = CtxRunStepReqPlainInputAboveStoredMaximum
@@ -3182,7 +3204,7 @@ CtxRunInlineStepReqEndHooksItem = CtxRunStepReqEndHooksItem
 CtxRunInlineStepAnsSucceeded = CtxRunStepAnsSucceeded
 CtxRunInlineStepAnsFailed = CtxRunStepAnsFailed
 CtxRunInlineStepAnsCancelled = CtxRunStepAnsCancelled
-CtxRunInlineStepAnsReleased = CtxRunStepAnsReleased
+CtxRunInlineStepAnsKeptRunning = CtxRunStepAnsKeptRunning
 CtxRunInlineStepAns = CtxRunStepAns
 CtxRunDatabaseStepReqPlainInputJson = CtxRunStepReqPlainInputJson
 CtxRunDatabaseStepReqPlainInputAboveStoredMaximum = CtxRunStepReqPlainInputAboveStoredMaximum
@@ -3199,7 +3221,7 @@ CtxRunDatabaseStepReqEndHooksItem = CtxRunStepReqEndHooksItem
 CtxRunDatabaseStepAnsSucceeded = CtxRunStepAnsSucceeded
 CtxRunDatabaseStepAnsFailed = CtxRunStepAnsFailed
 CtxRunDatabaseStepAnsCancelled = CtxRunStepAnsCancelled
-CtxRunDatabaseStepAnsReleased = CtxRunStepAnsReleased
+CtxRunDatabaseStepAnsKeptRunning = CtxRunStepAnsKeptRunning
 CtxRunDatabaseStepAns = CtxRunStepAns
 CtxRunChildReqPlainInputJson = CtxRunStepReqPlainInputJson
 CtxRunChildReqPlainInputAboveStoredMaximum = CtxRunStepReqPlainInputAboveStoredMaximum
@@ -3214,7 +3236,7 @@ CtxRunChildReqDeadlineNoDeadline = CtxRunStepReqEndHooksItemTaskDeadlineNoDeadli
 CtxRunChildAnsSucceeded = CtxRunStepAnsSucceeded
 CtxRunChildAnsFailed = CtxRunStepAnsFailed
 CtxRunChildAnsCancelled = CtxRunStepAnsCancelled
-CtxRunChildAnsReleased = CtxRunStepAnsReleased
+CtxRunChildAnsKeptRunning = CtxRunStepAnsKeptRunning
 CtxRunChildAns = CtxRunStepAns
 CtxStartChildReqPlainInputJson = CtxRunStepReqPlainInputJson
 CtxStartChildReqPlainInputAboveStoredMaximum = CtxRunStepReqPlainInputAboveStoredMaximum
@@ -3234,7 +3256,7 @@ CtxStopStepsAns = CtxSleepAns
 CtxRecordFinishAnsSucceeded = CtxRunStepAnsSucceeded
 CtxRecordFinishAnsFailed = CtxRunStepAnsFailed
 CtxRecordFinishAnsCancelled = CtxRunStepAnsCancelled
-CtxRecordFinishAnsReleased = CtxRunStepAnsReleased
+CtxRecordFinishAnsKeptRunning = CtxRunStepAnsKeptRunning
 CtxRecordFinishAns = CtxRunStepAns
 CtxNowReq = CtxRecordBeginReq
 CtxNewIdReq = CtxRecordBeginReq
@@ -3475,7 +3497,7 @@ CtxWaitFirstReqUntilBoundTarget = CtxSleepReqTarget
 CtxWaitFirstAnsStepEndedOutcomeSucceeded = CtxRecordBeginAnsRecordedOutcomeSucceeded
 CtxWaitFirstAnsStepEndedOutcomeFailed = CtxRecordBeginAnsRecordedOutcomeFailed
 CtxWaitFirstAnsStepEndedOutcomeCancelled = CtxRecordBeginAnsRecordedOutcomeCancelled
-CtxWaitFirstAnsStepEndedOutcomeReleased = CtxRecordBeginAnsRecordedOutcomeReleased
+CtxWaitFirstAnsStepEndedOutcomeKeptRunning = CtxRecordBeginAnsRecordedOutcomeKeptRunning
 CtxWaitFirstAnsStepEndedOutcome = CtxRecordBeginAnsRecordedOutcome
 CtxWaitFirstAnsChangedAnswerObservedFactWorkflowStateStateRunOriginSentByCaller = CtxReadOtherRunAnsWorkflowStateStateRunOriginSentByCaller
 CtxWaitFirstAnsChangedAnswerObservedFactWorkflowStateStateRunOriginScheduledFire = CtxReadOtherRunAnsWorkflowStateStateRunOriginScheduledFire
@@ -3549,6 +3571,7 @@ CtxWaitFirstAnsChangedAnswerObservedFactTaskPublishedCodecRoot = CtxReadOtherRun
 CtxWaitFirstAnsChangedAnswerRefusedRefusalRunNotFound = CtxReadOtherRunAnsRefusedRefusalRunNotFound
 CtxWaitFirstAnsChangedAnswerRefusedRefusalRunNotFoundMayStillCommit = CtxReadOtherRunAnsRefusedRefusalRunNotFoundMayStillCommit
 CtxWaitFirstAnsChangedAnswerRefusedRefusalRunDroppedByRetention = CtxReadOtherRunAnsRefusedRefusalRunDroppedByRetention
+CtxWaitFirstAnsChangedAnswerRefusedRefusalRunDroppedOutsideRetention = CtxReadOtherRunAnsRefusedRefusalRunDroppedOutsideRetention
 CtxWaitFirstAnsChangedAnswerRefusedRefusalRunOfAnotherDefinition = CtxSignalAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition
 CtxWaitAllReqMembersItemStepHandle = CtxAwaitStepReqHandle
 CtxWaitAllReqMembersItemStep = CtxWaitFirstReqMembersItemStep
@@ -3609,7 +3632,7 @@ CtxWaitAllReqUntil = CtxWaitFirstReqUntil
 CtxWaitAllAnsAllEndedMembersItemStepOutcomeSucceeded = CtxRecordBeginAnsRecordedOutcomeSucceeded
 CtxWaitAllAnsAllEndedMembersItemStepOutcomeFailed = CtxRecordBeginAnsRecordedOutcomeFailed
 CtxWaitAllAnsAllEndedMembersItemStepOutcomeCancelled = CtxRecordBeginAnsRecordedOutcomeCancelled
-CtxWaitAllAnsAllEndedMembersItemStepOutcomeReleased = CtxRecordBeginAnsRecordedOutcomeReleased
+CtxWaitAllAnsAllEndedMembersItemStepOutcomeKeptRunning = CtxRecordBeginAnsRecordedOutcomeKeptRunning
 CtxWaitAllAnsAllEndedMembersItemStepOutcome = CtxRecordBeginAnsRecordedOutcome
 CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailureMessageGiven = CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailureMessageGiven
 CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailureMessageNotGiven = CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailureMessageNotGiven
@@ -3695,6 +3718,7 @@ CtxWaitAllAnsAllEndedMembersItemChangeAnswerObserved = CtxWaitFirstAnsChangedAns
 CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunNotFound = CtxReadOtherRunAnsRefusedRefusalRunNotFound
 CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunNotFoundMayStillCommit = CtxReadOtherRunAnsRefusedRefusalRunNotFoundMayStillCommit
 CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunDroppedByRetention = CtxReadOtherRunAnsRefusedRefusalRunDroppedByRetention
+CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunDroppedOutsideRetention = CtxReadOtherRunAnsRefusedRefusalRunDroppedOutsideRetention
 CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalWaitTargetRunsInsideWakeUp = CtxWaitFirstAnsChangedAnswerRefusedRefusalWaitTargetRunsInsideWakeUp
 CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunOfAnotherDefinition = CtxSignalAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition
 CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalPublishedValueNotDeclared = CtxWaitFirstAnsChangedAnswerRefusedRefusalPublishedValueNotDeclared
@@ -3885,19 +3909,19 @@ def _dec_CtxRunStepAnsCancelled(raw: object, dec: WireDecoder) -> CtxRunStepAnsC
     )
 
 
-def _dec_CtxRunStepAnsReleased(raw: object, dec: WireDecoder) -> CtxRunStepAnsReleased:
-    obj = dec.expect_dict(raw, 'CtxRunStepAnsReleased')
+def _dec_CtxRunStepAnsKeptRunning(raw: object, dec: WireDecoder) -> CtxRunStepAnsKeptRunning:
+    obj = dec.expect_dict(raw, 'CtxRunStepAnsKeptRunning')
     if 'child_run' not in obj:
-        raise WireDecodeError(dec.in_answer('missing member CtxRunStepAnsReleased.child_run'))
+        raise WireDecodeError(dec.in_answer('missing member CtxRunStepAnsKeptRunning.child_run'))
     raw_v = obj['child_run']
-    f_child_run = dec.expect_uuid(raw_v, 'CtxRunStepAnsReleased.child_run')
-    if 'released_at' not in obj:
-        raise WireDecodeError(dec.in_answer('missing member CtxRunStepAnsReleased.released_at'))
-    raw_v = obj['released_at']
-    f_released_at = dec.expect_epoch_micros(raw_v, 'CtxRunStepAnsReleased.released_at')
-    return CtxRunStepAnsReleased(
+    f_child_run = dec.expect_uuid(raw_v, 'CtxRunStepAnsKeptRunning.child_run')
+    if 'parent_ended_at' not in obj:
+        raise WireDecodeError(dec.in_answer('missing member CtxRunStepAnsKeptRunning.parent_ended_at'))
+    raw_v = obj['parent_ended_at']
+    f_parent_ended_at = dec.expect_epoch_micros(raw_v, 'CtxRunStepAnsKeptRunning.parent_ended_at')
+    return CtxRunStepAnsKeptRunning(
         child_run=f_child_run,
-        released_at=f_released_at,
+        parent_ended_at=f_parent_ended_at,
     )
 
 
@@ -3910,8 +3934,8 @@ def _dec_CtxRunStepAns(raw: object, dec: WireDecoder) -> CtxRunStepAns:
         return _dec_CtxRunStepAnsFailed(obj, dec)
     elif tag_val == 'cancelled':
         return _dec_CtxRunStepAnsCancelled(obj, dec)
-    elif tag_val == 'released':
-        return _dec_CtxRunStepAnsReleased(obj, dec)
+    elif tag_val == 'kept_running':
+        return _dec_CtxRunStepAnsKeptRunning(obj, dec)
     raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for CtxRunStepAns'))
 
 
@@ -4392,6 +4416,21 @@ def _dec_CtxStepStatementAnsRefusedRefusalTransactionAborted(raw: object, dec: W
     return CtxStepStatementAnsRefusedRefusalTransactionAborted()
 
 
+def _dec_CtxStepStatementAnsRefusedRefusalStepTimeoutPassed(raw: object, dec: WireDecoder) -> CtxStepStatementAnsRefusedRefusalStepTimeoutPassed:
+    _ = dec.expect_dict(raw, 'CtxStepStatementAnsRefusedRefusalStepTimeoutPassed')
+    return CtxStepStatementAnsRefusedRefusalStepTimeoutPassed()
+
+
+def _dec_CtxStepStatementAnsRefusedRefusalWakeUpStopped(raw: object, dec: WireDecoder) -> CtxStepStatementAnsRefusedRefusalWakeUpStopped:
+    _ = dec.expect_dict(raw, 'CtxStepStatementAnsRefusedRefusalWakeUpStopped')
+    return CtxStepStatementAnsRefusedRefusalWakeUpStopped()
+
+
+def _dec_CtxStepStatementAnsRefusedRefusalWorkflowRunEnding(raw: object, dec: WireDecoder) -> CtxStepStatementAnsRefusedRefusalWorkflowRunEnding:
+    _ = dec.expect_dict(raw, 'CtxStepStatementAnsRefusedRefusalWorkflowRunEnding')
+    return CtxStepStatementAnsRefusedRefusalWorkflowRunEnding()
+
+
 def _dec_CtxStepStatementAnsRefusedRefusalAnswerTooLarge(raw: object, dec: WireDecoder) -> CtxStepStatementAnsRefusedRefusalAnswerTooLarge:
     obj = dec.expect_dict(raw, 'CtxStepStatementAnsRefusedRefusalAnswerTooLarge')
     if 'rows' not in obj:
@@ -4428,6 +4467,12 @@ def _dec_CtxStepStatementAnsRefusedRefusal(raw: object, dec: WireDecoder) -> Ctx
         return _dec_CtxStepStatementAnsRefusedRefusalTransactionControl(obj, dec)
     elif tag_val == 'transaction_aborted':
         return _dec_CtxStepStatementAnsRefusedRefusalTransactionAborted(obj, dec)
+    elif tag_val == 'step_timeout_passed':
+        return _dec_CtxStepStatementAnsRefusedRefusalStepTimeoutPassed(obj, dec)
+    elif tag_val == 'wake_up_stopped':
+        return _dec_CtxStepStatementAnsRefusedRefusalWakeUpStopped(obj, dec)
+    elif tag_val == 'workflow_run_ending':
+        return _dec_CtxStepStatementAnsRefusedRefusalWorkflowRunEnding(obj, dec)
     elif tag_val == 'answer_too_large':
         return _dec_CtxStepStatementAnsRefusedRefusalAnswerTooLarge(obj, dec)
     elif tag_val == 'column_type_not_supported':
@@ -4656,19 +4701,19 @@ def _dec_CtxRecordBeginAnsRecordedOutcomeCancelled(raw: object, dec: WireDecoder
     )
 
 
-def _dec_CtxRecordBeginAnsRecordedOutcomeReleased(raw: object, dec: WireDecoder) -> CtxRecordBeginAnsRecordedOutcomeReleased:
-    obj = dec.expect_dict(raw, 'CtxRecordBeginAnsRecordedOutcomeReleased')
+def _dec_CtxRecordBeginAnsRecordedOutcomeKeptRunning(raw: object, dec: WireDecoder) -> CtxRecordBeginAnsRecordedOutcomeKeptRunning:
+    obj = dec.expect_dict(raw, 'CtxRecordBeginAnsRecordedOutcomeKeptRunning')
     if 'child_run' not in obj:
-        raise WireDecodeError(dec.in_answer('missing member CtxRecordBeginAnsRecordedOutcomeReleased.child_run'))
+        raise WireDecodeError(dec.in_answer('missing member CtxRecordBeginAnsRecordedOutcomeKeptRunning.child_run'))
     raw_v = obj['child_run']
-    f_child_run = dec.expect_uuid(raw_v, 'CtxRecordBeginAnsRecordedOutcomeReleased.child_run')
-    if 'released_at' not in obj:
-        raise WireDecodeError(dec.in_answer('missing member CtxRecordBeginAnsRecordedOutcomeReleased.released_at'))
-    raw_v = obj['released_at']
-    f_released_at = dec.expect_epoch_micros(raw_v, 'CtxRecordBeginAnsRecordedOutcomeReleased.released_at')
-    return CtxRecordBeginAnsRecordedOutcomeReleased(
+    f_child_run = dec.expect_uuid(raw_v, 'CtxRecordBeginAnsRecordedOutcomeKeptRunning.child_run')
+    if 'parent_ended_at' not in obj:
+        raise WireDecodeError(dec.in_answer('missing member CtxRecordBeginAnsRecordedOutcomeKeptRunning.parent_ended_at'))
+    raw_v = obj['parent_ended_at']
+    f_parent_ended_at = dec.expect_epoch_micros(raw_v, 'CtxRecordBeginAnsRecordedOutcomeKeptRunning.parent_ended_at')
+    return CtxRecordBeginAnsRecordedOutcomeKeptRunning(
         child_run=f_child_run,
-        released_at=f_released_at,
+        parent_ended_at=f_parent_ended_at,
     )
 
 
@@ -4681,8 +4726,8 @@ def _dec_CtxRecordBeginAnsRecordedOutcome(raw: object, dec: WireDecoder) -> CtxR
         return _dec_CtxRecordBeginAnsRecordedOutcomeFailed(obj, dec)
     elif tag_val == 'cancelled':
         return _dec_CtxRecordBeginAnsRecordedOutcomeCancelled(obj, dec)
-    elif tag_val == 'released':
-        return _dec_CtxRecordBeginAnsRecordedOutcomeReleased(obj, dec)
+    elif tag_val == 'kept_running':
+        return _dec_CtxRecordBeginAnsRecordedOutcomeKeptRunning(obj, dec)
     raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for CtxRecordBeginAnsRecordedOutcome'))
 
 
@@ -5666,7 +5711,7 @@ def _dec_CtxSignalAnsRefusedRefusalAbsent(raw: object, dec: WireDecoder) -> CtxS
     if 'reason' not in obj:
         raise WireDecodeError(dec.in_answer('missing member CtxSignalAnsRefusedRefusalAbsent.reason'))
     raw_v = obj['reason']
-    f_reason = cast('Literal[\'RUN_NOT_FOUND\', \'RUN_DROPPED_BY_RETENTION\', \'RUN_NOT_FOUND_MAY_STILL_COMMIT\']', dec.expect_choice(raw_v, ('RUN_NOT_FOUND', 'RUN_DROPPED_BY_RETENTION', 'RUN_NOT_FOUND_MAY_STILL_COMMIT',), 'CtxSignalAnsRefusedRefusalAbsent.reason'))
+    f_reason = cast('Literal[\'RUN_NOT_FOUND\', \'RUN_DROPPED_BY_RETENTION\', \'RUN_DROPPED_OUTSIDE_RETENTION\', \'RUN_NOT_FOUND_MAY_STILL_COMMIT\']', dec.expect_choice(raw_v, ('RUN_NOT_FOUND', 'RUN_DROPPED_BY_RETENTION', 'RUN_DROPPED_OUTSIDE_RETENTION', 'RUN_NOT_FOUND_MAY_STILL_COMMIT',), 'CtxSignalAnsRefusedRefusalAbsent.reason'))
     return CtxSignalAnsRefusedRefusalAbsent(
         reason=f_reason,
     )
@@ -6024,7 +6069,7 @@ def _dec_CtxRequestEndAnsAbsent(raw: object, dec: WireDecoder) -> CtxRequestEndA
     if 'reason' not in obj:
         raise WireDecodeError(dec.in_answer('missing member CtxRequestEndAnsAbsent.reason'))
     raw_v = obj['reason']
-    f_reason = cast('Literal[\'RUN_NOT_FOUND\', \'RUN_DROPPED_BY_RETENTION\', \'RUN_NOT_FOUND_MAY_STILL_COMMIT\']', dec.expect_choice(raw_v, ('RUN_NOT_FOUND', 'RUN_DROPPED_BY_RETENTION', 'RUN_NOT_FOUND_MAY_STILL_COMMIT',), 'CtxRequestEndAnsAbsent.reason'))
+    f_reason = cast('Literal[\'RUN_NOT_FOUND\', \'RUN_DROPPED_BY_RETENTION\', \'RUN_DROPPED_OUTSIDE_RETENTION\', \'RUN_NOT_FOUND_MAY_STILL_COMMIT\']', dec.expect_choice(raw_v, ('RUN_NOT_FOUND', 'RUN_DROPPED_BY_RETENTION', 'RUN_DROPPED_OUTSIDE_RETENTION', 'RUN_NOT_FOUND_MAY_STILL_COMMIT',), 'CtxRequestEndAnsAbsent.reason'))
     return CtxRequestEndAnsAbsent(
         reason=f_reason,
     )
@@ -6737,7 +6782,7 @@ def _dec_CtxReadOtherRunAnsWorkflowStateStateRunQuarantine(raw: object, dec: Wir
     if 'reason' not in obj:
         raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsWorkflowStateStateRunQuarantine.reason'))
     raw_v = obj['reason']
-    f_reason = cast('Literal[\'WORKFLOW_CODE_RAISED\', \'JOURNAL_MISMATCH\', \'STEP_INPUT_CHANGED\', \'WAKE_UP_CRASH_LIMIT_REACHED\', \'STEP_NOT_IN_DEFINITIONS\', \'SENT_RUN_NOT_IN_DEFINITIONS\', \'OBSERVED_RUN_NOT_IN_DEFINITIONS\', \'SEGMENT_FULL\', \'RECORD_UNREADABLE\', \'GRAPH_BUILD_REFUSED\', \'WAKE_UP_END_NOT_RECORDED\', \'END_HOOK_TARGET_NOT_IN_DEFINITIONS\', \'NEW_SEGMENT_VERSION_NOT_REGISTERED\', \'DURABLE_SUSPEND_SWALLOWED\', \'STEP_START_DEPLOYMENT_PROBLEM\', \'DATABASE_STATEMENT_REFUSED\', \'NEW_SEGMENT_DROPS_BUFFERED_SIGNAL\', \'NEW_SEGMENT_CHANGES_RUN_LIMIT\', \'RETURN_TYPE_MISMATCH\', \'RETURN_NOT_A_TASK_RESULT\', \'RETURN_VALUE_NOT_STORABLE\', \'RETURN_TEXT_NOT_JSON\']', dec.expect_choice(raw_v, ('WORKFLOW_CODE_RAISED', 'JOURNAL_MISMATCH', 'STEP_INPUT_CHANGED', 'WAKE_UP_CRASH_LIMIT_REACHED', 'STEP_NOT_IN_DEFINITIONS', 'SENT_RUN_NOT_IN_DEFINITIONS', 'OBSERVED_RUN_NOT_IN_DEFINITIONS', 'SEGMENT_FULL', 'RECORD_UNREADABLE', 'GRAPH_BUILD_REFUSED', 'WAKE_UP_END_NOT_RECORDED', 'END_HOOK_TARGET_NOT_IN_DEFINITIONS', 'NEW_SEGMENT_VERSION_NOT_REGISTERED', 'DURABLE_SUSPEND_SWALLOWED', 'STEP_START_DEPLOYMENT_PROBLEM', 'DATABASE_STATEMENT_REFUSED', 'NEW_SEGMENT_DROPS_BUFFERED_SIGNAL', 'NEW_SEGMENT_CHANGES_RUN_LIMIT', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'RETURN_VALUE_NOT_STORABLE', 'RETURN_TEXT_NOT_JSON',), 'CtxReadOtherRunAnsWorkflowStateStateRunQuarantine.reason'))
+    f_reason = cast('Literal[\'WORKFLOW_CODE_RAISED\', \'JOURNAL_MISMATCH\', \'STEP_INPUT_CHANGED\', \'WAKE_UP_CRASH_LIMIT_REACHED\', \'STEP_NOT_IN_DEFINITIONS\', \'SENT_RUN_NOT_IN_DEFINITIONS\', \'OBSERVED_RUN_NOT_IN_DEFINITIONS\', \'SEGMENT_FULL\', \'RECORD_UNREADABLE\', \'GRAPH_BUILD_REFUSED\', \'WAKE_UP_END_NOT_RECORDED\', \'END_HOOK_TARGET_NOT_IN_DEFINITIONS\', \'NEW_SEGMENT_VERSION_NOT_REGISTERED\', \'DURABLE_SUSPEND_SWALLOWED\', \'STEP_START_DEPLOYMENT_PROBLEM\', \'DATABASE_STATEMENT_REFUSED\', \'NEW_SEGMENT_DROPS_BUFFERED_SIGNAL\', \'NEW_SEGMENT_CHANGES_RUN_LIMIT\', \'RETURN_TYPE_MISMATCH\', \'RETURN_NOT_A_TASK_RESULT\', \'RETURN_VALUE_NOT_STORABLE\', \'RETURN_TEXT_NOT_JSON\', \'RESULT_DOES_NOT_READ_BACK\', \'RESULT_REFUSED_BY_VALUE_CODEC\']', dec.expect_choice(raw_v, ('WORKFLOW_CODE_RAISED', 'JOURNAL_MISMATCH', 'STEP_INPUT_CHANGED', 'WAKE_UP_CRASH_LIMIT_REACHED', 'STEP_NOT_IN_DEFINITIONS', 'SENT_RUN_NOT_IN_DEFINITIONS', 'OBSERVED_RUN_NOT_IN_DEFINITIONS', 'SEGMENT_FULL', 'RECORD_UNREADABLE', 'GRAPH_BUILD_REFUSED', 'WAKE_UP_END_NOT_RECORDED', 'END_HOOK_TARGET_NOT_IN_DEFINITIONS', 'NEW_SEGMENT_VERSION_NOT_REGISTERED', 'DURABLE_SUSPEND_SWALLOWED', 'STEP_START_DEPLOYMENT_PROBLEM', 'DATABASE_STATEMENT_REFUSED', 'NEW_SEGMENT_DROPS_BUFFERED_SIGNAL', 'NEW_SEGMENT_CHANGES_RUN_LIMIT', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'RETURN_VALUE_NOT_STORABLE', 'RETURN_TEXT_NOT_JSON', 'RESULT_DOES_NOT_READ_BACK', 'RESULT_REFUSED_BY_VALUE_CODEC',), 'CtxReadOtherRunAnsWorkflowStateStateRunQuarantine.reason'))
     if 'detail' not in obj:
         raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsWorkflowStateStateRunQuarantine.detail'))
     raw_v = obj['detail']
@@ -7043,7 +7088,7 @@ def _dec_CtxReadOtherRunAnsWorkflowStateStateEndSystemFailureCodeBuiltIn(raw: ob
     if 'code' not in obj:
         raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsWorkflowStateStateEndSystemFailureCodeBuiltIn.code'))
     raw_v = obj['code']
-    f_code = cast('Literal[\'UNHANDLED_EXCEPTION\', \'RETURN_TYPE_MISMATCH\', \'RETURN_NOT_A_TASK_RESULT\', \'RETURN_VALUE_NOT_STORABLE\', \'RETURN_TEXT_NOT_JSON\', \'STORED_INPUT_UNREADABLE\', \'TASK_RUN_RECORD_UNREADABLE\', \'RESULT_TOO_LARGE\', \'TASK_TIMEOUT\', \'TASK_STUCK\', \'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT\', \'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE\', \'STEP_TRANSACTION_ABORTED\', \'ATTEMPT_CRASHED_ITS_CHILD_PROCESS\', \'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS\', \'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED\', \'ATTEMPT_LOST_WITH_WORKER\', \'ATTEMPT_LOST_AT_WORKER_SHUTDOWN\', \'ATTEMPT_LOST_SEAT_LEASE_EXPIRED\', \'ATTEMPT_LOST_SEAT_DEFECT\', \'NEIGHBOUR_BLOCKED_LOOP\', \'NEIGHBOUR_STUCK\', \'TASK_BLOCKED_EVENT_LOOP\', \'STEP_INPUT_REFUSED\', \'RUN_LIMIT_FULL\', \'CHILD_DEPTH_LIMIT_REACHED\', \'SIGNAL_WAIT_TIMED_OUT\', \'UNHANDLED_FAILED_OUTCOME\', \'FAILED_OUTCOME_RETURNED\', \'UNHANDLED_MAYBE_OUTCOME\', \'WORKER_RESOLUTION_ERROR\', \'RESULT_REFUSED_BY_VALUE_CODEC\', \'RESULT_REFUSED_BY_DATABASE\', \'TASK_CANCELLED\', \'VALUE_TOO_LARGE_TO_RECORD\', \'VALUE_TOO_LARGE_TO_PUBLISH\']', dec.expect_choice(raw_v, ('UNHANDLED_EXCEPTION', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'RETURN_VALUE_NOT_STORABLE', 'RETURN_TEXT_NOT_JSON', 'STORED_INPUT_UNREADABLE', 'TASK_RUN_RECORD_UNREADABLE', 'RESULT_TOO_LARGE', 'TASK_TIMEOUT', 'TASK_STUCK', 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT', 'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE', 'STEP_TRANSACTION_ABORTED', 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS', 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS', 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED', 'ATTEMPT_LOST_WITH_WORKER', 'ATTEMPT_LOST_AT_WORKER_SHUTDOWN', 'ATTEMPT_LOST_SEAT_LEASE_EXPIRED', 'ATTEMPT_LOST_SEAT_DEFECT', 'NEIGHBOUR_BLOCKED_LOOP', 'NEIGHBOUR_STUCK', 'TASK_BLOCKED_EVENT_LOOP', 'STEP_INPUT_REFUSED', 'RUN_LIMIT_FULL', 'CHILD_DEPTH_LIMIT_REACHED', 'SIGNAL_WAIT_TIMED_OUT', 'UNHANDLED_FAILED_OUTCOME', 'FAILED_OUTCOME_RETURNED', 'UNHANDLED_MAYBE_OUTCOME', 'WORKER_RESOLUTION_ERROR', 'RESULT_REFUSED_BY_VALUE_CODEC', 'RESULT_REFUSED_BY_DATABASE', 'TASK_CANCELLED', 'VALUE_TOO_LARGE_TO_RECORD', 'VALUE_TOO_LARGE_TO_PUBLISH',), 'CtxReadOtherRunAnsWorkflowStateStateEndSystemFailureCodeBuiltIn.code'))
+    f_code = cast('Literal[\'UNHANDLED_EXCEPTION\', \'RETURN_TYPE_MISMATCH\', \'RETURN_NOT_A_TASK_RESULT\', \'RESULT_DOES_NOT_READ_BACK\', \'RETURN_VALUE_NOT_STORABLE\', \'RETURN_TEXT_NOT_JSON\', \'STORED_INPUT_UNREADABLE\', \'TASK_RUN_RECORD_UNREADABLE\', \'TASK_RUN_BEGIN_REFUSED\', \'RESULT_TOO_LARGE\', \'TASK_TIMEOUT\', \'TASK_STUCK\', \'TASK_STUCK_AFTER_RETURN\', \'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT\', \'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE\', \'STEP_TRANSACTION_ABORTED\', \'ATTEMPT_CRASHED_ITS_CHILD_PROCESS\', \'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS\', \'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED\', \'ATTEMPT_LOST_WITH_WORKER\', \'ATTEMPT_LOST_AT_WORKER_SHUTDOWN\', \'ATTEMPT_LOST_SEAT_LEASE_EXPIRED\', \'ATTEMPT_LOST_SEAT_DEFECT\', \'ATTEMPT_LOST_SEAT_START_TIMED_OUT\', \'ATTEMPT_LOST_SEAT_START_FAILED\', \'NEIGHBOUR_BLOCKED_LOOP\', \'NEIGHBOUR_STUCK\', \'TASK_BLOCKED_EVENT_LOOP\', \'STEP_INPUT_REFUSED\', \'RUN_LIMIT_FULL\', \'CHILD_DEPTH_LIMIT_REACHED\', \'SIGNAL_WAIT_TIMED_OUT\', \'UNHANDLED_FAILED_OUTCOME\', \'FAILED_OUTCOME_RETURNED\', \'UNHANDLED_MAYBE_OUTCOME\', \'WORKER_RESOLUTION_ERROR\', \'RESULT_REFUSED_BY_VALUE_CODEC\', \'RESULT_REFUSED_BY_DATABASE\', \'TASK_CANCELLED\', \'VALUE_TOO_LARGE_TO_RECORD\', \'VALUE_TOO_LARGE_TO_PUBLISH\']', dec.expect_choice(raw_v, ('UNHANDLED_EXCEPTION', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'RESULT_DOES_NOT_READ_BACK', 'RETURN_VALUE_NOT_STORABLE', 'RETURN_TEXT_NOT_JSON', 'STORED_INPUT_UNREADABLE', 'TASK_RUN_RECORD_UNREADABLE', 'TASK_RUN_BEGIN_REFUSED', 'RESULT_TOO_LARGE', 'TASK_TIMEOUT', 'TASK_STUCK', 'TASK_STUCK_AFTER_RETURN', 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT', 'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE', 'STEP_TRANSACTION_ABORTED', 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS', 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS', 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED', 'ATTEMPT_LOST_WITH_WORKER', 'ATTEMPT_LOST_AT_WORKER_SHUTDOWN', 'ATTEMPT_LOST_SEAT_LEASE_EXPIRED', 'ATTEMPT_LOST_SEAT_DEFECT', 'ATTEMPT_LOST_SEAT_START_TIMED_OUT', 'ATTEMPT_LOST_SEAT_START_FAILED', 'NEIGHBOUR_BLOCKED_LOOP', 'NEIGHBOUR_STUCK', 'TASK_BLOCKED_EVENT_LOOP', 'STEP_INPUT_REFUSED', 'RUN_LIMIT_FULL', 'CHILD_DEPTH_LIMIT_REACHED', 'SIGNAL_WAIT_TIMED_OUT', 'UNHANDLED_FAILED_OUTCOME', 'FAILED_OUTCOME_RETURNED', 'UNHANDLED_MAYBE_OUTCOME', 'WORKER_RESOLUTION_ERROR', 'RESULT_REFUSED_BY_VALUE_CODEC', 'RESULT_REFUSED_BY_DATABASE', 'TASK_CANCELLED', 'VALUE_TOO_LARGE_TO_RECORD', 'VALUE_TOO_LARGE_TO_PUBLISH',), 'CtxReadOtherRunAnsWorkflowStateStateEndSystemFailureCodeBuiltIn.code'))
     return CtxReadOtherRunAnsWorkflowStateStateEndSystemFailureCodeBuiltIn(
         code=f_code,
     )
@@ -7391,7 +7436,7 @@ def _dec_CtxReadOtherRunAnsTaskStateStateStateEndedEndCauseBuiltIn(raw: object, 
     if 'code' not in obj:
         raise WireDecodeError(dec.in_answer('missing member CtxReadOtherRunAnsTaskStateStateStateEndedEndCauseBuiltIn.code'))
     raw_v = obj['code']
-    f_code = cast('Literal[\'UNHANDLED_EXCEPTION\', \'RETURN_TYPE_MISMATCH\', \'RETURN_NOT_A_TASK_RESULT\', \'RETURN_VALUE_NOT_STORABLE\', \'RETURN_TEXT_NOT_JSON\', \'STORED_INPUT_UNREADABLE\', \'TASK_RUN_RECORD_UNREADABLE\', \'RESULT_TOO_LARGE\', \'TASK_TIMEOUT\', \'TASK_STUCK\', \'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT\', \'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE\', \'STEP_TRANSACTION_ABORTED\', \'ATTEMPT_CRASHED_ITS_CHILD_PROCESS\', \'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS\', \'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED\', \'ATTEMPT_LOST_WITH_WORKER\', \'ATTEMPT_LOST_AT_WORKER_SHUTDOWN\', \'ATTEMPT_LOST_SEAT_LEASE_EXPIRED\', \'ATTEMPT_LOST_SEAT_DEFECT\', \'NEIGHBOUR_BLOCKED_LOOP\', \'NEIGHBOUR_STUCK\', \'TASK_BLOCKED_EVENT_LOOP\', \'STEP_INPUT_REFUSED\', \'RUN_LIMIT_FULL\', \'CHILD_DEPTH_LIMIT_REACHED\', \'SIGNAL_WAIT_TIMED_OUT\', \'UNHANDLED_FAILED_OUTCOME\', \'FAILED_OUTCOME_RETURNED\', \'UNHANDLED_MAYBE_OUTCOME\', \'WORKER_RESOLUTION_ERROR\', \'RESULT_REFUSED_BY_VALUE_CODEC\', \'RESULT_REFUSED_BY_DATABASE\', \'TASK_CANCELLED\', \'VALUE_TOO_LARGE_TO_RECORD\', \'VALUE_TOO_LARGE_TO_PUBLISH\']', dec.expect_choice(raw_v, ('UNHANDLED_EXCEPTION', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'RETURN_VALUE_NOT_STORABLE', 'RETURN_TEXT_NOT_JSON', 'STORED_INPUT_UNREADABLE', 'TASK_RUN_RECORD_UNREADABLE', 'RESULT_TOO_LARGE', 'TASK_TIMEOUT', 'TASK_STUCK', 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT', 'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE', 'STEP_TRANSACTION_ABORTED', 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS', 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS', 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED', 'ATTEMPT_LOST_WITH_WORKER', 'ATTEMPT_LOST_AT_WORKER_SHUTDOWN', 'ATTEMPT_LOST_SEAT_LEASE_EXPIRED', 'ATTEMPT_LOST_SEAT_DEFECT', 'NEIGHBOUR_BLOCKED_LOOP', 'NEIGHBOUR_STUCK', 'TASK_BLOCKED_EVENT_LOOP', 'STEP_INPUT_REFUSED', 'RUN_LIMIT_FULL', 'CHILD_DEPTH_LIMIT_REACHED', 'SIGNAL_WAIT_TIMED_OUT', 'UNHANDLED_FAILED_OUTCOME', 'FAILED_OUTCOME_RETURNED', 'UNHANDLED_MAYBE_OUTCOME', 'WORKER_RESOLUTION_ERROR', 'RESULT_REFUSED_BY_VALUE_CODEC', 'RESULT_REFUSED_BY_DATABASE', 'TASK_CANCELLED', 'VALUE_TOO_LARGE_TO_RECORD', 'VALUE_TOO_LARGE_TO_PUBLISH',), 'CtxReadOtherRunAnsTaskStateStateStateEndedEndCauseBuiltIn.code'))
+    f_code = cast('Literal[\'UNHANDLED_EXCEPTION\', \'RETURN_TYPE_MISMATCH\', \'RETURN_NOT_A_TASK_RESULT\', \'RESULT_DOES_NOT_READ_BACK\', \'RETURN_VALUE_NOT_STORABLE\', \'RETURN_TEXT_NOT_JSON\', \'STORED_INPUT_UNREADABLE\', \'TASK_RUN_RECORD_UNREADABLE\', \'TASK_RUN_BEGIN_REFUSED\', \'RESULT_TOO_LARGE\', \'TASK_TIMEOUT\', \'TASK_STUCK\', \'TASK_STUCK_AFTER_RETURN\', \'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT\', \'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE\', \'STEP_TRANSACTION_ABORTED\', \'ATTEMPT_CRASHED_ITS_CHILD_PROCESS\', \'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS\', \'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED\', \'ATTEMPT_LOST_WITH_WORKER\', \'ATTEMPT_LOST_AT_WORKER_SHUTDOWN\', \'ATTEMPT_LOST_SEAT_LEASE_EXPIRED\', \'ATTEMPT_LOST_SEAT_DEFECT\', \'ATTEMPT_LOST_SEAT_START_TIMED_OUT\', \'ATTEMPT_LOST_SEAT_START_FAILED\', \'NEIGHBOUR_BLOCKED_LOOP\', \'NEIGHBOUR_STUCK\', \'TASK_BLOCKED_EVENT_LOOP\', \'STEP_INPUT_REFUSED\', \'RUN_LIMIT_FULL\', \'CHILD_DEPTH_LIMIT_REACHED\', \'SIGNAL_WAIT_TIMED_OUT\', \'UNHANDLED_FAILED_OUTCOME\', \'FAILED_OUTCOME_RETURNED\', \'UNHANDLED_MAYBE_OUTCOME\', \'WORKER_RESOLUTION_ERROR\', \'RESULT_REFUSED_BY_VALUE_CODEC\', \'RESULT_REFUSED_BY_DATABASE\', \'TASK_CANCELLED\', \'VALUE_TOO_LARGE_TO_RECORD\', \'VALUE_TOO_LARGE_TO_PUBLISH\']', dec.expect_choice(raw_v, ('UNHANDLED_EXCEPTION', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'RESULT_DOES_NOT_READ_BACK', 'RETURN_VALUE_NOT_STORABLE', 'RETURN_TEXT_NOT_JSON', 'STORED_INPUT_UNREADABLE', 'TASK_RUN_RECORD_UNREADABLE', 'TASK_RUN_BEGIN_REFUSED', 'RESULT_TOO_LARGE', 'TASK_TIMEOUT', 'TASK_STUCK', 'TASK_STUCK_AFTER_RETURN', 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT', 'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE', 'STEP_TRANSACTION_ABORTED', 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS', 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS', 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED', 'ATTEMPT_LOST_WITH_WORKER', 'ATTEMPT_LOST_AT_WORKER_SHUTDOWN', 'ATTEMPT_LOST_SEAT_LEASE_EXPIRED', 'ATTEMPT_LOST_SEAT_DEFECT', 'ATTEMPT_LOST_SEAT_START_TIMED_OUT', 'ATTEMPT_LOST_SEAT_START_FAILED', 'NEIGHBOUR_BLOCKED_LOOP', 'NEIGHBOUR_STUCK', 'TASK_BLOCKED_EVENT_LOOP', 'STEP_INPUT_REFUSED', 'RUN_LIMIT_FULL', 'CHILD_DEPTH_LIMIT_REACHED', 'SIGNAL_WAIT_TIMED_OUT', 'UNHANDLED_FAILED_OUTCOME', 'FAILED_OUTCOME_RETURNED', 'UNHANDLED_MAYBE_OUTCOME', 'WORKER_RESOLUTION_ERROR', 'RESULT_REFUSED_BY_VALUE_CODEC', 'RESULT_REFUSED_BY_DATABASE', 'TASK_CANCELLED', 'VALUE_TOO_LARGE_TO_RECORD', 'VALUE_TOO_LARGE_TO_PUBLISH',), 'CtxReadOtherRunAnsTaskStateStateStateEndedEndCauseBuiltIn.code'))
     return CtxReadOtherRunAnsTaskStateStateStateEndedEndCauseBuiltIn(
         code=f_code,
     )
@@ -7561,7 +7606,7 @@ def _dec_CtxReadOtherRunAnsTaskStateStateStateEndedEnd(raw: object, dec: WireDec
     raw_v = obj.get('began_at')
     f_began_at = None if raw_v is None else dec.expect_epoch_micros(raw_v, 'CtxReadOtherRunAnsTaskStateStateStateEndedEnd.began_at')
     raw_v = obj.get('ended_how')
-    f_ended_how = None if raw_v is None else cast('Literal[\'UNHANDLED_EXCEPTION\', \'RETURN_TYPE_MISMATCH\', \'RETURN_NOT_A_TASK_RESULT\', \'RETURN_VALUE_NOT_STORABLE\', \'RETURN_TEXT_NOT_JSON\', \'STORED_INPUT_UNREADABLE\', \'TASK_RUN_RECORD_UNREADABLE\', \'RESULT_TOO_LARGE\', \'TASK_TIMEOUT\', \'TASK_STUCK\', \'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT\', \'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE\', \'STEP_TRANSACTION_ABORTED\', \'ATTEMPT_CRASHED_ITS_CHILD_PROCESS\', \'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS\', \'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED\', \'ATTEMPT_LOST_WITH_WORKER\', \'ATTEMPT_LOST_AT_WORKER_SHUTDOWN\', \'ATTEMPT_LOST_SEAT_LEASE_EXPIRED\', \'ATTEMPT_LOST_SEAT_DEFECT\', \'NEIGHBOUR_BLOCKED_LOOP\', \'NEIGHBOUR_STUCK\', \'TASK_BLOCKED_EVENT_LOOP\', \'STEP_INPUT_REFUSED\', \'RUN_LIMIT_FULL\', \'CHILD_DEPTH_LIMIT_REACHED\', \'SIGNAL_WAIT_TIMED_OUT\', \'UNHANDLED_FAILED_OUTCOME\', \'FAILED_OUTCOME_RETURNED\', \'UNHANDLED_MAYBE_OUTCOME\', \'WORKER_RESOLUTION_ERROR\', \'RESULT_REFUSED_BY_VALUE_CODEC\', \'RESULT_REFUSED_BY_DATABASE\', \'TASK_CANCELLED\', \'VALUE_TOO_LARGE_TO_RECORD\', \'VALUE_TOO_LARGE_TO_PUBLISH\']', dec.expect_choice(raw_v, ('UNHANDLED_EXCEPTION', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'RETURN_VALUE_NOT_STORABLE', 'RETURN_TEXT_NOT_JSON', 'STORED_INPUT_UNREADABLE', 'TASK_RUN_RECORD_UNREADABLE', 'RESULT_TOO_LARGE', 'TASK_TIMEOUT', 'TASK_STUCK', 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT', 'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE', 'STEP_TRANSACTION_ABORTED', 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS', 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS', 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED', 'ATTEMPT_LOST_WITH_WORKER', 'ATTEMPT_LOST_AT_WORKER_SHUTDOWN', 'ATTEMPT_LOST_SEAT_LEASE_EXPIRED', 'ATTEMPT_LOST_SEAT_DEFECT', 'NEIGHBOUR_BLOCKED_LOOP', 'NEIGHBOUR_STUCK', 'TASK_BLOCKED_EVENT_LOOP', 'STEP_INPUT_REFUSED', 'RUN_LIMIT_FULL', 'CHILD_DEPTH_LIMIT_REACHED', 'SIGNAL_WAIT_TIMED_OUT', 'UNHANDLED_FAILED_OUTCOME', 'FAILED_OUTCOME_RETURNED', 'UNHANDLED_MAYBE_OUTCOME', 'WORKER_RESOLUTION_ERROR', 'RESULT_REFUSED_BY_VALUE_CODEC', 'RESULT_REFUSED_BY_DATABASE', 'TASK_CANCELLED', 'VALUE_TOO_LARGE_TO_RECORD', 'VALUE_TOO_LARGE_TO_PUBLISH',), 'CtxReadOtherRunAnsTaskStateStateStateEndedEnd.ended_how'))
+    f_ended_how = None if raw_v is None else cast('Literal[\'UNHANDLED_EXCEPTION\', \'RETURN_TYPE_MISMATCH\', \'RETURN_NOT_A_TASK_RESULT\', \'RESULT_DOES_NOT_READ_BACK\', \'RETURN_VALUE_NOT_STORABLE\', \'RETURN_TEXT_NOT_JSON\', \'STORED_INPUT_UNREADABLE\', \'TASK_RUN_RECORD_UNREADABLE\', \'TASK_RUN_BEGIN_REFUSED\', \'RESULT_TOO_LARGE\', \'TASK_TIMEOUT\', \'TASK_STUCK\', \'TASK_STUCK_AFTER_RETURN\', \'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT\', \'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE\', \'STEP_TRANSACTION_ABORTED\', \'ATTEMPT_CRASHED_ITS_CHILD_PROCESS\', \'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS\', \'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED\', \'ATTEMPT_LOST_WITH_WORKER\', \'ATTEMPT_LOST_AT_WORKER_SHUTDOWN\', \'ATTEMPT_LOST_SEAT_LEASE_EXPIRED\', \'ATTEMPT_LOST_SEAT_DEFECT\', \'ATTEMPT_LOST_SEAT_START_TIMED_OUT\', \'ATTEMPT_LOST_SEAT_START_FAILED\', \'NEIGHBOUR_BLOCKED_LOOP\', \'NEIGHBOUR_STUCK\', \'TASK_BLOCKED_EVENT_LOOP\', \'STEP_INPUT_REFUSED\', \'RUN_LIMIT_FULL\', \'CHILD_DEPTH_LIMIT_REACHED\', \'SIGNAL_WAIT_TIMED_OUT\', \'UNHANDLED_FAILED_OUTCOME\', \'FAILED_OUTCOME_RETURNED\', \'UNHANDLED_MAYBE_OUTCOME\', \'WORKER_RESOLUTION_ERROR\', \'RESULT_REFUSED_BY_VALUE_CODEC\', \'RESULT_REFUSED_BY_DATABASE\', \'TASK_CANCELLED\', \'VALUE_TOO_LARGE_TO_RECORD\', \'VALUE_TOO_LARGE_TO_PUBLISH\']', dec.expect_choice(raw_v, ('UNHANDLED_EXCEPTION', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'RESULT_DOES_NOT_READ_BACK', 'RETURN_VALUE_NOT_STORABLE', 'RETURN_TEXT_NOT_JSON', 'STORED_INPUT_UNREADABLE', 'TASK_RUN_RECORD_UNREADABLE', 'TASK_RUN_BEGIN_REFUSED', 'RESULT_TOO_LARGE', 'TASK_TIMEOUT', 'TASK_STUCK', 'TASK_STUCK_AFTER_RETURN', 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT', 'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE', 'STEP_TRANSACTION_ABORTED', 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS', 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS', 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED', 'ATTEMPT_LOST_WITH_WORKER', 'ATTEMPT_LOST_AT_WORKER_SHUTDOWN', 'ATTEMPT_LOST_SEAT_LEASE_EXPIRED', 'ATTEMPT_LOST_SEAT_DEFECT', 'ATTEMPT_LOST_SEAT_START_TIMED_OUT', 'ATTEMPT_LOST_SEAT_START_FAILED', 'NEIGHBOUR_BLOCKED_LOOP', 'NEIGHBOUR_STUCK', 'TASK_BLOCKED_EVENT_LOOP', 'STEP_INPUT_REFUSED', 'RUN_LIMIT_FULL', 'CHILD_DEPTH_LIMIT_REACHED', 'SIGNAL_WAIT_TIMED_OUT', 'UNHANDLED_FAILED_OUTCOME', 'FAILED_OUTCOME_RETURNED', 'UNHANDLED_MAYBE_OUTCOME', 'WORKER_RESOLUTION_ERROR', 'RESULT_REFUSED_BY_VALUE_CODEC', 'RESULT_REFUSED_BY_DATABASE', 'TASK_CANCELLED', 'VALUE_TOO_LARGE_TO_RECORD', 'VALUE_TOO_LARGE_TO_PUBLISH',), 'CtxReadOtherRunAnsTaskStateStateStateEndedEnd.ended_how'))
     raw_v = obj.get('exit_kind')
     f_exit_kind = None if raw_v is None else cast('Literal[\'OS_SIGNAL\', \'CORE_STOPPED\', \'EXIT_CODE\', \'PROTOCOL_VIOLATION\', \'NOT_SEEN\']', dec.expect_choice(raw_v, ('OS_SIGNAL', 'CORE_STOPPED', 'EXIT_CODE', 'PROTOCOL_VIOLATION', 'NOT_SEEN',), 'CtxReadOtherRunAnsTaskStateStateStateEndedEnd.exit_kind'))
     raw_v = obj.get('exit_value')
@@ -7778,6 +7823,11 @@ def _dec_CtxReadOtherRunAnsRefusedRefusalRunDroppedByRetention(raw: object, dec:
     return CtxReadOtherRunAnsRefusedRefusalRunDroppedByRetention()
 
 
+def _dec_CtxReadOtherRunAnsRefusedRefusalRunDroppedOutsideRetention(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsRefusedRefusalRunDroppedOutsideRetention:
+    _ = dec.expect_dict(raw, 'CtxReadOtherRunAnsRefusedRefusalRunDroppedOutsideRetention')
+    return CtxReadOtherRunAnsRefusedRefusalRunDroppedOutsideRetention()
+
+
 def _dec_CtxReadOtherRunAnsRefusedRefusal(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsRefusedRefusal:
     obj = dec.expect_dict(raw, 'CtxReadOtherRunAnsRefusedRefusal')
     tag_val = dec.expect_str(obj.get('kind'), 'CtxReadOtherRunAnsRefusedRefusal.kind')
@@ -7787,6 +7837,8 @@ def _dec_CtxReadOtherRunAnsRefusedRefusal(raw: object, dec: WireDecoder) -> CtxR
         return _dec_CtxReadOtherRunAnsRefusedRefusalRunNotFoundMayStillCommit(obj, dec)
     elif tag_val == 'run_dropped_by_retention':
         return _dec_CtxReadOtherRunAnsRefusedRefusalRunDroppedByRetention(obj, dec)
+    elif tag_val == 'run_dropped_outside_retention':
+        return _dec_CtxReadOtherRunAnsRefusedRefusalRunDroppedOutsideRetention(obj, dec)
     elif tag_val == 'run_of_another_definition':
         return _dec_CtxSignalAnsRefusedRefusalSignalRefusalRunOfAnotherDefinition(obj, dec)
     raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for CtxReadOtherRunAnsRefusedRefusal'))
@@ -8445,6 +8497,8 @@ def _dec_CtxWaitFirstAnsChangedAnswerRefusedRefusal(raw: object, dec: WireDecode
         return _dec_CtxReadOtherRunAnsRefusedRefusalRunNotFoundMayStillCommit(obj, dec)
     elif tag_val == 'run_dropped_by_retention':
         return _dec_CtxReadOtherRunAnsRefusedRefusalRunDroppedByRetention(obj, dec)
+    elif tag_val == 'run_dropped_outside_retention':
+        return _dec_CtxReadOtherRunAnsRefusedRefusalRunDroppedOutsideRetention(obj, dec)
     elif tag_val == 'wait_target_runs_inside_wake_up':
         return _dec_CtxWaitFirstAnsChangedAnswerRefusedRefusalWaitTargetRunsInsideWakeUp(obj, dec)
     elif tag_val == 'run_of_another_definition':
@@ -8855,7 +8909,7 @@ def _dec_CtxUnansweredReplyFailedErrorQuarantine(raw: object, dec: WireDecoder) 
     if 'reason' not in obj:
         raise WireDecodeError(dec.in_answer('missing member CtxUnansweredReplyFailedErrorQuarantine.reason'))
     raw_v = obj['reason']
-    f_reason = cast('Literal[\'WORKFLOW_CODE_RAISED\', \'JOURNAL_MISMATCH\', \'STEP_INPUT_CHANGED\', \'WAKE_UP_CRASH_LIMIT_REACHED\', \'STEP_NOT_IN_DEFINITIONS\', \'SENT_RUN_NOT_IN_DEFINITIONS\', \'OBSERVED_RUN_NOT_IN_DEFINITIONS\', \'SEGMENT_FULL\', \'RECORD_UNREADABLE\', \'GRAPH_BUILD_REFUSED\', \'WAKE_UP_END_NOT_RECORDED\', \'END_HOOK_TARGET_NOT_IN_DEFINITIONS\', \'NEW_SEGMENT_VERSION_NOT_REGISTERED\', \'DURABLE_SUSPEND_SWALLOWED\', \'STEP_START_DEPLOYMENT_PROBLEM\', \'DATABASE_STATEMENT_REFUSED\', \'NEW_SEGMENT_DROPS_BUFFERED_SIGNAL\', \'NEW_SEGMENT_CHANGES_RUN_LIMIT\', \'RETURN_TYPE_MISMATCH\', \'RETURN_NOT_A_TASK_RESULT\', \'RETURN_VALUE_NOT_STORABLE\', \'RETURN_TEXT_NOT_JSON\']', dec.expect_choice(raw_v, ('WORKFLOW_CODE_RAISED', 'JOURNAL_MISMATCH', 'STEP_INPUT_CHANGED', 'WAKE_UP_CRASH_LIMIT_REACHED', 'STEP_NOT_IN_DEFINITIONS', 'SENT_RUN_NOT_IN_DEFINITIONS', 'OBSERVED_RUN_NOT_IN_DEFINITIONS', 'SEGMENT_FULL', 'RECORD_UNREADABLE', 'GRAPH_BUILD_REFUSED', 'WAKE_UP_END_NOT_RECORDED', 'END_HOOK_TARGET_NOT_IN_DEFINITIONS', 'NEW_SEGMENT_VERSION_NOT_REGISTERED', 'DURABLE_SUSPEND_SWALLOWED', 'STEP_START_DEPLOYMENT_PROBLEM', 'DATABASE_STATEMENT_REFUSED', 'NEW_SEGMENT_DROPS_BUFFERED_SIGNAL', 'NEW_SEGMENT_CHANGES_RUN_LIMIT', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'RETURN_VALUE_NOT_STORABLE', 'RETURN_TEXT_NOT_JSON',), 'CtxUnansweredReplyFailedErrorQuarantine.reason'))
+    f_reason = cast('Literal[\'WORKFLOW_CODE_RAISED\', \'JOURNAL_MISMATCH\', \'STEP_INPUT_CHANGED\', \'WAKE_UP_CRASH_LIMIT_REACHED\', \'STEP_NOT_IN_DEFINITIONS\', \'SENT_RUN_NOT_IN_DEFINITIONS\', \'OBSERVED_RUN_NOT_IN_DEFINITIONS\', \'SEGMENT_FULL\', \'RECORD_UNREADABLE\', \'GRAPH_BUILD_REFUSED\', \'WAKE_UP_END_NOT_RECORDED\', \'END_HOOK_TARGET_NOT_IN_DEFINITIONS\', \'NEW_SEGMENT_VERSION_NOT_REGISTERED\', \'DURABLE_SUSPEND_SWALLOWED\', \'STEP_START_DEPLOYMENT_PROBLEM\', \'DATABASE_STATEMENT_REFUSED\', \'NEW_SEGMENT_DROPS_BUFFERED_SIGNAL\', \'NEW_SEGMENT_CHANGES_RUN_LIMIT\', \'RETURN_TYPE_MISMATCH\', \'RETURN_NOT_A_TASK_RESULT\', \'RETURN_VALUE_NOT_STORABLE\', \'RETURN_TEXT_NOT_JSON\', \'RESULT_DOES_NOT_READ_BACK\', \'RESULT_REFUSED_BY_VALUE_CODEC\']', dec.expect_choice(raw_v, ('WORKFLOW_CODE_RAISED', 'JOURNAL_MISMATCH', 'STEP_INPUT_CHANGED', 'WAKE_UP_CRASH_LIMIT_REACHED', 'STEP_NOT_IN_DEFINITIONS', 'SENT_RUN_NOT_IN_DEFINITIONS', 'OBSERVED_RUN_NOT_IN_DEFINITIONS', 'SEGMENT_FULL', 'RECORD_UNREADABLE', 'GRAPH_BUILD_REFUSED', 'WAKE_UP_END_NOT_RECORDED', 'END_HOOK_TARGET_NOT_IN_DEFINITIONS', 'NEW_SEGMENT_VERSION_NOT_REGISTERED', 'DURABLE_SUSPEND_SWALLOWED', 'STEP_START_DEPLOYMENT_PROBLEM', 'DATABASE_STATEMENT_REFUSED', 'NEW_SEGMENT_DROPS_BUFFERED_SIGNAL', 'NEW_SEGMENT_CHANGES_RUN_LIMIT', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'RETURN_VALUE_NOT_STORABLE', 'RETURN_TEXT_NOT_JSON', 'RESULT_DOES_NOT_READ_BACK', 'RESULT_REFUSED_BY_VALUE_CODEC',), 'CtxUnansweredReplyFailedErrorQuarantine.reason'))
     return CtxUnansweredReplyFailedErrorQuarantine(
         detail=f_detail,
         reason=f_reason,

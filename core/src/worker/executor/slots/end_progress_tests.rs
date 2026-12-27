@@ -103,7 +103,7 @@ fn seat(dispatch: u64, work: RunWork, sent_at: Instant, report: RunStopReport) -
     SeatRun {
         run: run_ref(dispatch),
         work,
-        sent_at,
+        clock: BodyClock::From(sent_at),
         report,
         attached: (),
     }

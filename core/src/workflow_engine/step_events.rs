@@ -230,7 +230,7 @@ pub(crate) async fn record_durable_step_change_in(
     }
 }
 
-/// Writes one event "child step released" for each of `released` (the step and its
+/// Writes one event "child step kept running" for each of `released` (the step and its
 /// child run, which goes on), in their order, at the time `at`, with one feed group
 /// for each [`FEED_GROUP_EVENTS_MAXIMUM`] events.
 ///
@@ -247,7 +247,7 @@ pub(crate) async fn record_released_children_in(
     deadline: WorkDeadline,
 ) -> Result<(), BrokerError> {
     let sql = released_child_events_sql(scope.events_leaf);
-    let kind = WorkflowEventKind::ReleasedChildStep.to_db_code();
+    let kind = WorkflowEventKind::ChildStepKeptRunning.to_db_code();
     for chunk in released.chunks(FEED_GROUP_EVENTS_MAXIMUM) {
         let steps: Vec<i32> = chunk.iter().map(|(step_seq, _child)| *step_seq).collect();
         let children: Vec<Uuid> = chunk.iter().map(|(_step_seq, child)| *child).collect();

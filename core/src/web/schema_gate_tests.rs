@@ -143,6 +143,18 @@ fn a_leaf_that_does_not_exist_yet_has_its_own_503_code() {
 }
 
 #[test]
+fn a_missing_partition_of_an_uncovered_window_has_its_own_409_code() {
+    let error = api_error_of_kind(
+        &RefusalKind::Deploy(DeployCode::DatabasePartitionMissing),
+        "the end partition is missing in an earlier window",
+    );
+
+    assert_eq!(error.status(), StatusCode::CONFLICT);
+    assert_eq!(error.code(), ApiCode::DatabasePartitionMissing);
+    assert_eq!(code_text(error.code()), "DATABASE_PARTITION_MISSING");
+}
+
+#[test]
 fn an_argument_refusal_is_400_and_two_arguments_have_their_own_code() {
     let plain = api_error_of_kind(
         &RefusalKind::InvalidCall {

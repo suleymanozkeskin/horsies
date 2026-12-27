@@ -35,6 +35,17 @@ const step = defineDatabaseStepTask({
   timeout: Duration.seconds(10),
 });
 
+/** The step whose body runs its statement after the timeout of the step. */
+const lateStep = defineDatabaseStepTask({
+  name: "failed_statements_late_step",
+  input: h.none(),
+  output: h.json(),
+  timeout: Duration.seconds(1),
+});
+
+/** Which step the flow runs. */
+let runs: "STATEMENTS" | "LATE" = "STATEMENTS";
+
 const flow = defineDurableFunction({
   name: "failed_statements_flow",
   version: 1,
@@ -43,7 +54,7 @@ const flow = defineDurableFunction({
   execution: "SHARED_ASYNC",
   deadline: Duration.minutes(5),
   queue: QUEUE,
-  otherTargets: [step],
+  otherTargets: [step, lateStep],
 });
 
 const DEFINITIONS = Definitions({
@@ -69,10 +80,22 @@ const DEFINITIONS = Definitions({
 
       return ok(JSON.stringify(answers));
     }),
+    implement(lateStep, async (tx) => {
+      await new Promise((resolve) => setTimeout(resolve, 1_500));
+
+      try {
+        await tx.connection.query("SELECT 1", []);
+      } catch (error) {
+        assert.ok(error instanceof DatabaseStatementFailed, String(error));
+        causes.push(error.cause);
+      }
+
+      return ok("ran late");
+    }),
   ],
   workflows: [
     implement(flow, async (ctx) => {
-      const end = await ctx.runDatabaseStep(step, null);
+      const end = runs === "LATE" ? await ctx.runDatabaseStep(lateStep, null) : await ctx.runDatabaseStep(step, null);
 
       return ok(end.kind === "COMPLETED" ? end.value : end.reason.code);
     }),
@@ -80,9 +103,10 @@ const DEFINITIONS = Definitions({
 });
 
 /** Runs the step with `texts` and answers how it ended: its value, or the code of its failure. */
-async function stepEnd(texts: typeof statements): Promise<unknown> {
+async function stepEnd(texts: typeof statements, which: typeof runs = "STATEMENTS"): Promise<unknown> {
   causes.length = 0;
   statements = texts;
+  runs = which;
 
   return withTempDatabase("failed_statements", async (url) => {
     const rt = assertOk(await TestRuntime.create(DEFINITIONS, { url }));
@@ -133,6 +157,13 @@ describe("a failed statement of a database step", () => {
       { kind: "REFUSED_BY_HORSIES", code: "PARAMETER_REFUSED" },
     ]);
     assert.equal(end, "[]");
+  });
+
+  test("that comes after the timeout of the step names the timeout", async () => {
+    const end = await stepEnd([], "LATE");
+
+    assert.deepEqual(causes, [{ kind: "REFUSED_BY_HORSIES", code: "STEP_TIMEOUT_PASSED" }]);
+    assert.equal(end, "TASK_TIMEOUT");
   });
 
   test("whose connection is lost commits nothing, and the next wake-up runs the body again", async () => {

@@ -2,6 +2,7 @@
 // `createHorsiesApp`, and `Horsies.create`.
 
 import { STORED_VALUE_MAXIMUM } from "../_catalog/defaults.ts";
+import type { SeatRunner } from "./seat_pool.ts";
 import { withChildStartHook } from "./child_start_hook.ts";
 import { applyLogFormat } from "./log_format.ts";
 import { unknownConfigKeys } from "./config_keys.ts";
@@ -162,6 +163,7 @@ import type {
   NativeGraphInvocation,
   NativeHostCallbacks,
   NativeTaskAnswer,
+  NativeSeatStartAnswer,
   NativeTaskInvocation,
   NativeTypeCheckAnswer,
   NativeTypeCheckArg,
@@ -239,6 +241,7 @@ import {
   decodeEncodedValue,
   decodeInPieces,
   decodeSchemaBytes,
+  ERROR_DATA_LEVELS_AROUND,
   encodeInPieces,
   encodeSchemaBytes,
   endReason,
@@ -971,12 +974,15 @@ function* declaredErrorInPieces(
   let errorData: Uint8Array | null = null;
 
   if (matched._dataSchema !== undefined) {
-    const encoded = yield* encodeInPieces(matched._dataSchema, payloadFields, new WalkWork(textLimitBytes));
+    const encoded = yield* encodeInPieces(matched._dataSchema, payloadFields, new WalkWork(textLimitBytes), ERROR_DATA_LEVELS_AROUND);
 
     if (!encoded.ok) {
       return isTooLarge(encoded.error)
         ? errorDataTooLarge(code)
-        : wireFailure(`the data of the declared error ${code} does not fit its schema: ${encoded.error.message}`, returnFaultOf(encoded.error));
+        : wireFailure(
+            `the data of the declared error ${code} does not fit its schema (the error object is one of the JSON levels): ${encoded.error.message}`,
+            returnFaultOf(encoded.error),
+          );
     }
 
     errorData = encoded.value;
@@ -1355,7 +1361,7 @@ export async function runTaskBodyAttempt(options: {
       unwrapSync("CoreAttempt.endPathStep", () => nativeAttempt.endPathStep());
     });
   } catch (err) {
-    logThrown(`the body of the task ${JSON.stringify(def.name)} (task run ${attempt.run.toText()}, attempt ${attempt.number})`, err);
+    logThrown(`the body of the task ${JSON.stringify(def.name)} (task run ${attempt.runId.toText()}, attempt ${attempt.number})`, err);
 
     return {
       kind: "UNHANDLED",
@@ -1373,14 +1379,14 @@ function raisedFacts(thrown: unknown): { readonly errorType: string; readonly me
 }
 
 /** The callbacks of the app code for the core. `loopMarks`: the marks of the host-loop watch (`ON` in a served
- * child, `OFF` where the process has no loop). `seatRunner`: runs a `SHARED_THREAD` task body in a worker-thread seat
+ * child, `OFF` where the process has no loop). `seats`: starts the seats of a child, and runs a `SHARED_THREAD` task body in a worker-thread seat
  * of a served child; without one (the test runtime) the body runs on the JavaScript thread. */
 export function createHostCallbacks(
   definitions: Definitions,
   loopMarks: LoopMarks,
   valueCodec?: ValueCodec,
   childStartHook?: () => Promise<void>,
-  seatRunner?: (inv: NativeTaskInvocation) => Promise<NativeTaskAnswer>,
+  seats?: Pick<SeatRunner, "run" | "start">,
 ): NativeHostCallbacks {
   // SAFETY: runtime check and wire contract guarantee this narrowed type.
   const defs = definitions as unknown as DefinitionsInternal;
@@ -1436,8 +1442,8 @@ export function createHostCallbacks(
           // SAFETY: public branded handle was constructed by this package with its internal metadata.
           const def = impl._definition as TaskDefinitionInternal<unknown, unknown, unknown>;
 
-          if (def._execution._mode === "SHARED_THREAD" && seatRunner !== undefined) {
-            return seatRunner(inv);
+          if (def._execution._mode === "SHARED_THREAD" && seats !== undefined) {
+            return seats.run(inv);
           }
 
           return runTaskBodyAttempt({
@@ -1611,6 +1617,8 @@ export function createHostCallbacks(
         }))
       : null;
 
+  const startSeatCb = seats !== undefined ? wrapNativeCallback<undefined, NativeSeatStartAnswer>(seats.start) : null;
+
   const typeCheckCb =
     schemaMap.size > 0
       ? wrapNativeCallback<NativeTypeCheckArg, NativeTypeCheckAnswer>((arg) => {
@@ -1642,6 +1650,7 @@ export function createHostCallbacks(
     ...(childStartHookCb !== null ? { childStartHook: childStartHookCb } : {}),
     ...(valueCodecCb !== null ? { valueCodec: valueCodecCb } : {}),
     ...(typeCheckCb !== null ? { typeCheck: typeCheckCb } : {}),
+    ...(startSeatCb !== null ? { startSeat: startSeatCb } : {}),
   };
 }
 
@@ -1809,8 +1818,8 @@ function decodeWireOriginStruct(origin: WireOriginLike): Origin {
           : makeWorkflowRunIdFromUuid(origin.run.id);
 
       return origin.step !== null
-        ? { kind: "SENT_BY_RUN", run, step: origin.step }
-        : { kind: "SENT_BY_RUN", run };
+        ? { kind: "SENT_BY_RUN", runId: run, step: origin.step }
+        : { kind: "SENT_BY_RUN", runId: run };
     }
 
     case "rerun_of": {
@@ -1826,8 +1835,8 @@ function decodeWireOriginStruct(origin: WireOriginLike): Origin {
       const run = makeWorkflowRunIdFromUuid(origin.run);
 
       return origin.step !== null
-        ? { kind: "END_HOOK_OF", run, step: origin.step }
-        : { kind: "END_HOOK_OF", run };
+        ? { kind: "END_HOOK_OF", runId: run, step: origin.step }
+        : { kind: "END_HOOK_OF", runId: run };
     }
   }
 }
@@ -2525,19 +2534,19 @@ function decodeStepOutcome(
         ),
       };
 
-    case "child_step_released":
+    case "child_step_kept_running":
       return {
         erased: false,
         unreadable: false,
         outcome: notCompleted(
           {
-            kind: "CHILD_STEP_RELEASED" as const,
-            code: "CHILD_STEP_RELEASED" as const,
+            kind: "CHILD_STEP_KEPT_RUNNING" as const,
+            code: "CHILD_STEP_KEPT_RUNNING" as const,
             retry: "NEVER" as const,
             subject: { call },
-            detail: "the parent run ended and released the child run",
+            detail: "the parent run ended and the child run of this step kept running",
             child: makeWorkflowRunIdFromUuid(out.child),
-            releasedAt: microsToInstant(out.releasedAt),
+            parentEndedAt: microsToInstant(out.parentEndedAt),
           },
           undefined,
         ),
@@ -2554,7 +2563,7 @@ function buildSignalAnswer<R>(
   replySchema: Schema<R> | undefined,
 ): SignalSent | SignalAwaitingReply<R> {
   const base: SignalSent = {
-    run: runId,
+    runId,
     delivery,
     ...(delivery === "BUFFERED" && buffered !== null ? { buffered } : {}),
   };
@@ -4661,7 +4670,7 @@ export function createHorsiesApp(
       const call = encodeWaitReply({
         sent: {
           receiver: {
-            workflowRunId: workflowRunIdToUuid(sent.run),
+            workflowRunId: workflowRunIdToUuid(sent.runId),
             retentionClassId: internal._retentionClassId,
           },
           dedupDigest: internal._dedupDigest,

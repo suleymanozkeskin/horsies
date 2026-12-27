@@ -422,7 +422,7 @@ pub mod t31 {
         match step {
             StepFacts::Open(open) => open.end,
             StepFacts::Ended(ended) => ended.end,
-            StepFacts::Skipped(_) | StepFacts::Released(_) => RunEndKind::Cancelled,
+            StepFacts::Skipped(_) | StepFacts::KeptRunning(_) => RunEndKind::Cancelled,
         }
     }
 }
@@ -436,7 +436,7 @@ pub mod t33 {
         match step {
             StepFacts::Skipped(skipped) => skipped.end,
             StepFacts::Ended(ended) => ended.end,
-            StepFacts::Open(_) | StepFacts::Released(_) => RunEndKind::Cancelled,
+            StepFacts::Open(_) | StepFacts::KeptRunning(_) => RunEndKind::Cancelled,
         }
     }
 }
@@ -447,7 +447,7 @@ pub mod t37 {
     /// The run of an ended step is a closed union: a step kind with no run (`StepRun::StepHasNoRun`) holds none, so the
     /// run is read only after a match on `StepHasRun` (E0609).
     pub fn case(step: &StepEnded) -> &RunId {
-        &step.run.run
+        &step.run.run_id
     }
 }
 
@@ -457,7 +457,7 @@ pub mod t38 {
     /// The run of an open step is a closed union: a step whose run is not made yet (`OpenStepRun::StepRunNotMadeYet`)
     /// holds none, so the run is read only after a match on `StepHasRun` (E0609).
     pub fn case(step: &StepOpen) -> &RunId {
-        &step.run.run
+        &step.run.run_id
     }
 }
 
@@ -1202,9 +1202,10 @@ pub mod command_match_forgets_command_reason {
     pub fn case(reason: N) -> &'static str {
         match reason {
             N::RunAlreadyEnded(_) => "ended",
-            N::RunNotFound(_) | N::RunDroppedByRetention(_) | N::RunNotFoundMayStillCommit(_) => {
-                "gone"
-            }
+            N::RunNotFound(_)
+            | N::RunDroppedByRetention(_)
+            | N::RunDroppedOutsideRetention(_)
+            | N::RunNotFoundMayStillCommit(_) => "gone",
             N::RunOfAnotherDefinition(_) | N::InvalidCall(_) => "call",
             N::DeployError(_) | N::TransientError(_) => "later",
         }
@@ -2087,5 +2088,14 @@ pub mod app_database_writes_no_call_now {
     /// Every call of an app database is held: its transaction has no `now()` (E0599).
     pub fn case(tx: &mut OutboxTransaction<'_, TestConnection>) {
         let _ = tx.now();
+    }
+}
+
+#[cfg(feature = "run_of_an_attempt_is_an_id")]
+pub mod run_of_an_attempt_is_an_id {
+    use horsies::{Attempt, TaskRunId};
+    /// A raw id is `run_id()`; a field or an accessor `run` gives a run ref (E0599).
+    pub fn case(attempt: &Attempt) -> &TaskRunId {
+        attempt.run()
     }
 }

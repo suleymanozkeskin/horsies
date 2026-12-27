@@ -280,5 +280,5 @@ async def test_cmp_01_a_graph_of_durable_orders_packing_through_child_graphs_sur
         for order_id, run in orders.items():
             node_step = await app.step(root, f'order_{order_id}', prog.fulfil_order)
             assert isinstance(node_step, horsies.Found), node_step
-            await inv.check_origin(app, run, horsies.SentByRun(run=root.id, step=node_step.value.facts.number))
+            await inv.check_origin(app, run, horsies.SentByRun(run_id=root.id, step=node_step.value.facts.number))
         await inv.check_no_stuck_run(app)

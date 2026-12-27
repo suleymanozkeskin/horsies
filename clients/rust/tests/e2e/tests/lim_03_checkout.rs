@@ -533,7 +533,7 @@ async fn scenario() {
     let listed = invariants::every_workflow_run(&app, program::fulfil_definition()).await;
     let listed_ids: BTreeSet<String> = listed
         .iter()
-        .map(|item| RunSummary::run(item).to_string())
+        .map(|item| RunSummary::run_id(item).to_string())
         .collect();
     let expected_ids: BTreeSet<String> = made_runs
         .iter()
@@ -576,7 +576,7 @@ async fn scenario() {
     let listed = invariants::every_workflow_run(&app, program::checkout_definition()).await;
     let listed_ids: BTreeSet<String> = listed
         .iter()
-        .map(|item| RunSummary::run(item).to_string())
+        .map(|item| RunSummary::run_id(item).to_string())
         .collect();
     let expected_ids: BTreeSet<String> = made_runs
         .iter()

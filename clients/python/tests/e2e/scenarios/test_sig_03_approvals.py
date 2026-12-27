@@ -210,10 +210,10 @@ async def test_sig_03_signal_wait_nodes_take_buffered_signals_by_match_key_and_t
             assert isinstance(facts, (horsies.StepOpen, horsies.StepEnded)), (label, node_id, facts)
             run_facts = facts.run
             assert isinstance(run_facts, horsies.StepHasRun), (label, node_id, facts)
-            assert isinstance(run_facts.run, horsies.TaskRunId), (label, node_id, facts)
-            ref = task.ref(run_facts.run)
+            assert isinstance(run_facts.run_id, horsies.TaskRunId), (label, node_id, facts)
+            ref = task.ref(run_facts.run_id)
             task_runs[(node_id, key)] = ref
-            task_origins[(node_id, key)] = horsies.SentByRun(run=target.id, step=facts.number)
+            task_origins[(node_id, key)] = horsies.SentByRun(run_id=target.id, step=facts.number)
         for key, ref in task_runs.items():
             await inv.check_origin(app, ref, task_origins[key])
         task_ends[('submit', E1)] = horsies.Completed(Done(stage='submit', label=E1))

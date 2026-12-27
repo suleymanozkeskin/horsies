@@ -276,17 +276,14 @@ class TestStartWorker:
         self,
         tmp_path: Path,
     ) -> None:
-        """``horsies worker <locator> --profile <name> --log-level <level>``
-        and the extra arguments, with the added variables, in the working
-        directory, to the log."""
+        """``horsies worker <locator>`` and any extra arguments, with the
+        added variables, in the working directory, to the log."""
         working_directory = tmp_path / 'checkout'
         working_directory.mkdir()
         started = start_worker(
             script=_echo_script(tmp_path),
             app_locator='crossclient.perf.worker_drain_app:app',
-            profile='perf-drain',
-            log_level='WARNING',
-            extra_arguments=('--metrics-listen=127.0.0.1:19464',),
+            extra_arguments=(),
             environment={'HORSIES_PERF_PROBE': 'probe-value'},
             working_directory=working_directory,
             clock_ns=lambda: 42,
@@ -296,8 +293,7 @@ class TestStartWorker:
             assert started.process.wait(10) == 0
             assert started.started_ns == 42
             assert started.log_path.read_text(encoding='utf-8').splitlines() == [
-                'worker crossclient.perf.worker_drain_app:app --profile perf-drain '
-                '--log-level WARNING --metrics-listen=127.0.0.1:19464',
+                'worker crossclient.perf.worker_drain_app:app',
                 'probe-value',
                 str(working_directory.resolve()),
             ]
@@ -310,8 +306,6 @@ class TestStartWorker:
         started = start_worker(
             script=missing,
             app_locator='crossclient.perf.worker_drain_app:app',
-            profile='perf-drain',
-            log_level='WARNING',
             extra_arguments=(),
             environment={},
             working_directory=tmp_path,

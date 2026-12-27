@@ -253,7 +253,7 @@ impl BrokerError {
     /// - Stored data or rows that break their reader: [`FailureCause::ContractViolation`].
     /// - Refused settings, a database of another family or schema, a claim argument out of range, a held install lock, a
     ///   release line that refuses the process or changed during its check, a
-    ///   process runtime that refused the call:
+    ///   process runtime that refused the call, a value codec that failed on the end of a run:
     ///   [`FailureCause::PreconditionFailed`].
     pub fn failure_cause(&self) -> FailureCause {
         match self {
@@ -273,6 +273,7 @@ impl BrokerError {
             | Self::SchemaRefused(_)
             | Self::InstallLock(_)
             | Self::PoolSettings(_)
+            | Self::EndNotEncoded(_)
             | Self::ProcessRuntime(_) => FailureCause::PreconditionFailed,
         }
     }

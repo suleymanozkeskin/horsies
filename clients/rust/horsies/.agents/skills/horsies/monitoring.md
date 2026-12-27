@@ -69,7 +69,7 @@ pub async fn describe(app: &Client, run: &TaskRunRef<Job, i64, JobError>) -> Str
 | `app.state(&run)` | `Ok(TaskRunFacts)` or `Ok(WorkflowRunFacts)`: state, origin, times, idempotency key, limit place, trace id; a task adds the start bound, the queue, the operation key and the priority; a workflow adds the deadline, `allowed_commands`, version, form, pending version move. |
 | `app.input(&run)` | `Ok(input)`, typed from the ref. |
 | `app.attempts(&task_run)` | `Ok(Vec<AttemptFacts>)`: `Open`, `ReleasedAtDrain` or `Ended` (`end`, `ended_how`, exit facts). |
-| `app.steps(&workflow_run, PageRequest::first(n))` | `Ok(Page<StepFacts>)` of step facts: `Open`, `Ended`, `Skipped`, `Released`. |
+| `app.steps(&workflow_run, PageRequest::first(n))` | `Ok(Page<StepFacts>)` of step facts: `Open`, `Ended`, `Skipped`, `KeptRunning`. |
 | `app.step(&workflow_run, step, Definition::definition())` | One step of a durable function by 1-based number, or one node of a graph by id. Gives the step facts and its outcome. A step of another definition, or of none (a recorded value, a sleep), gives `StepOfAnotherDefinition`. A send step and a start step run no definition: `app.steps` gives the run that they made. |
 | `app.step(&graph_run, node, SIGNAL)` | One signal wait node of a graph: `Ok(payload)`, or the failure `SignalWaitTimedOut`. |
 | `app.history(&run, PageRequest::first(n))` | The events of a workflow run with UTC times, in order. A task run has no history call: read its attempts. Task run events come from the feed. |
@@ -113,9 +113,9 @@ pub async fn list_not_completed(app: &Client) -> Result<Vec<RunSummary>, String>
 
 pub fn run_text(summary: &RunSummary) -> String {
     match summary {
-        RunSummary::Task(task) => format!("task {} {} {}", task.name, task.run, task.state),
+        RunSummary::Task(task) => format!("task {} {} {}", task.name, task.run_id, task.state),
         RunSummary::Workflow(workflow) => {
-            format!("workflow {} v{} {} {}", workflow.name, workflow.workflow_version, workflow.run, workflow.state)
+            format!("workflow {} v{} {} {}", workflow.name, workflow.workflow_version, workflow.run_id, workflow.state)
         }
     }
 }
@@ -123,7 +123,7 @@ pub fn run_text(summary: &RunSummary) -> String {
 
 - Filters: `RunFilter::open_task_runs()`, `ended_task_runs()` (without the runs of steps), `open_workflow_runs()` (active, paused and ending), `ended_workflow_runs(ChildRuns)`, `quarantined_workflow_runs()`, `children_of(&run)`, `steps_of(&run)` and `reruns_of(&run)`.
 - Each list has its own narrowings, and another one does not compile: `.states(&[..])` of an open list, `.ends(&[..])` of an ended list, `.reasons(&[..])` of the quarantined runs. Each of these lists takes `.definition(Definition::definition())` or `.name("x")`, and `.before(timestamp)`. `.name("x")` matches every registered version of a workflow; `.definition(..)` matches one version. A set that you do not give is every member; an empty one is an `InvalidCall`. `NOT_COMPLETED_ENDS` holds `Failed`, `Cancelled` and `DeadlinePassed`.
-- A workflow row holds the id of its run and its `form`. Act on it with no read for each run: `DurableRunRef::of_id(row.run)` for `WorkflowForm::DurableFunction`, `GraphRunRef::of_id(row.run)` for `WorkflowForm::Graph`, `TaskRunRef::of_id(row.run)` for a task row. These refs leave the values encoded; `Definition::ref_of(id)` gives a typed ref.
+- A workflow row holds the id of its run and its `form`. Act on it with no read for each run: `DurableRunRef::of_id(row.run_id)` for `WorkflowForm::DurableFunction`, `GraphRunRef::of_id(row.run_id)` for `WorkflowForm::Graph`, `TaskRunRef::of_id(row.run_id)` for a task row. These refs leave the values encoded; `Definition::ref_of(id)` gives a typed ref.
 - `PageRequest::first(size)` and `PageRequest::after(cursor, size)`: size is 1 to 1,000. Page until `next_page` is `None`.
 - No filter lists the open and the ended runs together. Read the open list first and the ended list after it: a run that ends in between is in both, and none is missed. Pass `.before(..)` from `app.ops().database_time().await` to pin the end of a list while you page.
 
@@ -146,8 +146,8 @@ pub async fn drain_feed(app: &Client, after: Option<FeedPosition>) -> Result<Fee
     match app.feed().acknowledge_and_read("audit", &current, Duration::from_secs(1)).await {
         FeedReadOutcome::FeedWindow { events, last_position } => {
             for item in &events {
-                if let FeedEvent::TaskRun(TaskRunEvent::Ended { run, end, .. }) = &item.event {
-                    println!("{} {} {:?}", item.at.to_rfc3339(), run, end);
+                if let FeedEvent::TaskRun(TaskRunEvent::Ended { run_id, end, .. }) = &item.event {
+                    println!("{} {} {:?}", item.at.to_rfc3339(), run_id, end);
                 }
             }
             Ok(last_position)
@@ -266,7 +266,7 @@ pub async fn run_monitoring_example(database_url: &str) -> Result<(), Box<dyn st
         let failed = list_not_completed(app).await?;
         assert_eq!(failed.len(), 1);
         match &failed[0] {
-            RunSummary::Task(task) => assert_eq!(&task.run, run.id()),
+            RunSummary::Task(task) => assert_eq!(&task.run_id, run.id()),
             RunSummary::Workflow(_) => return Err("expected a task run".into()),
         }
         assert!(run_text(&failed[0]).contains("checked_job"));

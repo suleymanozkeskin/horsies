@@ -109,6 +109,8 @@ type Pool<T> = Mutex<Vec<Option<T>>>;
 #[derive(Default)]
 struct Pools {
     str: Pool<String>,
+    wide: Pool<String>,
+    incomp: Pool<String>,
     rows: Pool<Vec<Row>>,
     rows_at: Pool<Vec<RowAt>>,
     wrapper: Pool<Wrapper>,
@@ -200,6 +202,27 @@ fn fill<T>(pool: &Pool<T>, count: usize, build: impl Fn() -> T) {
     values.extend((0..count).map(|_| Some(build())));
 }
 
+/// Deterministic incompressible ASCII text of `body_bytes` bytes (base64url alphabet, no JSON escapes).
+fn incomp_text(body_bytes: usize) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut state: u64 = 0x5EED_CAFE_1234_5678;
+    let mut bytes = Vec::with_capacity(body_bytes);
+    while bytes.len() < body_bytes {
+        state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^= z >> 31;
+        for shift in 0..8 {
+            if bytes.len() == body_bytes {
+                break;
+            }
+            bytes.push(ALPHABET[((z >> (shift * 8)) & 63) as usize]);
+        }
+    }
+    String::from_utf8(bytes).expect("ASCII bytes")
+}
+
 /// The pools of `specs`, and the RSS in KiB that each kind added.
 fn build_pools(specs: &[ValueSpec]) -> (Pools, serde_json::Map<String, JsonValue>) {
     let pools = Pools::default();
@@ -209,6 +232,14 @@ fn build_pools(specs: &[ValueSpec]) -> (Pools, serde_json::Map<String, JsonValue
         let (kind_before, _) = memory_kb();
         match spec.kind.as_str() {
             "str" => fill(&pools.str, spec.count, || "x".repeat(size - 2)),
+            "wide" => fill(&pools.wide, spec.count, || {
+                let mut text = "x".repeat(size.saturating_sub(6));
+                text.push('\u{1F680}');
+                text
+            }),
+            "incomp" => fill(&pools.incomp, spec.count, || {
+                incomp_text(size.saturating_sub(2))
+            }),
             "rows" => fill(&pools.rows, spec.count, || rows_of(size)),
             "rows_at" => fill(&pools.rows_at, spec.count, || {
                 (0..size)
@@ -361,7 +392,7 @@ macro_rules! big_task_struct {
                 ensure_probes();
                 tokio::time::sleep(until(input.return_at)).await;
                 let value = take(|pools| &pools.$pool, input.slot);
-                note_return(attempt.run(), $kind);
+                note_return(attempt.run_id(), $kind);
                 Ok(value)
             }
         }
@@ -383,7 +414,7 @@ macro_rules! big_task_struct {
                 ensure_probes();
                 std::thread::sleep(until(input.return_at));
                 let value = take(|pools| &pools.$pool, input.slot);
-                note_return(attempt.run(), $kind);
+                note_return(attempt.run_id(), $kind);
                 Ok(value)
             }
         }
@@ -406,7 +437,7 @@ macro_rules! big_task_struct {
                 let _ = input.return_at;
                 std::thread::sleep(ISOLATED_SLEEP);
                 let value = take(|pools| &pools.$pool, input.slot);
-                note_return(attempt.run(), $kind);
+                note_return(attempt.run_id(), $kind);
                 Ok(value)
             }
         }
@@ -420,6 +451,22 @@ big_task_struct!(
     "str",
     String,
     str
+);
+big_task_struct!(
+    BigWideAsync,
+    BigWideThread,
+    BigWideIsolated,
+    "wide",
+    String,
+    wide
+);
+big_task_struct!(
+    BigIncompAsync,
+    BigIncompThread,
+    BigIncompIsolated,
+    "incomp",
+    String,
+    incomp
 );
 big_task_struct!(
     BigRowsAsync,
@@ -486,7 +533,7 @@ impl Task for InStrAsync {
 
     async fn run(attempt: Attempt, text: String) -> Result<i64, AttemptStop<NoError>> {
         ensure_probes();
-        note_return(attempt.run(), "in_str");
+        note_return(attempt.run_id(), "in_str");
         Ok(i64::try_from(text.len()).expect("a length fits an i64"))
     }
 }
@@ -506,7 +553,7 @@ impl BlockingTask for InStrThread {
 
     fn run(attempt: BlockingAttempt, text: String) -> Result<i64, AttemptStop<NoError>> {
         ensure_probes();
-        note_return(attempt.run(), "in_str");
+        note_return(attempt.run_id(), "in_str");
         Ok(i64::try_from(text.len()).expect("a length fits an i64"))
     }
 }
@@ -526,7 +573,7 @@ impl BlockingTask for InStrIsolated {
 
     fn run(attempt: BlockingAttempt, text: String) -> Result<i64, AttemptStop<NoError>> {
         ensure_probes();
-        note_return(attempt.run(), "in_str");
+        note_return(attempt.run_id(), "in_str");
         Ok(i64::try_from(text.len()).expect("a length fits an i64"))
     }
 }
@@ -549,7 +596,7 @@ impl Task for ShortAsync {
 
     async fn run(attempt: Attempt, input: SeqInput) -> Result<i64, AttemptStop<NoError>> {
         ensure_probes();
-        note_short(attempt.run());
+        note_short(attempt.run_id());
         let started = Instant::now();
         while started.elapsed() < SHORT_SLEEP {
             match attempt.stop_request() {
@@ -577,7 +624,7 @@ impl BlockingTask for ShortThread {
 
     fn run(attempt: BlockingAttempt, input: SeqInput) -> Result<i64, AttemptStop<NoError>> {
         ensure_probes();
-        note_short(attempt.run());
+        note_short(attempt.run_id());
         std::thread::sleep(THREAD_SHORT_SLEEP);
         Ok(input.seq)
     }
@@ -614,6 +661,8 @@ fn definitions() -> Definitions {
     match mode().as_str() {
         "thread" => definitions
             .blocking_task::<BigStrThread>()
+            .blocking_task::<BigWideThread>()
+            .blocking_task::<BigIncompThread>()
             .blocking_task::<BigRowsThread>()
             .blocking_task::<BigRowsAtThread>()
             .blocking_task::<BigWrapperThread>()
@@ -625,6 +674,8 @@ fn definitions() -> Definitions {
             .blocking_task::<KeeperThread>(),
         "isolated" => definitions
             .blocking_task::<BigStrIsolated>()
+            .blocking_task::<BigWideIsolated>()
+            .blocking_task::<BigIncompIsolated>()
             .blocking_task::<BigRowsIsolated>()
             .blocking_task::<BigRowsAtIsolated>()
             .blocking_task::<BigWrapperIsolated>()
@@ -634,6 +685,8 @@ fn definitions() -> Definitions {
             .blocking_task::<InStrIsolated>(),
         _ => definitions
             .task::<BigStrAsync>()
+            .task::<BigWideAsync>()
+            .task::<BigIncompAsync>()
             .task::<BigRowsAsync>()
             .task::<BigRowsAtAsync>()
             .task::<BigWrapperAsync>()
@@ -671,7 +724,11 @@ fn build_app() -> Result<Client, String> {
 
 fn install_notice_handler(app: &Client) {
     app.ops().on_notice(|event: &FeedEvent| match event {
-        FeedEvent::TaskRun(TaskRunEvent::Ended { run, end, cause }) => {
+        FeedEvent::TaskRun(TaskRunEvent::Ended {
+            run_id: run,
+            end,
+            cause,
+        }) => {
             let decided = matches!(end, RunEndKind::DeadlinePassed | RunEndKind::Cancelled);
             let end_text = match decided {
                 true => "DecidedByWorker".to_owned(),
@@ -733,6 +790,12 @@ async fn send_one(app: &Client, item: &PlanItem) -> Result<String, String> {
         "big_str_async" => send_call(app, BigStrAsync::call(big)).await,
         "big_str_thread" => send_call(app, BigStrThread::call(big)).await,
         "big_str_isolated" => send_call(app, BigStrIsolated::call(big)).await,
+        "big_wide_async" => send_call(app, BigWideAsync::call(big)).await,
+        "big_wide_thread" => send_call(app, BigWideThread::call(big)).await,
+        "big_wide_isolated" => send_call(app, BigWideIsolated::call(big)).await,
+        "big_incomp_async" => send_call(app, BigIncompAsync::call(big)).await,
+        "big_incomp_thread" => send_call(app, BigIncompThread::call(big)).await,
+        "big_incomp_isolated" => send_call(app, BigIncompIsolated::call(big)).await,
         "big_rows_async" => send_call(app, BigRowsAsync::call(big)).await,
         "big_rows_thread" => send_call(app, BigRowsThread::call(big)).await,
         "big_rows_isolated" => send_call(app, BigRowsIsolated::call(big)).await,
@@ -782,43 +845,60 @@ async fn send_plan(app: &Client, plan_path: &str) -> Result<(), String> {
     .map_err(|e| format!("write sent.json: {e}"))
 }
 
-/// Installs the schema of an empty database: the worker installs the migration
-/// chain when it serves; once it registered, the drain ends it.
+/// Installs the schema of an empty database: spawns a worker process with a
+/// temporary `BENCH_OUT` so it installs the migration chain on serve, waits
+/// for registration, then drains it cleanly.
 async fn install_schema() -> Result<(), String> {
-    let worker = build_app()?;
+    let exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
+    let install_out =
+        std::env::temp_dir().join(format!("horsies-bench-install-{}", std::process::id()));
+    fs::create_dir_all(&install_out).map_err(|e| format!("create temp dir: {e}"))?;
+    let mut child = std::process::Command::new(exe)
+        .args(["worker", "--profile", &mode()])
+        .env("BENCH_OUT", &install_out)
+        .env("BENCH_VALUES", "[]")
+        .spawn()
+        .map_err(|e| format!("spawn install worker: {e}"))?;
+
     let driver = build_app()?;
-    let serving = tokio::spawn(async move {
-        let outcome = worker.serve().await;
-        let _closed = worker.close().await;
-        outcome.map_err(|reason| format!("worker serve: {reason:?}"))
-    });
     let deadline = Instant::now() + Duration::from_secs(60);
-    let worker_id = loop {
-        if Instant::now() > deadline {
-            return Err("the worker did not register within 60 s".to_owned());
+    let mut worker_id = None;
+    while Instant::now() <= deadline {
+        if let Ok(Some(status)) = child.try_wait() {
+            driver.close().await;
+            let _ = fs::remove_dir_all(&install_out);
+            return Err(format!("install worker exited early with {status}"));
         }
-        match driver.ops().health().await {
-            Ok(report) => {
-                if let Some(entry) = report.workers.first() {
-                    break match entry {
-                        horsies::WorkerEntry::Reported(facts) => facts.id.clone(),
-                        horsies::WorkerEntry::WithoutSnapshot { id, .. } => id.clone(),
-                    };
-                }
+        if let Ok(report) = driver.ops().health().await {
+            if let Some(entry) = report.workers.first() {
+                worker_id = Some(match entry {
+                    horsies::WorkerEntry::Reported(facts) => facts.id.clone(),
+                    horsies::WorkerEntry::WithoutSnapshot { id, .. } => id.clone(),
+                });
+                break;
             }
-            Err(_) => {}
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let Some(worker_id) = worker_id else {
+        let _ = child.kill();
+        let _ = child.wait();
+        driver.close().await;
+        let _ = fs::remove_dir_all(&install_out);
+        return Err("the worker did not register within 60 s".to_owned());
     };
-    let drained = driver
+    let _ = driver
         .ops()
         .drain_worker(&worker_id, "schema installed")
         .await;
-    let _ = drained;
     driver.close().await;
-    serving
-        .await
-        .map_err(|error| format!("worker task: {error}"))??;
+    let status = child
+        .wait()
+        .map_err(|e| format!("wait install worker: {e}"))?;
+    let _ = fs::remove_dir_all(&install_out);
+    if !status.success() {
+        return Err(format!("install worker exited with {status}"));
+    }
     Ok(())
 }
 

@@ -69,6 +69,21 @@ def test_marks_are_read_back_and_a_subclass_reads_the_mark_of_its_base() -> None
             StatementRefusedByHorsies(StatementRefusalCode.TRANSACTION_ABORTED),
             'TRANSACTION_ABORTED: boom',
         ),
+        (
+            {'kind': 'REFUSED', 'refusal': 'STEP_TIMEOUT_PASSED', 'message': 'boom'},
+            StatementRefusedByHorsies(StatementRefusalCode.STEP_TIMEOUT_PASSED),
+            'STEP_TIMEOUT_PASSED: boom',
+        ),
+        (
+            {'kind': 'REFUSED', 'refusal': 'WAKE_UP_STOPPED', 'message': 'boom'},
+            StatementRefusedByHorsies(StatementRefusalCode.WAKE_UP_STOPPED),
+            'WAKE_UP_STOPPED: boom',
+        ),
+        (
+            {'kind': 'REFUSED', 'refusal': 'WORKFLOW_RUN_ENDING', 'message': 'boom'},
+            StatementRefusedByHorsies(StatementRefusalCode.WORKFLOW_RUN_ENDING),
+            'WORKFLOW_RUN_ENDING: boom',
+        ),
     ],
 )
 def test_failed_step_statement_carries_its_cause(

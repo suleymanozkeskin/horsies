@@ -102,7 +102,7 @@ pub const FAST_RETRY_DELAY: Duration = Duration::from_secs(1);
 pub const EXPONENTIAL_MAX_DELAY: Duration = Duration::from_secs(4);
 pub const KEY_KEEP_LONG_UNITS: u64 = 13;
 
-pub const LOSS_CODES: [BuiltInCode; 9] = [
+pub const LOSS_CODES: [BuiltInCode; 11] = [
     BuiltInCode::AttemptLostWithWorker,
     BuiltInCode::AttemptCrashedItsChildProcess,
     BuiltInCode::AttemptLostWithSharedChildProcess,
@@ -110,6 +110,8 @@ pub const LOSS_CODES: [BuiltInCode; 9] = [
     BuiltInCode::AttemptLostAtWorkerShutdown,
     BuiltInCode::AttemptLostSeatLeaseExpired,
     BuiltInCode::AttemptLostSeatDefect,
+    BuiltInCode::AttemptLostSeatStartTimedOut,
+    BuiltInCode::AttemptLostSeatStartFailed,
     BuiltInCode::NeighbourBlockedLoop,
     BuiltInCode::NeighbourStuck,
 ];
@@ -198,7 +200,7 @@ pub async fn task_body_async(
     value: WorkIn,
 ) -> Result<TaskOutput, AttemptStop<GenError>> {
     let facts = AttemptFacts::of_attempt(&attempt);
-    let run_id = attempt.run().to_string();
+    let run_id = attempt.run_id().to_string();
     let digest = value.digest();
     if let Err(error) = ledger_gen::record_start(
         &value.step_kind,
@@ -227,7 +229,7 @@ pub fn task_body_blocking(
     value: WorkIn,
 ) -> Result<TaskOutput, AttemptStop<GenError>> {
     let facts = AttemptFacts::of_blocking_attempt(&attempt);
-    let run_id = attempt.run().to_string();
+    let run_id = attempt.run_id().to_string();
     let digest = value.digest();
     if let Err(error) = ledger_gen::record_start_blocking(
         &value.step_kind,
@@ -291,7 +293,7 @@ pub async fn hook_body_async(
 ) -> Result<TaskOutput, AttemptStop<GenError>> {
     let subject = value.input.path.clone();
     let path = format!("{subject}.hook");
-    let run_id = attempt.run().to_string();
+    let run_id = attempt.run_id().to_string();
     with_logs(|logs| {
         logs.hooks.push(HookRecord {
             path: path.clone(),
@@ -315,7 +317,7 @@ pub fn hook_body_blocking(
 ) -> Result<TaskOutput, AttemptStop<GenError>> {
     let subject = value.input.path.clone();
     let path = format!("{subject}.hook");
-    let run_id = attempt.run().to_string();
+    let run_id = attempt.run_id().to_string();
     with_logs(|logs| {
         logs.hooks.push(HookRecord {
             path: path.clone(),

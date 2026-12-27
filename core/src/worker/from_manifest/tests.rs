@@ -191,7 +191,7 @@ where
 }
 
 /// The id of the registered task retention class, once the worker
-/// registered it.
+/// registered its definitions: a prepared database has the class before.
 pub(super) async fn registered_class(database: &TestDatabase) -> i16 {
     tokio::time::timeout(BOOT_WAIT, async {
         loop {
@@ -199,7 +199,8 @@ pub(super) async fn registered_class(database: &TestDatabase) -> i16 {
                 .client()
                 .query_opt(
                     "SELECT retention_class_id FROM horsies.horsies_retention_classes \
-                     WHERE family = 1 AND kind = 1 AND period_days = 14",
+                     WHERE family = 1 AND kind = 1 AND period_days = 14 \
+                       AND EXISTS (SELECT 1 FROM horsies.horsies_workers)",
                     &[],
                 )
                 .await;
@@ -412,26 +413,41 @@ async fn the_boot_runs_its_steps_in_their_order() {
     database.drop().await;
 }
 
-/// An unreachable separate app database does not refuse the worker boot:
-/// the boot report names `APP_DATABASE_UNREACHABLE` and the worker serves.
+/// An unreachable separate app database whose relay polls does not refuse the
+/// worker boot: the boot report names `APP_DATABASE_UNREACHABLE`, the worker
+/// serves, and its snapshot names no relay without a LISTEN.
 #[tokio::test]
 async fn an_unreachable_app_database_does_not_refuse_the_boot_and_the_report_names_its_outcome() {
+    let wake = json!({"kind": "POLL", "every_micros": 10_000_000_u64});
+    assert_the_worker_serves_beside_an_unreachable_app_database(wake, &[]).await;
+}
+
+/// The same with a relay that listens: the worker serves, the relay polls, and
+/// the snapshot of the worker names its app database.
+#[tokio::test]
+async fn an_unreachable_app_database_whose_relay_listens_does_not_refuse_the_boot() {
+    let wake = json!({"kind": "LISTEN_ON_DATABASE_URL"});
+    assert_the_worker_serves_beside_an_unreachable_app_database(wake, &["orders"]).await;
+}
+
+async fn assert_the_worker_serves_beside_an_unreachable_app_database(
+    relay_wake: serde_json::Value,
+    without_listen: &[&str],
+) {
     let capture = LogCapture::new();
     let _guard = capture.set_default();
     let database = TestDatabase::create_empty().await;
     let dir = TestDir::new();
     let command = idle_child_recording_pid(Path::new(&dir.file("child.pid")));
-    let unreachable = crate::test_support::with_database(
-        &crate::test_support::server_url(),
-        "horsies_apifix_no_such_app_database",
-    );
+    // Nothing listens on port 1.
+    let unreachable = "postgresql://user@127.0.0.1:1/orders";
     let mut document = worker_document_on(database.url(), &command);
     document["app_databases"] = json!({
         "orders": {
             "kind": "SEPARATE",
             "database_url": unreachable,
             "schema": "public",
-            "relay_wake": {"kind": "POLL", "every_micros": 10_000_000_u64}
+            "relay_wake": relay_wake
         }
     });
     let self_stopped = Arc::new(AtomicBool::new(false));
@@ -447,6 +463,26 @@ async fn an_unreachable_app_database_does_not_refuse_the_boot_and_the_report_nam
         let served = served();
         async move { served }
     })
+    .await;
+    until(
+        "the snapshot names the relays without a LISTEN",
+        BOOT_WAIT,
+        || async {
+            let stored: Vec<Vec<String>> = database
+                .client()
+                .query(
+                    "SELECT app_databases_without_listen FROM horsies.horsies_worker_states \
+                 ORDER BY snapshot_at DESC LIMIT 1",
+                    &[],
+                )
+                .await
+                .expect("read the snapshots")
+                .iter()
+                .map(|row| row.get(0))
+                .collect();
+            stored.iter().any(|names| names == without_listen)
+        },
+    )
     .await;
 
     stop.cancel();
@@ -746,13 +782,13 @@ fn a_claimed_task_carries_the_chain_root_of_its_row_as_its_operation_key() {
 /// origin) reaches the claimed task and, with it, the run frame.
 #[test]
 fn a_claimed_task_carries_the_lineage_of_its_row() {
-    use crate::core::task::{AttemptLineage, AttemptOrigin, RerunEpoch, RootOrigin};
+    use crate::core::task::{AttemptLineage, AttemptOrigin, RerunEpoch};
 
     let queues = QueueNames::of_registered(&[("default".to_owned(), 3_i16)].into_iter().collect());
     let lineage = AttemptLineage::new(
         RerunEpoch::of_stored(Some(9)).expect("an epoch"),
         AttemptOrigin::SentByCaller,
-        RootOrigin::NoLongerStored,
+        AttemptOrigin::SentByCaller,
     );
     let attempt = PreparedBegunAttempt {
         lineage: lineage.clone(),

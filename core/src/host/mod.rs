@@ -87,7 +87,8 @@ pub use unhandled_maybe_outcome::{
 pub use crate::core::defaults::{BATCH_ITEM_MAXIMUM, START_STEPS_ITEM_MAXIMUM};
 pub use crate::core::registry::task::{TaskRegistrationRefused, TaskRegistry};
 pub use crate::core::task::fn_trait::{
-    AsyncTaskFn, BlockingTaskFn, RawTaskResult, RegisteredTask, TaskMetadata, TaskModule,
+    AsyncTaskFn, BlockingTaskFn, HostSeat, HostSeatRefused, HostSeatStart, RawTaskResult,
+    RegisteredTask, TaskMetadata, TaskModule,
 };
 pub use crate::core::task::{
     BuiltInTaskCode, CatalogOnlyCode, ContractCode, CustomCode, CustomCodeRefused, ExceptionRecord,
@@ -126,7 +127,7 @@ pub use crate::worker::served_app::{ServedApp, ServedDefinitions};
 // child workflow that a task error carries.
 pub use crate::core::task::{
     AttemptLineage, AttemptOrigin, AttemptPlace, ClaimedPlace, FencingToken, FencingTokenRefused,
-    RerunEpoch, RootOrigin, SubWorkflowFailure, TaskAttempt, TaskAttemptRefused, TestRunPlace,
+    RerunEpoch, SubWorkflowFailure, TaskAttempt, TaskAttemptRefused, TestRunPlace,
 };
 
 // The version of a workflow in the code registry.
@@ -151,7 +152,7 @@ pub use crate::workflow_engine::durable::{
     DurableSuspendReason, DurableSuspendSignal, DurableTaskBatch, DurableTaskBatchItem,
     DurableTaskRequest, HeldRunNotActive, InlineAttemptFacts, InlineStepBodyError,
     InvalidDurableCall, MoveDifference, NewSegmentError, RecordBegun, RecordComputed, RecordSlot,
-    StepHandleArgument, WorkflowRunOrigin,
+    StepHandleArgument, StepStopCause, WorkflowRunOrigin,
 };
 
 // The nodes of a graph that a builder gives.

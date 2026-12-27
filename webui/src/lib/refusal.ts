@@ -32,6 +32,7 @@ export function refusalText(refusal: ErrorBody): string {
     case 'ROUTE_NOT_FOUND':
     case 'RUN_NOT_FOUND':
     case 'RUN_DROPPED_BY_RETENTION':
+    case 'RUN_DROPPED_OUTSIDE_RETENTION':
     case 'RUN_NOT_FOUND_MAY_STILL_COMMIT':
     case 'RUN_LIMIT_HAS_NO_KEY_FIELD':
     case 'RUN_LIMIT_NOT_KEYED_BY_CREATING_RUN':
@@ -56,6 +57,7 @@ export function refusalText(refusal: ErrorBody): string {
     case 'OUTCOME_UNKNOWABLE':
     case 'TASK_RUN_IS_STEP_OF_WORKFLOW_RUN':
     case 'DATABASE_SCHEMA_OBJECT_MISSING':
+    case 'DATABASE_PARTITION_MISSING':
     case 'DATABASE_SCHEMA_NOT_OWN_CHAIN':
     case 'DATABASE_SCHEMA_NEWER_THAN_CLIENT':
     case 'DATABASE_SCHEMA_OLDER_THAN_CLIENT':
