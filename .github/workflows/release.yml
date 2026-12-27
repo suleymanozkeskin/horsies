@@ -281,6 +281,8 @@ jobs:
     needs: metadata
     permissions:
       contents: read
+      # tests-full.yml asks for it, and a called workflow gets no more than its caller has.
+      actions: write
     uses: ./.github/workflows/tests-full.yml
 
   # The contract check (tools/contract-check) at the release commit: the
