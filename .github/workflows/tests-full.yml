@@ -17,21 +17,14 @@ env:
   TYPESCRIPT_BUN_VERSION: "1.4.4"
 
 jobs:
-  # Every job of tests.yml, with the core tests on each supported PostgreSQL
-  # major. The jobs below add what tests.yml does not run.
-  tests:
-    permissions:
-      contents: read
-      # tests.yml asks for it. With report_every_job no job uses it.
-      actions: write
-    uses: ./.github/workflows/tests.yml
-    with:
-      report_every_job: true
-      postgres_majors: '["16", "17", "18"]'
-
   # One wheel of horsies in the release profile, for the integration and the
   # end-to-end tests. The release does not publish it: its own jobs build the
   # wheels that it publishes.
+  #
+  # It is the first job of the file, and no job that can do without it needs it:
+  # the build takes about 9 minutes, and more with a stronger optimization. The
+  # jobs that need it start late, so each of them is split into parts of about
+  # 13 minutes at most: the last job to start sets the end of the run.
   wheel:
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -63,6 +56,18 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # Every job of tests.yml, with the core tests on each supported PostgreSQL
+  # major. The jobs below add what tests.yml does not run.
+  tests:
+    permissions:
+      contents: read
+      # tests.yml asks for it. With report_every_job no job uses it.
+      actions: write
+    uses: ./.github/workflows/tests.yml
+    with:
+      report_every_job: true
+      postgres_majors: '["16", "17", "18"]'
+
   integration:
     needs: wheel
     runs-on: ubuntu-latest
@@ -75,7 +80,7 @@ jobs:
         postgres: ['16', '17', '18']
     services:
       postgres:
-        image: postgres:${{ matrix.postgres }}
+        image: docker.io/library/postgres:${{ fromJSON('{"16":"16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084","17":"17@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57","18":"18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc"}')[format('{0}', matrix.postgres)] }}
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: testpassword
@@ -114,16 +119,21 @@ jobs:
       - name: Run integration tests
         env:
           HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/horsies
-        run: uv run --no-sync pytest clients/python/tests/integration/ -v --tb=short
+        run: .github/scripts/python-integration.sh
 
   e2e:
+    name: e2e (${{ matrix.part }} of 2)
     needs: wheel
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2]
     services:
       postgres:
-        image: postgres:16
+        image: docker.io/library/postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: testpassword
@@ -165,11 +175,12 @@ jobs:
         env:
           HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/horsies
           UV_NO_SYNC: "1"
-        run: scripts/run_e2e_suite.sh -v --tb=short
+          PART: ${{ matrix.part }}
+        run: scripts/run_e2e_suite.sh --part "$PART/2" -v --tb=short
 
       # The suite above takes only the files directly in tests/e2e.
       - name: Tests of the history checker
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.part == 1 }}
         run: uv run --no-sync pytest clients/python/tests/e2e/history/ -v --tb=short
 
   # The exact counts of the transactions that each call makes on a live worker,
@@ -187,7 +198,7 @@ jobs:
         postgres: ['16', '17', '18']
     services:
       postgres:
-        image: postgres:${{ matrix.postgres }}
+        image: docker.io/library/postgres:${{ fromJSON('{"16":"16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084","17":"17@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57","18":"18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc"}')[format('{0}', matrix.postgres)] }}
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: testpassword
@@ -231,7 +242,7 @@ jobs:
   # The live scenarios of the Python client: worker processes, faults and a ledger
   # of what the bodies did. No core file: a killed child ends at once.
   python-scenarios:
-    name: python-scenarios (${{ matrix.part }} of 3)
+    name: python-scenarios (${{ matrix.part }} of 5)
     needs: wheel
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -240,10 +251,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3]
+        part: [1, 2, 3, 4, 5]
     services:
       postgres:
-        image: postgres:18
+        image: docker.io/library/postgres:18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: testpassword
@@ -289,7 +300,7 @@ jobs:
           PART: ${{ matrix.part }}
         run: |
           ulimit -c 0
-          scripts/run_scenarios.py python --part "$PART/3"
+          scripts/run_scenarios.py python --part "$PART/5"
 
       - name: Upload the logs of the files
         if: ${{ failure() }}
@@ -300,9 +311,144 @@ jobs:
           retention-days: 7
 
   # The generated programs of the three clients: the same cases run in each client
-  # and must end alike.
+  # and must end alike. Each client has a job of its own. The Python one also runs
+  # the tests of the generator.
   python-generated:
+    needs: wheel
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: docker.io/library/postgres:18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: testpassword
+          POSTGRES_DB: horsies
+        # The Python tests refuse a server on the default port 5432.
+        ports:
+          - 55433:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: 0.11.14
+          enable-cache: true
+
+      - name: Download the wheel
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: full-suite-wheel
+          path: dist
+
+      - name: Install dependencies and the wheel
+        run: |
+          uv sync --dev --no-install-project
+          uv pip install --python clients/python/.venv --no-deps dist/horsies-*.whl
+          unzip -o -j dist/horsies-*.whl 'horsies/_core*.so' -d clients/python/horsies
+
+      - name: Give the test server the settings of the scenarios
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: .github/scripts/scenario-server.sh
+
+      - name: Run the tests of the generator and the Python cases
+        env:
+          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/horsies
+        run: |
+          ulimit -c 0
+          .github/scripts/python-generated.sh
+
+  # The Python environment has the checker, which judges the cases of each client.
+  typescript-generated:
     needs: [wheel, typescript-addon]
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: docker.io/library/postgres:18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: testpassword
+          POSTGRES_DB: horsies
+        # The Python tests refuse a server on the default port 5432.
+        ports:
+          - 55433:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: 0.11.14
+          enable-cache: true
+
+      - name: Download the wheel
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: full-suite-wheel
+          path: dist
+
+      - name: Install dependencies and the wheel
+        run: |
+          uv sync --dev --no-install-project
+          uv pip install --python clients/python/.venv --no-deps dist/horsies-*.whl
+          unzip -o -j dist/horsies-*.whl 'horsies/_core*.so' -d clients/python/horsies
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.TYPESCRIPT_NODE_VERSION }}
+          package-manager-cache: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: ${{ env.TYPESCRIPT_BUN_VERSION }}
+
+      - name: Install the workspace from bun.lock
+        working-directory: clients/typescript
+        run: bun install --frozen-lockfile
+
+      - name: Download the addon
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: full-suite-addon
+          path: clients/typescript/bridge
+
+      - name: Give the test server the settings of the scenarios
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: .github/scripts/scenario-server.sh
+
+      - name: Run the TypeScript cases
+        working-directory: clients/typescript
+        env:
+          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/horsies
+          HORSIES_NATIVE_ADDON_PATH: ${{ github.workspace }}/clients/typescript/bridge/horsies.linux-x64-gnu.node
+          HORSIES_GEN_SET: landing
+          HORSIES_GEN_OUT: ${{ runner.temp }}/generated-typescript
+        run: |
+          ulimit -c 0
+          bun test ./tests/e2e/generated --timeout 120000
+
+  rust-generated:
+    needs: wheel
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
@@ -313,7 +459,7 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: line-tables-only
     services:
       postgres:
-        image: postgres:18
+        image: docker.io/library/postgres:18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: testpassword
@@ -358,52 +504,12 @@ jobs:
           uv pip install --python clients/python/.venv --no-deps dist/horsies-*.whl
           unzip -o -j dist/horsies-*.whl 'horsies/_core*.so' -d clients/python/horsies
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: ${{ env.TYPESCRIPT_NODE_VERSION }}
-          package-manager-cache: false
-
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version: ${{ env.TYPESCRIPT_BUN_VERSION }}
-
-      - name: Install the workspace from bun.lock
-        working-directory: clients/typescript
-        run: bun install --frozen-lockfile
-
-      - name: Download the addon
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: full-suite-addon
-          path: clients/typescript/bridge
-
       - name: Give the test server the settings of the scenarios
         env:
           POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
         run: .github/scripts/scenario-server.sh
 
-      - name: Run the tests of the generator and the Python cases
-        working-directory: clients/python
-        env:
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/horsies
-        run: |
-          ulimit -c 0
-          uv run --no-sync pytest -v --tb=short tests/e2e/generated --gen-set landing
-
-      - name: Run the TypeScript cases
-        if: ${{ !cancelled() }}
-        working-directory: clients/typescript
-        env:
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/horsies
-          HORSIES_NATIVE_ADDON_PATH: ${{ github.workspace }}/clients/typescript/bridge/horsies.linux-x64-gnu.node
-          HORSIES_GEN_SET: landing
-          HORSIES_GEN_OUT: ${{ runner.temp }}/generated-typescript
-        run: |
-          ulimit -c 0
-          bun test ./tests/e2e/generated --timeout 120000
-
       - name: Run the Rust cases
-        if: ${{ !cancelled() }}
         env:
           HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/horsies
           HORSIES_GEN_DRIVER: ${{ github.workspace }}/clients/rust/tests/e2e/target/debug/generated-driver
@@ -476,7 +582,7 @@ jobs:
         part: [1, 2]
     services:
       postgres:
-        image: postgres:18
+        image: docker.io/library/postgres:18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: testpassword
@@ -557,7 +663,7 @@ jobs:
         part: [1, 2, 3]
     services:
       postgres:
-        image: postgres:18
+        image: docker.io/library/postgres:18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: testpassword
@@ -627,7 +733,7 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: line-tables-only
     services:
       postgres:
-        image: postgres:18
+        image: docker.io/library/postgres:18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: testpassword
@@ -706,7 +812,7 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: line-tables-only
     services:
       postgres:
-        image: postgres:18
+        image: docker.io/library/postgres:18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: testpassword
@@ -869,8 +975,8 @@ jobs:
       contents: read
     env:
       # OpenTelemetry Collector contrib 0.165.0 and Prometheus v3.16.0, amd64 manifests.
-      COLLECTOR_IMAGE: docker.io/otel/opentelemetry-collector-contrib:0.165.0@sha256:bda8c1d727effc2f937d2a3470ea3f9ee189b8dd96d2385a2475b0b6f16ec3f8
-      PROMETHEUS_IMAGE: docker.io/prom/prometheus:v3.16.0@sha256:89c1a644817e9ad70fa2af76c84898e327c1de7063735f962e8313b1e28672c3
+      COLLECTOR_IMAGE: ghcr.io/open-telemetry/opentelemetry-collector-releases/opentelemetry-collector-contrib:0.165.0@sha256:bda8c1d727effc2f937d2a3470ea3f9ee189b8dd96d2385a2475b0b6f16ec3f8
+      PROMETHEUS_IMAGE: quay.io/prometheus/prometheus:v3.16.0@sha256:89c1a644817e9ad70fa2af76c84898e327c1de7063735f962e8313b1e28672c3
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -896,12 +1002,13 @@ jobs:
             --volume "$GITHUB_WORKSPACE/deploy/prometheus:/etc/prometheus/rules:ro" \
             "$PROMETHEUS_IMAGE" test rules /etc/prometheus/rules/horsies-alerts.test.yaml
 
-  # The tests of the core from outside its library, the extension module crate,
-  # the generators, the Rust client, its derive crate and the test crates of the
-  # client on each supported Postgres major. The unit tests of the core: the job
-  # core-tests of tests.yml, which `tests` calls. The end-to-end crates:
-  # rust-e2e of tests.yml. The PgBouncer lane: rust-pgbouncer. serde_json's
-  # arbitrary_precision: rust-arbitrary-precision.
+  # The Rust tests that need a server, on the PostgreSQL majors after 16: the core
+  # from outside its library, the Rust client and the test crates of the client.
+  # The job `rust` of tests.yml, which `tests` calls, runs the same tests on
+  # PostgreSQL 16, and tests that need no server. rust-serverless-tests has the
+  # others without a server. The unit tests of the core: core-tests of tests.yml.
+  # The end-to-end crates: rust-e2e of tests.yml. The PgBouncer lane:
+  # rust-pgbouncer. serde_json's arbitrary_precision: rust-arbitrary-precision.
   rust-tests:
     name: rust-tests (Postgres ${{ matrix.postgres }})
     runs-on: ubuntu-latest
@@ -918,10 +1025,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        postgres: ['16', '17', '18']
+        postgres: ['17', '18']
     services:
       postgres:
-        image: postgres:${{ matrix.postgres }}
+        image: docker.io/library/postgres:${{ fromJSON('{"16":"16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084","17":"17@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57","18":"18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc"}')[format('{0}', matrix.postgres)] }}
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: testpassword
@@ -946,36 +1053,11 @@ jobs:
           rustup toolchain install
           rustc --version
 
-      # horsies-python enables PyO3's `abi3-py313` feature, so its build script
-      # needs a Python 3.13 interpreter; the runner's python3 is older.
-      # `cargo test -p horsies-python` links libpython (the `extension-module`
-      # feature is on only in the wheel build). This Python ships the shared
-      # library, and the action puts its folder on LD_LIBRARY_PATH.
-      - name: Install Python 3.13 for PyO3
-        id: python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.13'
-
-      - name: Point PyO3 at Python 3.13
-        env:
-          PYTHON_PATH: ${{ steps.python.outputs.python-path }}
-        run: echo "PYO3_PYTHON=$PYTHON_PATH" >> "$GITHUB_ENV"
-
       # One cache shared by the Postgres majors. Only runs on main write it.
       - name: Cache Cargo builds
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: Check the client with no default features
-        run: cargo check -p horsies --all-targets --no-default-features
-
-      - name: Test the derive crate of the client
-        run: cargo test -p horsies-derive
-
-      - name: Test the core derives
-        run: cargo test -p horsies-core-derive
 
       - name: Set the test server up
         env:
@@ -1009,18 +1091,6 @@ jobs:
           HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies-core
         run: cargo test -p horsies-outside-client --test life
 
-      - name: Test the extension module crate
-        if: ${{ !cancelled() }}
-        run: cargo test -p horsies-python
-
-      - name: Test the Python generator
-        if: ${{ !cancelled() }}
-        run: cargo test -p horsies-codegen
-
-      - name: Test the TypeScript generator
-        if: ${{ !cancelled() }}
-        run: cargo test -p horsies-typescript-codegen
-
       - name: Test the client with both database drivers
         if: ${{ !cancelled() }}
         env:
@@ -1041,20 +1111,68 @@ jobs:
           HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
         run: cargo test --locked --no-fail-fast --manifest-path clients/rust/tests/acme-billing/Cargo.toml -- --test-threads 1
 
-      - name: Check the held-out programs
-        if: ${{ !cancelled() }}
-        run: cargo check --locked --workspace --tests --manifest-path clients/rust/tests/heldout/Cargo.toml
+  # The Rust tests that need no server and that tests.yml does not run: the
+  # client with no default features, its derive crate, the extension module crate
+  # and the generators. No PostgreSQL major can change them, so they run once.
+  rust-serverless-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      # As in the job `rust` of tests.yml.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - name: Fetch the crates of the surface tests
-        if: ${{ !cancelled() }}
-        run: cargo fetch --locked --manifest-path clients/rust/tests/surface/Cargo.toml
+      # rustup is preinstalled on the runner. With no argument it installs the
+      # toolchain and components that rust-toolchain.toml names.
+      - name: Install the Rust toolchain
+        run: |
+          rustup toolchain install
+          rustc --version
 
-      - name: Test the surface of the Rust client
-        if: ${{ !cancelled() }}
+      # horsies-python enables PyO3's `abi3-py313` feature, so its build script
+      # needs a Python 3.13 interpreter; the runner's python3 is older.
+      # `cargo test -p horsies-python` links libpython (the `extension-module`
+      # feature is on only in the wheel build). This Python ships the shared
+      # library, and the action puts its folder on LD_LIBRARY_PATH.
+      - name: Install Python 3.13 for PyO3
+        id: python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+
+      - name: Point PyO3 at Python 3.13
         env:
-          P2_CARGO: ${{ github.workspace }}/.github/scripts/surface-cargo.sh
-          P2_TARGET_DIR: ${{ github.workspace }}/target
-        run: cargo test --locked --manifest-path clients/rust/tests/surface/Cargo.toml -- --test-threads 1
+          PYTHON_PATH: ${{ steps.python.outputs.python-path }}
+        run: echo "PYO3_PYTHON=$PYTHON_PATH" >> "$GITHUB_ENV"
+
+      - name: Cache Cargo builds
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Check the client with no default features
+        run: cargo check -p horsies --all-targets --no-default-features
+
+      - name: Test the derive crate of the client
+        run: cargo test -p horsies-derive
+
+      - name: Test the extension module crate
+        if: ${{ !cancelled() }}
+        run: cargo test -p horsies-python
+
+      - name: Test the Python generator
+        if: ${{ !cancelled() }}
+        run: cargo test -p horsies-codegen
+
+      - name: Test the TypeScript generator
+        if: ${{ !cancelled() }}
+        run: cargo test -p horsies-typescript-codegen
 
   # The Rust lane through the PgBouncer fixture of the Python client
   # (clients/python/tests/fixtures/pgbouncer/: PostgreSQL 18 on 15432, pools

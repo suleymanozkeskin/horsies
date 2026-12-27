@@ -6,6 +6,7 @@ reads no file and no clock. The runner reads the option values and the files, an
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import date
 
@@ -75,3 +76,9 @@ def select_items(
         items.extend(RepeatItem(seed) for seed in set_seeds[: spec.repeat_cases])
         items.extend(CorpusItem(entry) for entry in corpus)
     return tuple(item for position, item in enumerate(items) if shard.holds(position))
+
+
+def ids_of_shard(test_ids: Collection[str], shard: Shard) -> frozenset[str]:
+    """The test ids that `shard` runs. The sorted order gives each id its position, so processes that collect the same tests
+    in another order still run each test once."""
+    return frozenset(test_id for position, test_id in enumerate(sorted(test_ids)) if shard.holds(position))
