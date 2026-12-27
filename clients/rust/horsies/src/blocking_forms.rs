@@ -777,11 +777,15 @@ impl Schedules {
     }
     /// Changes a schedule that data owns to `schedule` (found by its name).
     // `change` takes the same `Schedule` value as `create` (v9: every field as an argument).
-    pub fn change(&self, schedule: Schedule, reason: &str) -> CommandOutcome<ScheduleChangeReason> {
+    pub fn change(
+        &self,
+        schedule: Schedule,
+        reason: &str,
+    ) -> ScheduleChangeOutcome<ScheduleChangeReason> {
         self.runtime
             .run("Schedules::change", self.inner.change(schedule, reason))
     }
-    pub fn remove(&self, name: &str, reason: &str) -> CommandOutcome<ScheduleRemoveReason> {
+    pub fn remove(&self, name: &str, reason: &str) -> ScheduleChangeOutcome<ScheduleRemoveReason> {
         self.runtime
             .run("Schedules::remove", self.inner.remove(name, reason))
     }

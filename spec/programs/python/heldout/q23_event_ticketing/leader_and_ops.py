@@ -163,8 +163,6 @@ async def repeat_saved_lost_write(
             return CommandRepeatRefused(code=refused.code, detail=refused.detail)
         case NotSignaledOrStarted(refused):
             return CommandRepeatRefused(code=refused.code, detail=refused.detail)
-        case KeyConflict(existing):
-            return CommandRepeatRefused(code="KEY_CONFLICT", detail=f"the run {existing.id.to_text()} holds the key")
 
 
 def _start_fresh() -> CommandNotCommittedStartFresh:

@@ -72,13 +72,14 @@ struct Attempts {
 }
 
 async fn attempts_of(fx: &DurableFixture, run: Uuid) -> Attempts {
-    let row = fx
+    let rows = fx
         .db
         .client()
-        .query_one(
+        .query(
             "SELECT e.task_run_id IS NOT NULL, c.code, e.final_attempt, \
                     (SELECT count(*) FROM horsies.horsies_task_run_superseded_attempts a \
-                     WHERE a.task_run_id = r.id) \
+                     WHERE a.task_run_id = r.id), \
+                    r.id \
              FROM horsies.horsies_task_runs r \
              LEFT JOIN horsies.horsies_task_run_ends e ON e.task_run_id = r.id \
              LEFT JOIN horsies.horsies_error_codes c ON c.error_code_id = e.error_code_id \
@@ -87,6 +88,13 @@ async fn attempts_of(fx: &DurableFixture, run: Uuid) -> Attempts {
         )
         .await
         .expect("read the attempts of the step");
+    let [row] = rows.as_slice() else {
+        let ids: Vec<Uuid> = rows.iter().map(|row| row.get(4)).collect();
+        panic!(
+            "the step of workflow run {run} has {} task runs in place of one: {ids:?}",
+            rows.len()
+        );
+    };
     let has_end: bool = row.get(0);
     Attempts {
         end: has_end.then(|| (row.get(1), row.get(2))),
