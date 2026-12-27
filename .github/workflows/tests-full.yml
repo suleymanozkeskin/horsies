@@ -17,21 +17,14 @@ env:
   TYPESCRIPT_BUN_VERSION: "1.4.4"
 
 jobs:
-  # Every job of tests.yml, with the core tests on each supported PostgreSQL
-  # major. The jobs below add what tests.yml does not run.
-  tests:
-    permissions:
-      contents: read
-      # tests.yml asks for it. With report_every_job no job uses it.
-      actions: write
-    uses: ./.github/workflows/tests.yml
-    with:
-      report_every_job: true
-      postgres_majors: '["16", "17", "18"]'
-
   # One wheel of horsies in the release profile, for the integration and the
   # end-to-end tests. The release does not publish it: its own jobs build the
   # wheels that it publishes.
+  #
+  # It is the first job of the file, and no job that can do without it needs it:
+  # the build takes about 9 minutes, and more with a stronger optimization. The
+  # jobs that need it start late, so each of them is split into parts of about
+  # 13 minutes at most: the last job to start sets the end of the run.
   wheel:
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -62,6 +55,18 @@ jobs:
           path: dist/horsies-*.whl
           if-no-files-found: error
           retention-days: 7
+
+  # Every job of tests.yml, with the core tests on each supported PostgreSQL
+  # major. The jobs below add what tests.yml does not run.
+  tests:
+    permissions:
+      contents: read
+      # tests.yml asks for it. With report_every_job no job uses it.
+      actions: write
+    uses: ./.github/workflows/tests.yml
+    with:
+      report_every_job: true
+      postgres_majors: '["16", "17", "18"]'
 
   integration:
     needs: wheel
@@ -117,10 +122,15 @@ jobs:
         run: .github/scripts/python-integration.sh
 
   e2e:
+    name: e2e (${{ matrix.part }} of 2)
     needs: wheel
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2]
     services:
       postgres:
         image: public.ecr.aws/docker/library/postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
@@ -165,11 +175,12 @@ jobs:
         env:
           HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/horsies
           UV_NO_SYNC: "1"
-        run: scripts/run_e2e_suite.sh -v --tb=short
+          PART: ${{ matrix.part }}
+        run: scripts/run_e2e_suite.sh --part "$PART/2" -v --tb=short
 
       # The suite above takes only the files directly in tests/e2e.
       - name: Tests of the history checker
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.part == 1 }}
         run: uv run --no-sync pytest clients/python/tests/e2e/history/ -v --tb=short
 
   # The exact counts of the transactions that each call makes on a live worker,
@@ -231,7 +242,7 @@ jobs:
   # The live scenarios of the Python client: worker processes, faults and a ledger
   # of what the bodies did. No core file: a killed child ends at once.
   python-scenarios:
-    name: python-scenarios (${{ matrix.part }} of 3)
+    name: python-scenarios (${{ matrix.part }} of 5)
     needs: wheel
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -240,7 +251,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3]
+        part: [1, 2, 3, 4, 5]
     services:
       postgres:
         image: public.ecr.aws/docker/library/postgres:18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
@@ -289,7 +300,7 @@ jobs:
           PART: ${{ matrix.part }}
         run: |
           ulimit -c 0
-          scripts/run_scenarios.py python --part "$PART/3"
+          scripts/run_scenarios.py python --part "$PART/5"
 
       - name: Upload the logs of the files
         if: ${{ failure() }}
