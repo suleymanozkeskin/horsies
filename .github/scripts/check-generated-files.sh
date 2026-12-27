@@ -22,7 +22,8 @@ same_as_written() { diff "$1" <("${@:2}"); } # <file> <command that prints it>
 code_sets_of_the_core() {
   local copy
   copy="$(mktemp)"
-  sed "s#^target=.*#target=$copy#" scripts/sync_model_code_sets.sh | sh -s >/dev/null && diff core/tests/fixtures/model/code-sets.toml "$copy"
+  scripts/sync_model_code_sets.sh spec/model/generated/code-sets.toml spec/model/catalog.toml "$copy" >/dev/null &&
+    diff core/tests/fixtures/model/code-sets.toml "$copy"
 }
 python_tests() {
   uv run -q --no-project --python 3.13 --with pytest pytest -q --tb=short -p no:cacheprovider -W ignore \
