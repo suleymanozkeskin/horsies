@@ -177,7 +177,9 @@ async def test_cmp_01_a_graph_of_durable_orders_packing_through_child_graphs_sur
             f'{gated_before_kill}'
         )
         first.kill_tree()
-        gated_at_kill = {s.key for s in gated_before_kill}
+        # A free seat of the first worker can start one more pack body between the read above and the kill. The read
+        # after the kill holds every body that started in the killed tree.
+        started_at_kill = {s.key for s in ledger.body_starts(scenario.url, 'pack') if s.pid in killed_pids}
 
         second = scenario.workers.start(locator, name='w2')
         await worker_id_of(app, second.pid)
@@ -262,8 +264,12 @@ async def test_cmp_01_a_graph_of_durable_orders_packing_through_child_graphs_sur
             lost = inv.check_lost_then_retried(
                 facts, worker=killed_worker, subject=f'pack {key}', last_completed=not damaged
             )
-            assert lost == (1 if key in gated_at_kill else 0), f'pack {key}: {lost} lost attempts, {facts}'
-            starts[('pack', key)] = 1 + (1 if key in gated_at_kill else 0)
+            started = key in started_at_kill
+            # A claim of the killed worker whose body did not start yet is lost too, and its body starts once.
+            assert lost == 1 or (lost == 0 and not started), (
+                f'pack {key}: {lost} lost attempts, body started before the kill: {started}: {facts}'
+            )
+            starts[('pack', key)] = 1 + (1 if started else 0)
         inv.check_body_starts(scenario.url, starts)
         inv.check_tokens_grow(scenario.url, 'pack')
 
