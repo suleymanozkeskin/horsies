@@ -214,11 +214,13 @@ describe("CMP-01 a graph of durable orders packing through child graphs survives
             `${String(gatedBeforeKill.length)} pack bodies are in the killed tree, expected at least ${String(GATED_BODIES_AT_KILL)}: ${JSON.stringify(gatedBeforeKill)}`,
           );
           await first.killTree();
+
           // A free seat of the first worker can start one more pack body between the read above and the kill. The read
           // after the kill holds every body that started in the killed tree.
           const startedAtKill = new Set(
             (await ledger.bodyStarts(url, "pack")).filter((start) => killedPids.has(start.pid)).map((start) => start.key),
           );
+
           const second = workers.start(locator, { name: "w2" });
 
           await helpersH.liveWorkerId(app, second.pid);
