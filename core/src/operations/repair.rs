@@ -71,18 +71,14 @@ use crate::client::give_up::{jittered_pause, RepairCounts, RepairEvent, TimeLeft
 use crate::client::{Connected, FaultSeam, GiveUpAfter};
 use crate::operations::caller::failure::horsies_database_fault;
 use crate::operations::dispatch::{
-    apply_under_seam, first_copy_of_a_clock_behind, lose_armed_reply, lost_reply_kind,
+    apply_future_under_seam, first_copy_of_a_clock_behind, lose_armed_reply, lost_reply_kind,
     new_build_asked_where_none_follows, settle, AllowedRefusals, Applied, Dispatched, OpSettleMeta,
     TryEnd,
 };
 use crate::operations::operation::{EarlierCall, OutsideWait, Tried, WaitTry};
-use crate::operations::{
-    sealed, CallCopy, CallMode, CallName, CoreOperation, LostReplyRepair, OperationFuture,
-};
+use crate::operations::{CallCopy, CallMode, CallName, CoreOperation, OperationFuture};
 use crate::refusal::WhyUnknown;
-use crate::refusal::{
-    Failure, Refusal, RefusalCode, RefusalDetail, RefusalKind, RefusalSubject, SubjectTarget,
-};
+use crate::refusal::{Failure, Refusal, RefusalCode, RefusalDetail, RefusalKind, RefusalSubject};
 
 /// The detail of the answer of a call whose first try did not commit and whose
 /// id window closed before the bound passed.
@@ -463,84 +459,25 @@ impl CallClock {
     }
 }
 
-/// One try of `op` under the clock of its call.
-#[derive(Clone)]
-struct TryOf<O> {
-    op: O,
-    wait_try: TryKind,
-}
-
-/// How a try runs.
-#[derive(Clone)]
-enum TryKind {
-    /// As the operation runs.
-    Work,
-    /// As one try of an outside wait.
-    Wait(WaitTry),
-}
-
-impl<O: CoreOperation> TryOf<O> {
-    /// The next try of `op` in the call `within`.
-    fn next(op: O, clock: &CallClock, within: &CallBound<'_>) -> Self {
-        let wait_try = match clock {
-            CallClock::Work => TryKind::Work,
-            CallClock::Wait {
-                length, good_reads, ..
-            } => TryKind::Wait(WaitTry {
+/// Builds the future for one try of `&op` without cloning `op`.
+fn try_future<'a, O: CoreOperation>(
+    op: &'a O,
+    on: &'a Connected,
+    mode: CallMode,
+    clock: &CallClock,
+    within: &CallBound<'_>,
+) -> OperationFuture<'a, Tried<O::Answer>> {
+    match clock {
+        CallClock::Work => op.apply_or_build_again_ref(on, mode),
+        CallClock::Wait {
+            length, good_reads, ..
+        } => {
+            let wait_try = WaitTry {
                 left: length.saturating_sub(within.started.elapsed()),
                 good_reads: good_reads.clone(),
-            }),
-        };
-        Self { op, wait_try }
-    }
-}
-
-impl<O: CoreOperation> sealed::Sealed for TryOf<O> {}
-
-impl<O: CoreOperation> CoreOperation for TryOf<O> {
-    const CALL: CallName = O::CALL;
-    const REFUSALS: &'static [RefusalCode] = O::REFUSALS;
-    type Answer = O::Answer;
-    const PROGRESS_WRITE_ANSWER: Option<fn() -> O::Answer> = O::PROGRESS_WRITE_ANSWER;
-    const ANSWER_ON_NEVER_INSTALLED: Option<fn() -> O::Answer> = O::ANSWER_ON_NEVER_INSTALLED;
-    const SAME_CALL_AGAIN_RUNS: CallCopy = O::SAME_CALL_AGAIN_RUNS;
-
-    fn target(&self) -> SubjectTarget {
-        self.op.target()
-    }
-
-    fn lost_reply(&self) -> LostReplyRepair {
-        self.op.lost_reply()
-    }
-
-    fn earlier_call(&self) -> EarlierCall {
-        self.op.earlier_call()
-    }
-
-    fn outside_wait(&self) -> OutsideWait {
-        self.op.outside_wait()
-    }
-
-    fn apply<'a>(self, on: &'a Connected, mode: CallMode) -> OperationFuture<'a, O::Answer> {
-        match self.wait_try {
-            TryKind::Work => self.op.apply(on, mode),
-            TryKind::Wait(wait_try) => self.op.apply_try_of_wait(on, mode, wait_try),
-        }
-    }
-
-    /// A try of work asks its operation, which may ask for a new build. A try of
-    /// an outside wait writes nothing and asks for none.
-    fn apply_or_build_again<'a>(
-        self,
-        on: &'a Connected,
-        mode: CallMode,
-    ) -> OperationFuture<'a, Tried<O::Answer>> {
-        match self.wait_try {
-            TryKind::Work => self.op.apply_or_build_again(on, mode),
-            TryKind::Wait(wait_try) => {
-                let waited = self.op.apply_try_of_wait(on, mode, wait_try);
-                Box::pin(async move { waited.await.map(Tried::Answered) })
-            }
+            };
+            let waited = op.apply_try_of_wait_ref(on, mode, wait_try);
+            Box::pin(async move { waited.await.map(Tried::Answered) })
         }
     }
 }
@@ -593,8 +530,8 @@ pub(crate) async fn apply_within_bound<O: CoreOperation>(
             origin: mode.origin,
             copy,
         };
-        let next = TryOf::next(op.clone(), &clock, within);
-        let raw = apply_under_seam(on, next, run_mode, faults).await;
+        let next = try_future(&op, on, run_mode, &clock, within);
+        let raw = apply_future_under_seam::<O>(next, faults).await;
         let applied =
             match lose_armed_reply(raw, O::CALL, faults, || lost_reply_kind(op.lost_reply())) {
                 TryEnd::BuildAgain => return (op, new_build_after(copy, reach)),

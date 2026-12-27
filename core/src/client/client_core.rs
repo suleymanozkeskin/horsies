@@ -287,7 +287,7 @@ impl ClientCore {
             give_up: CallGiveUp::AppDefault,
             copy,
         };
-        self.run_call(BuiltOperation(op), terms).await
+        self.run_call(BuiltOperation::new(op), terms).await
     }
 
     /// [`ClientCore::run`] for a call with a bound of its own: the call waits
@@ -306,7 +306,7 @@ impl ClientCore {
             give_up,
             copy: CallCopy::First,
         };
-        self.run_call(BuiltOperation(op), terms).await
+        self.run_call(BuiltOperation::new(op), terms).await
     }
 
     /// Runs `op` in the transaction of the caller, with the steps of

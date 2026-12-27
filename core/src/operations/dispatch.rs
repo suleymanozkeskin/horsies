@@ -195,16 +195,22 @@ pub(crate) async fn apply_under_seam<O: CoreOperation>(
     mode: CallMode,
     faults: &FaultSeam,
 ) -> TryEnd<O::Answer> {
+    apply_future_under_seam::<O>(op.apply_or_build_again(on, mode), faults).await
+}
+
+/// Runs a borrowed try future `future` under the fault seam without cloning
+/// the operation.
+pub(crate) async fn apply_future_under_seam<O: CoreOperation>(
+    future: crate::operations::OperationFuture<'_, Tried<O::Answer>>,
+    faults: &FaultSeam,
+) -> TryEnd<O::Answer> {
     match faults {
-        FaultSeam::Production => match op.apply_or_build_again(on, mode).await {
+        FaultSeam::Production => match future.await {
             Ok(tried) => end_of_try::<O>(tried, faults),
             Err(failure) => TryEnd::Applied(Applied::Failed(failure)),
         },
         FaultSeam::TestRuntime(hooks) => {
-            let erased =
-                Box::pin(
-                    async move { op.apply_or_build_again(on, mode).await.map(AnyAnswer::new) },
-                );
+            let erased = Box::pin(async move { future.await.map(AnyAnswer::new) });
             match hooks.guard_crash(erased).await {
                 Ok(CrashOr::Completed(erased)) => match erased.downcast::<Tried<O::Answer>>() {
                     Ok(tried) => end_of_try::<O>(tried, faults),

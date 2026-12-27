@@ -1418,39 +1418,58 @@ fn a_new_build_of_a_first_copy_after_a_try_that_may_have_written_is_a_defect() {
     );
 }
 
-/// A happy-path call through `dispatch_within_bound` never builds `target()` or
-/// `lost_reply()` (which clones `BoundedRunIds` for batch sends/starts), for
-/// both first and repeat copies.
+struct CountingHappyOp {
+    target_calls: Arc<AtomicUsize>,
+    lost_reply_calls: Arc<AtomicUsize>,
+    clone_calls: Arc<AtomicUsize>,
+}
+
+impl Clone for CountingHappyOp {
+    fn clone(&self) -> Self {
+        self.clone_calls.fetch_add(1, Ordering::Relaxed);
+        Self {
+            target_calls: Arc::clone(&self.target_calls),
+            lost_reply_calls: Arc::clone(&self.lost_reply_calls),
+            clone_calls: Arc::clone(&self.clone_calls),
+        }
+    }
+}
+
+impl sealed::Sealed for CountingHappyOp {}
+
+impl CoreOperation for CountingHappyOp {
+    const CALL: CallName = CallName::SendBatch;
+    const REFUSALS: &'static [RefusalCode] = &[RefusalCode::OutcomeUnknown];
+    type Answer = u32;
+
+    fn target(&self) -> SubjectTarget {
+        self.target_calls.fetch_add(1, Ordering::Relaxed);
+        SubjectTarget::Run(run_id())
+    }
+
+    fn lost_reply(&self) -> LostReplyRepair {
+        self.lost_reply_calls.fetch_add(1, Ordering::Relaxed);
+        LostReplyRepair::Repeat(record())
+    }
+
+    fn is_write(&self) -> bool {
+        true
+    }
+
+    fn apply<'a>(self, _on: &'a Connected, _mode: CallMode) -> OperationFuture<'a, u32> {
+        Box::pin(async { Ok(42) })
+    }
+
+    fn apply_ref<'a>(&'a self, _on: &'a Connected, _mode: CallMode) -> OperationFuture<'a, u32> {
+        Box::pin(async { Ok(42) })
+    }
+}
+
+/// A happy-path call through `dispatch_within_bound` never builds `target()`,
+/// `lost_reply()`, or clones the operation when `apply_ref` is implemented,
+/// for both first and repeat copies.
 #[tokio::test]
 async fn happy_path_dispatch_within_bound_skips_target_and_lost_reply() {
-    #[derive(Clone)]
-    struct CountingHappyOp {
-        target_calls: Arc<AtomicUsize>,
-        lost_reply_calls: Arc<AtomicUsize>,
-    }
-
-    impl sealed::Sealed for CountingHappyOp {}
-
-    impl CoreOperation for CountingHappyOp {
-        const CALL: CallName = CallName::SendBatch;
-        const REFUSALS: &'static [RefusalCode] = &[RefusalCode::OutcomeUnknown];
-        type Answer = u32;
-
-        fn target(&self) -> SubjectTarget {
-            self.target_calls.fetch_add(1, Ordering::Relaxed);
-            SubjectTarget::Run(run_id())
-        }
-
-        fn lost_reply(&self) -> LostReplyRepair {
-            self.lost_reply_calls.fetch_add(1, Ordering::Relaxed);
-            LostReplyRepair::Repeat(record())
-        }
-
-        fn apply<'a>(self, _on: &'a Connected, _mode: CallMode) -> OperationFuture<'a, u32> {
-            Box::pin(async { Ok(42) })
-        }
-    }
-
     let on = scripted_connection();
     for mode in [
         CallMode::FIRST_FROM_APP,
@@ -1461,9 +1480,11 @@ async fn happy_path_dispatch_within_bound_skips_target_and_lost_reply() {
     ] {
         let target_calls = Arc::new(AtomicUsize::new(0));
         let lost_reply_calls = Arc::new(AtomicUsize::new(0));
+        let clone_calls = Arc::new(AtomicUsize::new(0));
         let op = CountingHappyOp {
             target_calls: Arc::clone(&target_calls),
             lost_reply_calls: Arc::clone(&lost_reply_calls),
+            clone_calls: Arc::clone(&clone_calls),
         };
         let within = bound(5_000);
         let bounds = within.call();
@@ -1471,15 +1492,8 @@ async fn happy_path_dispatch_within_bound_skips_target_and_lost_reply() {
             .await
             .expect("happy op succeeds");
         assert_eq!(answer, 42);
-        assert_eq!(
-            target_calls.load(Ordering::Relaxed),
-            0,
-            "happy path must not build target() for {mode:?}"
-        );
-        assert_eq!(
-            lost_reply_calls.load(Ordering::Relaxed),
-            0,
-            "happy path must not build lost_reply() for {mode:?}"
-        );
+        assert_eq!(target_calls.load(Ordering::Relaxed), 0);
+        assert_eq!(lost_reply_calls.load(Ordering::Relaxed), 0);
+        assert_eq!(clone_calls.load(Ordering::Relaxed), 0);
     }
 }

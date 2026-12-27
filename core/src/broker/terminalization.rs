@@ -1471,33 +1471,34 @@ pub(crate) struct DirectStepTaskEnd {
     pub time: EndBatchTime,
 }
 
-/// The columns of the end batch of one direct step attempt, one value each.
+/// The columns of the end batch of one direct step attempt, stored inline in
+/// 1-element stack arrays (zero `Vec` allocations).
 struct DirectEndColumns<'a> {
-    task_run_ids: Vec<Uuid>,
-    retention_class_ids: Vec<i16>,
-    ended_bys: Vec<i16>,
-    outcomes: Vec<i16>,
-    worker_ids: Vec<Option<i32>>,
-    claim_generations: Vec<Option<i64>>,
-    attempts: Vec<Option<i16>>,
-    ended_hows: Vec<Option<i16>>,
-    exit_kinds: Vec<Option<i16>>,
-    exit_values: Vec<Option<i32>>,
-    error_codes: Vec<Option<&'a str>>,
-    error_messages: Vec<Option<String>>,
-    results: Vec<Option<&'a [u8]>>,
-    error_datas: Vec<Option<&'a [u8]>>,
-    retries: Vec<bool>,
-    retry_delay_us: Vec<Option<i64>>,
-    retry_route_ids: Vec<Option<i32>>,
-    next_suspect_counts: Vec<Option<i16>>,
-    key_digests: Vec<Option<Uuid>>,
-    lookup_key_digests: Vec<bool>,
-    direct_invocations: Vec<Option<i16>>,
-    direct_claimed_ats: Vec<Option<DateTime<Utc>>>,
-    direct_began_ats: Vec<Option<DateTime<Utc>>>,
-    direct_task_name_ids: Vec<Option<i32>>,
-    direct_workflow_run_ids: Vec<Option<Uuid>>,
+    task_run_ids: [Uuid; 1],
+    retention_class_ids: [i16; 1],
+    ended_bys: [i16; 1],
+    outcomes: [i16; 1],
+    worker_ids: [Option<i32>; 1],
+    claim_generations: [Option<i64>; 1],
+    attempts: [Option<i16>; 1],
+    ended_hows: [Option<i16>; 1],
+    exit_kinds: [Option<i16>; 1],
+    exit_values: [Option<i32>; 1],
+    error_codes: [Option<&'a str>; 1],
+    error_messages: [Option<String>; 1],
+    results: [Option<&'a [u8]>; 1],
+    error_datas: [Option<&'a [u8]>; 1],
+    retries: [bool; 1],
+    retry_delay_us: [Option<i64>; 1],
+    retry_route_ids: [Option<i32>; 1],
+    next_suspect_counts: [Option<i16>; 1],
+    key_digests: [Option<Uuid>; 1],
+    lookup_key_digests: [bool; 1],
+    direct_invocations: [Option<i16>; 1],
+    direct_claimed_ats: [Option<DateTime<Utc>>; 1],
+    direct_began_ats: [Option<DateTime<Utc>>; 1],
+    direct_task_name_ids: [Option<i32>; 1],
+    direct_workflow_run_ids: [Option<Uuid>; 1],
     run_locked_at: Option<DateTime<Utc>>,
 }
 
@@ -1525,35 +1526,100 @@ impl<'a> DirectEndColumns<'a> {
             None => (None, None),
         };
         Ok(Self {
-            task_run_ids: vec![item.task_run_id],
-            retention_class_ids: vec![item.retention_class_id],
-            ended_bys: vec![item.ended_by.to_db_code()],
-            outcomes: vec![item.outcome.to_db_code()],
-            worker_ids: vec![Some(item.worker_id)],
-            claim_generations: vec![Some(item.claim_generation)],
-            attempts: vec![Some(item.attempt)],
-            ended_hows: vec![Some(item.ended_how.to_db_code())],
-            exit_kinds: vec![exit_kind],
-            exit_values: vec![exit_value],
-            error_codes: vec![item.error_code.as_deref()],
-            error_messages: vec![item.error_message.as_deref().map(stored_error_message)],
-            results: vec![None],
-            error_datas: vec![item.error_data.as_deref()],
-            retries: vec![item.retry.is_some()],
-            retry_delay_us: vec![retry_delay_us],
-            retry_route_ids: vec![None],
-            next_suspect_counts: vec![None],
-            key_digests: vec![None],
-            lookup_key_digests: vec![false],
-            direct_invocations: vec![Some(item.invocation)],
-            direct_claimed_ats: vec![Some(item.claimed_at)],
-            direct_began_ats: vec![Some(item.began_at)],
-            direct_task_name_ids: vec![Some(item.task_name_id)],
-            direct_workflow_run_ids: vec![Some(item.workflow_run_id)],
+            task_run_ids: [item.task_run_id],
+            retention_class_ids: [item.retention_class_id],
+            ended_bys: [item.ended_by.to_db_code()],
+            outcomes: [item.outcome.to_db_code()],
+            worker_ids: [Some(item.worker_id)],
+            claim_generations: [Some(item.claim_generation)],
+            attempts: [Some(item.attempt)],
+            ended_hows: [Some(item.ended_how.to_db_code())],
+            exit_kinds: [exit_kind],
+            exit_values: [exit_value],
+            error_codes: [item.error_code.as_deref()],
+            error_messages: [item.error_message.as_deref().map(stored_error_message)],
+            results: [None],
+            error_datas: [item.error_data.as_deref()],
+            retries: [item.retry.is_some()],
+            retry_delay_us: [retry_delay_us],
+            retry_route_ids: [None],
+            next_suspect_counts: [None],
+            key_digests: [None],
+            lookup_key_digests: [false],
+            direct_invocations: [Some(item.invocation)],
+            direct_claimed_ats: [Some(item.claimed_at)],
+            direct_began_ats: [Some(item.began_at)],
+            direct_task_name_ids: [Some(item.task_name_id)],
+            direct_workflow_run_ids: [Some(item.workflow_run_id)],
             run_locked_at: item.time.run_locked_at(),
         })
     }
 
+    /// Borrows each 1-element stack array as a slice so [`BoundStatement`] binds
+    /// `SizedValue` without any `Vec` heap allocation. Pure.
+    fn slices(&self) -> DirectEndSlices<'_, 'a> {
+        DirectEndSlices {
+            task_run_ids: &self.task_run_ids,
+            retention_class_ids: &self.retention_class_ids,
+            ended_bys: &self.ended_bys,
+            outcomes: &self.outcomes,
+            worker_ids: &self.worker_ids,
+            claim_generations: &self.claim_generations,
+            attempts: &self.attempts,
+            ended_hows: &self.ended_hows,
+            exit_kinds: &self.exit_kinds,
+            exit_values: &self.exit_values,
+            error_codes: &self.error_codes,
+            error_messages: &self.error_messages,
+            results: &self.results,
+            error_datas: &self.error_datas,
+            retries: &self.retries,
+            retry_delay_us: &self.retry_delay_us,
+            retry_route_ids: &self.retry_route_ids,
+            next_suspect_counts: &self.next_suspect_counts,
+            key_digests: &self.key_digests,
+            lookup_key_digests: &self.lookup_key_digests,
+            direct_invocations: &self.direct_invocations,
+            direct_claimed_ats: &self.direct_claimed_ats,
+            direct_began_ats: &self.direct_began_ats,
+            direct_task_name_ids: &self.direct_task_name_ids,
+            direct_workflow_run_ids: &self.direct_workflow_run_ids,
+            run_locked_at: &self.run_locked_at,
+        }
+    }
+}
+
+/// Borrowed slice view of [`DirectEndColumns`] for zero-allocation binding.
+struct DirectEndSlices<'c, 'a> {
+    task_run_ids: &'c [Uuid],
+    retention_class_ids: &'c [i16],
+    ended_bys: &'c [i16],
+    outcomes: &'c [i16],
+    worker_ids: &'c [Option<i32>],
+    claim_generations: &'c [Option<i64>],
+    attempts: &'c [Option<i16>],
+    ended_hows: &'c [Option<i16>],
+    exit_kinds: &'c [Option<i16>],
+    exit_values: &'c [Option<i32>],
+    error_codes: &'c [Option<&'a str>],
+    error_messages: &'c [Option<String>],
+    results: &'c [Option<&'a [u8]>],
+    error_datas: &'c [Option<&'a [u8]>],
+    retries: &'c [bool],
+    retry_delay_us: &'c [Option<i64>],
+    retry_route_ids: &'c [Option<i32>],
+    next_suspect_counts: &'c [Option<i16>],
+    key_digests: &'c [Option<Uuid>],
+    lookup_key_digests: &'c [bool],
+    direct_invocations: &'c [Option<i16>],
+    direct_claimed_ats: &'c [Option<DateTime<Utc>>],
+    direct_began_ats: &'c [Option<DateTime<Utc>>],
+    direct_task_name_ids: &'c [Option<i32>],
+    direct_workflow_run_ids: &'c [Option<Uuid>],
+    run_locked_at: &'c Option<DateTime<Utc>>,
+}
+
+impl DirectEndSlices<'_, '_> {
     /// The call of the end function with these columns. Pure.
     fn statement(&self) -> BoundStatement<'_> {
         CALL_END_DIRECT_STEP_TASK_BATCH
@@ -1583,7 +1649,7 @@ impl<'a> DirectEndColumns<'a> {
             .value(&self.direct_began_ats)
             .value(&self.direct_task_name_ids)
             .value(&self.direct_workflow_run_ids)
-            .value(&self.run_locked_at)
+            .value(self.run_locked_at)
             .finish()
     }
 }
@@ -1598,7 +1664,8 @@ pub(crate) async fn end_direct_step_task_in_tx(
     deadline: WorkDeadline,
 ) -> Result<EndTaskRunItemOutcome, TerminalizationError> {
     let columns = DirectEndColumns::of(item)?;
-    let rows = query_in(tx, log, &columns.statement(), deadline).await?;
+    let slices = columns.slices();
+    let rows = query_in(tx, log, &slices.statement(), deadline).await?;
     direct_end_outcome(item.task_run_id, &rows)
 }
 
@@ -1637,7 +1704,8 @@ pub(crate) async fn end_direct_step_task_with_writes_in_tx(
     deadline: WorkDeadline,
 ) -> Result<EndTaskRunItemOutcome, TerminalizationError> {
     let columns = DirectEndColumns::of(item)?;
-    let end = columns.statement();
+    let slices = columns.slices();
+    let end = slices.statement();
     let sql = format!(
         "WITH ended AS MATERIALIZED ( {call} ), {writes} \
          SELECT task_run_id, write_status, ended_at, next_attempt, retry_due_at FROM ended",
@@ -3351,6 +3419,42 @@ mod tests {
             matches!(&error, BrokerError::TerminalizationContract(breach)
                 if breach.to_string().ends_with(&text)),
             "{error}"
+        );
+    }
+
+    #[test]
+    fn direct_end_columns_uses_inline_stack_arrays_with_zero_vecs() {
+        let now = DateTime::<Utc>::UNIX_EPOCH;
+        let item = DirectStepTaskEnd {
+            task_run_id: Uuid::from_u128(11),
+            retention_class_id: 2,
+            ended_by: AttemptEndedBy::Worker,
+            outcome: RunEndKind::Failed,
+            worker_id: 3,
+            claim_generation: 4,
+            attempt: 1,
+            ended_how: SeatEndCode::BodyEnded,
+            exit_facts: None,
+            error_code: Some("STEP_ERR".to_owned()),
+            error_message: None,
+            error_data: Some(vec![0, b'{', b'}']),
+            invocation: 2,
+            claimed_at: now,
+            began_at: now,
+            task_name_id: 5,
+            workflow_run_id: Uuid::from_u128(22),
+            retry: None,
+            time: EndBatchTime::ReadByTheEnd,
+        };
+        let columns = DirectEndColumns::of(&item).expect("valid invocation");
+        let slices = columns.slices();
+        let stmt = slices.statement();
+        assert_eq!(stmt.values().len(), 26);
+        assert_eq!(columns.task_run_ids, [item.task_run_id]);
+        assert_eq!(columns.direct_workflow_run_ids, [Some(item.workflow_run_id)]);
+        assert_eq!(
+            columns.error_datas[0].map(|b| b.as_ptr() as usize),
+            item.error_data.as_deref().map(|b| b.as_ptr() as usize),
         );
     }
 }

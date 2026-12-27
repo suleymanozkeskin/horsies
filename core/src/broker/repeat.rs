@@ -1047,7 +1047,12 @@ impl OutcomeUnknownTaskSend {
 
     pub fn parse(text: &str) -> Result<Self, TextFormError> {
         let bytes = decode_text_form(TextFormKind::OutcomeUnknown, text)?;
-        let mut reader = BinaryReader::new(&bytes, TextFormKind::OutcomeUnknown);
+        Self::parse_bytes(&bytes)
+    }
+
+    /// Parses already-decoded `OutcomeUnknown` envelope bytes (single decode).
+    pub(crate) fn parse_bytes(bytes: &[u8]) -> Result<Self, TextFormError> {
+        let mut reader = BinaryReader::new(bytes, TextFormKind::OutcomeUnknown);
         let subtag = reader.read_u8()?;
         if subtag != OUTCOME_SUBTAG_TASK_SEND {
             return Err(TextFormError::Malformed {
@@ -1104,7 +1109,12 @@ impl OutcomeUnknownTaskSendBatch {
 
     pub fn parse(text: &str) -> Result<Self, TextFormError> {
         let bytes = decode_text_form(TextFormKind::OutcomeUnknown, text)?;
-        let mut reader = BinaryReader::new(&bytes, TextFormKind::OutcomeUnknown);
+        Self::parse_bytes(&bytes)
+    }
+
+    /// Parses already-decoded `OutcomeUnknown` envelope bytes (single decode).
+    pub(crate) fn parse_bytes(bytes: &[u8]) -> Result<Self, TextFormError> {
+        let mut reader = BinaryReader::new(bytes, TextFormKind::OutcomeUnknown);
         let subtag = reader.read_u8()?;
         if subtag != OUTCOME_SUBTAG_TASK_SEND_BATCH {
             return Err(TextFormError::Malformed {
@@ -1160,7 +1170,12 @@ impl OutcomeUnknownWorkflowStart {
     /// remembers a class by its version, so no call makes such a start.
     pub fn parse(text: &str) -> Result<Self, TextFormError> {
         let bytes = decode_text_form(TextFormKind::OutcomeUnknown, text)?;
-        let mut reader = BinaryReader::new(&bytes, TextFormKind::OutcomeUnknown);
+        Self::parse_bytes(&bytes)
+    }
+
+    /// Parses already-decoded `OutcomeUnknown` envelope bytes (single decode).
+    pub(crate) fn parse_bytes(bytes: &[u8]) -> Result<Self, TextFormError> {
+        let mut reader = BinaryReader::new(bytes, TextFormKind::OutcomeUnknown);
         let subtag = reader.read_u8()?;
         if subtag != OUTCOME_SUBTAG_WORKFLOW_START {
             return Err(TextFormError::Malformed {
@@ -1237,7 +1252,12 @@ impl OutcomeUnknownWorkflowStartBatch {
 
     pub fn parse(text: &str) -> Result<Self, TextFormError> {
         let bytes = decode_text_form(TextFormKind::OutcomeUnknown, text)?;
-        let mut reader = BinaryReader::new(&bytes, TextFormKind::OutcomeUnknown);
+        Self::parse_bytes(&bytes)
+    }
+
+    /// Parses already-decoded `OutcomeUnknown` envelope bytes (single decode).
+    pub(crate) fn parse_bytes(bytes: &[u8]) -> Result<Self, TextFormError> {
+        let mut reader = BinaryReader::new(bytes, TextFormKind::OutcomeUnknown);
         let subtag = reader.read_u8()?;
         if subtag != OUTCOME_SUBTAG_WORKFLOW_START_BATCH {
             return Err(TextFormError::Malformed {

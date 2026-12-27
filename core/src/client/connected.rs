@@ -327,20 +327,21 @@ impl Connected {
     /// another owner than the client are closed by that owner, which ends its
     /// own calls first.
     pub(crate) fn register_call(&self, lost_reply: &LostReplyRepair) -> CloseWaitsFor {
-        match (lost_reply, &self.scope) {
-            (LostReplyRepair::ReadOnly, _)
+        self.register_write_call(!matches!(lost_reply, LostReplyRepair::ReadOnly))
+    }
+
+    /// Registers a call for client-close drain without forcing the caller to
+    /// materialize or clone a [`LostReplyRepair::Repeat`] record.
+    pub(crate) fn register_write_call(&self, is_write: bool) -> CloseWaitsFor {
+        match (is_write, &self.scope) {
+            (false, _)
             | (
-                _,
+                true,
                 ConnectedScope::WakeUpChild { .. }
                 | ConnectedScope::WorkerParent { .. }
                 | ConnectedScope::Detached,
             ) => CloseWaitsFor::NotThisCall,
-            (
-                LostReplyRepair::CallAgain
-                | LostReplyRepair::ReadsTheState
-                | LostReplyRepair::Repeat(_),
-                ConnectedScope::Client(connection),
-            ) => connection.core().register_write(),
+            (true, ConnectedScope::Client(connection)) => connection.core().register_write(),
         }
     }
 
