@@ -8,7 +8,7 @@
 //!   (`loop_blocked`, `handler_stats`, the frames of an isolated child) and
 //!   the flushes. First in, first out.
 //! - The control lane: the frames of one run that carry no returned value
-//!   (`deadline_fired`, `cancel_fired`, `second_cancel`, `run_stuck`). First in,
+//!   (`deadline_fired`, `cancel_fired`, `second_cancel`, `run_stuck`, `host_seat`). First in,
 //!   first out. A control frame of run R goes to the body lane in place of
 //!   this lane when a frame of R waits in the body lane or is in write, so
 //!   the frames of one run keep their order.
@@ -109,6 +109,10 @@ fn route(frame: ChildFrame) -> Routed {
         | ChildFrame::SecondCancel(run)
         | ChildFrame::CancelFired(run) => Place::Control(run.dispatch),
         ChildFrame::RunStuck(stuck) => Place::Control(stuck.run.dispatch),
+        ChildFrame::HostSeat(seat) => match seat.occupant.dispatch() {
+            Some(dispatch) => Place::Control(dispatch),
+            None => Place::Body(FrameOf::IsolatedRun),
+        },
         ChildFrame::SharedResult(result) => Place::Body(FrameOf::Run(result.run.dispatch)),
         ChildFrame::LeftoverCancel(left) => Place::Body(FrameOf::Run(left.run.dispatch)),
         ChildFrame::LeftoverStuck(left) => Place::Body(FrameOf::Run(left.run.dispatch)),

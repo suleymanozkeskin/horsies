@@ -102,6 +102,8 @@ fn block_retry() -> Retry<NoError> {
         BuiltInCode::AttemptLostAtWorkerShutdown,
         BuiltInCode::AttemptLostSeatLeaseExpired,
         BuiltInCode::AttemptLostSeatDefect,
+        BuiltInCode::AttemptLostSeatStartTimedOut,
+        BuiltInCode::AttemptLostSeatStartFailed,
         BuiltInCode::NeighbourBlockedLoop,
         BuiltInCode::NeighbourStuck,
     ])
