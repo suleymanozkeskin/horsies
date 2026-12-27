@@ -76,8 +76,8 @@ pub(super) struct BodyJournal {
 
 pub(super) struct Phase1Output {
     pub(super) run: DurableRunRow,
-    /// The stored input of `run`, for the body.
-    pub(super) stored_input: Vec<u8>,
+    /// The input of `run`, for the body.
+    pub(super) input: LoadedRunInput,
     pub(super) version_meta: VersionMeta,
     pub(super) stored_value_limit: usize,
     pub(super) steps: Vec<RecordedStepRow>,
@@ -181,7 +181,7 @@ struct UnwrittenEnds {
 /// What phase 1 read before it changes anything.
 struct Phase1Loaded {
     state: Phase1State,
-    stored_input: Vec<u8>,
+    run_input: LoadedRunInput,
     locked_targets: LockedTargets,
     open_wait: Option<OpenWait>,
     version_meta: VersionMeta,
@@ -404,6 +404,34 @@ fn index_of(steps: &[RecordedStepRow]) -> HashMap<i32, usize> {
         .collect()
 }
 
+/// The location of the run of the wake-up `begun`. Pure.
+const fn own_location_of(begun: &BegunWakeUp) -> WorkflowRunLocation {
+    WorkflowRunLocation {
+        workflow_run_id: begun.workflow_run_id,
+        retention_class_id: begun.retention_class_id,
+    }
+}
+
+/// Reads and locks the run of the wake-up with its input, or with the input that an
+/// earlier turn kept.
+///
+/// Errors: as [`load_durable_run_row_in`].
+async fn load_own_run(
+    tx: &mut Transaction<'_>,
+    input: &Phase1Input<'_>,
+) -> Result<LeafAnswer<Option<DurableRunWithInput>>, BrokerError> {
+    load_durable_run_row_in(
+        tx,
+        input.log,
+        &input.leaves.run_leaf,
+        own_location_of(input.begun),
+        input.kept_front.input(),
+        true,
+        input.deadline,
+    )
+    .await
+}
+
 /// Reads the run, its version, its active segment steps and the hook plan of
 /// its open steps, under the fence of the wake-up. A leaf that is gone ends
 /// phase 1 as a run with no row does.
@@ -419,17 +447,15 @@ async fn load_phase1(
         deadline,
         ..
     } = *input;
-    let (run_id, class_id) = (begun.workflow_run_id, begun.retention_class_id);
-    let load = load_durable_run_row_in(tx, log, &leaves.run_leaf, run_id, class_id, true, deadline);
-    let DurableRunWithInput { run, stored_input } = match load.await? {
+    let own_location = own_location_of(begun);
+    let DurableRunWithInput {
+        run,
+        input: run_input,
+    } = match load_own_run(tx, input).await? {
         LeafAnswer::Answered(Some(loaded)) => loaded,
         LeafAnswer::Answered(None) | LeafAnswer::LeafGone => {
             return Ok(Phase1Load::Ended(Phase1Result::RunAbsent))
         }
-    };
-    let own_location = WorkflowRunLocation {
-        workflow_run_id: begun.workflow_run_id,
-        retention_class_id: begun.retention_class_id,
     };
     let lock = lock_open_wait_targets_in_phase1(tx, log, leaves, own_location, look, deadline);
     let LeafAnswer::Answered(Phase1Locked {
@@ -469,7 +495,7 @@ async fn load_phase1(
             unwritten_end: None,
             unwritten: UnwrittenEnds::default(),
         },
-        stored_input,
+        run_input,
         locked_targets,
         open_wait,
         version_meta,
@@ -704,7 +730,7 @@ async fn store_segment_step_limit_in(
 fn output_of(cx: &Phase1Context<'_>, loaded: Phase1Loaded, after: AfterPhase1) -> Phase1Result {
     let Phase1Loaded {
         state,
-        stored_input,
+        run_input,
         version_meta,
         stored_value_limit,
         step_hooks,
@@ -714,7 +740,7 @@ fn output_of(cx: &Phase1Context<'_>, loaded: Phase1Loaded, after: AfterPhase1) -
     } = loaded;
     Phase1Result::Ready(Box::new(Phase1Output {
         run: state.run,
-        stored_input,
+        input: run_input,
         version_meta,
         stored_value_limit,
         steps: state.steps,

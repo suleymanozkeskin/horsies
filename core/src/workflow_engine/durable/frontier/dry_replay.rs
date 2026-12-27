@@ -215,10 +215,7 @@ async fn load_context(
             "the run or its version has no record",
         )));
     };
-    let super::DurableRunWithInput {
-        run: row,
-        stored_input,
-    } = stored_run;
+    let super::DurableRunWithInput { run: row, input } = stored_run;
     let origin = row.run_origin()?;
     let root_origin = match row.root_workflow_run_id == row.id {
         true => origin.clone(),
@@ -229,8 +226,7 @@ async fn load_context(
     };
     drop(conn);
     let decoded_input =
-        match durable_run_input(inputs.pool, log, &row, stored_input, inputs.codec.as_ref()).await?
-        {
+        match durable_run_input(inputs.pool, log, &row, input, inputs.codec.as_ref()).await? {
             DurableRunInput::Decoded(bytes) => bytes,
             DurableRunInput::CodecFailed(cause) => return Ok(Err(input_not_read(&cause))),
             DurableRunInput::Unreadable(cause) => return Ok(Err(input_not_read(&cause))),
@@ -267,7 +263,7 @@ struct ContextParts {
     leaves: LeafNames,
     version_meta: VersionMeta,
     stored_value_limit: usize,
-    decoded_input: Vec<u8>,
+    decoded_input: super::SharedBytes,
     cursor: ReplayCursor,
     origin: super::WorkflowRunOrigin,
     root_origin: super::WorkflowRunOrigin,
@@ -388,15 +384,7 @@ async fn read_journal(
 ) -> Result<Option<Journal>, BrokerError> {
     let (log, run) = (inputs.log, inputs.run);
     let deadline = inputs.pool.worker_parent_work_deadline();
-    let load = load_durable_run_row_in(
-        tx,
-        log,
-        &leaves.run_leaf,
-        run.workflow_run_id,
-        run.retention_class_id,
-        false,
-        deadline,
-    );
+    let load = load_durable_run_row_in(tx, log, &leaves.run_leaf, run, None, false, deadline);
     let loaded = match load.await? {
         LeafAnswer::Answered(Some(loaded)) => loaded,
         LeafAnswer::Answered(None) | LeafAnswer::LeafGone => return Ok(None),

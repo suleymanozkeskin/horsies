@@ -10,6 +10,10 @@
 //! ended before that turn changed anything. Nothing that the engine wrote and did
 //! not read back is in it. It goes with the wake-up; the next wake-up of the run
 //! reads the whole segment.
+//!
+//! The decoded input of the segment stays beside the front ([`KeptInput`]): no
+//! statement changes the input of a segment, so a later turn neither reads nor
+//! decodes it.
 
 #![deny(
     clippy::too_many_lines,
@@ -22,11 +26,24 @@
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use crate::workflow_engine::durable::replay::{RecordedStepOutcomeRow, RecordedStepRow};
+use crate::workflow_engine::durable::replay::{
+    RecordedStepOutcomeRow, RecordedStepRow, SharedBytes,
+};
 
 /// The ended front that the turns of one wake-up share. A new one is empty.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct KeptFront(Arc<Mutex<EndedFront>>);
+pub(crate) struct KeptFront {
+    front: Arc<Mutex<EndedFront>>,
+    /// The input of the segment that the last turn ran; none before the first body.
+    input: Arc<Mutex<Option<KeptInput>>>,
+}
+
+/// The input of one segment, as its body gets it.
+#[derive(Debug, Clone)]
+pub(crate) struct KeptInput {
+    pub(super) segment: i32,
+    pub(super) plain: SharedBytes,
+}
 
 /// The steps of one segment up to `through`, all ended, with their outcomes.
 #[derive(Debug, Default)]
@@ -130,8 +147,21 @@ impl KeptFront {
         front.through = front.through.max(through);
     }
 
+    /// The input that a turn kept. Shares its bytes.
+    pub(super) fn input(&self) -> Option<KeptInput> {
+        self.input
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Keeps `input` for the next turn.
+    pub(super) fn keep_input(&self, input: KeptInput) {
+        *self.input.lock().unwrap_or_else(PoisonError::into_inner) = Some(input);
+    }
+
     fn lock(&self) -> MutexGuard<'_, EndedFront> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.front.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
