@@ -15,10 +15,10 @@ use chrono::{DateTime, TimeZone, Utc};
 use uuid::Uuid;
 
 use super::{
-    fire_issuer, fired_task_run_state, fired_workflow_run_state, first_fire_id_after,
-    first_fire_id_at, page_of, FireCursorEntry, FireIssuer, FiredRun, FiredRunState, LeafSpan,
-    PageWindow, RunLeaf, ScheduleFireEntry, ScheduleFireEntryKind, ScheduleFiresCursor,
-    ScheduleFiresPageRequest,
+    compare_leaf_span, fire_issuer, fired_task_run_state, fired_workflow_run_state,
+    first_fire_id_after, first_fire_id_at, page_of, FireCursorEntry, FireIssuer, FiredRun,
+    FiredRunState, LeafSpan, PageWindow, RunLeaf, ScheduleFireEntry, ScheduleFireEntryKind,
+    ScheduleFiresCursor, ScheduleFiresPageRequest, TopIdCutoff,
 };
 use crate::broker::repeat::PageCursorText;
 use crate::broker::schedules::ScheduleRefusalCause;
@@ -295,4 +295,77 @@ fn a_fire_with_a_broken_issuer_or_a_class_with_no_leaf_is_an_error_that_names_it
             .to_string(),
         "a partition of horsies_task_runs has the retention class 0, outside its CHECK"
     );
+}
+
+#[test]
+fn br04_fired_run_state_happy_path_makes_zero_heap_allocs() {
+    use crate::test_support::alloc_counter::count_allocs_of_this_thread;
+
+    let run = fire_id(5, 1);
+    let ended_at = at(6);
+    let ((), allocs) = count_allocs_of_this_thread(|| {
+        for _ in 0..100 {
+            assert_eq!(
+                fired_task_run_state(run, Some(3), None, None).expect("open task"),
+                FiredRunState::Open {
+                    state_code: TaskRunStateCode::Running,
+                }
+            );
+            assert_eq!(
+                fired_task_run_state(run, None, Some(1), Some(ended_at)).expect("ended task"),
+                FiredRunState::Ended {
+                    end_kind: crate::catalog::RunEndKind::Completed,
+                    ended_at,
+                }
+            );
+            assert_eq!(
+                fired_workflow_run_state(run, 1, None).expect("open workflow"),
+                FiredRunState::Open {
+                    state_code: WorkflowRunStateCode::Active,
+                }
+            );
+            assert_eq!(
+                fired_workflow_run_state(run, 2, Some(ended_at)).expect("ended workflow"),
+                FiredRunState::Ended {
+                    end_kind: crate::catalog::RunEndKind::Completed,
+                    ended_at,
+                }
+            );
+        }
+    });
+    assert_eq!(
+        allocs, 0,
+        "happy-path fired_task_run_state / fired_workflow_run_state must make 0 heap allocs"
+    );
+}
+
+#[test]
+fn br04_top_id_cutoff_orders_forever_first_and_skips_older_period_leaves() {
+    let d1 = at(1).date_naive();
+    let d2 = at(2).date_naive();
+    let older = LeafSpan::Period {
+        lower_date: d1,
+        upper_id: fire_id(10, 0),
+    };
+    let newer = LeafSpan::Period {
+        lower_date: d2,
+        upper_id: fire_id(20, 0),
+    };
+    let mut spans = [older, newer, LeafSpan::Forever];
+    spans.sort_by(|a, b| compare_leaf_span(*a, *b));
+    assert_eq!(spans, [LeafSpan::Forever, newer, older]);
+
+    let mut cutoff = TopIdCutoff::new(3);
+    cutoff.record(fire_id(15, 1));
+    cutoff.record(fire_id(16, 1));
+    assert_eq!(cutoff.cutoff_id(), None);
+    assert!(!cutoff.period_leaf_is_below_cutoff(older));
+
+    // Once 3 ids >= fire_id(10, 0) are recorded, any period leaf with
+    // upper_id <= fire_id(10, 0) is strictly older and must be skipped.
+    cutoff.record(fire_id(10, 0));
+    assert_eq!(cutoff.cutoff_id(), Some(fire_id(10, 0)));
+    assert!(cutoff.period_leaf_is_below_cutoff(older));
+    assert!(!cutoff.period_leaf_is_below_cutoff(newer));
+    assert!(!cutoff.period_leaf_is_below_cutoff(LeafSpan::Forever));
 }

@@ -3893,11 +3893,11 @@ async fn load_task_fire_metadata_in_tx(
         column(&row, &LOAD_TASK_FIRE_METADATA, "task_name").map_err(BrokerError::from)?;
     let queue_priority: i16 =
         column(&row, &LOAD_TASK_FIRE_METADATA, "queue_priority").map_err(BrokerError::from)?;
-    let task_options_bytes: Vec<u8> =
+    let task_options_bytes: &[u8] =
         column(&row, &LOAD_TASK_FIRE_METADATA, "task_options").map_err(BrokerError::from)?;
     // The registration checked the stored options; options that do not read
     // are a corrupt record, never a task without retries.
-    let max_retries = std::str::from_utf8(&task_options_bytes)
+    let max_retries = std::str::from_utf8(task_options_bytes)
         .map_err(|cause| cause.to_string())
         .and_then(|text| stored_max_retries(Some(text)).map_err(|cause| cause.to_string()))
         .map_err(|cause| {
