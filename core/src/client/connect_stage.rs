@@ -22,7 +22,7 @@
 use std::any::Any;
 use std::future::{poll_fn, Future};
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::task::Poll;
 use std::time::Duration;
 
@@ -221,6 +221,33 @@ pub(crate) struct ClientShared {
     /// Shared with the attempts of the worker of the client: their
     /// `attempt.app` calls need the client open.
     pub(crate) stage: Arc<StageCell>,
+    /// The value of [`ClientShared::detached`], after its first call.
+    detached: OnceLock<Arc<Connected>>,
+}
+
+impl ClientShared {
+    /// The shared parts of the client of `checked`, in the stage
+    /// `NotConnected`.
+    pub(crate) fn of(checked: CheckedClient) -> ClientShared {
+        ClientShared {
+            checked,
+            stage: Arc::new(StageCell::new()),
+            detached: OnceLock::new(),
+        }
+    }
+
+    /// The connected value with the app codec and no horsies connection: an
+    /// outbox call uses the caller's connection only. The first call builds
+    /// it, and every later call of the client shares it: its codec and its
+    /// name capacity come from `checked`, which never changes.
+    pub(crate) fn detached(&self) -> Arc<Connected> {
+        Arc::clone(self.detached.get_or_init(|| {
+            Arc::new(Connected::detached(
+                value_codec_of(&self.checked.config().codec),
+                name_capacity_of(self.checked.definitions()),
+            ))
+        }))
+    }
 }
 
 /// Starts the attempt of `call`, when the stage is `NotConnected`, and the
