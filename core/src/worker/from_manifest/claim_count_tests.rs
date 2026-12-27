@@ -484,6 +484,20 @@ impl OneSeat {
         }
     }
 
+    /// Sends two tasks and waits for their ends. The first send leaves the statement of its
+    /// doorbell prepared with the connection. The second one shows it: its two statements
+    /// go in one round trip. The pool gives the connection that came back last, so the next
+    /// send has the same one.
+    async fn warm_the_doorbell_statement(&self) {
+        let first = self.send_with_the_statement_for_one_item().await;
+        let _first_end = ended_run(&self.pool, first).await;
+        let before = self.pool.statements_sent();
+        let second = self.send_with_the_statement_for_one_item().await;
+        let round_trips = self.pool.statements_sent() - before;
+        assert_eq!(round_trips, 1, "the connection holds the doorbell prepared");
+        let _second_end = ended_run(&self.pool, second).await;
+    }
+
     /// The notices that the outbox holds for the doorbell of a send.
     async fn owed_doorbells_of_sends(&self) -> i64 {
         self.database
@@ -502,7 +516,8 @@ impl OneSeat {
 /// nothing (`broker::send_equivalence_tests` holds that with no worker). Here the server
 /// refuses that statement beside a live worker: the send answers as before, no doorbell
 /// rings, nothing is owed that a drain could send, and the worker claims the task at its
-/// poll.
+/// poll. The connection of the refused statement holds it prepared, as in a client that
+/// sent before.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_send_of_one_item_whose_doorbell_is_not_rung_is_claimed_at_the_poll() {
     if !OWN_PROCESS.runs_here() {
@@ -510,6 +525,7 @@ async fn a_send_of_one_item_whose_doorbell_is_not_rung_is_claimed_at_the_poll() 
     }
     let _alone = ONE_WORKER.lock().await;
     let served = OneSeat::serve(BUFFER, 0).await;
+    served.warm_the_doorbell_statement().await;
     let mut doorbells = RouteDoorbells::listen(served.database.url()).await;
     let of_a_send = SEND_DOORBELL_PAYLOAD;
 
