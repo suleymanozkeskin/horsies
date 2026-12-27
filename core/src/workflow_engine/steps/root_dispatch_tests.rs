@@ -1026,5 +1026,10 @@ async fn stage1_graph_wake_up_skips_run_input_and_schedule_subquery() {
         run_reads_with_input, 0,
         "Stage 1 run reads must omit r.input and horsies_schedule_names"
     );
+    assert_eq!(
+        runs_of(&stage1, "graph_steps_peek_open_task_attempts"),
+        0,
+        "an active Stage 1 slice with a started task step must not run PEEK_OPEN_TASK_ATTEMPTS"
+    );
     h.teardown().await;
 }

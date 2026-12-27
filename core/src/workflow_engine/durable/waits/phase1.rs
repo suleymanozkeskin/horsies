@@ -125,11 +125,18 @@ pub(in crate::workflow_engine::durable) enum OpenWaitSettled {
 
 /// The open wait of the run with its stored members.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct OpenWait {
+pub(in crate::workflow_engine::durable) struct OpenWait {
     pub(super) step_seq: i32,
     pub(super) stored: StoredMembers,
     due_at: Option<DateTime<Utc>>,
     remaining_members: Option<i32>,
+}
+
+/// The targets locked by phase 1 together with the open wait already verified
+/// under lock X of the run, so settlement does not query the open wait again.
+pub(in crate::workflow_engine::durable) struct Phase1Locked {
+    pub(in crate::workflow_engine::durable) targets: LockedTargets,
+    pub(in crate::workflow_engine::durable) open_wait: Option<OpenWait>,
 }
 
 /// The open wait for first or for all of the run `$1` of the class `$2`.
@@ -272,7 +279,7 @@ pub(in crate::workflow_engine::durable) async fn lock_open_wait_targets_in_phase
     run: WorkflowRunLocation,
     look: &EarlyLook,
     deadline: WorkDeadline,
-) -> Result<LeafAnswer<LockedTargets>, BrokerError> {
+) -> Result<LeafAnswer<Phase1Locked>, BrokerError> {
     let unlocked = match load_open_wait(tx, log, leaves, run, deadline).await {
         Ok(open) => open,
         Err(BrokerError::Statement(failure)) if is_undefined_table(&failure) => {
@@ -299,7 +306,10 @@ pub(in crate::workflow_engine::durable) async fn lock_open_wait_targets_in_phase
     lock_runs_in_key_order_in(tx, log, &locks, deadline).await?;
     let locked = load_open_wait(tx, log, leaves, run, deadline).await?;
     assert_open_wait_unchanged(run, unlocked.as_ref(), locked.as_ref());
-    Ok(LeafAnswer::Answered(targets.locked))
+    Ok(LeafAnswer::Answered(Phase1Locked {
+        targets: targets.locked,
+        open_wait: locked,
+    }))
 }
 
 /// The workflow runs that phase 1 locks for its open wait, and what that says
@@ -407,11 +417,12 @@ pub(in crate::workflow_engine::durable) async fn settle_open_wait_in_phase1(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     wait: &Phase1Wait<'_>,
+    open_wait: Option<&OpenWait>,
     steps: &mut [RecordedStepRow],
     counters: &mut Phase1Counters,
     deadline: WorkDeadline,
 ) -> Result<OpenWaitSettled, BrokerError> {
-    let Some(open) = load_open_wait(tx, log, wait.leaves, wait.run, deadline).await? else {
+    let Some(open) = open_wait else {
         return Ok(OpenWaitSettled::NoAnswerYet);
     };
     // The time of a wait on other runs answers only after a last look at them,
@@ -421,7 +432,7 @@ pub(in crate::workflow_engine::durable) async fn settle_open_wait_in_phase1(
         true => wait.look.is_taken_at_its_time(),
         false => open.due_at.is_some_and(|due| due <= wait.db_now),
     };
-    let draft = match answer_in_inbox_order(tx, log, wait, &open, steps, deadline).await? {
+    let draft = match answer_in_inbox_order(tx, log, wait, open, steps, deadline).await? {
         InboxAnswer::Answered(draft) => draft,
         InboxAnswer::NotStorable(detail) => return Ok(OpenWaitSettled::AnswerNotStorable(detail)),
         InboxAnswer::NoAnswer if time_answers => {

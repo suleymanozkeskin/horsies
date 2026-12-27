@@ -80,14 +80,8 @@ const BEGIN_OF_AN_OPEN_STEP: [&str; 2] = [
 ];
 
 /// The reads of the end hooks of a step that an earlier wake-up left open: its row has
-/// the hooks of the call that made it. A step that the call made with no hook reads
-/// none of them.
-const HOOK_READS_OF_AN_OPEN_STEP: [&str; 4] = [
-    "workflow_reads_hold_leaf",
-    "end_hooks_read_run_facts",
-    "end_hooks_read_version_hooks",
-    "durable_read_step_hook_lists",
-];
+/// the hooks of the call that made it. A step with no hook skips owner and version reads.
+const HOOK_READS_OF_AN_OPEN_STEP: [&str; 1] = ["durable_read_step_hook_lists"];
 
 /// The end of an attempt that succeeds, after its locks: one statement ends the task run
 /// and writes the outcome, the step row and the counters of the run.
@@ -104,11 +98,10 @@ const HELD_OF_A_SUCCESS: [&str; 3] = [LOCK_OF_THE_RUN, BEGIN_OF_A_NEW_STEP, END_
 
 /// The held statements of the failures of an attempt and of the next attempt of an
 /// open step, beside [`HELD_OF_A_SUCCESS`].
-const HELD_OF_FAILURES_AND_RETRIES: [&str; 5] = [
+const HELD_OF_FAILURES_AND_RETRIES: [&str; 4] = [
     "durable_inline_end_failure",
     "durable_inline_attempts_before",
     "durable_inline_set_retry_live_facts",
-    "end_hooks_read_run_facts",
     "durable_read_step_hook_lists",
 ];
 

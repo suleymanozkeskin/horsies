@@ -207,7 +207,10 @@ async fn stop_open_task_runs_in(
     task_policy: EndingTaskPolicy,
     room: &mut PhaseRoom,
 ) -> Result<DrainRest, BrokerError> {
-    let open = Box::pin(read_open_task_runs_in(tx, ctx, state)).await?;
+    let open = match state.prelocked_open_task_runs.take() {
+        Some(open) => open,
+        None => Box::pin(read_open_task_runs_in(tx, ctx, state)).await?,
+    };
     let locked: Vec<(i32, Uuid)> = open
         .not_begun
         .iter()

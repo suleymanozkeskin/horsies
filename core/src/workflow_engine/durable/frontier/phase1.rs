@@ -37,7 +37,9 @@ use crate::workflow_engine::child_cascade::{
 use crate::workflow_engine::child_failure::{
     child_ended_with_its_parent, child_run_failure_in, ChildRunFailure, EndedChild,
 };
-use crate::workflow_engine::durable::waits::{LockedTargets, OpenWaitSettled};
+use crate::workflow_engine::durable::waits::{
+    LockedTargets, OpenWait, OpenWaitSettled, Phase1Locked,
+};
 use crate::workflow_engine::slice_work::SlicePiece;
 use crate::workflow_engine::step_events::{
     record_duplicate_inbox_item_in, record_durable_step_change_in, DroppedInboxKind,
@@ -178,6 +180,7 @@ struct UnwrittenEnds {
 struct Phase1Loaded {
     state: Phase1State,
     locked_targets: LockedTargets,
+    open_wait: Option<OpenWait>,
     version_meta: VersionMeta,
     stored_value_limit: usize,
     db_now: DateTime<Utc>,
@@ -267,7 +270,13 @@ pub(super) async fn phase1_reconcile_in_tx(
     let LeafAnswer::Answered(inbox) = consume_inbox(tx, &cx, &mut loaded).await? else {
         return Ok(Phase1Result::RunAbsent);
     };
-    let settle = settle_wait(tx, &cx, &mut loaded.state, &inbox);
+    let settle = settle_wait(
+        tx,
+        &cx,
+        &mut loaded.state,
+        loaded.open_wait.as_ref(),
+        &inbox,
+    );
     let LeafAnswer::Answered(not_storable) = settle.await? else {
         return Ok(Phase1Result::RunAbsent);
     };
@@ -420,7 +429,11 @@ async fn load_phase1(
         retention_class_id: begun.retention_class_id,
     };
     let lock = lock_open_wait_targets_in_phase1(tx, log, leaves, own_location, look, deadline);
-    let LeafAnswer::Answered(locked_targets) = lock.await? else {
+    let LeafAnswer::Answered(Phase1Locked {
+        targets: locked_targets,
+        open_wait,
+    }) = lock.await?
+    else {
         return Ok(Phase1Load::Ended(Phase1Result::RunAbsent));
     };
     if !run.is_claimed_by(begun) {
@@ -454,6 +467,7 @@ async fn load_phase1(
             unwritten: UnwrittenEnds::default(),
         },
         locked_targets,
+        open_wait,
         version_meta,
         stored_value_limit,
         db_now,
@@ -1573,6 +1587,7 @@ async fn settle_wait(
     tx: &mut Transaction<'_>,
     cx: &Phase1Context<'_>,
     state: &mut Phase1State,
+    open_wait: Option<&OpenWait>,
     inbox: &WaitInbox,
 ) -> Result<LeafAnswer<Option<QuarantineDetail>>, BrokerError> {
     let own_location = WorkflowRunLocation {
@@ -1595,6 +1610,7 @@ async fn settle_wait(
             settled_items: inbox.settled,
             look: cx.look,
         },
+        open_wait,
         &mut state.steps,
         &mut wait_counters,
         cx.deadline,
