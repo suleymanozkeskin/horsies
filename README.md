@@ -60,6 +60,8 @@ paywalled recovery or retention, and no license trap.
 
 ### Execution & composition
 
+![A durable function runs a graph and waits for it, and a node of that graph runs a durable function and waits for it.](docs/assets/readme/composition.png)
+
 - **First-class background tasks:** enqueue single tasks or batches
 directly without wrapping simple work inside a workflow.
 - **Declarative workflow graphs:** declare nodes, dependencies, failure
@@ -81,6 +83,9 @@ workflows inside your own PostgreSQL transaction so business writes and
 queued work commit or roll back together; run atomic database steps
 inside PostgreSQL; or bridge a separate application database through the
 built-in outbox relay.
+
+![One transaction writes an order and starts its workflow. On COMMIT both exist. On ROLLBACK, or a crash before COMMIT, neither exists.](docs/assets/readme/transaction.png)
+
 - **Built-in coordination primitives:** idempotency keys (same key and
 input returns the same run; different input is refused as a conflict),
 per-queue and cluster concurrency caps, whole or keyed run limits,
@@ -89,6 +94,8 @@ hooks.
 
 
 ### Worker architecture & crash safety
+
+![Three isolated tasks run in three processes. One runs out of memory and is killed; the other two keep running, and a new process takes the place of the killed one.](docs/assets/readme/crash-containment.png)
 
 - **Three execution modes inside one worker, chosen per task:**
   - **Isolated child processes:** one task per child process. A segfault,
@@ -120,8 +127,12 @@ advances while its previous wake-up still runs. That covers awaited work
 and child tasks on the seat; a detached thread or subprocess that user
 code spawns and does not wait for is outside that promise.
 
+![A frozen worker wakes up after a second worker finished the retry. Its late write has token 1, the row holds token 2, and the write is refused.](docs/assets/readme/fencing.png)
+
 
 ### Contracts, failure model & verification
+
+![The reply of a send gets lost. The app gets MaybeSent with the run id, repeats the call, and PostgreSQL still holds one job.](docs/assets/readme/lost-reply.png)
 
 - **The signature is the wire contract:** input and return types are
 checked at definition, at send, at return, and on read. Wiring
@@ -153,6 +164,8 @@ Measured on PostgreSQL 18 with `fsync = on` and `synchronous_commit = on`
 (3 cores for PostgreSQL, 4 cores for workers/engine, 0 lost and 0
 duplicate executions — [full benchmark report](<!-- bench url -->)):
 
+![Durable runs per second with 8 open runs. Steps inside the function: DBOS 409 and 386, Perennial 230. Dispatched steps: Perennial 64.1, Temporal 50.0, Hatchet 14.5.](docs/assets/readme/durable-throughput.png)
+
 - **10-step inline durable workflows:** **230 runs/s** at 8 open runs
 (**4.6×** Temporal 1.33.0's 50.0 runs/s) and **264 runs/s** at 96 open
 runs (**272** at 50 seats; **4.3×–4.4×** Temporal's 61.1 runs/s even with
@@ -169,6 +182,8 @@ PostgreSQL queue on the same workload.
 - **Shared async tasks (A1, 8 × 100, 20k jobs):** **19,442 jobs/s**
 steady storing full results in PostgreSQL — faster than Huey, Taskiq,
 Celery (Redis), pgqueuer 2.0, and Procrastinate.
+
+![Jobs per second on isolated processes: Perennial 0.9.0 on PostgreSQL 6,384 on 27 December; ArdiQ on Redis 6,232, Procrastinate 2,856 and eight more on 13 November.](docs/assets/readme/queue-throughput.png)
 
 ### Operations, visibility & clients
 
