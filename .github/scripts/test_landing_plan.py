@@ -30,8 +30,11 @@ REPOSITORY = landing_plan.REPOSITORY
         (['clients/typescript/horsies/src/index.ts'], {'typescript', 'generated'}),
         (['CHANGELOG.md', 'website/src/content/docs/changelog.md'], {'generated'}),
         (['ci/quarantine.toml', 'README.md'], set[str]()),
-        (['a_new_folder/x'], {'rust', 'generated', 'python', 'typescript'}),
-        (['.github/workflows/tests.yml'], {'rust', 'generated', 'python', 'typescript'}),
+        (['webui/src/lib/http.ts'], {'webui', 'rust'}),
+        (['webui/package.json'], {'webui'}),
+        (['core/webui-dist/index.html'], {'webui', 'rust', 'generated'}),
+        (['a_new_folder/x'], {'rust', 'generated', 'python', 'typescript', 'webui'}),
+        (['.github/workflows/tests.yml'], {'rust', 'generated', 'python', 'typescript', 'webui'}),
     ],
 )
 def test_the_changed_paths_choose_the_checks(paths: list[str], checks: set[str]) -> None:
@@ -93,6 +96,20 @@ def test_a_test_file_of_the_rust_client_is_a_module_or_a_program() -> None:
     outputs = landing_plan.outputs_of({}, tests)
     assert outputs['rust_client_modules'] == 'caller_transaction_e2e::'
     assert outputs['rust_client_programs'] == '--test statement_log'
+
+
+def test_the_page_job_runs_for_the_page_and_its_committed_build_only() -> None:
+    none = landing_plan.named_tests(['none'], REPOSITORY)
+    for path, runs in [('webui/src/lib/http.ts', 'true'), ('core/webui-dist/index.html', 'true'), ('core/src/lib.rs', 'false')]:
+        assert landing_plan.outputs_of(landing_plan.checks_of([path]), none)['run_webui'] == runs, path
+
+
+def test_the_page_job_compares_the_committed_build_before_a_step_can_write_it() -> None:
+    workflow = (REPOSITORY / '.github/workflows/tests.yml').read_text(encoding='utf-8')
+    job = workflow.partition('\n  webui:\n')[2].partition('\n  scope:\n')[0]
+    assert 'run: bun run check:core-dist' in job
+    # `bun run build` writes core/webui-dist, so a comparison after it finds no difference.
+    assert 'run: bun run build' not in job
 
 
 def test_a_named_test_starts_its_job_without_a_changed_path() -> None:

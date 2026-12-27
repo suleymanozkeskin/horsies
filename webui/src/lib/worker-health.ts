@@ -9,7 +9,7 @@ import type { ChildFacts, ExecutionMode, Worker, WorkerStart } from '@/types/api
 
 export const MODE_WORDS: Record<ExecutionMode, string> = { ISOLATED: 'isolated', SHARED_ASYNC: 'async', SHARED_THREAD: 'thread' };
 
-export type HealthKind = 'late' | 'draining' | 'child' | 'seats_down';
+export type HealthKind = 'late' | 'draining' | 'child' | 'seats_down' | 'relay_polls';
 
 export interface HealthMark {
   /** Unique in the marks of one worker. */
@@ -85,7 +85,7 @@ function drainWords(requestedMs: number, { profile }: WorkerStart, nowMs: number
 }
 
 /** The marks of `worker`: its late beat, its drain, its child processes in trouble, and its
- * seats out of service. */
+ * seats out of service, and its relays that poll. */
 export function healthMarks(worker: Worker, clock: ReadClock): HealthMark[] {
   const { nowMs } = clock;
   const { liveness, snapshot, start } = worker;
@@ -107,16 +107,40 @@ export function healthMarks(worker: Worker, clock: ReadClock): HealthMark[] {
     const words = `${down.toLocaleString('en-US')} ${down === 1 ? 'seat' : 'seats'} down`;
     marks.push({ key: 'seats down', kind: 'seats_down', tone: 'warning', words, short: words, hint: 'Seats that take no work until their child process is replaced.' });
   }
+  // A stopped or dead worker has no relay: its last snapshot says what was.
+  const isUp = liveness.kind === 'live' || liveness.kind === 'draining';
+  const polled = isUp ? (snapshot?.app_databases_without_listen ?? []) : [];
+  if (polled.length > 0) {
+    marks.push({
+      key: 'relay polls',
+      kind: 'relay_polls',
+      tone: 'warning',
+      words: `relay polls: ${polled.map(({ name, since }) => `${name} for ${wholeSeconds(nowMs - instantMs(since))}`).join(', ')}`,
+      short: polled.length === 1 ? 'relay polls' : `relay polls ${polled.length}`,
+      hint: 'The relay of these app databases has no LISTEN, so it looks for held calls about every 5 seconds. While an app database does not answer, its held calls wait. The worker tries the LISTEN again.',
+    });
+  }
   return marks;
 }
+
+/** The words of each kind in a group. A kind with no words does not pass the type check. */
+const WORDS_OF_KIND: Record<HealthKind, string> = {
+  late: 'late',
+  draining: 'draining',
+  child: 'with a child in trouble',
+  seats_down: 'with seats down',
+  relay_polls: 'with a relay that polls',
+};
+
+/** Every kind with its words, in the order of the marks: from the record itself, so that no kind is left out. */
+const GROUP_WORDS = Object.entries(WORDS_OF_KIND) as [HealthKind, string][];
 
 /** The marks of a group of workers in short: `1 draining`, `2 with a child in trouble`. */
 export function groupMarks(workers: readonly Worker[], clock: ReadClock): HealthMark[] {
   const all = workers.map(worker => healthMarks(worker, clock));
-  const words: Record<HealthKind, string> = { late: 'late', draining: 'draining', child: 'with a child in trouble', seats_down: 'with seats down' };
-  return (['late', 'draining', 'child', 'seats_down'] as const).flatMap(kind => {
+  return GROUP_WORDS.flatMap(([kind, words]) => {
     const own = all.flatMap(marks => marks.find(mark => mark.kind === kind) ?? []);
-    return own.length === 0 ? [] : [{ ...own[0]!, key: kind, words: `${own.length} ${words[kind]}`, short: `${own.length} ${words[kind]}` }];
+    return own.length === 0 ? [] : [{ ...own[0]!, key: kind, words: `${own.length} ${words}`, short: `${own.length} ${words}` }];
   });
 }
 

@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { beatAgeMs, groupMarks, healthMarks, isLate, memoryText, stuckOf, wholeSeconds } from '@/lib/worker-health';
 import type { ReadClock } from '@/lib/read-clock';
 import { workerFacts } from '@/test/server-views';
-import type { ChildFacts, Worker, WorkerLiveness, WorkerSnapshot } from '@/types/api';
+import type { AppDatabaseWithoutListen, ChildFacts, Worker, WorkerLiveness, WorkerSnapshot } from '@/types/api';
 
 const NOW_MS = Date.parse('2026-12-23T10:01:00Z');
 /** An answer that the page has just got. */
@@ -13,11 +13,14 @@ const serving: ChildFacts = { pid: 11, execution: 'SHARED_ASYNC', state: 'SERVIN
 const stuck: ChildFacts = { ...serving, pid: 12, state: 'DRAINING', stuck: 1, drain: { kind: 'running', started_at: '2026-12-23T10:00:00Z', deadline: '2026-12-23T10:01:25Z' } };
 const closing: ChildFacts = { ...serving, pid: 13, execution: 'ISOLATED', state: 'CLOSING' };
 
+const BILLING: AppDatabaseWithoutListen = { name: 'billing', since: '2026-12-23T09:58:55Z' };
+const CRM: AppDatabaseWithoutListen = { name: 'crm', since: '2026-12-23T10:00:50Z' };
+
 const worker = (children: ChildFacts[], changes: { beatAt?: string; liveness?: WorkerLiveness; snapshot?: Partial<WorkerSnapshot>; down?: number } = {}): Worker => ({
   ...base,
   last_beat_at: changes.beatAt ?? '2026-12-23T10:00:55Z',
   liveness: changes.liveness ?? { kind: 'live' },
-  snapshot: { ...base.snapshot!, children, ...changes.snapshot, seats: { ...base.snapshot!.seats, down: changes.down ?? 0 } },
+  snapshot: { ...base.snapshot!, children, app_databases_without_listen: [], ...changes.snapshot, seats: { ...base.snapshot!.seats, down: changes.down ?? 0 } },
 });
 
 describe('the marks of a worker', () => {
@@ -36,6 +39,24 @@ describe('the marks of a worker', () => {
       ['warning', '20 seats down'],
     ]);
     expect(new Set(marks.map(({ key }) => key)).size).toBe(marks.length);
+  });
+
+  it('name the app databases whose relay polls, and say what happens to the held calls', () => {
+    const one = healthMarks(worker([], { snapshot: { app_databases_without_listen: [BILLING] } }), NOW);
+    expect(one.map(({ tone, words, short }) => [tone, words, short])).toEqual([['warning', 'relay polls: billing for 2m 5s', 'relay polls']]);
+    const two = healthMarks(worker([], { snapshot: { app_databases_without_listen: [BILLING, CRM] } }), NOW);
+    expect(two.map(({ words, short }) => [words, short])).toEqual([['relay polls: billing for 2m 5s, crm for 10s', 'relay polls 2']]);
+    expect(two[0]!.hint).toContain('While an app database does not answer, its held calls wait.');
+  });
+
+  it('name no relay of a worker that has ended', () => {
+    const polls = { snapshot: { app_databases_without_listen: [BILLING] } };
+    const ended: WorkerLiveness[] = [{ kind: 'stopped', stopped_at: '2026-12-23T10:00:58Z' }, { kind: 'dead', dead_at: '2026-12-23T10:00:58Z' }];
+    for (const liveness of ended) {
+      expect(healthMarks(worker([], { ...polls, liveness }), NOW)).toEqual([]);
+    }
+    const draining: WorkerLiveness = { kind: 'draining', requested_at: '2026-12-23T10:00:58Z' };
+    expect(healthMarks(worker([], { ...polls, liveness: draining }), NOW).map(({ kind }) => kind)).toEqual(['draining', 'relay_polls']);
   });
 
   it('say when a worker with a late beat is declared dead', () => {
@@ -57,6 +78,8 @@ describe('the marks of a worker', () => {
   it('are counted once for each worker of a group', () => {
     const group = [worker([stuck, { ...stuck, pid: 14 }]), worker([serving]), worker([], { liveness: { kind: 'draining', requested_at: '2026-12-23T10:00:20Z' } })];
     expect(groupMarks(group, NOW).map(({ words }) => words)).toEqual(['1 draining', '1 with a child in trouble']);
+    const polling = worker([], { snapshot: { app_databases_without_listen: [BILLING, CRM] } });
+    expect(groupMarks([polling, polling, worker([])], NOW).map(({ words }) => words)).toEqual(['2 with a relay that polls']);
   });
 });
 
