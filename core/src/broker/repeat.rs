@@ -162,14 +162,6 @@ fn append_base64url_nopad_parts(out: &mut Vec<u8>, parts: &[&[u8]]) {
     }
 }
 
-#[cfg(test)]
-fn encode_base64url_nopad(input: &[u8]) -> String {
-    let mut out = Vec::with_capacity(b64url_encoded_len(input.len()));
-    append_base64url_nopad_parts(&mut out, &[input]);
-    // Every pushed byte is guaranteed ASCII from B64URL_ALPHABET.
-    String::from_utf8(out).unwrap_or_default()
-}
-
 fn decode_b64url_char(byte: u8) -> Option<u8> {
     match byte {
         b'A'..=b'Z' => Some(byte - b'A'),
@@ -4116,6 +4108,14 @@ async fn classify_absent_workflow_batch_ranges(
 pub use first_copy::UnsettledFirstCopy;
 
 mod first_copy;
+
+#[cfg(test)]
+fn encode_base64url_nopad(input: &[u8]) -> String {
+    let mut out = Vec::with_capacity(b64url_encoded_len(input.len()));
+    append_base64url_nopad_parts(&mut out, &[input]);
+    // Every pushed byte is guaranteed ASCII from B64URL_ALPHABET.
+    String::from_utf8(out).unwrap_or_default()
+}
 
 #[cfg(test)]
 mod batch_record_tests;
