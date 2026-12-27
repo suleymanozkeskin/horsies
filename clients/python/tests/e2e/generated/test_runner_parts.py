@@ -26,7 +26,7 @@ from tests.e2e.generated.listing import listing
 from tests.e2e.generated.live_pins import LivePinsError, read_pinned_seeds
 from tests.e2e.generated.moves import case_size
 from tests.e2e.generated.runner import KnownFindings, NewFindings, classify
-from tests.e2e.generated.selection import CorpusItem, FileItem, RepeatItem, SeedItem, item_id, select_items
+from tests.e2e.generated.selection import CorpusItem, FileItem, RepeatItem, SeedItem, ids_of_shard, item_id, select_items
 from tests.e2e.generated.shrink import Shrunk
 from tests.e2e.generated.signature import Signature, difference_path, signature_of, subject_kind_of
 from tests.e2e.generated.sets import (
@@ -125,6 +125,14 @@ def test_a_fresh_count_above_the_day_block_is_refused(tmp_path: pathlib.Path) ->
     )
     with pytest.raises(SetsFileError, match='seed block'):
         load_sets(path)
+
+
+def test_the_shards_of_the_test_ids_run_each_test_once_in_any_order_of_collection() -> None:
+    ids = [f'test_a.py::test_case[seed-{seed}]' for seed in range(23)]
+    # Each process of a run collects for itself, so the orders can differ.
+    chosen = [ids_of_shard(ids if index % 2 else ids[::-1], Shard(index, 4)) for index in range(4)]
+    assert sorted(test_id for shard in chosen for test_id in shard) == sorted(ids)
+    assert {len(shard) for shard in chosen} == {5, 6}
 
 
 def test_shards_partition_the_items_and_a_bad_shard_text_is_refused() -> None:
