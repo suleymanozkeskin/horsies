@@ -220,6 +220,7 @@ pub async fn run_first_program(database_url: &str) -> Result<(), Box<dyn std::er
 | `WaitError::Failed(error)`, `StepError::Failed(error)` | A run or step ended with that declared error. It comes as itself. |
 | `NotCompleted { reason, .. }` | A run or step ended with no value and no declared error: `BuiltInFailure`, `FailedOutcomeReturned` (a body returned a failed outcome), `Cancelled`, `DeadlinePassed`, `NodeSkipped`, `EndJoinNotMet` or `ChildStepKeptRunning`. `NotCompleted` is `#[non_exhaustive]`: a pattern on it ends with `..`. |
 | `WaitAnswer::StillOpen(open)` | `max_wait` passed, the run is open. |
+| `AlreadySent(already)`, `AlreadyStarted(already)`, `AlreadyRerun(already)` | A keyed call named the run of an earlier, equal call: `already.run`. This call wrote nothing. |
 | `KeyConflict(conflict)` | A keyed call named a run of another request. |
 | `Err(reason)` of a read or a wait | The call gave no answer (`WaitError::NotRead`, or the reason set of the read). |
 
