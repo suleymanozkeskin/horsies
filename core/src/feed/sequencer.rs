@@ -155,20 +155,15 @@ static SEQUENCE: TypedStatement = TypedStatement::new(
 
 static RING_DOORBELL: TypedStatement = TypedStatement::new(
     "feed_sequencer_ring_doorbell",
-    "SELECT horsies.horsies_owe_notice( \
-         $1, \
-         (SELECT (next_position - 1)::text FROM horsies.horsies_feed_counter))",
+    "WITH pos AS ( \
+         SELECT coalesce((SELECT next_position - 1 FROM horsies.horsies_feed_counter), 0) AS last \
+     ) \
+     SELECT pos.last, horsies.horsies_owe_notice($1, pos.last::text) FROM pos",
     &[ParameterType::Text],
 );
 
-static READ_LAST_POSITION: TypedStatement = TypedStatement::new(
-    "feed_sequencer_read_last_position",
-    "SELECT coalesce((SELECT next_position - 1 FROM horsies.horsies_feed_counter), 0) AS last",
-    &[],
-);
-
 /// Owes the doorbell notice of a pass that moved groups, and reads the last
-/// position of the feed, in the transaction of the pass.
+/// position of the feed, in one SQL statement inside the transaction of the pass.
 ///
 /// Errors: [`SequencerError`]; the transaction stays open for its caller to
 /// roll back.
@@ -177,7 +172,7 @@ async fn ring_and_read_last(
     log: StatementLog,
     deadline: WorkDeadline,
 ) -> Result<i64, SequencerError> {
-    let _owed = query_in(
+    let rows = query_in(
         transaction,
         log,
         &RING_DOORBELL.bind().value(&FEED_DOORBELL_CHANNEL).finish(),
@@ -185,17 +180,9 @@ async fn ring_and_read_last(
     )
     .await
     .map_err(SequencerError::NotCommitted)?;
-    let rows = query_in(
-        transaction,
-        log,
-        &READ_LAST_POSITION.bind().finish(),
-        deadline,
-    )
-    .await
-    .map_err(SequencerError::NotCommitted)?;
     Ok(column(
-        &one_row(rows, &READ_LAST_POSITION)?,
-        &READ_LAST_POSITION,
+        &one_row(rows, &RING_DOORBELL)?,
+        &RING_DOORBELL,
         "last",
     )?)
 }

@@ -226,6 +226,8 @@ pub enum DeployCode {
     DatabasePasswordMissing,
     /// The client could not complete the login exchange the server asked for. The detail names what to check.
     DatabaseAuthenticationFailedInClient,
+    /// A required partition of a live run's window is missing and partition maintenance does not cover that window.
+    DatabasePartitionMissing,
 }
 
 /// The causes of an [`InvalidCall`]: a value refused at the boundary. Nothing was written.
@@ -640,6 +642,8 @@ domain_reasons! {
     RunNotFound {} => Never;
     /// The run's id range was dropped by retention: if the run existed, its record is gone.
     RunDroppedByRetention {} => Never;
+    /// Something other than retention dropped the partition of the run; if the run existed, its record is gone.
+    RunDroppedOutsideRetention {} => Never;
     /// The run has ended. The one name for an ended run, for commands and signals alike. Commands are refused also
     /// when the run ended in the state that the command asks for.
     RunAlreadyEnded { end: RunEndKind, ended_at: Timestamp } => Never;

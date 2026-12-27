@@ -49,7 +49,7 @@ use crate::refusal::convert::stored_code::{stored_refusal_code_of, StoredRefusal
 use crate::refusal::convert::RefusalOf;
 use crate::worker::executor::protocol::WakeUpPhase;
 use crate::workflow_engine::durable::frontier::{DurableContext, StopCheck};
-use crate::workflow_engine::durable::replay::{compute_durable_input_digest, ReplayDecision};
+use crate::workflow_engine::durable::replay::ReplayDecision;
 use crate::workflow_engine::durable::{DeferredCallCause, DurableBodyError, DurableStepKind};
 use crate::workflow_engine::engine_clock::read_clock_and_stored_value_limit_in;
 use crate::workflow_engine::quarantine::{DetailTarget, QuarantineDetail, SentCall, StepCallKind};
@@ -273,27 +273,50 @@ pub(super) fn start_digest(item: &WorkflowStartItem) -> Uuid {
     )
 }
 
+/// Domain prefix matching [`crate::workflow_engine::durable::replay::compute_durable_input_digest`].
+const DURABLE_INPUT_DIGEST_DOMAIN: &[u8] = b"horsies:0.9:durable_input:v1";
+
 /// The digest of a recorded call to `name`. A call with no key has its own
 /// mark, and the length of a key stands before its text, so no key and input
-/// read as another key and input.
+/// read as another key and input. Streams directly into SHA-256 without
+/// copying `plain_input` into a temporary buffer.
 fn keyed_digest(
     kind: DurableStepKind,
     name: &str,
     plain_input: &[u8],
     once: Option<&SendOnce>,
 ) -> Uuid {
-    let mut bytes = Vec::with_capacity(plain_input.len());
+    use sha2::{Digest, Sha256};
+
+    let payload_len = match once {
+        Some(once) => 1usize
+            .saturating_add(8)
+            .saturating_add(once.key.len())
+            .saturating_add(plain_input.len()),
+        None => 1usize.saturating_add(plain_input.len()),
+    };
+    let mut hasher = Sha256::new();
+    hasher.update(DURABLE_INPUT_DIGEST_DOMAIN);
+    hasher.update(kind.to_db_code().to_be_bytes());
+    let id_len = u32::try_from(name.len()).unwrap_or(u32::MAX);
+    hasher.update(id_len.to_be_bytes());
+    hasher.update(name.as_bytes());
+    let val_len = u64::try_from(payload_len).unwrap_or(u64::MAX);
+    hasher.update(val_len.to_be_bytes());
     match once {
         Some(once) => {
-            bytes.push(1);
+            hasher.update([1_u8]);
             let key_length = u64::try_from(once.key.len()).unwrap_or(u64::MAX);
-            bytes.extend_from_slice(&key_length.to_be_bytes());
-            bytes.extend_from_slice(once.key.as_bytes());
+            hasher.update(key_length.to_be_bytes());
+            hasher.update(once.key.as_bytes());
         }
-        None => bytes.push(0),
+        None => hasher.update([0_u8]),
     }
-    bytes.extend_from_slice(plain_input);
-    compute_durable_input_digest(kind, name, &bytes)
+    hasher.update(plain_input);
+    let hash = hasher.finalize();
+    let mut bytes = [0_u8; 16];
+    bytes.copy_from_slice(&hash[..16]);
+    Uuid::from_bytes(bytes)
 }
 
 /// The end of a call that meets a deployment cause: no step is written. A
@@ -1038,6 +1061,50 @@ mod tests {
             start_digest(&keyed("a", b"b1")),
             start_digest(&keyed("ab", b"1")),
             "the key and the input do not run together"
+        );
+    }
+
+    #[test]
+    fn wf05_keyed_digest_streams_with_zero_heap_allocs_and_matches_buffered_digest() {
+        use crate::test_support::allocator::alloc_count_of_this_thread;
+        use crate::workflow_engine::durable::replay::compute_durable_input_digest;
+
+        let plain_input = vec![b'z'; 131_072];
+        let once = SendOnce::new("idempotency-key-42", 60).expect("key");
+
+        let mut expected_buf = Vec::with_capacity(1 + 8 + once.key.len() + plain_input.len());
+        expected_buf.push(1);
+        expected_buf.extend_from_slice(&(once.key.len() as u64).to_be_bytes());
+        expected_buf.extend_from_slice(once.key.as_bytes());
+        expected_buf.extend_from_slice(&plain_input);
+        let expected_keyed =
+            compute_durable_input_digest(DurableStepKind::Send, "orders.task", &expected_buf);
+
+        let mut expected_unkeyed_buf = Vec::with_capacity(1 + plain_input.len());
+        expected_unkeyed_buf.push(0);
+        expected_unkeyed_buf.extend_from_slice(&plain_input);
+        let expected_unkeyed = compute_durable_input_digest(
+            DurableStepKind::Start,
+            "orders.flow",
+            &expected_unkeyed_buf,
+        );
+
+        let before = alloc_count_of_this_thread();
+        let actual_keyed = keyed_digest(
+            DurableStepKind::Send,
+            "orders.task",
+            &plain_input,
+            Some(&once),
+        );
+        let actual_unkeyed =
+            keyed_digest(DurableStepKind::Start, "orders.flow", &plain_input, None);
+        let allocs = alloc_count_of_this_thread() - before;
+
+        assert_eq!(actual_keyed, expected_keyed);
+        assert_eq!(actual_unkeyed, expected_unkeyed);
+        assert_eq!(
+            allocs, 0,
+            "WF-05: streaming keyed_digest on 128 KiB input must make 0 heap allocs, got {allocs}"
         );
     }
 }

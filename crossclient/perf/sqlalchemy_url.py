@@ -8,26 +8,20 @@ from __future__ import annotations
 
 from typing import Final
 
-from horsies.core.types.result import Err, Ok
-from horsies.core.utils.url import check_database_url_scheme
-
 _SQLALCHEMY_SCHEME: Final = 'postgresql+psycopg'
+_ACCEPTED_SCHEMES: Final = ('postgresql', 'postgres')
 
 
 def sqlalchemy_url(url: str) -> str:
     """The SQLAlchemy URL that opens ``url`` with psycopg 3: the scheme
     becomes ``postgresql+psycopg`` and the rest is kept as it is.
 
-    ``url`` is a URL that ``check_database_url_scheme`` accepts, as
-    ``PostgresConfig`` holds it. Any other URL is a defect of the caller:
-    ``AssertionError``.
+    ``url`` uses ``postgresql://`` or ``postgres://``, as ``Database`` accepts
+    it. Any other URL is a defect of the caller: ``AssertionError``.
     """
-    match check_database_url_scheme(url):
-        case Ok():
-            _, _, rest = url.partition('://')
-            return f'{_SQLALCHEMY_SCHEME}://{rest}'
-        case Err(refusal):
-            raise AssertionError(
-                f'sqlalchemy_url got a database URL that the config check '
-                f'refuses: {refusal!r}'
-            )
+    scheme, separator, rest = url.partition('://')
+    if not separator or scheme not in _ACCEPTED_SCHEMES or not rest:
+        raise AssertionError(
+            f'sqlalchemy_url got a database URL that Database refuses: {url!r}'
+        )
+    return f'{_SQLALCHEMY_SCHEME}://{rest}'

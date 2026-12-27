@@ -1,17 +1,17 @@
 use chrono::{DateTime, Datelike, NaiveDate, NaiveTime, TimeZone, Timelike, Utc};
 use chrono_tz::Tz;
-use std::collections::HashSet;
 
 use crate::catalog::InvalidCallCode;
 use crate::check::CheckProblemCode;
-use crate::core::config::schedule::{
-    expand_enum_field, expand_numeric_field, signed_domain, CRON_DAY_OF_MONTH, CRON_HOUR,
-    CRON_MINUTE, CRON_MONTH_FIRST, CRON_MONTH_LAST, CRON_WEEKDAY_FIRST, CRON_WEEKDAY_LAST,
-};
 use crate::core::config::schedule::{parse_interval_text, IntervalTextRefused};
+use crate::core::config::schedule::{
+    signed_domain, CRON_DAY_OF_MONTH, CRON_HOUR, CRON_MINUTE, CRON_MONTH_FIRST, CRON_MONTH_LAST,
+    CRON_WEEKDAY_FIRST, CRON_WEEKDAY_LAST,
+};
 use crate::core::config::{
-    CronEnumTerm, CronNumericTerm, CronSchedule, DailySchedule, DaySelector, HourlySchedule,
-    IntervalSchedule, Month, MonthlySchedule, SchedulePattern, Weekday, WeeklySchedule,
+    CronEnumTerm, CronNumericTerm, CronOrdinal, CronSchedule, DailySchedule, DaySelector,
+    HourlySchedule, IntervalSchedule, Month, MonthlySchedule, SchedulePattern, Weekday,
+    WeeklySchedule,
 };
 use crate::core::defaults::{DEFINITION_NAME_MAX_BYTES, FIRE_TIMES_READ_MAXIMUM};
 use crate::manifest_schema::IntBound;
@@ -1065,70 +1065,162 @@ fn try_monthly_candidate(
     tz.from_local_datetime(&datetime).earliest()
 }
 
-/// Expand numeric terms over the whole domain of `field`. Pure.
-fn expand_cron_numeric(terms: &[CronNumericTerm], field: IntBound) -> HashSet<i64> {
+/// Expand numeric cron terms over `field`'s domain directly into a 64-bit
+/// bitmask (bits `0..=63`, zero heap allocations). Pure.
+fn expand_cron_numeric_mask(terms: &[CronNumericTerm], field: IntBound) -> u64 {
     let (lo, hi) = signed_domain(field);
-    expand_numeric_field(terms, lo, hi)
+    let mut mask = 0_u64;
+    for term in terms {
+        match term {
+            CronNumericTerm::Every => {
+                for value in lo..=hi {
+                    mask |= 1_u64 << (value as u32);
+                }
+            }
+            CronNumericTerm::Step { step } => {
+                let step = (*step as i64).max(1);
+                let mut value = lo;
+                while value <= hi {
+                    mask |= 1_u64 << (value as u32);
+                    value += step;
+                }
+            }
+            CronNumericTerm::Values { values } => {
+                for &value in values {
+                    if value >= lo && value <= hi {
+                        mask |= 1_u64 << (value as u32);
+                    }
+                }
+            }
+            CronNumericTerm::Range { start, end, step } => {
+                let step = (*step as i64).max(1);
+                let mut value = *start;
+                while value <= *end {
+                    if value >= lo && value <= hi {
+                        mask |= 1_u64 << (value as u32);
+                    }
+                    value += step;
+                }
+            }
+        }
+    }
+    mask
 }
 
-/// Build a per-date predicate from a [`DaySelector`].
-///
-/// Term sets are expanded once here (not per candidate day). Weekday ordinals
-/// use Sunday=0..Saturday=6 (`num_days_from_sunday`), matching the model
-/// layer's `CronOrdinal`; day-of-month uses the calendar day.
-fn build_day_matcher(day: &DaySelector) -> Box<dyn Fn(NaiveDate) -> bool> {
-    match day {
-        DaySelector::EveryDay => Box::new(|_| true),
-        DaySelector::ByMonthDay { day_of_month } => {
-            let dom = expand_cron_numeric(day_of_month, CRON_DAY_OF_MONTH);
-            Box::new(move |date| dom.contains(&(date.day() as i64)))
+/// Expand enum cron terms over `[lo, hi]` directly into a 64-bit bitmask
+/// (zero heap allocations). Pure.
+fn expand_cron_enum_mask<T: CronOrdinal>(terms: &[CronEnumTerm<T>], lo: i64, hi: i64) -> u64 {
+    let mut mask = 0_u64;
+    for term in terms {
+        match term {
+            CronEnumTerm::Every => {
+                for value in lo..=hi {
+                    mask |= 1_u64 << (value as u32);
+                }
+            }
+            CronEnumTerm::EnumStep { step } => {
+                let step = (*step as i64).max(1);
+                let mut value = lo;
+                while value <= hi {
+                    mask |= 1_u64 << (value as u32);
+                    value += step;
+                }
+            }
+            CronEnumTerm::EnumValues { values } => {
+                for value in values {
+                    mask |= 1_u64 << (value.cron_ordinal() as u32);
+                }
+            }
+            CronEnumTerm::EnumRange { start, end, step } => {
+                let step = (*step as i64).max(1);
+                let mut value = start.cron_ordinal();
+                let end = end.ordinal_as_range_end(*start);
+                while value <= end {
+                    mask |= 1_u64 << (T::domain_ordinal(value) as u32);
+                    value += step;
+                }
+            }
         }
-        DaySelector::ByWeekday { day_of_week } => {
-            let dow = expand_enum_field(day_of_week, CRON_WEEKDAY_FIRST, CRON_WEEKDAY_LAST);
-            Box::new(move |date| dow.contains(&(date.weekday().num_days_from_sunday() as i64)))
+    }
+    mask
+}
+
+/// Stack-backed per-date predicate built from a [`DaySelector`] with zero heap
+/// allocations. Weekday ordinals use Sunday=0..Saturday=6 (`num_days_from_sunday`);
+/// day-of-month uses calendar day `1..=31`.
+#[derive(Clone, Copy)]
+enum CronDayMatcher {
+    EveryDay,
+    ByMonthDay(u32),
+    ByWeekday(u8),
+    EitherDay { dom: u32, dow: u8 },
+    BothDays { dom: u32, dow: u8 },
+}
+
+impl CronDayMatcher {
+    fn of(day: &DaySelector) -> Self {
+        match day {
+            DaySelector::EveryDay => Self::EveryDay,
+            DaySelector::ByMonthDay { day_of_month } => {
+                Self::ByMonthDay(expand_cron_numeric_mask(day_of_month, CRON_DAY_OF_MONTH) as u32)
+            }
+            DaySelector::ByWeekday { day_of_week } => Self::ByWeekday(expand_cron_enum_mask(
+                day_of_week,
+                CRON_WEEKDAY_FIRST,
+                CRON_WEEKDAY_LAST,
+            ) as u8),
+            DaySelector::EitherDay {
+                day_of_month,
+                day_of_week,
+            } => Self::EitherDay {
+                dom: expand_cron_numeric_mask(day_of_month, CRON_DAY_OF_MONTH) as u32,
+                dow: expand_cron_enum_mask(day_of_week, CRON_WEEKDAY_FIRST, CRON_WEEKDAY_LAST)
+                    as u8,
+            },
+            DaySelector::BothDays {
+                day_of_month,
+                day_of_week,
+            } => Self::BothDays {
+                dom: expand_cron_numeric_mask(day_of_month, CRON_DAY_OF_MONTH) as u32,
+                dow: expand_cron_enum_mask(day_of_week, CRON_WEEKDAY_FIRST, CRON_WEEKDAY_LAST)
+                    as u8,
+            },
         }
-        DaySelector::EitherDay {
-            day_of_month,
-            day_of_week,
-        } => {
-            let dom = expand_cron_numeric(day_of_month, CRON_DAY_OF_MONTH);
-            let dow = expand_enum_field(day_of_week, CRON_WEEKDAY_FIRST, CRON_WEEKDAY_LAST);
-            Box::new(move |date| {
-                dom.contains(&(date.day() as i64))
-                    || dow.contains(&(date.weekday().num_days_from_sunday() as i64))
-            })
-        }
-        DaySelector::BothDays {
-            day_of_month,
-            day_of_week,
-        } => {
-            let dom = expand_cron_numeric(day_of_month, CRON_DAY_OF_MONTH);
-            let dow = expand_enum_field(day_of_week, CRON_WEEKDAY_FIRST, CRON_WEEKDAY_LAST);
-            Box::new(move |date| {
-                dom.contains(&(date.day() as i64))
-                    && dow.contains(&(date.weekday().num_days_from_sunday() as i64))
-            })
+    }
+
+    fn matches(self, date: NaiveDate) -> bool {
+        let dom_bit = 1_u32 << date.day();
+        let dow_bit = 1_u8 << date.weekday().num_days_from_sunday();
+        match self {
+            Self::EveryDay => true,
+            Self::ByMonthDay(dom) => (dom & dom_bit) != 0,
+            Self::ByWeekday(dow) => (dow & dow_bit) != 0,
+            Self::EitherDay { dom, dow } => (dom & dom_bit) != 0 || (dow & dow_bit) != 0,
+            Self::BothDays { dom, dow } => (dom & dom_bit) != 0 && (dow & dow_bit) != 0,
         }
     }
 }
 
-/// The fields of a cron pattern, expanded over their domains.
+/// The fields of a cron pattern, expanded over their domains as compact
+/// bitmasks (24 bytes, `Copy`, zero heap allocations).
+#[derive(Clone, Copy)]
 struct CronFields {
-    /// Ascending.
-    minutes: Vec<u32>,
-    /// Ascending.
-    hours: Vec<u32>,
-    months: HashSet<i64>,
-    day_matches: Box<dyn Fn(NaiveDate) -> bool>,
+    /// Bit `m` (`0..=59`) is set when minute `m` matches.
+    minutes: u64,
+    /// Bit `h` (`0..=23`) is set when hour `h` matches.
+    hours: u32,
+    /// Bit `mo` (`1..=12`) is set when month `mo` matches.
+    months: u16,
+    day: CronDayMatcher,
 }
 
 impl CronFields {
     fn of(cron: &CronSchedule) -> Self {
         Self {
-            minutes: ascending(expand_cron_numeric(&cron.minute, CRON_MINUTE)),
-            hours: ascending(expand_cron_numeric(&cron.hour, CRON_HOUR)),
-            months: expand_enum_field(&cron.month, CRON_MONTH_FIRST, CRON_MONTH_LAST),
-            day_matches: build_day_matcher(&cron.day),
+            minutes: expand_cron_numeric_mask(&cron.minute, CRON_MINUTE),
+            hours: expand_cron_numeric_mask(&cron.hour, CRON_HOUR) as u32,
+            months: expand_cron_enum_mask(&cron.month, CRON_MONTH_FIRST, CRON_MONTH_LAST) as u16,
+            day: CronDayMatcher::of(&cron.day),
         }
     }
 
@@ -1141,7 +1233,7 @@ impl CronFields {
         let first_date = local.date_naive();
         for day_offset in 0..MAX_CRON_SCAN_DAYS {
             let date = first_date + chrono::Duration::days(day_offset);
-            if !self.months.contains(&i64::from(date.month())) || !(self.day_matches)(date) {
+            if (self.months & (1_u16 << date.month())) == 0 || !self.day.matches(date) {
                 continue;
             }
             // On the day of `local`, a wall-clock time before that of `local`
@@ -1167,12 +1259,15 @@ impl CronFields {
         tz: Tz,
     ) -> Option<DateTime<Tz>> {
         let (from_hour, from_minute) = from;
-        for &hour in self.hours.iter().filter(|hour| **hour >= from_hour) {
-            for &minute in self
-                .minutes
-                .iter()
-                .filter(|minute| hour > from_hour || **minute >= from_minute)
-            {
+        let mut remaining_hours = self.hours & (!0_u32 << from_hour);
+        while remaining_hours != 0 {
+            let hour = remaining_hours.trailing_zeros();
+            remaining_hours &= remaining_hours - 1;
+            let min_start = if hour > from_hour { 0 } else { from_minute };
+            let mut remaining_minutes = self.minutes & (!0_u64 << min_start);
+            while remaining_minutes != 0 {
+                let minute = remaining_minutes.trailing_zeros();
+                remaining_minutes &= remaining_minutes - 1;
                 let candidate = date
                     .and_hms_opt(hour, minute, 0)
                     .and_then(|naive| tz.from_local_datetime(&naive).earliest())
@@ -1184,22 +1279,6 @@ impl CronFields {
         }
         None
     }
-}
-
-/// The values of a cron field in ascending order.
-///
-/// Panics on a value below zero: the domain of each numeric field starts at
-/// zero or above, and the expansion keeps values of the domain only.
-fn ascending(values: HashSet<i64>) -> Vec<u32> {
-    let mut ascending: Vec<u32> = values
-        .into_iter()
-        .map(|value| {
-            u32::try_from(value)
-                .unwrap_or_else(|_| panic!("a cron field holds {value}, outside its domain"))
-        })
-        .collect();
-    ascending.sort_unstable();
-    ascending
 }
 
 /// Determine whether a schedule should fire at the given check time.
@@ -2077,13 +2156,19 @@ mod tests {
         let first_date = after.with_timezone(&tz).date_naive();
         for day_offset in 0..366 {
             let date = first_date + chrono::Duration::days(day_offset);
-            if !fields.months.contains(&i64::from(date.month())) || !(fields.day_matches)(date) {
+            if (fields.months & (1_u16 << date.month())) == 0 || !fields.day.matches(date) {
                 continue;
             }
-            for hour in &fields.hours {
-                for minute in &fields.minutes {
+            let mut remaining_hours = fields.hours;
+            while remaining_hours != 0 {
+                let hour = remaining_hours.trailing_zeros();
+                remaining_hours &= remaining_hours - 1;
+                let mut remaining_minutes = fields.minutes;
+                while remaining_minutes != 0 {
+                    let minute = remaining_minutes.trailing_zeros();
+                    remaining_minutes &= remaining_minutes - 1;
                     let instant = date
-                        .and_hms_opt(*hour, *minute, 0)
+                        .and_hms_opt(hour, minute, 0)
                         .and_then(|naive| tz.from_local_datetime(&naive).earliest())
                         .map(|instant| instant.with_timezone(&Utc))
                         .filter(|instant| *instant > after);
@@ -2176,6 +2261,35 @@ mod tests {
         assert_eq!(
             FireTimesError::AnchorOutOfRange { anchor: end, start }.invalid_call_code(),
             InvalidCallCode::DurationOutOfRange
+        );
+    }
+
+    /// BR-04 exact-count test: `CronFields` stores all 5 cron fields in 24-byte
+    /// `Copy` bitmasks and evaluates 100 cron patterns with 0 heap allocations.
+    #[test]
+    fn br04_cron_fields_bitmasks_evaluate_100_times_with_zero_heap_allocs() {
+        use crate::test_support::allocator::alloc_count_of_this_thread;
+
+        assert!(std::mem::size_of::<CronFields>() <= 24);
+        let SchedulePattern::Cron(cron) =
+            parse_schedule_pattern("*/15 9-17 1,15 1-12 1-5").expect("valid cron")
+        else {
+            panic!("expected cron pattern");
+        };
+        let tz: Tz = "Europe/Berlin".parse().expect("valid timezone");
+        let start = utc(2026, 3, 1, 8, 30, 0).with_timezone(&tz);
+
+        let before = alloc_count_of_this_thread();
+        let mut cur = start;
+        for _ in 0..100 {
+            let fields = CronFields::of(&cron);
+            let next = fields.next_after(cur, tz).expect("next fire");
+            cur = next.with_timezone(&tz);
+        }
+        let allocs = alloc_count_of_this_thread() - before;
+        assert_eq!(
+            allocs, 0,
+            "100 CronFields::of + next_after evaluations must make 0 heap allocs (was 600-700), got {allocs}"
         );
     }
 }

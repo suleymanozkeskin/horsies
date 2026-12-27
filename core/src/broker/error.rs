@@ -12,6 +12,7 @@ use crate::core::config::RetentionClassKeyRefused;
 use crate::core::history::enqueue::{EnqueuePreparationError, SendPart};
 use crate::core::history::errors::HistoryError;
 use crate::core::history::identity::fingerprint::FingerprintError;
+use crate::core::value_codec::ValueCodecError;
 use crate::db::{StatementFailure, Transience};
 
 /// Why the core refused a send before any statement (Python's
@@ -224,6 +225,13 @@ pub enum BrokerError {
     #[error("{0}")]
     RowDecode(#[from] RowDecodeError),
 
+    /// The value codec of the app failed on the value that ends a workflow run:
+    /// its output, or the data of its error. Nothing was written, and the run is
+    /// open. Retryable: the codec does not say whether its cause can clear (a key
+    /// service that is away) or stays.
+    #[error("the end of the workflow run is not stored: {0}")]
+    EndNotEncoded(ValueCodecError),
+
     /// The client did not run the operation: the core's process runtime
     /// refused it. Nothing ran. Retryable when the OS refused the runtime's
     /// threads (a later use starts the runtime again); a fork of the
@@ -271,6 +279,7 @@ impl BrokerError {
             | Self::EndingCauseMissing { .. }
             | Self::PoolSettings(_)
             | Self::RowDecode(_)
+            | Self::EndNotEncoded(_)
             | Self::ProcessRuntime(_) => false,
         }
     }
@@ -279,13 +288,13 @@ impl BrokerError {
     ///
     /// Retryable: `Statement` when its cause is transient (see
     /// [`is_retryable_statement_failure`]), `ConnectionFailed`,
-    /// `ListenerClosed`, and `ProcessRuntime` and `InstallLock`
+    /// `ListenerClosed`, `EndNotEncoded`, and `ProcessRuntime` and `InstallLock`
     /// by their own rules. Every other variant is a refusal
     /// or a broken contract, which the same call meets again.
     pub fn is_retryable(&self) -> bool {
         match self {
             Self::Statement(failure) => is_retryable_statement_failure(failure),
-            Self::ConnectionFailed(_) | Self::ListenerClosed => true,
+            Self::ConnectionFailed(_) | Self::ListenerClosed | Self::EndNotEncoded(_) => true,
             Self::ProcessRuntime(refusal) => match refusal {
                 crate::process_runtime::ProcessRuntimeRefusal::StartFailed { .. } => true,
                 crate::process_runtime::ProcessRuntimeRefusal::ForkedAfterStart { .. } => false,

@@ -5,9 +5,9 @@
 use std::fmt;
 
 use serde::de::{DeserializeSeed, Deserializer, Error, MapAccess, SeqAccess, Visitor};
-use serde::Serialize;
 
 use super::json_text::JsonText;
+use super::strict::{format_stored_float, push_escaped, STORED_FLOAT_TEXT_MAXIMUM};
 use super::strict_read::MAX_JSON_DEPTH;
 
 /// The value that `deserializer` gives, as its strict JSON text
@@ -43,14 +43,14 @@ pub(crate) fn optional_json_text_of_any_format<'de, D: Deserializer<'de>>(
 fn json_text_of_any_format<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<JsonText, D::Error> {
-    let mut text = String::new();
+    let mut text = String::with_capacity(128);
     ValueText {
         text: &mut text,
         depth: 0,
         before: "",
     }
     .deserialize(deserializer)?;
-    JsonText::parse(&text).map_err(|refused| {
+    JsonText::parse_owned(text).map_err(|refused| {
         D::Error::custom(format!(
             "the value breaks the strict JSON read rule: {refused}"
         ))
@@ -126,32 +126,47 @@ impl<'de> Visitor<'de> for ValueText<'_> {
     }
 
     fn visit_bool<E: Error>(self, value: bool) -> Result<(), E> {
-        push_written(self.text, &value)
+        self.text.push_str(if value { "true" } else { "false" });
+        Ok(())
     }
 
     fn visit_i64<E: Error>(self, value: i64) -> Result<(), E> {
-        push_written(self.text, &value)
+        self.text.push_str(itoa::Buffer::new().format(value));
+        Ok(())
     }
 
     fn visit_i128<E: Error>(self, value: i128) -> Result<(), E> {
-        push_written(self.text, &value)
+        self.text.push_str(itoa::Buffer::new().format(value));
+        Ok(())
     }
 
     fn visit_u64<E: Error>(self, value: u64) -> Result<(), E> {
-        push_written(self.text, &value)
+        self.text.push_str(itoa::Buffer::new().format(value));
+        Ok(())
     }
 
     fn visit_u128<E: Error>(self, value: u128) -> Result<(), E> {
-        push_written(self.text, &value)
+        self.text.push_str(itoa::Buffer::new().format(value));
+        Ok(())
     }
 
     /// The strict writer refuses a non-finite float.
     fn visit_f64<E: Error>(self, value: f64) -> Result<(), E> {
-        push_written(self.text, &value)
+        let mut buffer = [0_u8; STORED_FLOAT_TEXT_MAXIMUM];
+        let formatted = format_stored_float(value, &mut buffer).map_err(|_| {
+            E::custom(format!(
+                "the value does not write as JSON: non-finite f64 float ({value}) is not valid JSON"
+            ))
+        })?;
+        self.text.push_str(formatted);
+        Ok(())
     }
 
     fn visit_str<E: Error>(self, value: &str) -> Result<(), E> {
-        push_written(self.text, &value)
+        self.text.push('"');
+        push_escaped(self.text, value);
+        self.text.push('"');
+        Ok(())
     }
 
     fn visit_none<E: Error>(self) -> Result<(), E> {
@@ -241,7 +256,10 @@ impl<'de> Visitor<'de> for KeyText<'_> {
 
     fn visit_str<E: Error>(self, key: &str) -> Result<(), E> {
         self.text.push_str(self.before);
-        push_written(self.text, &key)
+        self.text.push('"');
+        push_escaped(self.text, key);
+        self.text.push('"');
+        Ok(())
     }
 }
 
@@ -258,16 +276,6 @@ fn nested_depth<E: Error>(depth: usize) -> Result<usize, E> {
         )));
     }
     Ok(nested)
-}
-
-/// Appends the strict writer's text of a scalar to `text`.
-///
-/// Errors: the writer's refusal (a non-finite float), with the cause.
-fn push_written<T: Serialize, E: Error>(text: &mut String, value: &T) -> Result<(), E> {
-    let written = super::to_json_string(value)
-        .map_err(|refused| E::custom(format!("the value does not write as JSON: {refused}")))?;
-    text.push_str(&written);
-    Ok(())
 }
 
 #[cfg(test)]
@@ -339,5 +347,37 @@ mod tests {
         let refused =
             json_text_of_any_format(&mut deserializer).expect_err("a repeated key is refused");
         assert!(refused.to_string().contains("repeats the key"), "{refused}");
+    }
+
+    /// CD-01 exact-count test: writing 1,000 scalars through
+    /// `json_text_of_any_format` streams directly into one `String` buffer
+    /// (without allocating a per-scalar `String` or copying on `JsonText::parse`).
+    #[test]
+    fn cd01_json_text_of_any_format_1000_items_makes_no_per_scalar_allocs() {
+        use crate::test_support::allocator::alloc_count_of_this_thread;
+
+        let mut input = String::from("[");
+        for i in 0..1_000_usize {
+            if i > 0 {
+                input.push(',');
+            }
+            match i % 4 {
+                0 => input.push_str(&format!("{i}")),
+                1 => input.push_str("1.5"),
+                2 => input.push_str("\"hello\""),
+                _ => input.push_str("true"),
+            }
+        }
+        input.push(']');
+
+        let mut deserializer = serde_json::Deserializer::from_str(&input);
+        let before = alloc_count_of_this_thread();
+        let text = json_text_of_any_format(&mut deserializer).expect("valid array");
+        let allocs = alloc_count_of_this_thread() - before;
+        assert!(
+            allocs <= 20,
+            "1,000-element json_text_of_any_format must stream into 1 buffer (<= 20 growth/Arc allocs, was 1,000+), got {allocs}"
+        );
+        assert_eq!(text.get(), input);
     }
 }

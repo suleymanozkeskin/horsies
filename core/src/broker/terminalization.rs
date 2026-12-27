@@ -792,7 +792,8 @@ fn prepare_one_item<'item>(
         | AttemptEndedBy::StoppedByWorkflowCode
         | AttemptEndedBy::TaskRunCancelByRun
         | AttemptEndedBy::RefusedByRunLimit
-        | AttemptEndedBy::TaskRunRecordUnreadable => false,
+        | AttemptEndedBy::TaskRunRecordUnreadable
+        | AttemptEndedBy::TaskRunBeginRefused => false,
     };
     if requires_fence && item.fence.is_none() {
         return Err(TerminalizationError::MissingFence {
@@ -1718,6 +1719,40 @@ pub(crate) async fn end_direct_step_task_with_writes_in_tx(
         tx,
         log,
         writes.statement,
+        &sql,
+        &parameter_types,
+        &values,
+        deadline,
+    )
+    .await?;
+    direct_end_outcome(item.task_run_id, &rows)
+}
+
+/// As [`end_direct_step_task_with_writes_in_tx`], sent as an unnamed statement
+/// so a rare fallback path (such as lost-reply classification) does not hold a
+/// second prepared leaf plan on the connection.
+pub(crate) async fn end_direct_step_task_with_writes_unnamed_in_tx(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    item: &DirectStepTaskEnd,
+    statement: &'static str,
+    (writes_sql, write_types, write_values): (&str, &[ParameterType], &[&dyn SizedValue]),
+    deadline: WorkDeadline,
+) -> Result<EndTaskRunItemOutcome, TerminalizationError> {
+    let columns = DirectEndColumns::of(item)?;
+    let slices = columns.slices();
+    let end = slices.statement();
+    let sql = format!(
+        "WITH ended AS MATERIALIZED ( {call} ), {writes_sql} \
+         SELECT task_run_id, write_status, ended_at, next_attempt, retry_due_at FROM ended",
+        call = end.statement().sql(),
+    );
+    let parameter_types = [end.statement().parameter_types(), write_types].concat();
+    let values = [end.values(), write_values].concat();
+    let rows = crate::broker::core_rows::query_unnamed_in(
+        tx,
+        log,
+        statement,
         &sql,
         &parameter_types,
         &values,

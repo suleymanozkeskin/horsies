@@ -56,8 +56,8 @@ impl RangeState {
         purged_at: Option<DateTime<Utc>>,
         dropped_at: Option<DateTime<Utc>>,
     ) -> Result<Self, ContractBreach> {
-        let range = format!("id range {range_id}");
         let wrong_times = |state_name: &str| {
+            let range = format!("id range {range_id}");
             ContractBreach::impossible(
                 &range,
                 format!(
@@ -97,7 +97,10 @@ impl RangeState {
                 (None, Some(purged_at), None) => Ok(Self::Pinned { purged_at }),
                 _ => Err(wrong_times("pinned")),
             },
-            other => Err(ContractBreach::outside_its_set(&range, "state", other)),
+            other => {
+                let range = format!("id range {range_id}");
+                Err(ContractBreach::outside_its_set(&range, "state", other))
+            }
         }
     }
 }
@@ -593,6 +596,34 @@ mod tests {
         assert_eq!(
             RangeAbsenceReason::of_state(None),
             RangeAbsenceReason::NoRangeRecorded
+        );
+    }
+
+    #[test]
+    fn range_state_from_stored_happy_path_makes_zero_heap_allocs() {
+        use crate::test_support::allocator::alloc_count_of_this_thread;
+
+        let now = sample_time();
+        let before = alloc_count_of_this_thread();
+        assert_eq!(
+            RangeState::from_stored(1, 1, None, None, None).expect("open"),
+            RangeState::Open
+        );
+        assert_eq!(
+            RangeState::from_stored(2, 2, Some(now), None, None).expect("closed"),
+            RangeState::Closed {
+                closed_at: now,
+                purged_at: None,
+            }
+        );
+        assert_eq!(
+            RangeState::from_stored(3, 5, None, Some(now), None).expect("pinned"),
+            RangeState::Pinned { purged_at: now }
+        );
+        let allocs = alloc_count_of_this_thread() - before;
+        assert_eq!(
+            allocs, 0,
+            "RangeState::from_stored happy path must make 0 heap allocs, got {allocs}"
         );
     }
 }

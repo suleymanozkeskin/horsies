@@ -172,9 +172,9 @@ impl HostServices {
         task_name: &str,
     ) -> Result<(&Arc<HostedCode>, Arc<dyn DatabaseStepBody>), BodyNotRun> {
         self.body_to_run(task_name, |code| {
-            let name = RegisteredName::new(task_name.to_owned())
+            RegisteredName::check(task_name)
                 .map_err(|refused| missing_body(task_name, &refused.to_string()))?;
-            match code.database_step(&name) {
+            match code.database_step_by_str(task_name) {
                 Some(body) => Ok(body),
                 None => Err(missing_body(
                     task_name,
@@ -231,15 +231,21 @@ pub(crate) async fn run_hosted_inline_step(
                 .await;
         }
     };
-    let connected = Arc::new(Connected::new(
-        ConnectedScope::WakeUpChild {
-            pools: context.open_pools(),
-            log: context.statement_log(),
-        },
-        context.value_codec(),
-    ));
-    let task_name = step.task_name.clone();
+    let pools = context.open_pools();
+    let log = context.statement_log();
+    let codec = context.value_codec();
+    let mut connected: Option<Arc<Connected>> = None;
+    let task_name = step.task_name.as_str();
     let body = move |facts: InlineAttemptFacts, input: Vec<u8>| {
+        let connected = connected.get_or_insert_with(|| {
+            Arc::new(Connected::new(
+                ConnectedScope::WakeUpChild {
+                    pools: Arc::clone(&pools),
+                    log,
+                },
+                Arc::clone(&codec),
+            ))
+        });
         let attempt = AttemptHandle::direct(
             CallOrigin::InlineStep(InlineStepFence {
                 wake_up: WakeUpFence {
@@ -249,11 +255,11 @@ pub(crate) async fn run_hosted_inline_step(
                 workflow_run: WorkflowRunId::new(facts.workflow_run_id),
                 step_task_run: TaskRunId::new(facts.step_task_run_id),
             }),
-            Arc::clone(&connected),
+            Arc::clone(connected),
             hosted.faults.clone(),
         )
         .serving_app(AttemptApp::OfClient(hosted.app_facts.clone()));
-        run_task_body(task_name.clone(), task.clone(), attempt, input)
+        run_task_body(task_name, task.clone(), attempt, input)
     };
     context
         .inline_step_attempt(&step.task_name, input, step.config, &step.end_hooks, body)
@@ -282,14 +288,18 @@ pub struct DatabaseStepCall {
 /// gives the end that the inline step records. A panic of the body is an
 /// unhandled failure of the attempt.
 async fn run_task_body(
-    task_name: String,
+    task_name: &str,
     task: RegisteredTask,
     attempt: AttemptHandle,
     input: Vec<u8>,
 ) -> Result<Vec<u8>, InlineStepBodyError> {
     let raw = match task {
         RegisteredTask::Async { task, .. } => {
-            let run = with_async_attempt(attempt, async move { task.execute(&input).await });
+            let run = with_async_attempt(attempt, async move {
+                let fut = task.execute(&input);
+                drop(input);
+                fut.await
+            });
             match crate::caught_future::caught(run).await {
                 Ok(raw) => raw,
                 Err(panicked) => return Err(unhandled(panicked.0)),
@@ -322,7 +332,7 @@ async fn run_task_body(
             }
         }
     };
-    inline_end_of(&task_name, raw)
+    inline_end_of(task_name, raw)
 }
 
 /// The name of a blocking step body in the reports of the work of an attempt.
@@ -381,10 +391,7 @@ fn inline_end_of(task_name: &str, raw: RawTaskResult) -> Result<Vec<u8>, InlineS
 /// outcome, an output that does not encode) stays the code of the step. The
 /// retry policy of the step decides from the code.
 fn failed_end_of(error: TaskError) -> InlineStepBodyError {
-    let error_data = error
-        .data
-        .as_ref()
-        .map(|data| data.get().as_bytes().to_vec());
+    let error_data = error.data.map(crate::core::codec::JsonText::into_bytes);
     match error.error_code {
         TaskErrorCode::Custom(code) => InlineStepBodyError::Declared {
             error_code: code.as_str().to_owned(),
@@ -455,6 +462,52 @@ mod end_of_a_task_body_tests {
             );
             assert!(retryable);
         }
+    }
+
+    #[test]
+    fn wk03_failed_end_of_moves_error_data_without_copy() {
+        let payload = format!("\"{}\"", "a".repeat(65_536));
+        let json = crate::core::codec::JsonText::parse(&payload).expect("valid json");
+        let original_ptr = json.get().as_ptr();
+        let mut error =
+            TaskError::from_built_in_code(crate::catalog::BuiltInCode::UnhandledException, "boom");
+        error.data = Some(json);
+
+        let InlineStepBodyError::BuiltIn {
+            error_data: Some(bytes),
+            ..
+        } = failed_end_of(error)
+        else {
+            panic!("expected built-in error with data");
+        };
+        assert_eq!(
+            bytes.as_ptr(),
+            original_ptr,
+            "failed_end_of must move JsonText bytes without copying"
+        );
+    }
+
+    #[test]
+    fn wk03_registered_name_check_and_borrow_lookup_make_zero_allocs() {
+        use std::collections::BTreeMap;
+
+        use crate::test_support::allocator::alloc_count_of_this_thread;
+
+        let mut map = BTreeMap::new();
+        map.insert(
+            RegisteredName::new("db.step.one".to_owned()).expect("valid name"),
+            1_u8,
+        );
+        let before = alloc_count_of_this_thread();
+        for _ in 0..100 {
+            RegisteredName::check("db.step.one").expect("valid");
+            assert_eq!(map.get("db.step.one"), Some(&1_u8));
+        }
+        let allocs = alloc_count_of_this_thread() - before;
+        assert_eq!(
+            allocs, 0,
+            "RegisteredName::check + Borrow<str> lookup must make 0 heap allocs, got {allocs}"
+        );
     }
 }
 

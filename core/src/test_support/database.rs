@@ -38,6 +38,7 @@ use horsies_core::db::{
 };
 use tokio::runtime::{Handle, Id as RuntimeId};
 use tokio::sync::OnceCell;
+use tokio_postgres::error::SqlState;
 use tokio_postgres::Client;
 use uuid::Uuid;
 
@@ -64,12 +65,19 @@ const TEMPLATE_KIND: &str = "rstpl_";
 /// The database the admin connections use.
 const ADMIN_DATABASE: &str = "postgres";
 
-/// One creation or sweep at a time on the server, for every core test
-/// process.
+/// A sweep is alone on the server among the core test processes. Copies hold the
+/// lock together ([`COPY_LOCK_SQL`]): PostgreSQL copies one template several times
+/// at once.
 const SETUP_LOCK_SQL: &str =
     "SELECT pg_advisory_lock(hashtextextended('horsies_core_test_database_setup', 0))";
 const SETUP_UNLOCK_SQL: &str =
     "SELECT pg_advisory_unlock(hashtextextended('horsies_core_test_database_setup', 0))";
+
+/// The shared form of the setup lock, held while a database is created.
+const COPY_LOCK_SQL: &str =
+    "SELECT pg_advisory_lock_shared(hashtextextended('horsies_core_test_database_setup', 0))";
+const COPY_UNLOCK_SQL: &str =
+    "SELECT pg_advisory_unlock_shared(hashtextextended('horsies_core_test_database_setup', 0))";
 
 /// Whether the default collation of the connected database ignores
 /// punctuation at the first level: `_b` sorts as `b`, between `a` and `ok`.
@@ -331,9 +339,9 @@ async fn build_template() -> String {
         Uuid::new_v4().simple()
     );
     let admin = admin_connection().await;
-    run(&admin, SETUP_LOCK_SQL).await;
+    run(&admin, COPY_LOCK_SQL).await;
     run(&admin, &format!("CREATE DATABASE \"{name}\"")).await;
-    run(&admin, SETUP_UNLOCK_SQL).await;
+    run(&admin, COPY_UNLOCK_SQL).await;
     super::install_template(&with_database(&server_url(), &name)).await;
     name
 }
@@ -390,13 +398,13 @@ pub(crate) async fn copy_database(template: &str) -> String {
     sweep_once().await;
     let name = new_test_database_name();
     let admin = admin_connection().await;
-    run(&admin, SETUP_LOCK_SQL).await;
+    run(&admin, COPY_LOCK_SQL).await;
     run(
         &admin,
         &format!("CREATE DATABASE \"{name}\" TEMPLATE \"{template}\""),
     )
     .await;
-    run(&admin, SETUP_UNLOCK_SQL).await;
+    run(&admin, COPY_UNLOCK_SQL).await;
     name
 }
 
@@ -563,9 +571,9 @@ async fn create_database(source: Source, entry: RuntimeEntry) -> String {
     };
     let name = new_test_database_name();
     let admin = admin_connection().await;
-    run(&admin, SETUP_LOCK_SQL).await;
+    run(&admin, COPY_LOCK_SQL).await;
     run(&admin, &format!("CREATE DATABASE \"{name}\" {create}")).await;
-    run(&admin, SETUP_UNLOCK_SQL).await;
+    run(&admin, COPY_UNLOCK_SQL).await;
     let guard = DropAtShutdown {
         name: name.clone(),
         entry,
@@ -598,6 +606,12 @@ impl Drop for DropAtShutdown {
     /// the test runtime is shutting down. A failure is printed, not raised (a
     /// drop may run during a panic); the next template build of this prefix
     /// drops what is left.
+    ///
+    /// The shutdown waits for the drop, for at most [`DROP_AT_SHUTDOWN_BOUND`]. The
+    /// runtime still holds the sockets of its other tasks: a server process that waits
+    /// in a login for one of them holds back every `DROP DATABASE`, and the socket
+    /// closes only when the shutdown goes on. The drop is then sent again on a thread
+    /// that nothing waits for.
     fn drop(&mut self) {
         match self.entry {
             RuntimeEntry::Of(runtime) => {
@@ -609,24 +623,56 @@ impl Drop for DropAtShutdown {
             RuntimeEntry::NoEntry => {}
         }
         let name = std::mem::take(&mut self.name);
-        let shown = name.clone();
-        let dropped = std::thread::spawn(move || {
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .expect("a runtime for the test database drop");
-            runtime.block_on(async {
-                let admin = admin_connection().await;
-                admin.batch_execute(&drop_sql(&name)).await
-            })
-        })
-        .join();
-        match dropped {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => eprintln!("dropping test database {shown} failed: {error}"),
-            Err(_panic) => eprintln!("dropping test database {shown} failed: the drop panicked"),
+        match drop_on_a_thread(name.clone(), Some(DROP_AT_SHUTDOWN_BOUND)).join() {
+            Ok(DropEnd::Ended) => {}
+            Ok(DropEnd::BoundReached) => drop(drop_on_a_thread(name, None)),
+            Err(_panic) => eprintln!("dropping test database {name} failed: the drop panicked"),
         }
     }
+}
+
+/// The longest wait of a runtime shutdown for the drop of its database. Test tuning: a
+/// drop takes well under a second, and a drop that reaches the bound is sent again, so no
+/// result depends on it.
+const DROP_AT_SHUTDOWN_BOUND: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// How a drop on a thread of its own ended.
+enum DropEnd {
+    /// The database is gone, or the drop failed and its cause is printed.
+    Ended,
+    /// The server ended the drop at its bound: the database is still there.
+    BoundReached,
+}
+
+/// Drops the database `name` on a new thread. The server ends the statement after
+/// `bound`, or never.
+fn drop_on_a_thread(
+    name: String,
+    bound: Option<std::time::Duration>,
+) -> std::thread::JoinHandle<DropEnd> {
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime for the test database drop");
+        runtime.block_on(async {
+            let admin = admin_connection().await;
+            if let Some(bound) = bound {
+                let set_bound = format!("SET statement_timeout = {}", bound.as_millis());
+                run(&admin, &set_bound).await;
+            }
+            match admin.batch_execute(&drop_sql(&name)).await {
+                Ok(()) => DropEnd::Ended,
+                Err(error) if error.code() == Some(&SqlState::QUERY_CANCELED) => {
+                    DropEnd::BoundReached
+                }
+                Err(error) => {
+                    eprintln!("dropping test database {name} failed: {error}");
+                    DropEnd::Ended
+                }
+            }
+        })
+    })
 }
 
 /// A database of one test. Dropped at the shutdown of the test runtime, or

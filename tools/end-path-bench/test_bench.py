@@ -119,6 +119,79 @@ class DeadlineReadingTests(unittest.TestCase):
         self.assertNotIn("horsies_task_history", sql)
         self.assertIn(f"'{RUN_UUID}'", sql)
 
+    def test_matrix_and_commands_cover_all_three_clients(self) -> None:
+        cells = bench.matrix()
+        clients = {cell.client for cell in cells}
+        self.assertEqual(clients, {"py", "rs", "ts"})
+        py_scenarios = {cell.scenario for cell in cells if cell.client == "py"}
+        ts_scenarios = {cell.scenario for cell in cells if cell.client == "ts"}
+        self.assertIn("dict", py_scenarios)
+        self.assertIn("record", ts_scenarios)
+        self.assertNotIn("checked", ts_scenarios)
+        sweep_clients = {cell.client for cell in bench.sweep_matrix()}
+        self.assertEqual(sweep_clients, {"py", "rs", "ts"})
+        for client in ("py", "rs", "ts"):
+            cell = bench.Cell(client, "async", "idle", "base1", bench.one("str", bench.KIB), True)
+            self.assertTrue(bench.worker_command(cell))
+            self.assertTrue(bench.sender_command(cell))
+        ts_env = bench.client_environment("ts")
+        self.assertIn(f"NODE_OPTIONS=--max-old-space-size={bench.NODE_HEAP_MB} --import={bench.TS_PRELOAD}", ts_env)
+
+    def test_analyze_reads_ts_keys_and_thread_value_size(self) -> None:
+        cell_dir = BENCH_DIR / f".bench-test-ts-{os.getpid()}"
+        cell_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            task_id = bench.task_run_text(RUN_UUID)
+            cell = {
+                "client": "ts",
+                "mode": "thread",
+                "load": "idle",
+                "scenario": "record",
+                "bigs": [{"kind": "record", "size": 1000, "offset_s": 0.0}],
+                "shorts": False,
+            }
+            meta = {
+                "cell": cell,
+                "name": "ts-thread-idle-record",
+                "ready": True,
+                "stopped": 200.0,
+                "caps": {"worker": "4g", "postgres": "2816m"},
+                "memory": {},
+                "global_oom_kills": 0,
+                "worker_state": "{}",
+                "worker_oom_kills": 0,
+                "pg_oom_kills": 0,
+                "pg_running": True,
+            }
+            (cell_dir / "meta.json").write_text(json.dumps(meta))
+            (cell_dir / "sent.json").write_text(json.dumps([
+                {"task_id": task_id, "role": "big"},
+            ]))
+            (cell_dir / "outcomes.json").write_text(json.dumps({
+                task_id: {"status": "COMPLETED", "error_code": "", "payload_bytes": 4096, "terminal_at": 105.0},
+            }))
+            (cell_dir / "events.jsonl").write_text(json.dumps({
+                "ev": "ended", "at": 105.0, "task_id": task_id, "end": "COMPLETED",
+            }) + "\n")
+            (cell_dir / "child-1.jsonl").write_text("\n".join([
+                json.dumps({"ev": "ready", "t": 90.0, "v_kb": 0, "v_kb_by_kind": {}}),
+                json.dumps({"ev": "keys", "t": 99.0, "size": 1000, "ms": 14.5}),
+                json.dumps({"ev": "return", "t": 100.0, "task_id": task_id, "rss_kb": 2000, "cpu_s": 0.1, "v_kb": 2048}),
+                json.dumps({"ev": "win", "t": 101.0, "gap_ms": 12.0, "slice_ms": 6.5, "slices": 4, "rss_kb": 3000, "hwm_kb": 3000, "cpu_s": 0.2}),
+            ]) + "\n")
+            (cell_dir / "worker.log").write_text("")
+            result = bench.analyze(cell_dir)
+        finally:
+            for name in ("meta.json", "sent.json", "outcomes.json", "events.jsonl", "child-1.jsonl", "worker.log"):
+                target = cell_dir / name
+                if target.exists():
+                    target.unlink()
+            cell_dir.rmdir()
+        self.assertTrue(result["observed"])
+        self.assertAlmostEqual(result["keys_ms"], 14.5, places=3)
+        self.assertAlmostEqual(result["l_ms"], 14.5, places=3)
+        self.assertAlmostEqual(result["bigs"][0]["v_mib"], 2.0, places=3)
+
 
 if __name__ == "__main__":
     unittest.main()

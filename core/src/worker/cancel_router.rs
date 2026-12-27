@@ -955,11 +955,19 @@ struct WakeUpEntry {
     child: Option<Arc<dyn HeldChildControl>>,
 }
 
+enum RunKeys {
+    One(WakeUpFenceKey),
+    Many(Vec<WakeUpFenceKey>),
+}
+
 #[derive(Default)]
 struct LiveWakeUpsState {
     closed: bool,
     current_lease: SeatLease,
     entries: HashMap<WakeUpFenceKey, WakeUpEntry>,
+    /// Secondary index by `workflow_run_id` so `wake_run` is O(1) without
+    /// scanning all held wake-ups under the mutex.
+    by_run: HashMap<Uuid, RunKeys>,
 }
 
 /// Thread-safe registry of workflow wake-ups currently held on worker child seats.
@@ -1003,15 +1011,32 @@ impl LiveWakeUps {
         if guard.closed {
             return Err(RegistryClosed);
         }
-        guard.entries.insert(
-            key,
-            WakeUpEntry {
-                budget,
-                bell,
-                pending_signal: None,
-                child,
-            },
-        );
+        if guard
+            .entries
+            .insert(
+                key,
+                WakeUpEntry {
+                    budget,
+                    bell,
+                    pending_signal: None,
+                    child,
+                },
+            )
+            .is_none()
+        {
+            match guard.by_run.entry(key.workflow_run_id) {
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    slot.insert(RunKeys::One(key));
+                }
+                std::collections::hash_map::Entry::Occupied(mut slot) => match slot.get_mut() {
+                    RunKeys::One(existing) => {
+                        let first = *existing;
+                        *slot.get_mut() = RunKeys::Many(vec![first, key]);
+                    }
+                    RunKeys::Many(keys) => keys.push(key),
+                },
+            }
+        }
         Ok(HeldWakeUp {
             key,
             live: self.clone(),
@@ -1022,7 +1047,23 @@ impl LiveWakeUps {
     /// pending suspend-now is never downgraded to a wake.
     #[cfg(test)]
     pub fn route_signal(&self, key: WakeUpFenceKey, signal: WakeUpSignal) -> WakeUpSignalRouting {
-        self.signal_where(|_, held| held == key, signal)
+        let bell = {
+            let mut guard = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.entries.get_mut(&key).map(|entry| {
+                entry.pending_signal = Some(WakeUpSignal::merged(entry.pending_signal, signal));
+                entry.bell.clone()
+            })
+        };
+        match bell {
+            Some(bell) => {
+                bell.notify();
+                WakeUpSignalRouting::Routed
+            }
+            None => WakeUpSignalRouting::NotHeld,
+        }
     }
 
     /// Routes a linger wake to the held wake-up of `workflow_run_id`, at
@@ -1030,10 +1071,63 @@ impl LiveWakeUps {
     /// claimed entry names the run only, and a worker holds at most one
     /// wake-up of a run.
     pub fn wake_run(&self, workflow_run_id: Uuid) -> WakeUpSignalRouting {
-        self.signal_where(
-            |_, held| held.workflow_run_id == workflow_run_id,
-            WakeUpSignal::LingerWake,
-        )
+        enum FoundBells {
+            None,
+            One(CancelBell),
+            Many(Vec<CancelBell>),
+        }
+        let found = {
+            let mut guard = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let LiveWakeUpsState {
+                entries, by_run, ..
+            } = &mut *guard;
+            match by_run.get(&workflow_run_id) {
+                None => FoundBells::None,
+                Some(&RunKeys::One(key)) => match entries.get_mut(&key) {
+                    Some(entry) => {
+                        entry.pending_signal = Some(WakeUpSignal::merged(
+                            entry.pending_signal,
+                            WakeUpSignal::LingerWake,
+                        ));
+                        FoundBells::One(entry.bell.clone())
+                    }
+                    None => FoundBells::None,
+                },
+                Some(RunKeys::Many(keys)) => {
+                    let mut bells = Vec::with_capacity(keys.len());
+                    for key in keys {
+                        if let Some(entry) = entries.get_mut(key) {
+                            entry.pending_signal = Some(WakeUpSignal::merged(
+                                entry.pending_signal,
+                                WakeUpSignal::LingerWake,
+                            ));
+                            bells.push(entry.bell.clone());
+                        }
+                    }
+                    if bells.is_empty() {
+                        FoundBells::None
+                    } else {
+                        FoundBells::Many(bells)
+                    }
+                }
+            }
+        };
+        match found {
+            FoundBells::None => WakeUpSignalRouting::NotHeld,
+            FoundBells::One(bell) => {
+                bell.notify();
+                WakeUpSignalRouting::Routed
+            }
+            FoundBells::Many(bells) => {
+                for bell in bells {
+                    bell.notify();
+                }
+                WakeUpSignalRouting::Routed
+            }
+        }
     }
 
     /// Routes a linger wake to every held wake-up: notices may have been
@@ -1059,25 +1153,6 @@ impl LiveWakeUps {
     /// signalled.
     pub fn preempt_lingering_of(&self, budget: ExecutionMode) -> usize {
         self.signal_all(|held| held == budget, WakeUpSignal::SuspendLingerNow)
-    }
-
-    /// Routes `signal` to the held wake-ups whose budget and key `matches`;
-    /// returns whether any was held.
-    fn signal_where(
-        &self,
-        matches: impl Fn(ExecutionMode, WakeUpFenceKey) -> bool,
-        signal: WakeUpSignal,
-    ) -> WakeUpSignalRouting {
-        let bells = self.pend(matches, signal);
-        match bells.is_empty() {
-            true => WakeUpSignalRouting::NotHeld,
-            false => {
-                for bell in bells {
-                    bell.notify();
-                }
-                WakeUpSignalRouting::Routed
-            }
-        }
     }
 
     /// Routes `signal` to every held wake-up whose budget `matches`;
@@ -1172,7 +1247,27 @@ impl LiveWakeUps {
             .inner
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        guard.entries.remove(&key);
+        if guard.entries.remove(&key).is_some() {
+            if let std::collections::hash_map::Entry::Occupied(mut slot) =
+                guard.by_run.entry(key.workflow_run_id)
+            {
+                match slot.get_mut() {
+                    RunKeys::One(existing) if *existing == key => {
+                        let _removed = slot.remove();
+                    }
+                    RunKeys::One(_) => {}
+                    RunKeys::Many(keys) => {
+                        keys.retain(|k| *k != key);
+                        if keys.is_empty() {
+                            let _removed = slot.remove();
+                        } else if keys.len() == 1 {
+                            let remaining = keys[0];
+                            *slot.get_mut() = RunKeys::One(remaining);
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1248,5 +1343,50 @@ impl HeldWakeUp {
 impl Drop for HeldWakeUp {
     fn drop(&mut self) {
         self.live.release(self.key);
+    }
+}
+
+#[cfg(test)]
+mod live_wake_ups_index_tests {
+    use super::*;
+
+    /// Exact-count test: `LiveWakeUps::wake_run` and `route_signal` look up by
+    /// `by_run` / `entries` hash index with 0 heap allocations.
+    #[test]
+    fn live_wake_ups_wake_run_and_route_signal_make_zero_heap_allocs() {
+        use crate::test_support::allocator::alloc_count_of_this_thread;
+
+        let live = LiveWakeUps::default();
+        let mut held = Vec::with_capacity(64);
+        for i in 1..=64_u128 {
+            held.push(
+                live.hold(
+                    ExecutionMode::Isolated,
+                    WakeUpFenceKey::new(Uuid::from_u128(i), 1),
+                    CancelBell::default(),
+                    None,
+                )
+                .expect("hold"),
+            );
+        }
+
+        let target = Uuid::from_u128(37);
+        let missing = Uuid::from_u128(999);
+        let before = alloc_count_of_this_thread();
+        for _ in 0..100 {
+            assert_eq!(live.wake_run(target), WakeUpSignalRouting::Routed);
+            assert_eq!(live.wake_run(missing), WakeUpSignalRouting::NotHeld);
+            assert_eq!(
+                live.route_signal(WakeUpFenceKey::new(target, 1), WakeUpSignal::LingerWake),
+                WakeUpSignalRouting::Routed
+            );
+        }
+        let allocs = alloc_count_of_this_thread() - before;
+        assert_eq!(
+            allocs, 0,
+            "LiveWakeUps::wake_run and route_signal must make 0 heap allocs, got {allocs}"
+        );
+        drop(held);
+        assert!(live.is_empty());
     }
 }

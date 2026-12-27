@@ -120,6 +120,7 @@ Check each code in a retry policy. `BuiltInCode` holds only the codes that 0.9.0
 | `TASK_TIMEOUT` | `TASK_TIMEOUT`, and `TASK_STUCK` for a body in a shared child process that did not stop after its timeout. Write `on=(*TIMEOUT_CODES,)` for both: a policy with `TASK_TIMEOUT` alone does not run again after `TASK_STUCK`. |
 | `TASK_BLOCKED_LOOP` | `TASK_BLOCKED_EVENT_LOOP` |
 | `TASK_EXCEPTION` | `UNHANDLED_EXCEPTION` |
+| `WORKER_SERIALIZATION_ERROR` | Split by cause: `STORED_INPUT_UNREADABLE`, `TASK_RUN_RECORD_UNREADABLE`, `RESULT_TOO_LARGE`, `RETURN_VALUE_NOT_STORABLE`, `RETURN_TEXT_NOT_JSON`, `RESULT_REFUSED_BY_VALUE_CODEC`, `RESULT_REFUSED_BY_DATABASE` |
 | `UNHANDLED_EXCEPTION`, `RETURN_TYPE_MISMATCH` | The same names |
 
 ### Codes That Are Not Failure Codes Any More
@@ -130,7 +131,7 @@ These codes of 0.8.2 are not in `BuiltInCode`. A retry policy cannot name them. 
 |-------|-------|
 | `WAIT_TIMEOUT`, `RESULT_NOT_READY` | The outcome `StillOpen` of a wait |
 | `WORKFLOW_PAUSED` | The outcome `StillOpen` of a wait, with the state `PAUSED`. In 0.8.2 the read of a paused workflow returned at once. In 0.9.0 the wait goes on until `max_wait`, because a resume can continue the run. `app.state(run)` reads the state at once: `WorkflowRunPaused`, with its `pause_reason`. |
-| `TASK_NOT_FOUND`, `WORKFLOW_NOT_FOUND` | The reason `RunNotFound`, `RunNotFoundMayStillCommit` or `RunDroppedByRetention` |
+| `TASK_NOT_FOUND`, `WORKFLOW_NOT_FOUND` | The reason `RunNotFound`, `RunNotFoundMayStillCommit`, `RunDroppedByRetention` or `RunDroppedOutsideRetention` |
 | `NODE_NOT_FOUND` | The reason `StepNotInGraph` |
 | `DATABASE_ERROR` | The reason `TransientError` or `DeployError` of the call, with its own code |
 | `RESULT_DESERIALIZATION_ERROR` | The reason `DeployError` with the code `RUN_VALUE_UNREADABLE` |
@@ -227,7 +228,8 @@ The model changes above apply to TypeScript too. The names of the TypeScript cli
 | `exceptionMapper` | No 0.9.0 form. Catch the error in the body and return a declared error. |
 | zod schemas, `horsies/zod` | The `h` schemas only |
 | `h.null()`, `h.boolean()`, `h.bigint()`, `h.enum([...])`, `h.record(value)`, `h.taskOutcome(contract)`, `.optional()`, `h.Infer` | `h.none()`, `h.bool()`, `h.int64()` (64 bits), `h.enumOf([...])`, `h.map(value)` (a `ReadonlyMap`), `h.nodeOutcome(definition)`, `h.optional(value)`, `h.infer` |
-| `h.union`, `h.literal`, `h.tuple`, `h.lazy`, `h.offsetDateTime`, `.nullable()`, `.default(value)` | No 0.9.0 form. Build the value from the other kinds. See [Wire Types](/horsies/typescript/tasks/wire-types/). |
+| `h.union` of any schemas, `h.lazy` | `h.union([...])` of two or more records, and `h.recursive<T>(name, build)`. See [Unions](/horsies/typescript/tasks/wire-types/#unions). |
+| `h.literal`, `h.tuple`, `h.offsetDateTime`, `.nullable()`, `.default(value)` | No 0.9.0 form. Build the value from the other kinds. See [Wire Types](/horsies/typescript/tasks/wire-types/). |
 | `Temporal` values for instants, dates and times; the class `Decimal` | `Instant` (`Instant.fromDate(date)`, `instant.toDate()`), plain objects such as `{ year, month, day }`, and a decimal as its text |
 | A `Date` for each time of a run, an event, a schedule or a reason | An [`Instant`](/horsies/typescript/tasks/wire-types/#times) with microseconds. Use `toDate()` for a `Date`, and `epochMicroseconds` for arithmetic. A time argument takes both. `instanceof Date` is false for such a value, and the compiler does not report it |
 | `app.send(contract, input, { delaySeconds, goodUntil, idempotencyKey })`, `sent.ok`, `handle.get({ waitMs })` | `app.send(task, input, { delay, startBy })`, `app.sendKeyed(task, input, { key: Once(...) })`, `app.wait(run, { maxWait })`. Switch on `kind`: `"SENT"`, `"NOT_SENT"`, `"MAYBE_SENT"`. |

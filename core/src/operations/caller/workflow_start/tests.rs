@@ -24,7 +24,7 @@ use crate::broker::outbox::call_names::{decode_outbox_start, OutboxRetention};
 use crate::broker::outbox::{
     call_answer_horsies, call_answer_outbox, decode_held_workflow_payload,
     ensure_app_outbox_schema, outbox_start_row, AppOutbox, AppliedCommandOutcome,
-    CallAnswerOutcome, HeldCallOrigin, HeldWorkflowKind, OutboxError,
+    CallAnswerOutcome, HeldCallOrigin, HeldWorkflowKind, OutboxError, OutcomeUnknowableReason,
 };
 use crate::broker::pools::{open_pools_for_test_url, session_core_pool_for_test_url};
 use crate::broker::registries::WorkflowForm;
@@ -220,6 +220,51 @@ async fn an_unkeyed_rerun_writes_its_run_inline_and_commits_or_rolls_back_with_t
     );
     assert_eq!(row_count(&h, "horsies_caller_commands").await, 0);
     assert_eq!(row_count(&h, "horsies_operator_commands").await, 0);
+    h.teardown().await;
+}
+
+/// The run row of a rerun that its caller wrote is the record of the call. When something
+/// other than retention dropped its partition, the call has no answer.
+#[tokio::test]
+async fn an_inline_rerun_has_no_answer_when_the_partition_of_its_run_is_lost() {
+    let h = harness().await;
+    let on = connected(&h).await;
+    let source = failed_run(&h).await;
+    let (op, run) = rerun_op(&h, source, RerunKey::Unkeyed);
+    let committed = run_driver(&h, &on, op, true).await.expect("written");
+    let client = crate::test_support::connect(h.db.url()).await;
+    let row = client
+        .query_one(
+            "SELECT tableoid::regclass::text AS leaf \
+             FROM horsies.horsies_workflow_runs WHERE id = $1",
+            &[&run],
+        )
+        .await
+        .expect("the partition of the run");
+    let leaf: String = row.get("leaf");
+    client
+        .batch_execute(&format!("DROP TABLE {leaf}"))
+        .await
+        .expect("drop the partition");
+
+    let answer = call_answer_horsies(
+        &h.pool,
+        StatementLog::Off,
+        &main_database(),
+        call_of(&committed),
+    )
+    .await
+    .expect("answer");
+    assert!(
+        matches!(
+            answer,
+            CallAnswerOutcome::OutcomeUnknowable(OutcomeUnknowableReason::PartitionRangeLost {
+                state: 1,
+                ..
+            })
+        ),
+        "{answer:?}"
+    );
     h.teardown().await;
 }
 

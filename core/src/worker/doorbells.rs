@@ -49,10 +49,8 @@
     clippy::unused_result_ok
 )]
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::future::Future;
+use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
-use std::pin::Pin;
 use std::task::Poll;
 
 use crate::broker::process_listener::{fixed_channel, ChannelSubscriptionRefused, ProcessListener};
@@ -118,12 +116,21 @@ pub(crate) enum RingDemand {
 
 /// The claim turns that can find work since the last claim step: the budgets
 /// whose doorbells rang or whose attempts became due (at most the three
-/// budgets of each kind), and whether every turn is asked.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// budgets of each kind, held as bitmasks with zero heap allocations), and
+/// whether every turn is asked.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct RungTurns {
-    attempts: BTreeSet<ExecutionMode>,
-    wake_ups: BTreeSet<ExecutionMode>,
+    attempts: u8,
+    wake_ups: u8,
     others: OtherTurns,
+}
+
+const fn execution_mode_bit(budget: ExecutionMode) -> u8 {
+    match budget {
+        ExecutionMode::Isolated => 1 << 0,
+        ExecutionMode::SharedAsync => 1 << 1,
+        ExecutionMode::SharedThread => 1 << 2,
+    }
 }
 
 /// What a claim step does with the turns that no doorbell named.
@@ -149,13 +156,13 @@ impl RungTurns {
     /// Notes that an attempt of `budget` waits to be claimed: the doorbell of
     /// one of its task routes rang, or a later due time of its attempts came.
     pub(crate) fn note_attempt_of(&mut self, budget: ExecutionMode) {
-        let _new: bool = self.attempts.insert(budget);
+        self.attempts |= execution_mode_bit(budget);
     }
 
     /// Notes that a wake-up of `budget` can wait to be claimed: the doorbell of
     /// one of its wake-up routes rang, or a forgotten run left an entry.
     pub(crate) fn note_wake_up_of(&mut self, budget: ExecutionMode) {
-        let _new: bool = self.wake_ups.insert(budget);
+        self.wake_ups |= execution_mode_bit(budget);
     }
 
     /// Notes that any turn can find work.
@@ -166,12 +173,12 @@ impl RungTurns {
     /// Whether a doorbell of a task route of `budget` rang, or an attempt of it
     /// became due. Pure.
     pub(crate) fn attempt_rang(&self, budget: ExecutionMode) -> bool {
-        self.attempts.contains(&budget)
+        (self.attempts & execution_mode_bit(budget)) != 0
     }
 
     /// Whether a doorbell of a wake-up route of `budget` rang. Pure.
     pub(crate) fn wake_up_rang(&self, budget: ExecutionMode) -> bool {
-        self.wake_ups.contains(&budget)
+        (self.wake_ups & execution_mode_bit(budget)) != 0
     }
 
     /// Whether every turn is asked. Pure.
@@ -203,9 +210,6 @@ impl ClaimWake {
         }
     }
 }
-
-/// One pending wait of [`ClaimWakes::next`], with what its ring tells.
-type ChannelWait<'a> = Pin<Box<dyn Future<Output = (WakeEvent, RingDemand)> + Send + 'a>>;
 
 /// One wake subscription of the claim wakes and what its ring tells.
 pub(crate) struct ClaimWakeSubscription {
@@ -333,23 +337,15 @@ pub(crate) fn note_wake(rung: &mut RungTurns, wake: ClaimWake) {
 
 /// The first event of any of `subscriptions`. With none it never returns.
 async fn next_of(subscriptions: &[ClaimWakeSubscription]) -> ClaimWake {
-    let mut waits: Vec<ChannelWait<'_>> = subscriptions
-        .iter()
-        .map(|wake| {
-            let demand = wake.demand;
-            Box::pin(async move { (wake.subscription.recv().await, demand) }) as ChannelWait<'_>
-        })
-        .collect();
-    let (event, demand) = std::future::poll_fn(|context| {
-        for wait in &mut waits {
-            if let Poll::Ready(ready) = wait.as_mut().poll(context) {
-                return Poll::Ready(ready);
+    std::future::poll_fn(|context| {
+        for wake in subscriptions {
+            if let Poll::Ready(event) = wake.subscription.poll_recv(context) {
+                return Poll::Ready(ClaimWake::of_event(event, wake.demand));
             }
         }
         Poll::Pending
     })
-    .await;
-    ClaimWake::of_event(event, demand)
+    .await
 }
 
 /// Takes at most `bound` pending signals of `subscriptions`, in their

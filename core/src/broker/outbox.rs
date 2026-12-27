@@ -41,12 +41,13 @@
 //!         [`CallAnswerOutcome::OutcomeUnknowable`], or
 //!         [`CallAnswerOutcome::NotCommitted`].
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use chrono::{DateTime, Duration as ChronoDuration, TimeZone, Utc};
 use tokio_postgres::error::SqlState;
 use uuid::Uuid;
 
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
     checkout_batch, column, execute_in, one_row, query_in, query_on, required_column, roll_back,
     RowDecodeError, StatementLog,
@@ -61,7 +62,7 @@ use crate::broker::error::BrokerError;
 use crate::broker::installation::{
     read_installation_on, InstallationId, InstallationQueryFailure, RecordedInstallation,
 };
-use crate::broker::registries::WorkflowForm;
+use crate::broker::registries::{RetentionFamily, WorkflowForm};
 use crate::broker::repeat::{
     read_prepared_task_send, write_len_prefixed, write_prepared_task_send, BinaryReader,
     DeferredCallText, TextFormError, TextFormKind,
@@ -74,9 +75,13 @@ use crate::core::defaults::{
     MAX_CLIENT_CLOCK_SKEW_SECS, RELAY_NOTICE_CHANNEL, RELAY_NOTICE_PAYLOAD, STORED_VALUE_MAXIMUM,
     STORED_VALUE_WRAPPER_MARGIN,
 };
+use crate::core::history::ddl::runtime_names::period_leaf_name;
 use crate::core::history::enqueue::{PreparedTaskSend, PreparedTaskSendBatch, SendValidationError};
 use crate::core::history::identity::uuid7::{is_client_uuid7, uuid7_birth_at};
+use crate::core::history::names::run_rows_table;
+use crate::core::history::partitions::lost_rows::loss_reaches;
 use crate::core::history::partitions::range_of_id::range_of_id;
+use crate::core::history::periods::first_day_of_range;
 use crate::core::history::rerun::caller::{
     CallerColumn, CallerStatement, CallerStatementRefused, CallerTransactionId, CallerType,
     StatementValue,
@@ -218,6 +223,7 @@ pub(crate) const REFUSAL_TAG_RUN_NOT_FOUND_MAY_STILL_COMMIT: u8 = 15;
 pub(crate) const REFUSAL_TAG_RUN_OF_ANOTHER_DEFINITION: u8 = 16;
 pub(crate) const REFUSAL_TAG_SIGNAL: u8 = 17;
 pub(crate) const REFUSAL_TAG_RERUN_SOURCE_IS_CHILD: u8 = 18;
+pub(crate) const REFUSAL_TAG_RUN_DROPPED_OUTSIDE_RETENTION: u8 = 19;
 
 /// Maximum per-item outcome entries of a batch `answer_detail`: the largest
 /// batch. A batch answer of `BATCH_ITEM_MAXIMUM` items is
@@ -375,9 +381,13 @@ static PROBE_HORSIES_HELD_CALL: TypedStatement = TypedStatement::new(
          u.item_index, \
          u.retention_class_id, \
          rc.kind AS class_kind, \
+         rc.family AS class_family, \
+         u.task_run_id AS item_run_id, \
          p.range_id, \
+         p.lower_id AS range_lower_id, \
          p.state AS range_state, \
-         p.purged_at \
+         p.purged_at, \
+         p.run_rows_lost_at \
      FROM unnest($3::integer[], $4::smallint[], $5::uuid[]) \
           AS u(item_index, retention_class_id, task_run_id) \
      LEFT JOIN horsies.horsies_caller_commands cc ON cc.command_id = $1 \
@@ -425,9 +435,13 @@ static PROBE_HORSIES_INLINE_CALL: TypedStatement = TypedStatement::new(
          u.item_index, \
          u.retention_class_id, \
          rc.kind AS class_kind, \
+         rc.family AS class_family, \
+         u.task_run_id AS item_run_id, \
          p.range_id, \
+         p.lower_id AS range_lower_id, \
          p.state AS range_state, \
-         p.purged_at \
+         p.purged_at, \
+         p.run_rows_lost_at \
      FROM unnest($3::integer[], $4::smallint[], $5::uuid[]) \
           AS u(item_index, retention_class_id, task_run_id) \
      LEFT JOIN horsies.horsies_task_runs t \
@@ -869,6 +883,10 @@ pub enum CallRefusedAtApply {
     RunDroppedByRetention {
         target_id: Uuid,
     },
+    /// Something other than retention dropped the partition of the target.
+    RunDroppedOutsideRetention {
+        target_id: Uuid,
+    },
     /// No run has the target id yet, and the id's range is open: a start of
     /// that run may still commit.
     RunNotFoundMayStillCommit {
@@ -914,6 +932,7 @@ impl CallRefusedAtApply {
             Self::RerunSourceNotEnded { .. } => REFUSAL_TAG_RERUN_SOURCE_NOT_ENDED,
             Self::RunNotFound { .. } => REFUSAL_TAG_RUN_NOT_FOUND,
             Self::RunDroppedByRetention { .. } => REFUSAL_TAG_RUN_DROPPED_BY_RETENTION,
+            Self::RunDroppedOutsideRetention { .. } => REFUSAL_TAG_RUN_DROPPED_OUTSIDE_RETENTION,
             Self::RunNotFoundMayStillCommit { .. } => REFUSAL_TAG_RUN_NOT_FOUND_MAY_STILL_COMMIT,
             Self::RunOfAnotherDefinition { .. } => REFUSAL_TAG_RUN_OF_ANOTHER_DEFINITION,
             Self::ValueErased { .. } => REFUSAL_TAG_VALUE_ERASED,
@@ -941,6 +960,7 @@ impl CallRefusedAtApply {
             | Self::RerunSourceIsChild { .. }
             | Self::RunNotFound { .. }
             | Self::RunDroppedByRetention { .. }
+            | Self::RunDroppedOutsideRetention { .. }
             | Self::RunNotFoundMayStillCommit { .. }
             | Self::RunOfAnotherDefinition { .. }
             | Self::ValueErased { .. }
@@ -957,7 +977,8 @@ pub enum OutcomeUnknowableReason {
     /// command ID's birth time minus `MAX_CLIENT_CLOCK_SKEW_SECS`.
     SweptPastMark { deleted_below: DateTime<Utc> },
     /// The period partition range covering the call ID is detaching (`3`),
-    /// dropped (`4`), or pinned (`5`).
+    /// dropped (`4`), or pinned (`5`), or it is open (`1`) or closed (`2`) and its
+    /// partition was dropped outside retention.
     PartitionRangeLost {
         retention_class_id: i16,
         range_id: i32,
@@ -2491,7 +2512,8 @@ pub(crate) fn encode_refused_answer(
         CallRefusedAtApply::RunNotFound { target_id } => {
             buf.extend_from_slice(target_id.as_bytes());
         }
-        CallRefusedAtApply::RunDroppedByRetention { target_id } => {
+        CallRefusedAtApply::RunDroppedByRetention { target_id }
+        | CallRefusedAtApply::RunDroppedOutsideRetention { target_id } => {
             buf.extend_from_slice(target_id.as_bytes());
         }
         CallRefusedAtApply::RunNotFoundMayStillCommit { target_id } => {
@@ -2732,6 +2754,11 @@ pub(crate) fn decode_command_answer(
                 REFUSAL_TAG_RUN_DROPPED_BY_RETENTION => CallRefusedAtApply::RunDroppedByRetention {
                     target_id: read_uuid_detail(&mut reader)?,
                 },
+                REFUSAL_TAG_RUN_DROPPED_OUTSIDE_RETENTION => {
+                    CallRefusedAtApply::RunDroppedOutsideRetention {
+                        target_id: read_uuid_detail(&mut reader)?,
+                    }
+                }
                 REFUSAL_TAG_RUN_NOT_FOUND_MAY_STILL_COMMIT => {
                     CallRefusedAtApply::RunNotFoundMayStillCommit {
                         target_id: read_uuid_detail(&mut reader)?,
@@ -3292,7 +3319,16 @@ async fn call_answer_horsies_inline(
         return Ok(CallAnswerOutcome::Applied(outcome));
     }
 
-    classify_absent_partition_ranges(&rows, &PROBE_HORSIES_INLINE_CALL, None)
+    classify_absent_partition_ranges(
+        &mut conn,
+        log,
+        &rows,
+        &PROBE_HORSIES_INLINE_CALL,
+        RecordOfCall::RunRow,
+        None,
+        deadline,
+    )
+    .await
 }
 
 /// Reads the command row of the held call `call`, with the ranges of its runs:
@@ -3471,14 +3507,31 @@ async fn call_answer_horsies_held(
                 return answer_after_the_commit(&mut conn, log, call, transaction, deadline).await
             }
             CallerTransactionStatus::NeverGiven => {
-                let absence =
-                    classify_absent_partition_ranges(&rows, &PROBE_HORSIES_HELD_CALL, sweep_loss)?;
+                let absence = classify_absent_partition_ranges(
+                    &mut conn,
+                    log,
+                    &rows,
+                    &PROBE_HORSIES_HELD_CALL,
+                    RecordOfCall::CommandRow,
+                    sweep_loss,
+                    deadline,
+                )
+                .await?;
                 return Ok(answer_of_a_transaction_never_given(absence));
             }
             CallerTransactionStatus::InProgress => {}
         }
     }
-    classify_absent_partition_ranges(&rows, &PROBE_HORSIES_HELD_CALL, sweep_loss)
+    classify_absent_partition_ranges(
+        &mut conn,
+        log,
+        &rows,
+        &PROBE_HORSIES_HELD_CALL,
+        RecordOfCall::CommandRow,
+        sweep_loss,
+        deadline,
+    )
+    .await
 }
 
 /// The answer of a held call with no command row whose caller transaction the
@@ -3553,12 +3606,89 @@ async fn caller_transaction_status(
     }
 }
 
-fn classify_absent_partition_ranges(
+static FIRST_MISSING_RUN_LEAF: TypedStatement = TypedStatement::new(
+    "outbox_first_missing_run_leaf",
+    "SELECT u.leaf FROM unnest($1::text[]) AS u(leaf) \
+     WHERE to_regclass('horsies.' || u.leaf) IS NULL \
+     ORDER BY u.leaf LIMIT 1",
+    &[ParameterType::TextArray],
+);
+
+/// The leaf of the run rows of the id range of `row`, a row of `stmt` with a recorded
+/// range.
+///
+/// Errors: a column that breaks its contract.
+fn run_leaf_of_range(
+    row: &tokio_postgres::Row,
+    stmt: &'static TypedStatement,
+) -> Result<String, BrokerError> {
+    let class_id: i16 = column(row, stmt, "retention_class_id")?;
+    let family_code: i16 = column(row, stmt, "class_family")?;
+    let family = RetentionFamily::from_i16(family_code).map_err(|_unknown| {
+        ContractBreach::outside_its_set(
+            format!("the retention class {class_id}"),
+            "family",
+            family_code,
+        )
+    })?;
+    let lower_id: Uuid = column(row, stmt, "range_lower_id")?;
+    let first_day = first_day_of_range("the id range of a call", lower_id)?;
+    let leaf = period_leaf_name(run_rows_table(family), class_id, first_day)?;
+    Ok(leaf.as_str().to_owned())
+}
+
+/// The first of the ranges `kept`, by the name of their run leaf, whose leaf something
+/// other than retention dropped. One round trip for all of them, and none for no range.
+///
+/// Errors: a failed statement, or a column that does not decode.
+async fn first_range_with_no_leaf(
+    conn: &mut PooledConnection,
+    log: StatementLog,
+    kept: &BTreeMap<String, OutcomeUnknowableReason>,
+    deadline: WorkDeadline,
+) -> Result<Option<OutcomeUnknowableReason>, BrokerError> {
+    if kept.is_empty() {
+        return Ok(None);
+    }
+    let leaves: Vec<&str> = kept.keys().map(String::as_str).collect();
+    let bound = FIRST_MISSING_RUN_LEAF.bind().value(&leaves).finish();
+    let rows = query_on(conn, log, &bound, deadline).await?;
+    let Some(row) = rows.first() else {
+        return Ok(None);
+    };
+    let missing: String = column(row, &FIRST_MISSING_RUN_LEAF, "leaf")?;
+    Ok(kept.get(&missing).cloned())
+}
+
+/// Where a call has its record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RecordOfCall {
+    /// The row of its run, written in the caller's transaction: it is gone with the
+    /// partition of the run.
+    RunRow,
+    /// Its row in `horsies_caller_commands`, which no partition holds.
+    CommandRow,
+}
+
+/// What the id ranges of the items of a call say when the call has no `record`. A
+/// partition that was dropped outside retention explains it for a run row only.
+///
+/// Errors: as [`run_leaf_of_range`] and [`first_range_with_no_leaf`].
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the rows of a probe with its statement, and what the caller knows of the call"
+)]
+async fn classify_absent_partition_ranges(
+    conn: &mut PooledConnection,
+    log: StatementLog,
     rows: &[tokio_postgres::Row],
     stmt: &'static TypedStatement,
+    record: RecordOfCall,
     swept_deleted_below: Option<DateTime<Utc>>,
+    deadline: WorkDeadline,
 ) -> Result<CallAnswerOutcome, OutboxError> {
     let mut closed_unpurged = false;
+    let mut kept: BTreeMap<String, OutcomeUnknowableReason> = BTreeMap::new();
     for row in rows {
         let retention_class_id: i16 =
             column(row, stmt, "retention_class_id").map_err(BrokerError::from)?;
@@ -3592,10 +3722,28 @@ fn classify_absent_partition_ranges(
                     },
                 ));
             }
-            if state == 2 && purged_at.is_none() {
+            // Before "not committed": a lost partition can have held the run.
+            if record == RecordOfCall::RunRow {
+                let lost = OutcomeUnknowableReason::PartitionRangeLost {
+                    retention_class_id,
+                    range_id: rid,
+                    state,
+                };
+                let run_id: Uuid = column(row, stmt, "item_run_id").map_err(BrokerError::from)?;
+                let lost_at = column(row, stmt, "run_rows_lost_at").map_err(BrokerError::from)?;
+                if loss_reaches(run_id, lost_at) {
+                    return Ok(CallAnswerOutcome::OutcomeUnknowable(lost));
+                }
+                let _same_range = kept.insert(run_leaf_of_range(row, stmt)?, lost);
+            }
+            if state == 2 {
                 closed_unpurged = true;
             }
         }
+    }
+
+    if let Some(lost) = first_range_with_no_leaf(conn, log, &kept, deadline).await? {
+        return Ok(CallAnswerOutcome::OutcomeUnknowable(lost));
     }
 
     if let Some(deleted_below) = swept_deleted_below {

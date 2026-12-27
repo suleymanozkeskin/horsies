@@ -7,48 +7,136 @@
 //! (`workflow_run_id`, `started_at`, `trace`) are not in it, so the same keyed
 //! start is the same request after a deploy, and whatever the codec does.
 
+use std::ops::Deref;
+
 use uuid::Uuid;
 
-use crate::core::history::enqueue::push_given_option;
+use crate::core::history::enqueue::OptionSource;
 use crate::core::history::identity::fingerprint::workflow_request_digest;
 use crate::workflow_engine::start::{WorkflowStartDeadline, WorkflowStartDue, WorkflowStartItem};
 
-/// The binary form of the options that the caller of a start gave. Each option
-/// that the caller left out has its own mark.
-pub(crate) fn encode_workflow_start_options_fingerprint(item: &WorkflowStartItem) -> Vec<u8> {
-    let mut out = Vec::with_capacity(64);
-    push_given_option(&mut out, item.retention_class_id, item.retention_source);
-    match item.priority_override {
+/// Stack-backed binary form of a workflow start's caller-given options
+/// (maximum encoded length is `3 + 3 + 17 + 17 = 40` bytes; zero heap allocs).
+pub(crate) struct WorkflowStartOptionsFingerprint {
+    buf: [u8; 40],
+    len: usize,
+}
+
+impl WorkflowStartOptionsFingerprint {
+    fn new() -> Self {
+        Self {
+            buf: [0; 40],
+            len: 0,
+        }
+    }
+
+    fn push(&mut self, byte: u8) {
+        self.buf[self.len] = byte;
+        self.len += 1;
+    }
+
+    fn extend(&mut self, bytes: &[u8]) {
+        let end = self.len + bytes.len();
+        self.buf[self.len..end].copy_from_slice(bytes);
+        self.len = end;
+    }
+
+    fn push_given_option(&mut self, value: i16, source: OptionSource) {
+        match source {
+            OptionSource::Caller => {
+                self.push(1);
+                self.extend(&value.to_be_bytes());
+            }
+            OptionSource::Definition => self.push(0),
+        }
+    }
+}
+
+impl Deref for WorkflowStartOptionsFingerprint {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        &self.buf[..self.len]
+    }
+}
+
+/// Encodes caller-given workflow start options directly from parts into stack
+/// storage without requiring a `WorkflowStartItem`.
+pub(crate) fn encode_workflow_start_options_parts(
+    retention_class_id: i16,
+    retention_source: OptionSource,
+    priority_override: Option<i16>,
+    due: WorkflowStartDue,
+    deadline: WorkflowStartDeadline,
+) -> WorkflowStartOptionsFingerprint {
+    let mut out = WorkflowStartOptionsFingerprint::new();
+    out.push_given_option(retention_class_id, retention_source);
+    match priority_override {
         None => out.push(0),
         Some(priority) => {
             out.push(1);
-            out.extend_from_slice(&priority.to_be_bytes());
+            out.extend(&priority.to_be_bytes());
         }
     }
-    match item.due {
+    match due {
         WorkflowStartDue::Immediate => out.push(0),
         WorkflowStartDue::At(at) => {
             out.push(1);
-            out.extend_from_slice(&at.timestamp_micros().to_be_bytes());
+            out.extend(&at.timestamp_micros().to_be_bytes());
         }
         WorkflowStartDue::AfterDelay(delay) => {
             out.push(2);
-            out.extend_from_slice(&delay.as_micros().to_be_bytes());
+            out.extend(&delay.as_micros().to_be_bytes());
         }
     }
-    match item.deadline {
+    match deadline {
         WorkflowStartDeadline::OfVersion => out.push(0),
         WorkflowStartDeadline::At(instant) => {
             out.push(1);
-            out.extend_from_slice(&instant.timestamp_micros().to_be_bytes());
+            out.extend(&instant.timestamp_micros().to_be_bytes());
         }
         WorkflowStartDeadline::AfterDue(duration) => {
             out.push(2);
-            out.extend_from_slice(&duration.as_micros().to_be_bytes());
+            out.extend(&duration.as_micros().to_be_bytes());
         }
         WorkflowStartDeadline::NoDeadline => out.push(3),
     }
     out
+}
+
+/// The binary form of the options that the caller of a start gave. Each option
+/// that the caller left out has its own mark.
+pub(crate) fn encode_workflow_start_options_fingerprint(
+    item: &WorkflowStartItem,
+) -> WorkflowStartOptionsFingerprint {
+    encode_workflow_start_options_parts(
+        item.retention_class_id,
+        item.retention_source,
+        item.priority_override,
+        item.due,
+        item.deadline,
+    )
+}
+
+/// Computes the 128-bit domain-separated `request_digest` for a root workflow
+/// start directly from borrowed name, plain input, and options parts.
+pub(crate) fn compute_workflow_start_digest_parts(
+    workflow_name: &str,
+    plain_input: &[u8],
+    retention_class_id: i16,
+    retention_source: OptionSource,
+    priority_override: Option<i16>,
+    due: WorkflowStartDue,
+    deadline: WorkflowStartDeadline,
+) -> Uuid {
+    let options_fp = encode_workflow_start_options_parts(
+        retention_class_id,
+        retention_source,
+        priority_override,
+        due,
+        deadline,
+    );
+    workflow_request_digest(workflow_name, plain_input, &options_fp)
 }
 
 /// Computes the 128-bit domain-separated `request_digest` for a root workflow
@@ -126,8 +214,8 @@ mod tests {
     fn a_fixed_start_keeps_its_options_encoding_and_digest() {
         let base = WorkflowStartItem::new("orders.flow", Some(1), 1, br#"{"id":42}"#.to_vec());
         assert_eq!(
-            encode_workflow_start_options_fingerprint(&base),
-            [0_u8, 0, 0, 0]
+            &*encode_workflow_start_options_fingerprint(&base),
+            &[0_u8, 0, 0, 0][..]
         );
         assert_eq!(
             compute_workflow_start_digest(&base),
@@ -138,12 +226,31 @@ mod tests {
         delayed.priority_override = Some(7);
         delayed.due = WorkflowStartDue::AfterDelay(Duration::from_secs(30));
         assert_eq!(
-            encode_workflow_start_options_fingerprint(&delayed),
-            [0_u8, 1, 0, 7, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x01, 0xc9, 0xc3, 0x80, 0]
+            &*encode_workflow_start_options_fingerprint(&delayed),
+            &[0_u8, 1, 0, 7, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x01, 0xc9, 0xc3, 0x80, 0][..]
         );
         assert_eq!(
             compute_workflow_start_digest(&delayed),
             Uuid::parse_str("fc91d191-5e5f-91a4-b0b3-acd280f7c64d").unwrap()
         );
+    }
+
+    #[test]
+    fn workflow_start_digest_makes_zero_heap_allocs() {
+        use crate::test_support::allocator::alloc_count_of_this_thread;
+
+        let mut item = WorkflowStartItem::new("orders.flow", Some(1), 1, br#"{"id":42}"#.to_vec());
+        item.priority_override = Some(7);
+        item.due = WorkflowStartDue::AfterDelay(Duration::from_secs(30));
+        item.deadline = WorkflowStartDeadline::AfterDue(Duration::from_secs(60));
+
+        let before = alloc_count_of_this_thread();
+        let digest = compute_workflow_start_digest(&item);
+        let allocs = alloc_count_of_this_thread() - before;
+        assert_eq!(
+            allocs, 0,
+            "compute_workflow_start_digest must make 0 heap allocs, got {allocs}"
+        );
+        assert_ne!(digest, Uuid::nil());
     }
 }

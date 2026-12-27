@@ -250,6 +250,8 @@ pub enum RefusalCode {
     DatabasePasswordMissing,
     /// The client could not complete the login exchange the server asked for. `detail` names what to check.
     DatabaseAuthenticationFailedInClient,
+    /// A required partition of a live run's window is missing and partition maintenance does not cover that window.
+    DatabasePartitionMissing,
     /// Two workflow declarations have the same name. A workflow is declared once.
     /// The code of an `InvalidCall` refusal: a call argument failed its boundary check.
     InputRefused,
@@ -371,6 +373,8 @@ pub enum RefusalCode {
     RunNotFound,
     /// The code of a domain or recovery class of refusal.
     RunDroppedByRetention,
+    /// The code of a domain or recovery class of refusal.
+    RunDroppedOutsideRetention,
     /// The code of a domain or recovery class of refusal.
     RunAlreadyEnded,
     /// The code of a domain or recovery class of refusal.
@@ -638,6 +642,7 @@ macro_rules! deploy_code_arms {
             DeployCode::DatabaseAuthenticationFailedInClient => {
                 Self::DatabaseAuthenticationFailedInClient
             }
+            DeployCode::DatabasePartitionMissing => Self::DatabasePartitionMissing,
         }
     };
 }

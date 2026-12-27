@@ -67,8 +67,10 @@ fn classify_builtin_code(code: BuiltInCode) -> (CrashCauseCategory, &'static str
         | BuiltInCode::ReturnTypeMismatch
         | BuiltInCode::ReturnNotATaskResult
         | BuiltInCode::ReturnValueNotStorable
+        | BuiltInCode::ReturnTextNotJson
         | BuiltInCode::StoredInputUnreadable
         | BuiltInCode::TaskRunRecordUnreadable
+        | BuiltInCode::TaskRunBeginRefused
         | BuiltInCode::ResultTooLarge
         | BuiltInCode::StepInputRefused
         | BuiltInCode::RunLimitFull
@@ -80,7 +82,8 @@ fn classify_builtin_code(code: BuiltInCode) -> (CrashCauseCategory, &'static str
         | BuiltInCode::InlineStepStoppedByDatabaseFailure
         | BuiltInCode::StepTransactionAborted
         | BuiltInCode::WorkerResolutionError
-        | BuiltInCode::ResultRefusedByStorage
+        | BuiltInCode::ResultRefusedByValueCodec
+        | BuiltInCode::ResultRefusedByDatabase
         | BuiltInCode::ValueTooLargeToRecord
         | BuiltInCode::ValueTooLargeToPublish => (
             CrashCauseCategory::OtherBuiltInFailure,

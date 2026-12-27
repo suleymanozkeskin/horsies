@@ -185,6 +185,9 @@ fn held_call_reason_of(reason: HeldCallReasonNotice) -> HeldCallReason {
         HeldCallReasonNotice::RerunSourceIsChild => HeldCallReason::RerunSourceIsChild,
         HeldCallReasonNotice::RunNotFound => HeldCallReason::RunNotFound,
         HeldCallReasonNotice::RunDroppedByRetention => HeldCallReason::RunDroppedByRetention,
+        HeldCallReasonNotice::RunDroppedOutsideRetention => {
+            HeldCallReason::RunDroppedOutsideRetention
+        }
         HeldCallReasonNotice::RunNotFoundMayStillCommit => {
             HeldCallReason::RunNotFoundMayStillCommit
         }
@@ -711,6 +714,7 @@ fn wake_up_end_code_of(code: CoreWakeUpEndCode) -> WakeUpEndCode {
         CoreWakeUpEndCode::DatabaseCallFailed => WakeUpEndCode::DatabaseCallFailed,
         CoreWakeUpEndCode::DatabaseStatementRefused => WakeUpEndCode::DatabaseStatementRefused,
         CoreWakeUpEndCode::RecordUnreadable => WakeUpEndCode::RecordUnreadable,
+        CoreWakeUpEndCode::ResultRefusedByValueCodec => WakeUpEndCode::ResultRefusedByValueCodec,
     }
 }
 

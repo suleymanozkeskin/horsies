@@ -5,15 +5,21 @@
 //! - Before running the inline body closure, a synchronous fenced commit writes
 //!   the live attempt facts (`inline_attempt_claimed_at`, `inline_attempt_began_at`,
 //!   `inline_attempt_claim_generation`) onto `horsies_workflow_run_steps_<leaf>`,
-//!   inserts `horsies_task_runs` (`origin = 4`, `invocation = 2`, `route_id = NULL`)
-//!   paired with `horsies_feed_pending` (event kind `1`), and increments
-//!   `open_steps`.
+//!   inserts `horsies_task_runs_<leaf>` (`origin = 4`, `invocation = 2`,
+//!   `route_id = NULL`) paired with `horsies_feed_pending` (event kind `1`),
+//!   and increments `open_steps`.
 //! - The body runs under [`WakeUpPhase::InlineStep`], bounded by the timeout
 //!   of its attempt and by the time that the wake-up has left.
-//! - Every attempt end and superseded attempt flows exclusively through
-//!   `horsies_end_task_run_batch` (`end_direct_step_task_in_tx`, and
-//!   `end_direct_step_task_with_writes_in_tx` for the end that a wake-up writes
-//!   for its own attempt).
+//! - A succeeding inline attempt ends through one static leaf-prepared
+//!   statement (`durable_inline_end_success`) that fences the wake-up claim,
+//!   takes the run locks, inserts into `horsies_task_run_ends_<leaf>` with
+//!   `ON CONFLICT DO NOTHING` paired with `horsies_feed_pending` (event kind
+//!   `2`), writes the step outcome, updates the step and run counters, and
+//!   owes the `task_done` notice. For a new step with no end hooks, no span
+//!   sink, no feed tap, and no running call claim, it runs in autocommit and
+//!   rings `commit_bell` on `Ok` and `OutcomeUnknown`. When no end row is
+//!   inserted, or for failures, retries, run stops, and lost-attempt recovery,
+//!   the end flows through `horsies_end_task_run_batch`.
 //! - The begin of a new step is one write statement, and so is the end of an
 //!   attempt with the step, the outcome and the counters of the run.
 //! - The begin and the end of an attempt are a unit of database work each,
@@ -67,7 +73,7 @@
 //! - Every end of an attempt retries by one rule: the retry policy of the step
 //!   names the code of the end, and attempts are left. A stop is no exception.
 //! - When a later wake-up recovers a lost inline attempt whose owning wake-up
-//!   ended with `ended_how IN (26, 28, 29)` (a failed database call, a refused
+//!   ended with `ended_how IN (26, 28, 29, 30)` (a failed database call, a refused
 //!   statement, an unreadable record), the attempt ends with code **`27`**
 //!   ([`SeatEndCode::InlineStepStoppedByDatabaseFailure`] /
 //!   [`BuiltInCode::InlineStepStoppedByDatabaseFailure`]).
@@ -90,13 +96,14 @@ use uuid::Uuid;
 use crate::broker::claims::{is_undefined_table, load_retention_classes_on, retention_leaf_name};
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
-    checkout_batch, execute_unnamed_in, query_leaf_in, query_unnamed_in, roll_back, RowDecodeError,
-    StatementLog,
+    checkout_batch, execute_unnamed_in, query_leaf_in, query_leaf_on, query_unnamed_in, roll_back,
+    RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::terminalization::{
-    end_direct_step_task_in_tx, end_direct_step_task_with_writes_in_tx, DirectStepTaskEnd,
-    EndBatchTime, EndTaskRunItemOutcome, EndTaskRunRetry, ErrorDataOverLimit, WritesWithTheEnd,
+    end_direct_step_task_in_tx, end_direct_step_task_with_writes_in_tx,
+    end_direct_step_task_with_writes_unnamed_in_tx, DirectStepTaskEnd, EndBatchTime,
+    EndTaskRunItemOutcome, EndTaskRunRetry, ErrorDataOverLimit, WritesWithTheEnd,
 };
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::{AttemptEndedBy, BuiltInCode, ChildProcessExitKind, RunEndKind, SeatEndCode};
@@ -113,8 +120,8 @@ use crate::core::value_codec::{
     encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
 };
 use crate::db::{
-    CorePool, IsolationLevel, ParameterType, RefusalCause, StatementFailure, Transaction,
-    TypedStatement, WorkDeadline,
+    runs_at_read_committed, CorePool, IsolationLevel, ParameterType, PooledConnection,
+    RefusalCause, StatementFailure, Transaction, TypedStatement, WorkDeadline,
 };
 use crate::refusal::{RunId, WorkflowRunId};
 use crate::worker::end_write_span::{END_RESEND_FIRST_WAIT, END_RESEND_LONGEST_WAIT};
@@ -147,6 +154,8 @@ use crate::workflow_engine::quarantine::WakeUpFence;
 #[cfg(test)]
 mod begin_statement_tests;
 #[cfg(test)]
+mod cost_proof_tests;
+#[cfg(test)]
 mod run_lock_tests;
 mod run_stop_end;
 use run_stop_end::end_attempt_stopped_by_its_run_tx;
@@ -156,6 +165,11 @@ use run_stop_end::end_attempt_stopped_by_its_run_tx;
 /// run ([`lock_run_rows_in`], [`lock_claimed_run_rows_in`]), whose text names
 /// the run leaf.
 static LOCK_RUN_CHECKOUT: TypedStatement = TypedStatement::new(LOCK_RUN_STATEMENT, "SELECT 1", &[]);
+
+/// Statement used only for the checkout of a connection for the autocommit
+/// inline success end ([`end_inline_success_autocommit`]).
+static END_SUCCESS_CHECKOUT: TypedStatement =
+    TypedStatement::new(END_SUCCESS_STATEMENT, "SELECT 1", &[]);
 
 /// The claim time of attempt `attempt` of a step that runs inside its
 /// wake-up (an inline step or a database step). The first attempt is claimed
@@ -202,9 +216,9 @@ const BEGIN_NEW_STEP_TYPES: [ParameterType; 18] = [
 ];
 
 /// The one write statement of the begin of a new step: the insert of its task
-/// run with the feed event of that insert, the insert of its step row in
-/// `steps_leaf`, and the count of one more open step on the run row in
-/// `run_leaf`. Pure.
+/// run into `task_runs_leaf` with the feed event of that insert, the insert of
+/// its step row in `steps_leaf`, and the count of one more open step on the run
+/// row in `run_leaf`. Pure.
 ///
 /// Its one row says whether the run accepted a stop (`stop_accepted`). The look
 /// is in this statement because it starts after the lock statement: its snapshot
@@ -214,17 +228,20 @@ const BEGIN_NEW_STEP_TYPES: [ParameterType; 18] = [
 /// The step row and the count do not read what the insert of the task run did:
 /// they are written also when the task run is there already.
 ///
-/// The wake-up span of the step row is a parameter: the lock statement of the
-/// begin read it from the row of the run, which it locked
-/// ([`LockedRun::span_of_the_wake_up`]). So the statement asks no function for
-/// it, and reads the row of the run once, for the count.
-fn begin_new_step_sql(steps_leaf: &str, run_leaf: &str) -> String {
+/// The step span id is computed with the exact formula of
+/// `horsies_step_span_id($1, $6)` (`hashtextextended` masked to 63 bits, zero
+/// mapped to 1) so PostgreSQL makes no inner function plan for it. The wake-up
+/// span of the step row is a parameter read by the lock statement
+/// ([`LockedRun::span_of_the_wake_up`]).
+fn begin_new_step_sql(task_runs_leaf: &str, steps_leaf: &str, run_leaf: &str) -> String {
     let stop_accepted = stop_accepted_expression(run_leaf);
     format!(
         "WITH look AS MATERIALIZED ( \
-             SELECT {stop_accepted} AS stop_accepted \
+             SELECT {stop_accepted} AS stop_accepted, \
+                    (pg_catalog.hashtextextended('step|' || $1::uuid::text || '|' || $6::integer::text, 0) \
+                     & 9223372036854775807::bigint) AS raw_span_id \
          ), ins AS ( \
-             INSERT INTO horsies.horsies_task_runs ( \
+             INSERT INTO horsies.{task_runs_leaf} ( \
                  id, workflow_run_id, sent_by_workflow_run_id, limit_key_digest, request_digest, \
                  key_digest, rerun_of_task_run_id, rerun_root_task_run_id, fire_command_id, \
                  trace_id, sent_at, due_at, deadline, task_name_id, route_id, \
@@ -262,7 +279,8 @@ fn begin_new_step_sql(steps_leaf: &str, run_leaf: &str) -> String {
              ) SELECT \
                  $1, $8, $12, \
                  $3, $3, $13, $3, \
-                 $14, $6, $15, horsies.horsies_step_span_id($1, $6), \
+                 $14, $6, $15, \
+                 CASE WHEN look.raw_span_id = 0 THEN 1::bigint ELSE look.raw_span_id END, \
                  $18, \
                  2::smallint, 3::smallint, $2, $16, $17 \
              FROM look WHERE NOT look.stop_accepted \
@@ -567,6 +585,18 @@ where
         req.retention_class_id,
         meta,
     )?;
+    let task_runs_leaf = retention_leaf_name(
+        "horsies_task_runs",
+        task_run_id,
+        req.retention_class_id,
+        meta,
+    )?;
+    let ends_leaf = retention_leaf_name(
+        "horsies_task_run_ends",
+        task_run_id,
+        req.retention_class_id,
+        meta,
+    )?;
     let sup_leaf = retention_leaf_name(
         "horsies_task_run_superseded_attempts",
         task_run_id,
@@ -582,7 +612,7 @@ where
             stop: wake_up.cancel,
         };
         // 1. Synchronous fenced begin transaction (writes inline_attempt_* live facts
-        //    + horsies_task_runs + horsies_feed_pending before running body).
+        //    + horsies_task_runs_<leaf> + horsies_feed_pending before running body).
         let begin_res = {
             let _db_phase = phase.enter(WakeUpPhase::HorsiesDbCall);
             let to_begin = AttemptToBegin {
@@ -590,6 +620,7 @@ where
                 step,
                 run_leaf: &run_leaf,
                 steps_leaf: &steps_leaf,
+                task_runs_leaf: &task_runs_leaf,
                 sup_leaf: &sup_leaf,
                 task_run_id,
                 task_name_id: req.task.task_name_id,
@@ -670,12 +701,14 @@ where
             run_leaf: &run_leaf,
             steps_leaf: &steps_leaf,
             outcomes_leaf: &outcomes_leaf,
+            ends_leaf: &ends_leaf,
+            sup_leaf: &sup_leaf,
             task_run_id,
             task_name_id: req.task.task_name_id,
             attempt,
             began_at,
         };
-        write_attempt_end(pool, log, &begun, &end, &time).await
+        write_attempt_end(pool, log, &begun, end, &time).await
     }
 }
 
@@ -1085,7 +1118,7 @@ fn attempt_end_of(
 
 /// The end of an inline attempt whose body returned `plain`: its result, or
 /// the failure `RESULT_TOO_LARGE` for a stored form above the stored value
-/// limit, or the failure `RESULT_REFUSED_BY_STORAGE` for an output that the
+/// limit, or the failure `RESULT_REFUSED_BY_VALUE_CODEC` for an output that the
 /// codec refuses for another cause. Another attempt follows only the second
 /// failure, when the retry policy names its code: `attempt` is the attempt that
 /// ended.
@@ -1112,7 +1145,7 @@ fn end_of_returned_body(
             )
         }
         Err(refused) => {
-            let code = BuiltInCode::ResultRefusedByStorage;
+            let code = StorageRefusedBy::ValueCodec.code();
             let message = StorageRefusedBy::ValueCodec.message(refused);
             let after = req.config.retry.after_failure(attempt, code.as_str());
             InlineFailure::of_built_in(InlineFailureCause::BodyEnded, code, message, after)
@@ -1180,6 +1213,8 @@ struct BegunInlineAttempt<'a> {
     run_leaf: &'a str,
     steps_leaf: &'a str,
     outcomes_leaf: &'a str,
+    ends_leaf: &'a str,
+    sup_leaf: &'a str,
     task_run_id: Uuid,
     task_name_id: i32,
     attempt: i16,
@@ -1241,38 +1276,67 @@ impl WakeUpTimeLeft<'_> {
     }
 }
 
-/// Writes the end `end` of the attempt `begun`, each write in a transaction
-/// of its own. A write that a database failure stopped, and that may succeed
-/// later, is followed by another one while the wake-up has time, after the
-/// waits of every end write ([`END_RESEND_FIRST_WAIT`], doubled up to
-/// [`END_RESEND_LONGEST_WAIT`]). Each write is fenced by the claim, and one
-/// that finds the end of an earlier write whose reply was lost gives that end.
+/// The committed outcome of writing a succeeding inline attempt end, before
+/// moving [`InlineResult`] into [`InlineStepOutcome`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InlineSuccessWrite {
+    Applied {
+        ended_at: DateTime<Utc>,
+        ended_rank: i32,
+    },
+    LostClaim,
+    RunAbsent,
+}
+
+/// The committed outcome of writing a failing inline attempt end, before
+/// moving [`InlineFailure`] and its stored error envelope into
+/// [`InlineStepOutcome`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InlineFailureWrite {
+    Ended {
+        ended_at: DateTime<Utc>,
+        ended_rank: i32,
+    },
+    Retried {
+        ended_at: DateTime<Utc>,
+        next_attempt: i16,
+        retry_due_at: DateTime<Utc>,
+    },
+    LostClaim,
+    RunAbsent,
+}
+
+/// Whether a failing attempt can end the step (and therefore needs its stored
+/// error envelope and end-hook limit key locks before the end write).
 ///
-/// Errors: the failure of the last write. The attempt can then be in flight
-/// in the record, so the wake-up must not end cleanly.
-async fn write_attempt_end(
+/// A new step whose first attempt schedules a retry wrote its own
+/// `max_attempts` in this wake-up, so the end batch is guaranteed to schedule
+/// retry attempt 2 without ending the step. An open step from an earlier
+/// wake-up keeps its stored `max_attempts`, so a deploy change can still end it.
+/// Pure.
+const fn failure_may_end_step(begun: &BegunInlineAttempt<'_>, failure: &InlineFailure) -> bool {
+    !matches!(
+        (begun.step, failure.after),
+        (StepAtCall::New, AfterFailure::RetryAfter(_))
+    )
+}
+
+/// Retries a single inline end write while `time` allows and the database
+/// failure is retryable, using the standard end resend backoff.
+async fn retry_end_write<T, F, Fut>(
     pool: &CorePool,
-    log: StatementLog,
     begun: &BegunInlineAttempt<'_>,
-    end: &InlineAttemptEnd,
     time: &WakeUpTimeLeft<'_>,
-) -> Result<InlineStepOutcome, DurableBodyError> {
+    mut write: F,
+) -> Result<T, DurableBodyError>
+where
+    F: FnMut(WorkDeadline) -> Fut,
+    Fut: Future<Output = Result<T, DurableBodyError>>,
+{
     let mut wait = END_RESEND_FIRST_WAIT;
     loop {
         let deadline = pool.worker_parent_work_deadline();
-        let written = match end {
-            InlineAttemptEnd::Succeeded(result) => {
-                finish_inline_success_tx(pool, log, begun, result, deadline).await
-            }
-            InlineAttemptEnd::Failed(failure) => {
-                finish_inline_failure_tx(pool, log, begun, failure, deadline).await
-            }
-            InlineAttemptEnd::Released => release_attempt_tx(pool, log, begun, deadline).await,
-            InlineAttemptEnd::CancelledByRunStop => {
-                end_attempt_stopped_by_its_run_tx(pool, log, begun, deadline).await
-            }
-        };
-        let failed = match written {
+        let failed = match write(deadline).await {
             Err(DurableBodyError::Broker(error)) if error.is_retryable() => error,
             settled => return settled,
         };
@@ -1287,6 +1351,82 @@ async fn write_attempt_end(
             NextWrite::NoTimeLeft => return Err(DurableBodyError::Broker(failed)),
         }
         wait = wait.saturating_mul(2).min(END_RESEND_LONGEST_WAIT);
+    }
+}
+
+/// Writes the end `end` of the attempt `begun`, each write in a transaction
+/// of its own. A write that a database failure stopped, and that may succeed
+/// later, is followed by another one while the wake-up has time, after the
+/// waits of every end write ([`END_RESEND_FIRST_WAIT`], doubled up to
+/// [`END_RESEND_LONGEST_WAIT`]). Each write is fenced by the claim, and one
+/// that finds the end of an earlier write whose reply was lost gives that end.
+///
+/// Errors: the failure of the last write. The attempt can then be in flight
+/// in the record, so the wake-up must not end cleanly.
+async fn write_attempt_end(
+    pool: &CorePool,
+    log: StatementLog,
+    begun: &BegunInlineAttempt<'_>,
+    end: InlineAttemptEnd,
+    time: &WakeUpTimeLeft<'_>,
+) -> Result<InlineStepOutcome, DurableBodyError> {
+    match end {
+        InlineAttemptEnd::Succeeded(result) => {
+            let written = retry_end_write(pool, begun, time, |deadline| {
+                finish_inline_success(pool, log, begun, &result, deadline)
+            })
+            .await?;
+            Ok(match written {
+                InlineSuccessWrite::Applied {
+                    ended_at,
+                    ended_rank,
+                } => begun.succeeded(result, ended_at, ended_rank),
+                InlineSuccessWrite::LostClaim => InlineStepOutcome::LostClaim,
+                InlineSuccessWrite::RunAbsent => InlineStepOutcome::RunAbsent,
+            })
+        }
+        InlineAttemptEnd::Failed(failure) => {
+            let stored_error = failure_may_end_step(begun, &failure).then(|| failure.envelope());
+            let written = retry_end_write(pool, begun, time, |deadline| {
+                finish_inline_failure_tx(
+                    pool,
+                    log,
+                    begun,
+                    &failure,
+                    stored_error.as_deref(),
+                    deadline,
+                )
+            })
+            .await?;
+            Ok(match written {
+                InlineFailureWrite::Ended {
+                    ended_at,
+                    ended_rank,
+                } => {
+                    let envelope = stored_error.unwrap_or_else(|| failure.envelope());
+                    begun.failed(failure, envelope, ended_at, ended_rank)
+                }
+                InlineFailureWrite::Retried {
+                    ended_at,
+                    next_attempt,
+                    retry_due_at,
+                } => begun.retried(&failure, ended_at, next_attempt, retry_due_at),
+                InlineFailureWrite::LostClaim => InlineStepOutcome::LostClaim,
+                InlineFailureWrite::RunAbsent => InlineStepOutcome::RunAbsent,
+            })
+        }
+        InlineAttemptEnd::Released => {
+            retry_end_write(pool, begun, time, |deadline| {
+                release_attempt_tx(pool, log, begun, deadline)
+            })
+            .await
+        }
+        InlineAttemptEnd::CancelledByRunStop => {
+            retry_end_write(pool, begun, time, |deadline| {
+                end_attempt_stopped_by_its_run_tx(pool, log, begun, deadline)
+            })
+            .await
+        }
     }
 }
 
@@ -1455,6 +1595,46 @@ async fn lock_run_rows_in(
     .await
 }
 
+/// Opens a `READ COMMITTED` transaction on `conn` and runs [`lock_run_sql`]
+/// as its first statement. On a warm direct connection that holds the prepared
+/// lock statement, both go in one round trip ([`PooledConnection::begin_and_query_leaf`]).
+async fn begin_and_lock_run<'c>(
+    conn: &'c mut PooledConnection,
+    log: StatementLog,
+    (run, run_leaf): (WorkflowRunLocation, &str),
+    deadline: WorkDeadline,
+) -> Result<
+    (
+        Transaction<'c>,
+        Result<Vec<tokio_postgres::Row>, StatementFailure>,
+    ),
+    StatementFailure,
+> {
+    let sql = lock_run_sql(run_leaf, ClaimOfLockedRow::Any);
+    log.log_text(LOCK_RUN_STATEMENT, &sql);
+    let (tx, rows) = conn
+        .begin_and_query_leaf(
+            IsolationLevel::ReadCommitted,
+            LOCK_RUN_STATEMENT,
+            (
+                &sql,
+                &[
+                    ParameterType::Uuid,
+                    ParameterType::Int2,
+                    ParameterType::Int4,
+                ],
+                &[
+                    &run.workflow_run_id,
+                    &run.retention_class_id,
+                    &LOCK_NS_WORKFLOW_RUN,
+                ],
+            ),
+            deadline,
+        )
+        .await?;
+    Ok((tx, rows.map(|counted| counted.rows)))
+}
+
 /// The answer of the lock statement ([`lock_run_rows_in`]) from its rows. Pure.
 ///
 /// Errors: a row that does not decode.
@@ -1554,6 +1734,7 @@ struct AttemptToBegin<'a> {
     step: StepAtCall,
     run_leaf: &'a str,
     steps_leaf: &'a str,
+    task_runs_leaf: &'a str,
     sup_leaf: &'a str,
     task_run_id: Uuid,
     task_name_id: i32,
@@ -1676,18 +1857,17 @@ async fn begin_inline_attempt_tx(
         ..
     } = *to_begin;
     let mut conn = checkout_batch(pool, &LOCK_RUN_CHECKOUT, deadline).await?;
-    let mut tx = conn
-        .begin(IsolationLevel::ReadCommitted, deadline)
-        .await
-        .map_err(BrokerError::from)?;
+    let (mut tx, lock_result) =
+        begin_and_lock_run(&mut conn, log, (run_of(req), run_leaf), deadline)
+            .await
+            .map_err(BrokerError::from)?;
 
     let res = async {
-        let lock_rows =
-            match lock_run_rows_in(&mut tx, log, (run_of(req), run_leaf), deadline).await {
-                Ok(rows) => rows,
-                Err(err) if is_undefined_table(&err) => return Ok(InlineBeginStatus::RunAbsent),
-                Err(err) => return Err(DurableBodyError::Broker(BrokerError::from(err))),
-            };
+        let lock_rows = match lock_result {
+            Ok(rows) => rows,
+            Err(err) if is_undefined_table(&err) => return Ok(InlineBeginStatus::RunAbsent),
+            Err(err) => return Err(DurableBodyError::Broker(BrokerError::from(err))),
+        };
         let locked = match run_lock_of(&lock_rows)? {
             RunLock::Held(run) => run,
             RunLock::RunAbsent => return Ok(InlineBeginStatus::RunAbsent),
@@ -1929,7 +2109,11 @@ async fn begin_new_step_in(
         tx,
         log,
         BEGIN_NEW_STEP_STATEMENT,
-        &begin_new_step_sql(to_begin.steps_leaf, to_begin.run_leaf),
+        &begin_new_step_sql(
+            to_begin.task_runs_leaf,
+            to_begin.steps_leaf,
+            to_begin.run_leaf,
+        ),
         &BEGIN_NEW_STEP_TYPES,
         &[
             &req.workflow_run_id,
@@ -2092,6 +2276,141 @@ async fn read_committed_begin_in(
     }))
 }
 
+/// How [`finish_inline_success_tx`] begins its end write inside the locked
+/// transaction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InlineSuccessTxStart {
+    /// Try the static leaf end statement first; fall back to
+    /// `horsies_end_task_run_batch` only if no end row was inserted.
+    TryLeafEnd,
+    /// The autocommit leaf end already ran at `READ COMMITTED` and inserted no
+    /// row (already applied, superseded, or claim changed): classify directly
+    /// through `horsies_end_task_run_batch`.
+    ClassifyExisting,
+}
+
+/// Whether the succeeding inline step `begun` may end in one autocommit
+/// statement on `pool`.
+///
+/// The autocommit path skips `BEGIN`, a separate lock statement, and `COMMIT`.
+/// It runs only when the step is new with no end hooks (no hook rows to read
+/// or start), no telemetry span sink is installed, no feed tap is attached to
+/// the pool, and no running call claim needs checking at commit.
+fn can_end_success_in_autocommit(pool: &CorePool, begun: &BegunInlineAttempt<'_>) -> bool {
+    begun.step == StepAtCall::New
+        && begun.req.end_hooks == DeclaredEndHooks::NoHooks
+        && !crate::telemetry::hierarchy::has_sink()
+        && pool.autocommit_write_allowed()
+}
+
+/// What the autocommit folded end statement ([`end_inline_success_autocommit`])
+/// decided.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AutocommitSuccessEnd {
+    Applied {
+        ended_at: DateTime<Utc>,
+        ended_rank: i32,
+    },
+    RunAbsent,
+    Fallback(InlineSuccessTxStart),
+}
+
+/// Writes the end of the succeeding attempt `begun`: in one autocommit leaf
+/// statement when [`can_end_success_in_autocommit`] permits it, otherwise in a
+/// transaction ([`finish_inline_success_tx`]).
+async fn finish_inline_success(
+    pool: &CorePool,
+    log: StatementLog,
+    begun: &BegunInlineAttempt<'_>,
+    result: &InlineResult,
+    deadline: WorkDeadline,
+) -> Result<InlineSuccessWrite, DurableBodyError> {
+    if !can_end_success_in_autocommit(pool, begun) {
+        return finish_inline_success_tx(
+            pool,
+            log,
+            begun,
+            result,
+            InlineSuccessTxStart::TryLeafEnd,
+            deadline,
+        )
+        .await;
+    }
+    match end_inline_success_autocommit(pool, log, begun, result, deadline).await? {
+        AutocommitSuccessEnd::Applied {
+            ended_at,
+            ended_rank,
+        } => Ok(InlineSuccessWrite::Applied {
+            ended_at,
+            ended_rank,
+        }),
+        AutocommitSuccessEnd::RunAbsent => Ok(InlineSuccessWrite::RunAbsent),
+        AutocommitSuccessEnd::Fallback(start) => {
+            finish_inline_success_tx(pool, log, begun, result, start, deadline).await
+        }
+    }
+}
+
+/// Runs [`folded_end_success_sql`] in autocommit on one checked-out connection
+/// and rings `commit_bell` on `Ok` and on `OutcomeUnknown`, as
+/// [`Transaction::commit`] does.
+async fn end_inline_success_autocommit(
+    pool: &CorePool,
+    log: StatementLog,
+    begun: &BegunInlineAttempt<'_>,
+    result: &InlineResult,
+    deadline: WorkDeadline,
+) -> Result<AutocommitSuccessEnd, DurableBodyError> {
+    let mut conn = checkout_batch(pool, &END_SUCCESS_CHECKOUT, deadline).await?;
+    let req = begun.req;
+    let claimed_at = begun.claimed_at();
+    let sql = folded_end_success_sql(begun);
+    let written = query_leaf_on(
+        &mut conn,
+        log,
+        END_SUCCESS_STATEMENT,
+        &sql,
+        &FOLDED_END_SUCCESS_TYPES,
+        &[
+            &req.workflow_run_id,
+            &req.retention_class_id,
+            &req.worker_id,
+            &req.claim_generation,
+            &LOCK_NS_WORKFLOW_RUN,
+            &begun.task_run_id,
+            &claimed_at,
+            &begun.began_at,
+            &begun.task_name_id,
+            &begun.attempt,
+            &req.step_seq,
+            &result.stored,
+        ],
+        deadline,
+    )
+    .await;
+    conn.ring_commit_bell_after(&written);
+    let rows = match written {
+        Ok(rows) => rows,
+        Err(err) if is_undefined_table(&err) => return Ok(AutocommitSuccessEnd::RunAbsent),
+        Err(err) => return Err(DurableBodyError::Broker(BrokerError::from(err))),
+    };
+    match decode_folded_end_outcome(&rows)? {
+        FoldedEndOutcome::Applied {
+            ended_at,
+            ended_rank,
+        } => Ok(AutocommitSuccessEnd::Applied {
+            ended_at,
+            ended_rank,
+        }),
+        FoldedEndOutcome::NeedsReadCommittedTransaction => Ok(AutocommitSuccessEnd::Fallback(
+            InlineSuccessTxStart::TryLeafEnd,
+        )),
+        FoldedEndOutcome::NotApplied => Ok(AutocommitSuccessEnd::Fallback(
+            InlineSuccessTxStart::ClassifyExisting,
+        )),
+    }
+}
+
 /// Writes the end of the attempt `begun` with its result, the succeeded step,
 /// its outcome, the counters of the run and the step's hook runs in one
 /// transaction. An end that an earlier write committed is answered, and
@@ -2101,8 +2420,9 @@ async fn finish_inline_success_tx(
     log: StatementLog,
     begun: &BegunInlineAttempt<'_>,
     result: &InlineResult,
+    start: InlineSuccessTxStart,
     deadline: WorkDeadline,
-) -> Result<InlineStepOutcome, DurableBodyError> {
+) -> Result<InlineSuccessWrite, DurableBodyError> {
     let BegunInlineAttempt { req, run_leaf, .. } = *begun;
     let mut conn = checkout_batch(pool, &LOCK_RUN_CHECKOUT, deadline).await?;
     let mut tx = conn
@@ -2111,42 +2431,58 @@ async fn finish_inline_success_tx(
         .map_err(BrokerError::from)?;
 
     let res = async {
-        let lock_rows = lock_run_rows_in(&mut tx, log, (run_of(req), run_leaf), deadline).await?;
+        let lock_rows =
+            match lock_run_rows_in(&mut tx, log, (run_of(req), run_leaf), deadline).await {
+                Ok(rows) => rows,
+                Err(err) if is_undefined_table(&err) => return Ok(InlineSuccessWrite::RunAbsent),
+                Err(err) => return Err(DurableBodyError::Broker(BrokerError::from(err))),
+            };
         let locked = match run_lock_of(&lock_rows)? {
             RunLock::Held(run) => run,
-            RunLock::RunAbsent => return Ok(InlineStepOutcome::RunAbsent),
+            RunLock::RunAbsent => return Ok(InlineSuccessWrite::RunAbsent),
         };
         if !locked.is_claimed_by(req) {
-            return Ok(InlineStepOutcome::LostClaim);
+            return Ok(InlineSuccessWrite::LostClaim);
         }
         let next_rank = locked.next_ended_rank;
         let hooks = lock_inline_step_hooks_in(&mut tx, log, begun, deadline).await?;
 
         tx.watch_spans(req.workflow_run_id, req.retention_class_id);
-        let end_res = end_success_in(&mut tx, log, begun, result, next_rank, deadline).await?;
+        let end_res =
+            end_success_in(&mut tx, log, (begun, result), (next_rank, start), deadline).await?;
 
         let ended_at = match end_res {
             EndTaskRunItemOutcome::Applied { ended_at, .. } => ended_at,
             // An earlier write of this end committed, and its reply was lost.
             EndTaskRunItemOutcome::AlreadyApplied { ended_at, .. } => {
                 let ended_rank = recorded_rank_in(&mut tx, log, begun, deadline).await?;
-                return Ok(begun.succeeded(result, ended_at, ended_rank));
+                return Ok(InlineSuccessWrite::Applied {
+                    ended_at,
+                    ended_rank,
+                });
             }
             // The wake-up no longer holds this step's attempt (the same rule as a task end).
             EndTaskRunItemOutcome::LostClaim { .. }
             | EndTaskRunItemOutcome::SourceStateConflict { .. }
-            | EndTaskRunItemOutcome::TaskAbsent => return Ok(InlineStepOutcome::LostClaim),
-            EndTaskRunItemOutcome::MissingLeaf { .. } => return Ok(InlineStepOutcome::RunAbsent),
+            | EndTaskRunItemOutcome::TaskAbsent => return Ok(InlineSuccessWrite::LostClaim),
+            EndTaskRunItemOutcome::MissingLeaf { .. } => return Ok(InlineSuccessWrite::RunAbsent),
         };
 
         let ended = (req.step_seq, ended_at);
         start_inline_step_hooks_in(&mut tx, log, hooks.as_ref(), ended, deadline).await?;
 
-        Ok(begun.succeeded(result, ended_at, next_rank))
+        Ok(InlineSuccessWrite::Applied {
+            ended_at,
+            ended_rank: next_rank,
+        })
     }
     .await;
 
     match res {
+        Ok(InlineSuccessWrite::RunAbsent) => {
+            let _ = roll_back(tx, deadline).await;
+            Ok(InlineSuccessWrite::RunAbsent)
+        }
         Ok(out) => {
             tx.commit(deadline).await.map_err(BrokerError::from)?;
             Ok(out)
@@ -2318,33 +2654,35 @@ impl BegunInlineAttempt<'_> {
         step_attempt_claimed_at(self.attempt, self.req.wake_up_claimed_at, self.began_at)
     }
 
-    /// The step that ended with `result`. Pure.
+    /// The step that ended with `result`, taking ownership of both buffers
+    /// without copying. Pure.
     fn succeeded(
         &self,
-        result: &InlineResult,
+        result: InlineResult,
         ended_at: DateTime<Utc>,
         ended_rank: i32,
     ) -> InlineStepOutcome {
         InlineStepOutcome::Succeeded {
             step_seq: self.req.step_seq,
             task_run_id: self.task_run_id,
-            plain_output: result.plain.clone(),
-            stored_envelope: result.stored.clone(),
+            plain_output: result.plain,
+            stored_envelope: result.stored,
             ended_at,
             ended_rank,
         }
     }
 
-    /// The step that ended with `failure`. Pure.
+    /// The step that ended with `failure` and its already-encoded
+    /// `stored_envelope`, taking ownership without copying. Pure.
     fn failed(
         &self,
-        failure: &InlineFailure,
+        failure: InlineFailure,
+        stored_envelope: Vec<u8>,
         ended_at: DateTime<Utc>,
         ended_rank: i32,
     ) -> InlineStepOutcome {
         let step_seq = self.req.step_seq;
         let task_run_id = self.task_run_id;
-        let stored_envelope = failure.envelope();
         match failure.cause {
             InlineFailureCause::WakeUpStopped => InlineStepOutcome::StoppedByWakeUpTimeLimit {
                 step_seq,
@@ -2359,8 +2697,8 @@ impl BegunInlineAttempt<'_> {
                     step_seq,
                     task_run_id,
                     error_code: failure.error_code.to_string(),
-                    error_message: failure.error_message.clone(),
-                    error_data: failure.error_data.as_ref().map(|data| data.plain.clone()),
+                    error_message: failure.error_message,
+                    error_data: failure.error_data.map(|data| data.plain),
                     stored_envelope,
                     seat_end: failure.cause.seat_end(),
                     ended_at,
@@ -2414,8 +2752,152 @@ impl InlineFailure {
 }
 
 /// The name of the one write statement of the end of an attempt that succeeded
-/// ([`end_success_in`]) in logs and errors.
+/// ([`end_inline_success_autocommit`], [`end_success_in`]) in logs and errors.
 const END_SUCCESS_STATEMENT: &str = "durable_inline_end_success";
+
+/// The parameter types of [`folded_end_success_sql`].
+const FOLDED_END_SUCCESS_TYPES: [ParameterType; 12] = [
+    ParameterType::Uuid,        // $1 workflow_run_id
+    ParameterType::Int2,        // $2 retention_class_id
+    ParameterType::Int4,        // $3 worker_id
+    ParameterType::Int8,        // $4 claim_generation
+    ParameterType::Int4,        // $5 LOCK_NS_WORKFLOW_RUN
+    ParameterType::Uuid,        // $6 task_run_id
+    ParameterType::Timestamptz, // $7 claimed_at
+    ParameterType::Timestamptz, // $8 began_at
+    ParameterType::Int4,        // $9 task_name_id
+    ParameterType::Int2,        // $10 attempt
+    ParameterType::Int4,        // $11 step_seq
+    ParameterType::Bytea,       // $12 stored result envelope
+];
+
+/// Decoded answer of [`folded_end_success_sql`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FoldedEndOutcome {
+    Applied {
+        ended_at: DateTime<Utc>,
+        ended_rank: i32,
+    },
+    /// The session isolation level was above `READ COMMITTED`, so the statement
+    /// locked nothing and wrote nothing.
+    NeedsReadCommittedTransaction,
+    /// The statement ran at `READ COMMITTED` and inserted no end row (claim
+    /// lost, already applied, or superseded attempt present).
+    NotApplied,
+}
+
+/// The static leaf-prepared statement that ends a succeeding inline step
+/// attempt atomically: checks `READ COMMITTED`, locks the workflow run row
+/// under the wake-up claim fence, acquires `X(R)`, reads the clock after both
+/// locks, inserts into `ends_leaf` with `ON CONFLICT DO NOTHING` (guarded by
+/// `NOT EXISTS` on `sup_leaf`), pairs it with `horsies_feed_pending`, writes
+/// `outcomes_leaf`, updates `steps_leaf` and `run_leaf`, and owes the
+/// `task_done` notice. Pure.
+///
+/// No durable change-waiter notice is written because no API admits a durable
+/// change waiter on an inline step run (`invocation = 2`).
+fn folded_end_success_sql(begun: &BegunInlineAttempt<'_>) -> String {
+    let BegunInlineAttempt {
+        run_leaf,
+        steps_leaf,
+        outcomes_leaf,
+        ends_leaf,
+        sup_leaf,
+        ..
+    } = *begun;
+    let read_committed = runs_at_read_committed!();
+    format!(
+        "WITH iso AS MATERIALIZED (SELECT ({read_committed}) AS ok), \
+         run AS MATERIALIZED ( \
+             SELECT r.next_ended_rank FROM iso JOIN horsies.{run_leaf} r \
+               ON iso.ok AND r.id = $1::uuid AND r.retention_class_id = $2::smallint \
+              AND r.wake_up_state = 2 AND r.wake_up_worker_id = $3::integer \
+              AND r.wake_up_generation = $4::bigint \
+             FOR UPDATE OF r \
+         ), locked AS MATERIALIZED ( \
+             SELECT run.next_ended_rank, \
+                    pg_advisory_xact_lock($5::integer, horsies.horsies_workflow_run_lock_key($1::uuid)) AS run_lock \
+             FROM run \
+         ), clocked AS MATERIALIZED ( \
+             SELECT locked.next_ended_rank, \
+                    greatest(horsies.horsies_clock_timestamp(), greatest($8::timestamptz, $7::timestamptz)) AS ended_at, \
+                    greatest($8::timestamptz, $7::timestamptz) AS began_at, \
+                    pg_current_xact_id()::text::bigint AS xact_id \
+             FROM locked \
+         ), ended AS MATERIALIZED ( \
+             INSERT INTO horsies.{ends_leaf} ( \
+                 task_run_id, xact_id, ended_at, claimed_at, began_at, claim_generation, \
+                 worker_id, error_code_id, exit_value, task_name_id, final_attempt, claims, \
+                 ended_how, exit_kind, outcome, ended_by, retention_class_id, origin, \
+                 error_message, result, error_data \
+             ) SELECT $6::uuid, clocked.xact_id, clocked.ended_at, $7::timestamptz, \
+                      clocked.began_at, $4::bigint, $3::integer, NULL, NULL, $9::integer, \
+                      $10::smallint, 1::smallint, 19::smallint, NULL, 1::smallint, 1::smallint, \
+                      $2::smallint, 4::smallint, NULL, NULL, NULL \
+             FROM clocked \
+             WHERE NOT EXISTS ( \
+                 SELECT 1 FROM horsies.{sup_leaf} sa \
+                 WHERE sa.task_run_id = $6::uuid AND sa.retention_class_id = $2::smallint \
+                   AND sa.attempt = $10::smallint \
+             ) \
+             ON CONFLICT (task_run_id, retention_class_id) DO NOTHING \
+             RETURNING task_run_id, xact_id, ended_at \
+         ), feed AS ( \
+             INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
+             SELECT ended.xact_id, nextval('horsies.horsies_feed_pending_seq'), 1::smallint, \
+                    horsies.horsies_feed_event(2::smallint, ended.task_run_id, $1::uuid, \
+                        1::smallint, 1::smallint, 0::bigint, ended.ended_at, NULL::bytea, NULL::text) \
+             FROM ended \
+         ), step_outcome AS ( \
+             INSERT INTO horsies.{outcomes_leaf} ( \
+                 workflow_run_id, recorded_at, signal_seq, step_seq, error_code_id, \
+                 outcome_kind, retention_class_id, envelope \
+             ) SELECT $1::uuid, ended.ended_at, NULL::bigint, $11::integer, NULL::integer, \
+                      1::smallint, $2::smallint, $12::bytea \
+             FROM ended ON CONFLICT (workflow_run_id, step_seq, retention_class_id) DO NOTHING \
+         ), succeeded_step AS ( \
+             UPDATE horsies.{steps_leaf} s \
+             SET state = 4::smallint, ended_at = ended.ended_at, \
+                 ended_rank = clocked.next_ended_rank, inline_attempt_claimed_at = NULL, \
+                 inline_attempt_began_at = NULL, inline_attempt_claim_generation = NULL \
+             FROM ended CROSS JOIN clocked \
+             WHERE s.workflow_run_id = $1::uuid AND s.step_seq = $11::integer \
+               AND s.retention_class_id = $2::smallint AND s.state = 3 \
+         ), counted_run AS ( \
+             UPDATE horsies.{run_leaf} r \
+             SET open_steps = greatest(r.open_steps - 1, 0), \
+                 next_ended_rank = r.next_ended_rank + 1 \
+             FROM ended WHERE r.id = $1::uuid AND r.retention_class_id = $2::smallint \
+         ) \
+         SELECT iso.ok AS read_committed, (SELECT count(*) FROM clocked) = 1 AS claim_held, \
+                ended.ended_at AS ended_at, clocked.next_ended_rank AS ended_rank, \
+                CASE WHEN ended.task_run_id IS NOT NULL \
+                     THEN horsies.horsies_owe_notice('task_done', ended.task_run_id::text) \
+                END AS notice_owed \
+         FROM iso LEFT JOIN clocked ON true LEFT JOIN ended ON true"
+    )
+}
+
+/// Decodes the one row returned by [`folded_end_success_sql`]. Pure.
+fn decode_folded_end_outcome(
+    rows: &[tokio_postgres::Row],
+) -> Result<FoldedEndOutcome, BrokerError> {
+    let row = the_row_of(rows, END_SUCCESS_STATEMENT)?;
+    let read_committed: bool = get_col(row, END_SUCCESS_STATEMENT, "read_committed")?;
+    if !read_committed {
+        return Ok(FoldedEndOutcome::NeedsReadCommittedTransaction);
+    }
+    let claim_held: bool = get_col(row, END_SUCCESS_STATEMENT, "claim_held")?;
+    let ended_at: Option<DateTime<Utc>> = get_col(row, END_SUCCESS_STATEMENT, "ended_at")?;
+    let ended_rank: Option<i32> = get_col(row, END_SUCCESS_STATEMENT, "ended_rank")?;
+    match (claim_held, ended_at, ended_rank) {
+        (true, Some(ended_at), Some(ended_rank)) => Ok(FoldedEndOutcome::Applied {
+            ended_at,
+            ended_rank,
+        }),
+        _ => Ok(FoldedEndOutcome::NotApplied),
+    }
+}
 
 /// The types of the parameters of [`success_writes_sql`].
 const SUCCESS_WRITES_TYPES: [ParameterType; 5] = [
@@ -2426,9 +2908,9 @@ const SUCCESS_WRITES_TYPES: [ParameterType; 5] = [
     ParameterType::Bytea, // $31 the stored result
 ];
 
-/// The writes with the end of an attempt that succeeded ([`WritesWithTheEnd`]):
-/// the outcome of the step, its row as succeeded, and the counters of the run.
-/// Each one writes only when the end function applied the end. Pure.
+/// The writes with the end of an attempt that succeeded ([`WritesWithTheEnd`])
+/// for the fallback call to `horsies_end_task_run_batch`: the outcome of the
+/// step, its row as succeeded, and the counters of the run. Pure.
 fn success_writes_sql(begun: &BegunInlineAttempt<'_>) -> String {
     let BegunInlineAttempt {
         run_leaf,
@@ -2470,38 +2952,86 @@ fn success_writes_sql(begun: &BegunInlineAttempt<'_>) -> String {
     )
 }
 
-/// Ends the attempt `begun` with `result` in one statement: the end of its task
-/// run through the end function, and the writes of [`success_writes_sql`].
-/// `ended_rank` is the rank that the step gets. An end that the function did not
-/// apply writes nothing more.
+/// Ends the attempt `begun` with `result` inside `tx`. When `start` is
+/// [`InlineSuccessTxStart::TryLeafEnd`], runs [`folded_end_success_sql`] first
+/// and falls back to `horsies_end_task_run_batch` only when no end row was
+/// inserted (already applied, superseded, or lost claim).
 ///
 /// Errors: a failed statement, which writes nothing; an answer that does not
 /// decode.
 async fn end_success_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
-    begun: &BegunInlineAttempt<'_>,
-    result: &InlineResult,
-    ended_rank: i32,
+    (begun, result): (&BegunInlineAttempt<'_>, &InlineResult),
+    (ended_rank, start): (i32, InlineSuccessTxStart),
     deadline: WorkDeadline,
 ) -> Result<EndTaskRunItemOutcome, BrokerError> {
     let req = begun.req;
-    let sql = success_writes_sql(begun);
-    let writes = WritesWithTheEnd {
-        statement: END_SUCCESS_STATEMENT,
-        sql: &sql,
-        parameter_types: &SUCCESS_WRITES_TYPES,
-        values: &[
-            &req.workflow_run_id,
-            &req.retention_class_id,
-            &req.step_seq,
-            &ended_rank,
-            &result.stored,
-        ],
-    };
-    end_direct_step_task_with_writes_in_tx(tx, log, &begun.completed_end(), &writes, deadline)
+    if start == InlineSuccessTxStart::TryLeafEnd {
+        let claimed_at = begun.claimed_at();
+        let sql = folded_end_success_sql(begun);
+        let rows = match query_leaf_in(
+            tx,
+            log,
+            END_SUCCESS_STATEMENT,
+            &sql,
+            &FOLDED_END_SUCCESS_TYPES,
+            &[
+                &req.workflow_run_id,
+                &req.retention_class_id,
+                &req.worker_id,
+                &req.claim_generation,
+                &LOCK_NS_WORKFLOW_RUN,
+                &begun.task_run_id,
+                &claimed_at,
+                &begun.began_at,
+                &begun.task_name_id,
+                &begun.attempt,
+                &req.step_seq,
+                &result.stored,
+            ],
+            deadline,
+        )
         .await
-        .map_err(BrokerError::from)
+        {
+            Ok(rows) => rows,
+            Err(err) if is_undefined_table(&err) => {
+                return Ok(EndTaskRunItemOutcome::MissingLeaf {
+                    leaf_name: begun.ends_leaf.to_owned(),
+                });
+            }
+            Err(err) => return Err(BrokerError::from(err)),
+        };
+        if let FoldedEndOutcome::Applied { ended_at, .. } = decode_folded_end_outcome(&rows)? {
+            return Ok(EndTaskRunItemOutcome::Applied {
+                ended_at,
+                next_attempt: None,
+                retry_due_at: None,
+                converted_to_result_too_large: false,
+            });
+        }
+    }
+    let sql = success_writes_sql(begun);
+    end_direct_step_task_with_writes_unnamed_in_tx(
+        tx,
+        log,
+        &begun.completed_end(),
+        "durable_inline_end_success_fallback",
+        (
+            &sql,
+            &SUCCESS_WRITES_TYPES,
+            &[
+                &req.workflow_run_id,
+                &req.retention_class_id,
+                &req.step_seq,
+                &ended_rank,
+                &result.stored,
+            ],
+        ),
+        deadline,
+    )
+    .await
+    .map_err(BrokerError::from)
 }
 
 /// The name of the one write statement of the end of an attempt that failed
@@ -2597,12 +3127,12 @@ async fn end_failure_in(
     log: StatementLog,
     begun: &BegunInlineAttempt<'_>,
     failure: &InlineFailure,
+    stored_error: &[u8],
     step_end: FailedStepEnd,
     deadline: WorkDeadline,
 ) -> Result<EndTaskRunItemOutcome, BrokerError> {
     let req = begun.req;
     let sql = failure_writes_sql(begun);
-    let stored_error = failure.envelope();
     let writes = WritesWithTheEnd {
         statement: END_FAILURE_STATEMENT,
         sql: &sql,
@@ -2679,8 +3209,9 @@ async fn finish_inline_failure_tx(
     log: StatementLog,
     begun: &BegunInlineAttempt<'_>,
     failure: &InlineFailure,
+    stored_error: Option<&[u8]>,
     deadline: WorkDeadline,
-) -> Result<InlineStepOutcome, DurableBodyError> {
+) -> Result<InlineFailureWrite, DurableBodyError> {
     let BegunInlineAttempt { req, run_leaf, .. } = *begun;
 
     let mut conn = checkout_batch(pool, &LOCK_RUN_CHECKOUT, deadline).await?;
@@ -2693,13 +3224,16 @@ async fn finish_inline_failure_tx(
         let lock_rows = lock_run_rows_in(&mut tx, log, (run_of(req), run_leaf), deadline).await?;
         let locked = match run_lock_of(&lock_rows)? {
             RunLock::Held(run) => run,
-            RunLock::RunAbsent => return Ok(InlineStepOutcome::RunAbsent),
+            RunLock::RunAbsent => return Ok(InlineFailureWrite::RunAbsent),
         };
         if !locked.is_claimed_by(req) {
-            return Ok(InlineStepOutcome::LostClaim);
+            return Ok(InlineFailureWrite::LostClaim);
         }
         let next_rank = locked.next_ended_rank;
-        let hooks = lock_inline_step_hooks_in(&mut tx, log, begun, deadline).await?;
+        let hooks = match stored_error {
+            Some(_) => lock_inline_step_hooks_in(&mut tx, log, begun, deadline).await?,
+            None => None,
+        };
 
         // The id of the code, which this statement registers when the code is
         // new: the end of the attempt needs a registered code, and the outcome
@@ -2709,7 +3243,16 @@ async fn finish_inline_failure_tx(
             ended_rank: next_rank,
             error_code_id: err_id,
         };
-        let end_res = end_failure_in(&mut tx, log, begun, failure, step_end, deadline).await?;
+        let end_res = end_failure_in(
+            &mut tx,
+            log,
+            begun,
+            failure,
+            stored_error.unwrap_or(&[]),
+            step_end,
+            deadline,
+        )
+        .await?;
 
         // An earlier write of this end committed, and its reply was lost: the step ended
         // with it.
@@ -2720,7 +3263,10 @@ async fn finish_inline_failure_tx(
         } = end_res
         {
             let ended_rank = recorded_rank_in(&mut tx, log, begun, deadline).await?;
-            return Ok(begun.failed(failure, ended_at, ended_rank));
+            return Ok(InlineFailureWrite::Ended {
+                ended_at,
+                ended_rank,
+            });
         }
         let (ended_at, next_attempt, retry_due_at) = match end_res {
             EndTaskRunItemOutcome::Applied {
@@ -2737,13 +3283,17 @@ async fn finish_inline_failure_tx(
             // The wake-up no longer holds this step's attempt (the same rule as a task end).
             EndTaskRunItemOutcome::LostClaim { .. }
             | EndTaskRunItemOutcome::SourceStateConflict { .. }
-            | EndTaskRunItemOutcome::TaskAbsent => return Ok(InlineStepOutcome::LostClaim),
-            EndTaskRunItemOutcome::MissingLeaf { .. } => return Ok(InlineStepOutcome::RunAbsent),
+            | EndTaskRunItemOutcome::TaskAbsent => return Ok(InlineFailureWrite::LostClaim),
+            EndTaskRunItemOutcome::MissingLeaf { .. } => return Ok(InlineFailureWrite::RunAbsent),
         };
 
         // A superseded attempt: the statement cleared the live facts, and the step stays started.
         if let (Some(next_att), Some(due_at)) = (next_attempt, retry_due_at) {
-            return Ok(begun.retried(failure, ended_at, next_att, due_at));
+            return Ok(InlineFailureWrite::Retried {
+                ended_at,
+                next_attempt: next_att,
+                retry_due_at: due_at,
+            });
         }
 
         // The mark is read at the commit: only a step that ended has a span.
@@ -2751,7 +3301,10 @@ async fn finish_inline_failure_tx(
         let ended = (req.step_seq, ended_at);
         start_inline_step_hooks_in(&mut tx, log, hooks.as_ref(), ended, deadline).await?;
 
-        Ok(begun.failed(failure, ended_at, next_rank))
+        Ok(InlineFailureWrite::Ended {
+            ended_at,
+            ended_rank: next_rank,
+        })
     }
     .await;
 
@@ -3664,7 +4217,8 @@ fn lost_inline_end(record: SeatEndCode) -> LostInlineEnd {
         },
         SeatEndCode::DatabaseCallFailed
         | SeatEndCode::DatabaseStatementRefused
-        | SeatEndCode::RecordUnreadable => LostInlineEnd::Recorded {
+        | SeatEndCode::RecordUnreadable
+        | SeatEndCode::ResultRefusedByValueCodec => LostInlineEnd::Recorded {
             seat_end: SeatEndCode::InlineStepStoppedByDatabaseFailure,
             code: BuiltInCode::InlineStepStoppedByDatabaseFailure,
         },
@@ -3858,6 +4412,7 @@ mod lost_attempt_tests {
             SeatEndCode::DatabaseCallFailed,
             SeatEndCode::DatabaseStatementRefused,
             SeatEndCode::RecordUnreadable,
+            SeatEndCode::ResultRefusedByValueCodec,
         ] {
             assert_eq!(
                 lost_inline_end(record),
@@ -4306,5 +4861,160 @@ mod attempt_facts_tests {
                 "{err:?}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod zero_copy_end_tests {
+    use super::*;
+    use crate::test_support::allocator::alloc_count_of_this_thread;
+    use chrono::TimeZone;
+
+    fn sample_request() -> InlineStepRequest {
+        InlineStepRequest {
+            workflow_run_id: Uuid::nil(),
+            root_workflow_run_id: Uuid::nil(),
+            retention_class_id: 1,
+            worker_id: 7,
+            claim_generation: 3,
+            wake_up_claimed_at: Utc.timestamp_opt(1_700_000_000, 0).single().expect("ts"),
+            segment: 0,
+            step_seq: 4,
+            task_name: "demo.inline".to_owned(),
+            task: ListedTask {
+                task_name_id: 11,
+                options_id: 12,
+                stored_options: Vec::new(),
+            },
+            plain_input: Vec::new(),
+            encoded_input: Vec::new(),
+            input_digest: Uuid::nil(),
+            config: InlineStepConfig::default(),
+            stored_value_limit: 1_048_576,
+            trace_id: None,
+            trace_carrier: None,
+            root_origin: RootOrigin::NoLongerStored,
+            end_hooks: DeclaredEndHooks::NoHooks,
+        }
+    }
+
+    fn sample_begun(req: &InlineStepRequest, step: StepAtCall) -> BegunInlineAttempt<'_> {
+        BegunInlineAttempt {
+            req,
+            step,
+            run_leaf: "runs",
+            steps_leaf: "steps",
+            outcomes_leaf: "outcomes",
+            ends_leaf: "ends",
+            sup_leaf: "sup",
+            task_run_id: Uuid::nil(),
+            task_name_id: req.task.task_name_id,
+            attempt: 1,
+            began_at: req.wake_up_claimed_at,
+        }
+    }
+
+    #[test]
+    fn wf05_inline_succeeded_moves_plain_and_stored_without_copy() {
+        let req = sample_request();
+        let begun = sample_begun(&req, StepAtCall::New);
+        let result = InlineResult {
+            plain: vec![b'p'; 64 * 1024],
+            stored: vec![b's'; 64 * 1024],
+        };
+        let plain_ptr = result.plain.as_ptr();
+        let stored_ptr = result.stored.as_ptr();
+
+        let before = alloc_count_of_this_thread();
+        let outcome = begun.succeeded(result, req.wake_up_claimed_at, 9);
+        let allocs = alloc_count_of_this_thread() - before;
+
+        assert_eq!(
+            allocs, 0,
+            "begun.succeeded must move both buffers with 0 allocs"
+        );
+        match outcome {
+            InlineStepOutcome::Succeeded {
+                plain_output,
+                stored_envelope,
+                ended_rank,
+                ..
+            } => {
+                assert_eq!(plain_output.as_ptr(), plain_ptr);
+                assert_eq!(stored_envelope.as_ptr(), stored_ptr);
+                assert_eq!(ended_rank, 9);
+            }
+            other => panic!("expected Succeeded, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn wf05_inline_failed_moves_failure_and_reuses_single_envelope_without_copy() {
+        let req = sample_request();
+        let begun = sample_begun(&req, StepAtCall::New);
+        let failure = InlineFailure {
+            cause: InlineFailureCause::BodyEnded,
+            error_code: ErrorCodeText::engine_written("BOOM"),
+            error_message: Some("m".repeat(64 * 1024)),
+            error_data: Some(RecordedErrorData {
+                plain: vec![b'd'; 64 * 1024],
+                stored: vec![b'e'; 64 * 1024],
+            }),
+            after: AfterFailure::EndStep,
+        };
+        let envelope = failure.envelope();
+        let envelope_ptr = envelope.as_ptr();
+        let msg_ptr = failure.error_message.as_ref().expect("msg").as_ptr();
+        let plain_ptr = failure.error_data.as_ref().expect("data").plain.as_ptr();
+
+        let before = alloc_count_of_this_thread();
+        let outcome = begun.failed(failure, envelope, req.wake_up_claimed_at, 12);
+        let allocs = alloc_count_of_this_thread() - before;
+
+        assert!(
+            allocs <= 1,
+            "begun.failed must not re-encode the envelope or clone message/error_data (allocs={allocs})"
+        );
+        match outcome {
+            InlineStepOutcome::Failed {
+                error_code,
+                error_message,
+                error_data,
+                stored_envelope,
+                ended_rank,
+                ..
+            } => {
+                assert_eq!(error_code, "BOOM");
+                assert_eq!(error_message.as_deref().expect("msg").as_ptr(), msg_ptr);
+                assert_eq!(error_data.as_deref().expect("data").as_ptr(), plain_ptr);
+                assert_eq!(stored_envelope.as_ptr(), envelope_ptr);
+                assert_eq!(ended_rank, 12);
+            }
+            other => panic!("expected Failed, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn wf09_new_step_retry_skips_envelope_and_hook_locks() {
+        let req = sample_request();
+        let new_step = sample_begun(&req, StepAtCall::New);
+        let open_step = sample_begun(&req, StepAtCall::OpenBefore);
+
+        let retrying = InlineFailure::of_built_in(
+            InlineFailureCause::BodyEnded,
+            BuiltInCode::UnhandledException,
+            "transient".to_owned(),
+            AfterFailure::RetryAfter(Duration::from_secs(5)),
+        );
+        let terminal = InlineFailure::of_built_in(
+            InlineFailureCause::BodyEnded,
+            BuiltInCode::UnhandledException,
+            "fatal".to_owned(),
+            AfterFailure::EndStep,
+        );
+
+        assert!(!failure_may_end_step(&new_step, &retrying));
+        assert!(failure_may_end_step(&new_step, &terminal));
+        assert!(failure_may_end_step(&open_step, &retrying));
     }
 }

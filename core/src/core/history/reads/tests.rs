@@ -24,6 +24,7 @@ fn absence_classification_is_monotonic_for_dropped_pinned_purged_and_42p01() {
             retention_class_id: 1,
             state: 2,
             purged_at: None,
+            loss_reaches_the_run: false,
             leaf_missing_42p01: false,
         }]),
         TaskAbsenceReason::RunNotFound
@@ -35,6 +36,7 @@ fn absence_classification_is_monotonic_for_dropped_pinned_purged_and_42p01() {
             retention_class_id: 1,
             state: 1,
             purged_at: None,
+            loss_reaches_the_run: false,
             leaf_missing_42p01: false,
         }]),
         TaskAbsenceReason::RunNotFoundMayStillCommit
@@ -47,12 +49,14 @@ fn absence_classification_is_monotonic_for_dropped_pinned_purged_and_42p01() {
                 retention_class_id: 1,
                 state: 2,
                 purged_at: None,
+                loss_reaches_the_run: false,
                 leaf_missing_42p01: false,
             },
             RangeAbsenceObservation {
                 retention_class_id: 2,
                 state: 1,
                 purged_at: None,
+                loss_reaches_the_run: false,
                 leaf_missing_42p01: false,
             },
         ]),
@@ -67,12 +71,14 @@ fn absence_classification_is_monotonic_for_dropped_pinned_purged_and_42p01() {
                     retention_class_id: 2,
                     state: 1,
                     purged_at: None,
+                    loss_reaches_the_run: false,
                     leaf_missing_42p01: false,
                 },
                 RangeAbsenceObservation {
                     retention_class_id: 1,
                     state: loss_state,
                     purged_at: None,
+                    loss_reaches_the_run: false,
                     leaf_missing_42p01: false,
                 },
             ]),
@@ -86,21 +92,49 @@ fn absence_classification_is_monotonic_for_dropped_pinned_purged_and_42p01() {
             retention_class_id: 1,
             state: 2,
             purged_at: Some(Utc::now()),
+            loss_reaches_the_run: false,
             leaf_missing_42p01: false,
         }]),
         TaskAbsenceReason::RunDroppedByRetention
     );
 
-    // 42P01 missing leaf on a covering range -> RunDroppedByRetention
+    // 42P01 missing leaf on a covering range with no state of retention -> RunDroppedOutsideRetention
     assert_eq!(
         classify_covering_ranges(&[RangeAbsenceObservation {
             retention_class_id: 1,
             state: 2,
             purged_at: None,
+            loss_reaches_the_run: false,
             leaf_missing_42p01: true,
         }]),
-        TaskAbsenceReason::RunDroppedByRetention
+        TaskAbsenceReason::RunDroppedOutsideRetention
     );
+
+    // A recorded loss stands before retention, also when the leaf is there again; a
+    // missing leaf of a range that retention reached is no loss.
+    let range = |state: i16, loss_reaches_the_run: bool, leaf_missing_42p01: bool| {
+        classify_covering_ranges(&[RangeAbsenceObservation {
+            retention_class_id: 1,
+            state,
+            purged_at: None,
+            loss_reaches_the_run,
+            leaf_missing_42p01,
+        }])
+    };
+    for state in 1..=4 {
+        assert_eq!(
+            range(state, true, false),
+            TaskAbsenceReason::RunDroppedOutsideRetention,
+            "state {state}"
+        );
+    }
+    for state in 3..=5 {
+        assert_eq!(
+            range(state, false, true),
+            TaskAbsenceReason::RunDroppedByRetention,
+            "state {state}"
+        );
+    }
 }
 
 #[test]
@@ -108,6 +142,7 @@ fn task_absence_reason_round_trips_wire_text() {
     for reason in [
         TaskAbsenceReason::RunNotFound,
         TaskAbsenceReason::RunDroppedByRetention,
+        TaskAbsenceReason::RunDroppedOutsideRetention,
         TaskAbsenceReason::RunNotFoundMayStillCommit,
     ] {
         assert_eq!(TaskAbsenceReason::parse(reason.as_str()), Some(reason));

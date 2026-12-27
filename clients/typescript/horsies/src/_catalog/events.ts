@@ -13,7 +13,7 @@ export type EventWireValue =
   | { readonly [key: string]: EventWireValue };
 
 /** The version of the event contract that this module reads. */
-export const EVENT_CONTRACT_VERSION = 27;
+export const EVENT_CONTRACT_VERSION = 28;
 
 export type SignalDeliveryNotice =
   | "DELIVERED"
@@ -610,6 +610,7 @@ export type HeldCallReasonNotice =
   | "RERUN_SOURCE_IS_CHILD"
   | "RUN_NOT_FOUND"
   | "RUN_DROPPED_BY_RETENTION"
+  | "RUN_DROPPED_OUTSIDE_RETENTION"
   | "RUN_NOT_FOUND_MAY_STILL_COMMIT"
   | "RUN_OF_ANOTHER_DEFINITION"
   | "RUN_ALREADY_ENDED"
@@ -1010,8 +1011,10 @@ const VALUES_BUILT_IN_CODE: ReadonlyArray<BuiltInCode> = Object.freeze([
   "RETURN_TYPE_MISMATCH",
   "RETURN_NOT_A_TASK_RESULT",
   "RETURN_VALUE_NOT_STORABLE",
+  "RETURN_TEXT_NOT_JSON",
   "STORED_INPUT_UNREADABLE",
   "TASK_RUN_RECORD_UNREADABLE",
+  "TASK_RUN_BEGIN_REFUSED",
   "RESULT_TOO_LARGE",
   "TASK_TIMEOUT",
   "TASK_STUCK",
@@ -1036,7 +1039,8 @@ const VALUES_BUILT_IN_CODE: ReadonlyArray<BuiltInCode> = Object.freeze([
   "FAILED_OUTCOME_RETURNED",
   "UNHANDLED_MAYBE_OUTCOME",
   "WORKER_RESOLUTION_ERROR",
-  "RESULT_REFUSED_BY_STORAGE",
+  "RESULT_REFUSED_BY_VALUE_CODEC",
+  "RESULT_REFUSED_BY_DATABASE",
   "TASK_CANCELLED",
   "VALUE_TOO_LARGE_TO_RECORD",
   "VALUE_TOO_LARGE_TO_PUBLISH",
@@ -1128,6 +1132,7 @@ const VALUES_SEAT_END_CODE: ReadonlyArray<SeatEndCode> = Object.freeze([
   "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE",
   "DATABASE_STATEMENT_REFUSED",
   "RECORD_UNREADABLE",
+  "RESULT_REFUSED_BY_VALUE_CODEC",
 ]);
 
 function readSeatEndCode(value: EventWireValue | undefined): FieldResult<SeatEndCode> {
@@ -1159,6 +1164,7 @@ const VALUES_WAKE_UP_END_CODE: ReadonlyArray<WakeUpEndCode> = Object.freeze([
   "DATABASE_CALL_FAILED",
   "DATABASE_STATEMENT_REFUSED",
   "RECORD_UNREADABLE",
+  "RESULT_REFUSED_BY_VALUE_CODEC",
 ]);
 
 function readWakeUpEndCode(value: EventWireValue | undefined): FieldResult<WakeUpEndCode> {
@@ -1233,7 +1239,8 @@ const VALUES_QUARANTINE_REASON: ReadonlyArray<QuarantineReason> = Object.freeze(
   "RETURN_TYPE_MISMATCH",
   "RETURN_NOT_A_TASK_RESULT",
   "RETURN_VALUE_NOT_STORABLE",
-  "RESULT_REFUSED_BY_STORAGE",
+  "RETURN_TEXT_NOT_JSON",
+  "RESULT_REFUSED_BY_VALUE_CODEC",
 ]);
 
 function readQuarantineReason(value: EventWireValue | undefined): FieldResult<QuarantineReason> {
@@ -1333,6 +1340,7 @@ const VALUES_DEPLOY_CODE: ReadonlyArray<DeployCode> = Object.freeze([
   "DATABASE_CONNECTION_VARIABLE_REFUSED",
   "DATABASE_PASSWORD_MISSING",
   "DATABASE_AUTHENTICATION_FAILED_IN_CLIENT",
+  "DATABASE_PARTITION_MISSING",
 ]);
 
 function readDeployCode(value: EventWireValue | undefined): FieldResult<DeployCode> {
@@ -3598,6 +3606,7 @@ const VALUES_HELD_CALL_REASON_NOTICE: ReadonlyArray<HeldCallReasonNotice> = Obje
   "RERUN_SOURCE_IS_CHILD",
   "RUN_NOT_FOUND",
   "RUN_DROPPED_BY_RETENTION",
+  "RUN_DROPPED_OUTSIDE_RETENTION",
   "RUN_NOT_FOUND_MAY_STILL_COMMIT",
   "RUN_OF_ANOTHER_DEFINITION",
   "RUN_ALREADY_ENDED",

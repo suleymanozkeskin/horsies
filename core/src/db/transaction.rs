@@ -218,22 +218,26 @@ impl TransactionCommand {
     /// `deadline`. Where `idle` says so, a `BEGIN` also sets the bound of the idle
     /// transaction, in the same message: the time left of the unit, and the longest
     /// end of a statement after its deadline
-    /// ([`IdleBoundAtBegin::statement_after_begin`]). The two statements are one
+    /// ([`IdleBoundAtBegin::push_statement_after_begin`]). The two statements are one
     /// `Query` message of the simple query protocol, which the server answers with one
     /// `ReadyForQuery`: no pipeline, which a transaction pooler may not keep on one
     /// server session. Reads the monotonic clock.
     pub(crate) fn text(self, idle: IdleBoundAtBegin, deadline: WorkDeadline) -> Cow<'static, str> {
         let sql = self.sql();
-        let set_bound = match self {
+        match self {
             TransactionCommand::Begin(_, _) => {
                 let left = deadline.left().unwrap_or(Duration::ZERO);
-                idle.statement_after_begin(left.saturating_add(WORST_END_AFTER_DEADLINE))
+                let bound = left.saturating_add(WORST_END_AFTER_DEADLINE);
+                if !idle.needs_statement_after_begin(bound) {
+                    return Cow::Borrowed(sql);
+                }
+                let mut combined = String::with_capacity(sql.len() + 72);
+                combined.push_str(sql);
+                combined.push_str("; ");
+                IdleBoundAtBegin::push_statement_after_begin(bound, &mut combined);
+                Cow::Owned(combined)
             }
-            TransactionCommand::Commit(_) | TransactionCommand::Rollback(_) => None,
-        };
-        match set_bound {
-            Some(set_bound) => Cow::Owned(format!("{sql}; {set_bound}")),
-            None => Cow::Borrowed(sql),
+            TransactionCommand::Commit(_) | TransactionCommand::Rollback(_) => Cow::Borrowed(sql),
         }
     }
 }
@@ -419,6 +423,54 @@ impl PooledConnection {
             permit_returns: PermitReturns::AtOnce,
             span_watch: None,
         })
+    }
+
+    /// Opens a transaction at `isolation` and runs the leaf query
+    /// `(name, sql, parameter_types, values)` as its first statement, within
+    /// `deadline`.
+    ///
+    /// On a connection that prepares statements and already holds `sql`, both
+    /// `BEGIN` and the leaf query go in one round trip. On the first use of
+    /// `sql` on that connection, or through a transaction pooler, `BEGIN` and
+    /// the leaf query run in sequence.
+    ///
+    /// Errors: the failure of `BEGIN` when no transaction opened. A failure of
+    /// the leaf query returns `Ok((tx, Err(failure)))` with `tx` observing that
+    /// failure, as [`Transaction::query_leaf`] does.
+    pub(crate) async fn begin_and_query_leaf(
+        &mut self,
+        isolation: IsolationLevel,
+        name: &'static str,
+        (sql, parameter_types, values): (&str, &[ParameterType], &[&dyn crate::db::SizedValue]),
+        deadline: WorkDeadline,
+    ) -> Result<(Transaction<'_>, Result<CountedRows, StatementFailure>), StatementFailure> {
+        #[cfg(test)]
+        if let Some(function) = permit_returning_call(sql) {
+            panic!(
+                "the statement `{name}` calls {function}, which can return a permit: \
+                 begin its transaction with begin_owing_permit_returns"
+            );
+        }
+        let begin = TransactionCommand::Begin(isolation, PermitReturns::AtOnce);
+        if let Some(pipelined) = self
+            .pipeline_begin_and_leaf(begin, (name, sql, parameter_types, values), deadline)
+            .await
+        {
+            let result = pipelined?;
+            let mut tx = Transaction {
+                connection: self,
+                state: TransactionState::Open,
+                permit_returns: PermitReturns::AtOnce,
+                span_watch: None,
+            };
+            tx.observe(name, &result);
+            return Ok((tx, result));
+        }
+        let mut tx = self.begin(isolation, deadline).await?;
+        let result = tx
+            .query_leaf(name, sql, parameter_types, values, deadline)
+            .await;
+        Ok((tx, result))
     }
 
     /// As [`PooledConnection::begin`], for a transaction whose statements can
@@ -1255,6 +1307,31 @@ mod tests {
         assert_eq!(
             FailedTransactionOutcome::of(&failure),
             FailedTransactionOutcome::NotCommitted
+        );
+    }
+
+    #[test]
+    fn db_transaction_begin_text_under_pgbouncer_makes_one_alloc() {
+        use crate::db::idle_transaction::ServerIdleLimit;
+        use crate::test_support::allocator::alloc_count_of_this_thread;
+
+        let cmd = TransactionCommand::Begin(
+            IsolationLevel::ReadCommitted,
+            PermitReturns::OwedUntilCommit,
+        );
+        let idle = IdleBoundAtBegin::SetForEachTransaction(ServerIdleLimit::NoLimit);
+        let deadline = WorkDeadline::runner_beat(Duration::from_secs(10));
+
+        let before = alloc_count_of_this_thread();
+        let text = cmd.text(idle, deadline);
+        let allocs = alloc_count_of_this_thread() - before;
+
+        assert!(text.starts_with("BEGIN ISOLATION LEVEL READ COMMITTED"));
+        assert!(text.contains("; SET LOCAL idle_in_transaction_session_timeout = '"));
+        assert!(text.ends_with("ms'"));
+        assert_eq!(
+            allocs, 1,
+            "PgBouncer BEGIN + SET LOCAL text must make 1 String alloc (was 3), got {allocs}"
         );
     }
 }

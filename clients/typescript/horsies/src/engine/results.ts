@@ -143,6 +143,7 @@ const CODES_OF_NO_POLICY: Readonly<Record<Exclude<BuiltInCode, RetryableBuiltInC
   UNHANDLED_MAYBE_OUTCOME: true,
   STORED_INPUT_UNREADABLE: true,
   TASK_RUN_RECORD_UNREADABLE: true,
+  TASK_RUN_BEGIN_REFUSED: true,
   RESULT_TOO_LARGE: true,
   STEP_INPUT_REFUSED: true,
   RUN_LIMIT_FULL: true,
@@ -753,6 +754,14 @@ function domainRefusalOf(record: DomainRefusalRecord, subject: ReasonSubject): W
       return {
         kind: "RUN_DROPPED_BY_RETENTION",
         code: "RUN_DROPPED_BY_RETENTION",
+        retry: "NEVER",
+        subject,
+        detail,
+      };
+    case "RUN_DROPPED_OUTSIDE_RETENTION":
+      return {
+        kind: "RUN_DROPPED_OUTSIDE_RETENTION",
+        code: "RUN_DROPPED_OUTSIDE_RETENTION",
         retry: "NEVER",
         subject,
         detail,

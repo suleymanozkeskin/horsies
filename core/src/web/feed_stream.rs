@@ -306,12 +306,23 @@ fn group_views(events: &[PositionedEvent]) -> Result<Vec<GroupView>, ApiError> {
     Ok(views.into_iter().map(|(_, view)| view).collect())
 }
 
-/// One event of the text form: the optional id, the name, the JSON data.
+/// One event of the text form: the optional id, the name, the JSON data,
+/// streamed directly into one pre-sized buffer.
 fn frame(id: Option<&str>, name: &str, data: &impl Serialize) -> Result<String, ApiError> {
-    let json = serde_json::to_string(data)
+    let header_len = id.map_or(0, |id| 5 + id.len()) + 8 + name.len() + 6 + 2;
+    let mut buf = Vec::with_capacity(header_len + 128);
+    if let Some(id) = id {
+        buf.extend_from_slice(b"id: ");
+        buf.extend_from_slice(id.as_bytes());
+        buf.push(b'\n');
+    }
+    buf.extend_from_slice(b"event: ");
+    buf.extend_from_slice(name.as_bytes());
+    buf.extend_from_slice(b"\ndata: ");
+    serde_json::to_writer(&mut buf, data)
         .map_err(|error| ApiError::stored_row("stream frame", &error))?;
-    let id_line = id.map_or_else(String::new, |id| format!("id: {id}\n"));
-    Ok(format!("{id_line}event: {name}\ndata: {json}\n\n"))
+    buf.extend_from_slice(b"\n\n");
+    String::from_utf8(buf).map_err(|error| ApiError::stored_row("stream frame", &error))
 }
 
 #[derive(Serialize)]
@@ -629,5 +640,26 @@ mod tests {
         let waited = started.elapsed();
         assert!(waited >= limits.window_wait, "{waited:?}");
         assert!(waited < Duration::from_secs(5), "{waited:?}");
+    }
+
+    #[test]
+    fn wb03_sse_frame_allocates_one_buffer() {
+        use crate::test_support::allocator::alloc_count_of_this_thread;
+
+        let payload = PositionView {
+            position: "fp_1234567890",
+        };
+        let before = alloc_count_of_this_thread();
+        let rendered = frame(Some("fp_1234567890"), "position", &payload).expect("frame");
+        let allocs = alloc_count_of_this_thread() - before;
+
+        assert_eq!(
+            rendered,
+            "id: fp_1234567890\nevent: position\ndata: {\"position\":\"fp_1234567890\"}\n\n"
+        );
+        assert_eq!(
+            allocs, 1,
+            "SSE frame must allocate 1 buffer (not json + id_line + format!), got {allocs}"
+        );
     }
 }

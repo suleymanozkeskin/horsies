@@ -124,6 +124,9 @@ impl RefusalOf for BrokerError {
             BrokerError::EndingCauseMissing { .. } => {
                 contract_broken(ContractDefect::EndingCauseMissing)
             }
+            BrokerError::EndNotEncoded(_) => {
+                Failure::refused(RefusalKind::Deploy(DeployCode::ValueCodecRefused), &detail)
+            }
             BrokerError::ProcessRuntime(refusal) => refusal.failure(site),
             BrokerError::ListenerClosed => defect(
                 DefectCause::ClientUsedAfterClose,

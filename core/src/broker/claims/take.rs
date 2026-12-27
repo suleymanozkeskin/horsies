@@ -303,7 +303,7 @@ fn execution_mode_of(
 pub(super) struct AttemptsPass<'a> {
     request: &'a ClaimAttemptsRequest,
     lease_us: i64,
-    skipped_task_name_ids: Vec<i32>,
+    skipped_task_name_ids: &'a [i32],
 }
 
 impl<'a> AttemptsPass<'a> {
@@ -311,7 +311,7 @@ impl<'a> AttemptsPass<'a> {
         Self {
             request,
             lease_us,
-            skipped_task_name_ids: request.skipped_task_name_ids.as_slice().to_vec(),
+            skipped_task_name_ids: request.skipped_task_name_ids.as_slice(),
         }
     }
 }
@@ -1168,15 +1168,22 @@ fn eligible_routes(
     (eligible, exhausted_queue_ids)
 }
 
-/// The stripe of each slot of the locked stripes: one slot for each free permit, up
-/// to `cap`, in ascending stripe order. Pure.
-fn slots_of(stripes: &LockedPoolStripes, cap: usize) -> Vec<i16> {
-    stripes
-        .stripes
-        .iter()
-        .flat_map(|&(stripe, free)| (0..free).map(move |_| stripe))
-        .take(cap)
-        .collect()
+/// Appends the stripe of each slot of the locked stripes directly into `out`:
+/// one slot for each free permit, up to `cap`, in ascending stripe order.
+/// Returns the number of slots appended. Pure.
+fn push_slots(stripes: &LockedPoolStripes, cap: usize, out: &mut Vec<i16>) -> usize {
+    let start = out.len();
+    let mut left = cap;
+    for &(stripe, free) in &stripes.stripes {
+        if left == 0 {
+            break;
+        }
+        let free_slots = usize::try_from(free.max(0)).unwrap_or(0);
+        let take = free_slots.min(left);
+        out.resize(out.len() + take, stripe);
+        left -= take;
+    }
+    out.len() - start
 }
 
 /// The bindings of the take of `eligible` with the stripes in `locked`. Pure.
@@ -1187,6 +1194,11 @@ fn bindings_of(
     exhausted_queue_ids: Vec<i16>,
 ) -> TakeBindings {
     let effective_usize = effective_limit.get();
+    let total_queue_slots: usize = locked
+        .queues
+        .values()
+        .map(|stripes| stripes.total_free.min(effective_usize))
+        .sum();
     let mut bindings = TakeBindings {
         route_ids: eligible.iter().map(|(route, _)| route.route_id).collect(),
         queue_ids: eligible.iter().map(|(route, _)| route.queue_id).collect(),
@@ -1202,21 +1214,27 @@ fn bindings_of(
         effective_limit: effective_limit.as_i32(),
         cluster_pool_id: locked.cluster_pool_id,
         exhausted_queue_ids,
+        queue_slot_queues: Vec::with_capacity(locked.queues.len()),
+        queue_slot_firsts: Vec::with_capacity(locked.queues.len()),
+        queue_slot_counts: Vec::with_capacity(locked.queues.len()),
+        queue_slot_stripes: Vec::with_capacity(total_queue_slots),
+        queue_pool_queues: Vec::with_capacity(locked.queue_pool_ids.len()),
+        queue_pool_ids: Vec::with_capacity(locked.queue_pool_ids.len()),
         ..TakeBindings::default()
     };
     if let Some(cluster) = &locked.cluster {
-        bindings.cluster_slot_stripes = slots_of(cluster, effective_usize);
+        let cap = cluster.total_free.min(effective_usize);
+        bindings.cluster_slot_stripes.reserve(cap);
+        let _ = push_slots(cluster, cap, &mut bindings.cluster_slot_stripes);
     }
     for (&queue_id, stripes) in &locked.queues {
         let cap = stripes.total_free.min(effective_usize);
-        let slots = slots_of(stripes, cap);
         let place = |slots: usize| i32::try_from(slots).expect("the slots of one claim fit an i32");
+        let first = place(bindings.queue_slot_stripes.len() + 1);
+        let count = push_slots(stripes, cap, &mut bindings.queue_slot_stripes);
         bindings.queue_slot_queues.push(queue_id);
-        bindings
-            .queue_slot_firsts
-            .push(place(bindings.queue_slot_stripes.len() + 1));
-        bindings.queue_slot_counts.push(place(slots.len()));
-        bindings.queue_slot_stripes.extend(slots);
+        bindings.queue_slot_firsts.push(first);
+        bindings.queue_slot_counts.push(place(count));
     }
     for (&queue_id, &pool_id) in &locked.queue_pool_ids {
         bindings.queue_pool_queues.push(queue_id);
@@ -1421,4 +1439,52 @@ pub async fn claim_wake_ups(
     }
     let pass = WakeUpsPass { request };
     Ok(run_claim_pass(pool, log, &pass).await?.into())
+}
+
+#[cfg(test)]
+mod take_perf_tests {
+    use super::*;
+    use crate::test_support::allocator::alloc_count_of_this_thread;
+
+    #[test]
+    fn wk07_bindings_of_writes_queue_slots_without_per_queue_temp_vecs() {
+        let eligible: Vec<(PassRoute, usize)> = (1_i16..=16)
+            .map(|q| {
+                (
+                    PassRoute {
+                        route_id: i32::from(q),
+                        queue_id: q,
+                        queue_priority: 1,
+                    },
+                    8,
+                )
+            })
+            .collect();
+        let mut locked = LockedPermits::default();
+        for q in 1_i16..=16 {
+            locked.queues.insert(
+                q,
+                LockedPoolStripes {
+                    stripes: vec![(0, 4), (1, 4)],
+                    total_free: 8,
+                    free_in_pool: 8,
+                },
+            );
+            locked.queue_pool_ids.insert(q, q);
+        }
+        let limit = ClaimLimit::from_constant(8);
+
+        let before = alloc_count_of_this_thread();
+        let bindings = bindings_of(&eligible, &locked, limit, Vec::new());
+        let allocs = alloc_count_of_this_thread() - before;
+
+        assert_eq!(bindings.queue_slot_queues.len(), 16);
+        assert_eq!(bindings.queue_slot_stripes.len(), 16 * 8);
+        // 10 output Vecs in TakeBindings (4 route/queue/prio/limit + 4 queue_slot_* + 2 queue_pool_*).
+        // Previously +16 per-queue temp Vecs from slots_of + reallocs.
+        assert_eq!(
+            allocs, 10,
+            "expected exactly 10 output Vec allocs (0 per-queue temp Vecs), got {allocs}"
+        );
+    }
 }

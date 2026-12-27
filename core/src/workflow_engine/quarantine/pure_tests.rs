@@ -116,14 +116,16 @@ fn the_quarantine_answer_decodes_each_status_of_the_function() {
     };
     assert_eq!(
         decode_quarantine_answer(
-            &req,
+            req.run,
+            req.detail,
             &answer("QUARANTINED", Some(6), Some(40), Some(quarantine_time()))
         ),
         Ok(QuarantineWrite::Quarantined(current))
     );
     assert_eq!(
         decode_quarantine_answer(
-            &req,
+            req.run,
+            req.detail,
             &answer(
                 "ALREADY_QUARANTINED",
                 Some(6),
@@ -134,15 +136,19 @@ fn the_quarantine_answer_decodes_each_status_of_the_function() {
         Ok(QuarantineWrite::AlreadyQuarantined(current))
     );
     assert_eq!(
-        decode_quarantine_answer(&req, &answer("ALREADY_ENDED", Some(9), None, None)),
+        decode_quarantine_answer(
+            req.run,
+            req.detail,
+            &answer("ALREADY_ENDED", Some(9), None, None)
+        ),
         Ok(QuarantineWrite::AlreadyEnded(WorkflowRunState::Cancelled))
     );
     assert_eq!(
-        decode_quarantine_answer(&req, &answer("LOST_CLAIM", None, None, None)),
+        decode_quarantine_answer(req.run, req.detail, &answer("LOST_CLAIM", None, None, None)),
         Ok(QuarantineWrite::LostClaim)
     );
     assert_eq!(
-        decode_quarantine_answer(&req, &answer("RUN_ABSENT", None, None, None)),
+        decode_quarantine_answer(req.run, req.detail, &answer("RUN_ABSENT", None, None, None)),
         Ok(QuarantineWrite::RunAbsent)
     );
 }
@@ -153,7 +159,8 @@ fn a_reason_of_an_active_run_that_meets_a_paused_or_ending_run_keeps_the_state()
         let req = request(QuarantineReason::JournalMismatch);
         assert_eq!(
             decode_quarantine_answer(
-                &req,
+                req.run,
+                req.detail,
                 &answer("REASON_NOT_ALLOWED_IN_STATE", Some(state_code), None, None),
             ),
             Ok(QuarantineWrite::StateKept(state))
@@ -191,7 +198,8 @@ fn an_answer_outside_the_contract_of_the_quarantine_function_is_refused_with_its
             "horsies_quarantine_workflow_run answered the unknown status \"BELOW_THE_CRASH_LIMIT\"",
         ),
     ] {
-        let refused = decode_quarantine_answer(&request(reason), &broken)
+        let req = request(reason);
+        let refused = decode_quarantine_answer(req.run, req.detail, &broken)
             .expect_err("an answer outside the contract");
         assert_eq!(
             refused.to_string(),

@@ -397,7 +397,7 @@ fn plain_length(text: &[u8]) -> usize {
 }
 
 /// Appends `value` as the content of a JSON string, with the escapes that `serde_json` writes.
-fn push_escaped(text: &mut String, value: &str) {
+pub(super) fn push_escaped(text: &mut String, value: &str) {
     let mut rest = value;
     loop {
         let (plain, escaped) = rest.split_at(plain_length(rest.as_bytes()));

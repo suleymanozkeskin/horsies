@@ -136,24 +136,23 @@ async fn a_linger_of_a_run_with_no_bound_and_no_timer_reads_no_due_time() {
 }
 
 /// The turns of the test that counts the prepares of the leaf statements of
-/// a wake-up: more than the connections of the pool of the fixture times the
-/// most forms of one statement.
+/// a wake-up: more than the connections of the pool of the fixture.
 const TURNS: u64 = 40;
 
 /// The statements of a turn up to its linger that name a leaf of the run and
-/// that a connection holds prepared, each with the count of its forms: the
-/// read of the run row runs with and without the row lock.
-const HELD_STATEMENTS: [(&str, u64); 4] = [
-    (super::linger::READ_LINGER, 1),
-    ("durable_load_run_row", 2),
-    ("durable_waits_load_open_wait", 1),
-    ("durable_load_active_segment_outcomes", 1),
+/// that a connection holds prepared. A turn sends one form of each: it reads
+/// the row of the run with the row lock.
+const HELD_STATEMENTS: [&str; 4] = [
+    super::linger::READ_LINGER,
+    "durable_load_run_row",
+    "durable_waits_load_open_wait",
+    "durable_load_active_segment_outcomes",
 ];
 
 /// A turn of a wake-up runs statements that name the leaves of its run, and a
 /// connection holds each of them prepared for those leaves. Many turns of one
-/// run prepare each statement at least once, and at most once for each form
-/// and each connection of the pool: not once for each turn.
+/// run prepare each statement at least once, and at most once for each
+/// connection of the pool: not once for each turn.
 #[tokio::test]
 async fn the_leaf_statements_of_a_turn_are_prepared_once_for_a_connection() {
     let fx = DurableFixture::new().await;
@@ -166,17 +165,16 @@ async fn the_leaf_statements_of_a_turn_are_prepared_once_for_a_connection() {
 
     let connections =
         u64::try_from(fx.pool.status().max_size).expect("the size of the pool fits u64");
-    for (statement, forms) in HELD_STATEMENTS {
+    assert!(
+        connections < TURNS,
+        "the test has more turns than {connections} prepares can explain"
+    );
+    for statement in HELD_STATEMENTS {
         let prepared = fx.pool.leaf_statements_prepared_of(statement);
-        let most = connections * forms;
         assert!(
-            most < TURNS,
-            "{statement}: the test has more turns than {most} prepares can explain"
-        );
-        assert!(
-            (1..=most).contains(&prepared),
-            "{statement}: {prepared} prepares for {TURNS} turns, with {forms} forms on at most \
-             {connections} connections"
+            (1..=connections).contains(&prepared),
+            "{statement}: {prepared} prepares for {TURNS} turns on at most {connections} \
+             connections"
         );
     }
 }
@@ -204,8 +202,7 @@ async fn held_statement_texts(fx: &DurableFixture, begun: &BegunWakeUp) -> Vec<(
         .filter_map(|event| {
             let name = event.field("statement")?.to_owned();
             HELD_STATEMENTS
-                .iter()
-                .any(|(held, _forms)| *held == name)
+                .contains(&name.as_str())
                 .then_some((name, event.message))
         })
         .collect();
@@ -227,7 +224,7 @@ async fn the_kept_plans_of_the_leaf_statements_of_a_turn_read_no_leaf_as_a_whole
     let run = fx.start_parent(b"{}").await;
     let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
     let texts = held_statement_texts(&fx, &begun).await;
-    for (held, _forms) in HELD_STATEMENTS {
+    for held in HELD_STATEMENTS {
         assert!(
             texts.iter().any(|(name, _sql)| name == held),
             "the turn sent no {held}: {texts:?}"

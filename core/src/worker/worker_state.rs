@@ -255,10 +255,8 @@ pub enum WorkerStateError {
 
 impl WorkerStateSnapshot {
     /// Validates every field against `horsies_worker_states` CHECK constraints
-    /// and returns a normalized clone whose `children` and `tasks_without_body`
-    /// arrays are deterministically capped at [`MONITORING_LIST_CAP`] (64)
-    /// while preserving true uncapped counts.
-    pub fn validated_and_normalized(&self) -> Result<Self, WorkerStateError> {
+    /// without cloning the snapshot.
+    pub fn validate(&self) -> Result<(), WorkerStateError> {
         let non_negative_i32 = [
             ("attempts_running", self.attempts_running),
             ("attempts_claimed", self.attempts_claimed),
@@ -340,7 +338,36 @@ impl WorkerStateSnapshot {
             }
             check_drain_clock(idx, child)?;
         }
+        Ok(())
+    }
 
+    /// Returns the normalized uncapped counts and the capped slices for
+    /// `children` and `tasks_without_body`, borrowing directly from `self`
+    /// with zero allocations.
+    fn normalized_slices(&self) -> (i32, i32, &[ChildProcessFact], &[i32]) {
+        let raw_children_len = i32::try_from(self.children.len()).unwrap_or(i32::MAX);
+        let child_process_count = self.child_process_count.max(raw_children_len);
+        let children = &self.children[..self.children.len().min(MONITORING_LIST_CAP)];
+
+        let raw_missing_len = i32::try_from(self.tasks_without_body.len()).unwrap_or(i32::MAX);
+        let tasks_without_body_count = self.tasks_without_body_count.max(raw_missing_len);
+        let tasks_without_body =
+            &self.tasks_without_body[..self.tasks_without_body.len().min(MONITORING_LIST_CAP)];
+
+        (
+            child_process_count,
+            tasks_without_body_count,
+            children,
+            tasks_without_body,
+        )
+    }
+
+    /// Validates every field against `horsies_worker_states` CHECK constraints
+    /// and returns a normalized clone whose `children` and `tasks_without_body`
+    /// arrays are deterministically capped at [`MONITORING_LIST_CAP`] (64)
+    /// while preserving true uncapped counts.
+    pub fn validated_and_normalized(&self) -> Result<Self, WorkerStateError> {
+        self.validate()?;
         let mut normalized = self.clone();
         let raw_children_len = i32::try_from(normalized.children.len()).unwrap_or(i32::MAX);
         normalized.child_process_count = normalized.child_process_count.max(raw_children_len);
@@ -534,18 +561,20 @@ pub async fn write_worker_state_snapshot(
     log: StatementLog,
     snapshot: &WorkerStateSnapshot,
 ) -> Result<DateTime<Utc>, WorkerStateError> {
-    let normalized = snapshot.validated_and_normalized()?;
-    let telemetry_state = normalized.telemetry_state.as_i16();
-    let handler_child_state = normalized.handler_child_state.as_i16();
+    snapshot.validate()?;
+    let (child_process_count, tasks_without_body_count, children, tasks_without_body) =
+        snapshot.normalized_slices();
+    let telemetry_state = snapshot.telemetry_state.as_i16();
+    let handler_child_state = snapshot.handler_child_state.as_i16();
 
-    let mut child_pids = Vec::with_capacity(normalized.children.len());
-    let mut child_modes = Vec::with_capacity(normalized.children.len());
-    let mut child_states = Vec::with_capacity(normalized.children.len());
-    let mut child_occupants = Vec::with_capacity(normalized.children.len());
-    let mut child_stuck = Vec::with_capacity(normalized.children.len());
+    let mut child_pids = Vec::with_capacity(children.len());
+    let mut child_modes = Vec::with_capacity(children.len());
+    let mut child_states = Vec::with_capacity(children.len());
+    let mut child_occupants = Vec::with_capacity(children.len());
+    let mut child_stuck = Vec::with_capacity(children.len());
     let mut child_drain_started_at = Vec::new();
     let mut child_drain_deadline = Vec::new();
-    for child in &normalized.children {
+    for child in children {
         child_pids.push(child.pid);
         child_modes.push(child.mode.to_db_code());
         child_states.push(child.state.as_i16());
@@ -566,36 +595,36 @@ pub async fn write_worker_state_snapshot(
     let stmt = &INSERT_WORKER_STATE_SNAPSHOT;
     let bound = stmt
         .bind()
-        .value(&normalized.worker_id)
-        .value(&normalized.snapshot_at)
-        .value(&normalized.worker_started_at)
-        .value(&normalized.memory_bytes)
-        .value(&normalized.children_memory_bytes)
-        .value(&normalized.pid)
-        .value(&normalized.cpu_millicores)
-        .value(&normalized.attempts_running)
-        .value(&normalized.attempts_claimed)
-        .value(&normalized.wake_ups_running)
-        .value(&normalized.seats_isolated)
-        .value(&normalized.seats_shared_async)
-        .value(&normalized.seats_shared_thread)
-        .value(&normalized.seats_down)
-        .value(&normalized.child_process_count)
-        .value(&normalized.tasks_without_body_count)
+        .value(&snapshot.worker_id)
+        .value(&snapshot.snapshot_at)
+        .value(&snapshot.worker_started_at)
+        .value(&snapshot.memory_bytes)
+        .value(&snapshot.children_memory_bytes)
+        .value(&snapshot.pid)
+        .value(&snapshot.cpu_millicores)
+        .value(&snapshot.attempts_running)
+        .value(&snapshot.attempts_claimed)
+        .value(&snapshot.wake_ups_running)
+        .value(&snapshot.seats_isolated)
+        .value(&snapshot.seats_shared_async)
+        .value(&snapshot.seats_shared_thread)
+        .value(&snapshot.seats_down)
+        .value(&child_process_count)
+        .value(&tasks_without_body_count)
         .value(&telemetry_state)
-        .value(&normalized.queue_ids)
+        .value(&snapshot.queue_ids)
         .value(&child_pids)
         .value(&child_modes)
         .value(&child_states)
         .value(&child_occupants)
         .value(&child_stuck)
-        .value(&normalized.tasks_without_body)
-        .value(&normalized.hostname)
-        .value(&normalized.profile_name)
+        .value(&tasks_without_body)
+        .value(&snapshot.hostname)
+        .value(&snapshot.profile_name)
         .value(&handler_child_state)
         .value(&child_drain_started_at)
         .value(&child_drain_deadline)
-        .value(&normalized.children_cpu_millicores)
+        .value(&snapshot.children_cpu_millicores)
         .finish();
     log.log(stmt);
     let rows = pool
@@ -774,5 +803,67 @@ pub fn collect_resource_metrics(sys: &mut System, pid: Pid, child_pids: &[Pid]) 
         children_memory_bytes,
         cpu_millicores,
         children_cpu_millicores,
+    }
+}
+
+#[cfg(test)]
+mod worker_state_borrow_tests {
+    use super::*;
+
+    /// Exact-count test: validating and taking normalized slices of a
+    /// `WorkerStateSnapshot` makes 0 heap allocations (no full snapshot clone).
+    #[test]
+    fn worker_state_validate_and_normalized_slices_make_zero_heap_allocs() {
+        use crate::test_support::allocator::alloc_count_of_this_thread;
+
+        let snapshot = WorkerStateSnapshot {
+            worker_id: 1,
+            snapshot_at: Some(Utc::now()),
+            worker_started_at: Utc::now(),
+            memory_bytes: Some(1024),
+            children_memory_bytes: Some(2048),
+            pid: 1234,
+            cpu_millicores: Some(250),
+            children_cpu_millicores: Some(500),
+            attempts_running: 2,
+            attempts_claimed: 4,
+            wake_ups_running: 1,
+            seats_isolated: 2,
+            seats_shared_async: 4,
+            seats_shared_thread: 4,
+            seats_down: 0,
+            child_process_count: 10,
+            tasks_without_body_count: 5,
+            telemetry_state: TelemetryState::Off,
+            handler_child_state: HandlerChildSnapshotState::Off,
+            queue_ids: vec![1, 2, 3],
+            children: (0..80)
+                .map(|i| ChildProcessFact {
+                    pid: 2000 + i,
+                    mode: ExecutionMode::Isolated,
+                    state: ChildState::Serving,
+                    occupants: 1,
+                    stuck: 0,
+                    drain: ChildDrainClock::NoDrainClock,
+                })
+                .collect(),
+            tasks_without_body: (0..80).collect(),
+            hostname: "worker-01".to_owned(),
+            profile_name: Some("default".to_owned()),
+        };
+
+        let before = alloc_count_of_this_thread();
+        snapshot.validate().expect("valid snapshot");
+        let (child_count, missing_count, children, missing) = snapshot.normalized_slices();
+        let allocs = alloc_count_of_this_thread() - before;
+
+        assert_eq!(child_count, 80);
+        assert_eq!(missing_count, 80);
+        assert_eq!(children.len(), MONITORING_LIST_CAP);
+        assert_eq!(missing.len(), MONITORING_LIST_CAP);
+        assert_eq!(
+            allocs, 0,
+            "validate + normalized_slices must make 0 heap allocs, got {allocs}"
+        );
     }
 }

@@ -535,3 +535,56 @@ fn the_held_end_gauges_follow_each_hold_and_release_and_a_refusal_counts() {
     drop(second);
     assert_eq!(gauges().0, vec![(Vec::new(), SampleValue::Gauge(0.0))]);
 }
+
+/// WK-08 exact-count test: `HeldEnds::hand_over` stores `HandOverStage` by
+/// value inside the ledger without allocating an `Arc<Mutex<HandOverStage>>`
+/// per dispatch, while keeping overlapping hand-overs of the same subject
+/// independent.
+#[test]
+fn wk08_hand_over_and_overlapping_subject_make_zero_heap_allocs_after_warmup() {
+    use crate::test_support::allocator::alloc_count_of_this_thread;
+
+    let state = liveness();
+    let ends = store(&state, 4, 1_000);
+    let subject = EndSubject::TaskRun(Uuid::from_u128(42));
+
+    // Verify overlapping hand-overs for the same subject stay independent.
+    let (older, older_guard) = ends.hand_over(subject);
+    let (newer, newer_guard) = ends.hand_over(subject);
+    drop(older_guard);
+    assert_eq!(ends.in_transit(), 1);
+    let held_newest = ends.hold(subject, bytes(10));
+    // Holding `subject` ends the newest hand-over's transit, not the older one.
+    assert_eq!(ends.in_transit(), 1);
+    drop(newer_guard);
+    assert_eq!(ends.in_transit(), 1);
+    drop(older);
+    assert_eq!(ends.in_transit(), 0);
+    drop(newer);
+    drop(held_newest);
+    assert_eq!(
+        (ends.handed_over(), ends.in_transit(), ends.ends_in_flight()),
+        (0, 0, 0)
+    );
+
+    // After map table warmup, 1,000 hand_over + hold + drop cycles allocate 0
+    // heap blocks (previously 1,000 `Arc<Mutex<HandOverStage>>` allocations).
+    let before = alloc_count_of_this_thread();
+    for i in 0..1_000_u128 {
+        let s = EndSubject::TaskRun(Uuid::from_u128(100 + i));
+        let (hand_over, slot_guard) = ends.hand_over(s);
+        drop(slot_guard);
+        let held_end = ends.hold(s, bytes(16));
+        drop(held_end);
+        drop(hand_over);
+    }
+    let allocs = alloc_count_of_this_thread() - before;
+    assert_eq!(
+        allocs, 0,
+        "1,000 hand_over + hold + drop cycles must make 0 heap allocations after warmup, got {allocs}"
+    );
+    assert_eq!(
+        (ends.handed_over(), ends.in_transit(), ends.ends_in_flight()),
+        (0, 0, 0)
+    );
+}

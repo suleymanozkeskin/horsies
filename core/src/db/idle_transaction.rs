@@ -19,7 +19,7 @@
 
 use std::time::Duration;
 
-use crate::core::length::postgres_millis_setting;
+use crate::core::length::{duration_millis_rounded_up, postgres_millis_setting};
 
 /// The bound of an idle transaction that the server, the database, the role or the
 /// URL gives.
@@ -54,21 +54,30 @@ pub(crate) enum IdleBoundAtBegin {
 }
 
 impl IdleBoundAtBegin {
-    /// The statement that follows `BEGIN` in the same message, to set the bound to
-    /// `bound` up to the end of the transaction. `None`: the session has it, or the
-    /// shorter value of the server holds. `SET LOCAL` takes no snapshot, so the first
-    /// statement of a transaction at `REPEATABLE READ` still does. Pure.
-    pub(crate) fn statement_after_begin(self, bound: Duration) -> Option<String> {
+    /// Whether `BEGIN` needs a `SET LOCAL idle_in_transaction_session_timeout`
+    /// statement after it for `bound`. Pure.
+    pub(crate) const fn needs_statement_after_begin(self, bound: Duration) -> bool {
         match self {
-            Self::HeldBySession => None,
-            Self::SetForEachTransaction(ServerIdleLimit::After(limit)) if limit <= bound => None,
-            Self::SetForEachTransaction(ServerIdleLimit::After(_) | ServerIdleLimit::NoLimit) => {
-                Some(format!(
-                    "SET LOCAL idle_in_transaction_session_timeout = '{}'",
-                    postgres_millis_setting(bound)
-                ))
+            Self::HeldBySession => false,
+            Self::SetForEachTransaction(ServerIdleLimit::After(limit)) => {
+                // `Duration` comparison in const fn via nanos/secs.
+                bound.as_secs() < limit.as_secs()
+                    || (bound.as_secs() == limit.as_secs()
+                        && bound.subsec_nanos() < limit.subsec_nanos())
             }
+            Self::SetForEachTransaction(ServerIdleLimit::NoLimit) => true,
         }
+    }
+
+    /// Appends the `SET LOCAL idle_in_transaction_session_timeout` statement
+    /// directly into `out` without intermediate allocations. Caller must have
+    /// checked [`Self::needs_statement_after_begin`]. Pure.
+    pub(crate) fn push_statement_after_begin(bound: Duration, out: &mut String) {
+        let millis = duration_millis_rounded_up(bound);
+        let mut num = itoa::Buffer::new();
+        out.push_str("SET LOCAL idle_in_transaction_session_timeout = '");
+        out.push_str(num.format(millis));
+        out.push_str("ms'");
     }
 }
 

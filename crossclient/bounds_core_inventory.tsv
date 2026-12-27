@@ -91,7 +91,10 @@ clients/typescript/bridge/src/process_core/runtime.rs	RUNTIME_WORKER_THREADS	Non
 clients/typescript/bridge/src/run_work.rs	NEXT_RUN_TOKEN	AtomicU64	AtomicU64::new(1)	no
 clients/typescript/bridge/src/values/boundary.rs	I64_RULE	&str	"an integer from -9223372036854775808 to 9223372036854775807"	no
 clients/typescript/bridge/src/values/boundary.rs	U64_RULE	&str	"an integer from 0 to 18446744073709551615"	no
+core/src/broker/claims/failed_begin.rs	CHECK_VIOLATION	&str	"23514"	no
 core/src/broker/claims/failed_begin.rs	DATA_CORRUPTED	&str	"XX001"	no
+core/src/broker/claims/failed_begin.rs	DATA_EXCEPTION_CLASS	&str	"22"	no
+core/src/broker/claims/failed_begin.rs	NOT_NULL_VIOLATION	&str	"23502"	no
 core/src/broker/claims/fresh_rule_walk.rs	FRESH_RULE_PROBE_DEPTH	i16	8	no
 core/src/broker/class_coverage_reads.rs	LIVE_SNAPSHOT_READ_LIMIT	i64	LIVE_SNAPSHOT_ROW_LIMIT as i64 + 1	no
 core/src/broker/class_coverage_reads.rs	LIVE_SNAPSHOT_ROW_LIMIT	usize	20_000	no
@@ -234,7 +237,8 @@ core/src/core/codec/strict.rs	PYTHON_FIXED_EXPONENTS	std::ops::RangeInclusive<i3
 core/src/core/codec/strict.rs	STORED_FLOAT_TEXT_MAXIMUM	usize	24	no
 core/src/core/codec/strict.rs	ZEROS	&str	"000000000000000"	no
 core/src/core/codec/strict/oracle.rs	PYTHON_FIXED_EXPONENTS	std::ops::RangeInclusive<i32>	-4..=15	no
-core/src/core/codec/strict_read.rs	MAX_INT_DIGITS	usize	4300	no
+core/src/core/codec/strict_read.rs	INLINE_OBJECT_KEYS	usize	8	no
+core/src/core/codec/strict_read.rs	MAX_INT_DIGITS	usize	4300	yes
 core/src/core/codec/strict_read.rs	MAX_JSON_DEPTH	usize	300	yes
 core/src/core/codec/strict_read.rs	STREAM_READ_BYTES	usize	64 * 1024	no
 core/src/core/codec/user_value.rs	MAX_ENGINE_LEVELS	usize	16	no
@@ -444,6 +448,7 @@ core/src/core/defaults.rs	WORKFLOW_TREE_DEPTH_MAXIMUM	u16	32	no
 core/src/core/history/commands.rs	DETACH_STATEMENT_TIMEOUT_MICROS	u64	5_000_000	no
 core/src/core/history/enqueue.rs	MAX_OPTIONS_INTEGER	u64	u64::MAX	no
 core/src/core/history/enqueue.rs	MIN_OPTIONS_INTEGER	i64	i64::MIN	no
+core/src/core/history/enqueue.rs	SEND_OPTIONS_INLINE_BYTES	usize	128	no
 core/src/core/history/errors.rs	HISTORY_LEAF_MISSING_SQLSTATE	&str	"55H01"	no
 core/src/core/history/identity/fingerprint.rs	COMMAND_FINGERPRINT_VERSION	i16	1	no
 core/src/core/history/identity/fingerprint.rs	DOMAIN_SCHEDULE_CODEC_ROOT	&[u8]	b"horsies:0.9:schedule_codec_root"	no
@@ -564,7 +569,7 @@ core/src/db/failure.rs	TRANSACTION_ROLLBACK_CLASS	&str	"40"	no
 core/src/db/failure.rs	TRANSIENT_SQLSTATE_CLASSES	[&str; 5]	["08", "40", "53", "55", "57"]	no
 core/src/db/feed_tap.rs	TAP_BYTES_MAXIMUM	usize	16 * 1024 * 1024	no
 core/src/db/feed_tap.rs	TAP_GROUPS_MAXIMUM	usize	1_024	no
-core/src/db/leaf_statements.rs	CLASSES_HELD	usize	4	no
+core/src/db/leaf_statements.rs	CLASSES_HELD	usize	2	no
 core/src/db/leaf_statements.rs	LEAVES_IN_WORK_OF_ONE_CLASS	usize	2	no
 core/src/db/listener.rs	DEFAULT_PAYLOAD_QUEUE_CAPACITY	usize	4096	no
 core/src/db/listener.rs	LISTENER_CLOSE_BOUND	Duration	Duration::from_secs(5)	no
@@ -586,6 +591,8 @@ core/src/db/sized_value.rs	VALUE_LENGTH_BYTES	usize	4	no
 core/src/db/statement.rs	BYTES_AFTER_THE_VALUES	usize	26	no
 core/src/db/statement.rs	CANCEL_GRACE	Duration	Duration::from_secs(5)	no
 core/src/db/statement.rs	CANCEL_REQUEST_BOUND	Duration	Duration::from_secs(5)	no
+core/src/db/statement.rs	INLINE_PARAM_SLOTS	usize	5	no
+core/src/db/statement.rs	UNUSED_PARAM	i32	0	no
 core/src/db/statement_sites.rs	WATCH_COUNT	AtomicUsize	AtomicUsize::new(0)	no
 core/src/db/tls.rs	MAX_CERTIFICATES_PER_FILE	usize	4096	no
 core/src/db/tls.rs	MAX_TLS_FILE_BYTES	u64	1024 * 1024	no
@@ -622,6 +629,7 @@ core/src/feed/reader.rs	DOORBELL_SUBSCRIBE_BOUND	Duration	Duration::from_secs(2)
 core/src/feed/reader.rs	MAX_LAG_STORAGE_LIMIT_SECS	u64	2_147_483_647 * 3_600	no
 core/src/feed/reader.rs	READER_NAME_MAX_BYTES	usize	255	no
 core/src/host/callback_bound.rs	HOST_CALLBACK_BOUND	Duration	Duration::from_secs(15)	no
+core/src/host/step_statements.rs	INLINE_STEP_PARAMS	usize	6	no
 core/src/host/step_statements.rs	STEP_STATEMENT_ROWS_MAXIMUM	usize	10_000	no
 core/src/manifest.rs	MAX_POOL_CONNECTIONS	u32	10_000	yes
 core/src/manifest.rs	PRODUCER_MANIFEST_VERSION	u32	1	no
@@ -718,8 +726,11 @@ core/src/test_runtime/engine.rs	OWNER_SETTLE_SPAN	Duration	Duration::from_secs(2
 core/src/test_runtime/engine.rs	SELF_STOP_AFTER	Duration	Duration::from_secs(120)	no
 core/src/test_runtime/engine.rs	WORKER_CAPABILITIES	[u8; 3]	[1, 2, 3]	no
 core/src/test_runtime/stepping.rs	WAKE_UP_TIME_LIMIT	std::time::Duration	std::time::Duration::from_secs(60)	no
+core/src/test_support/allocator.rs	ALLOC_COUNT	Cell<usize>	const { Cell::new(0) }	no
 core/src/test_support/allocator.rs	HELD_BYTES	Cell<isize>	const { Cell::new(0) }	no
 core/src/test_support/allocator.rs	PEAK_BYTES	Cell<isize>	const { Cell::new(0) }	no
+core/src/test_support/commit_waits.rs	MEASURED_RUNS	usize	5	no
+core/src/test_support/database.rs	DROP_AT_SHUTDOWN_BOUND	std::time::Duration	std::time::Duration::from_secs(2)	no
 core/src/test_support/database.rs	MAX_PREFIX_BYTES	usize	24	no
 core/src/test_support/database.rs	TERMINATE_WAIT_MS	i64	10_000	no
 core/src/test_support/isolation.rs	LOCK_WAIT_LIMIT	Duration	Duration::from_secs(20)	no
@@ -731,6 +742,7 @@ core/src/test_support/log_capture.rs	MAX_CAPTURED_EVENTS	usize	10_000	no
 core/src/test_support/mod.rs	MIGRATED_POOL_CONNECTIONS	u32	5	no
 core/src/test_support/mod.rs	TEST_KEY_HORIZON	crate::KeyHorizon	match crate::KeyHorizon::from_days(1) {	no
 core/src/test_support/mod.rs	TEST_WORK_BOUND	Duration	Duration::from_secs(60)	no
+core/src/test_support/overtaken.rs	READER	SessionIndex	SessionIndex(0)	no
 core/src/test_support/owed_notices.rs	OUTBOX_EMPTY_DRAINS	u32	500	no
 core/src/test_support/owed_notices.rs	OUTBOX_EMPTY_INTERVAL	Duration	Duration::from_millis(10)	no
 core/src/test_support/owed_notices.rs	PUMP_IDLE_INTERVAL	Duration	Duration::from_millis(10)	no
@@ -761,7 +773,9 @@ core/src/web/recent_tasks.rs	END_BUCKETS	i32	60	no
 core/src/web/recent_tasks.rs	WINDOW_RUNS	u32	5_000	no
 core/src/web/run_parts.rs	SHOWN_VALUE_MAXIMUM	usize	64 * 1024	no
 core/src/web/schedule_fires.rs	NEXT_FIRES_MAXIMUM	usize	50	no
+core/src/web/time_text.rs	B64URL	&[u8; 64]	b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"	no
 core/src/web/time_text.rs	MICROSECONDS_PER_SECOND	i32	1_000_000	no
+core/src/web/time_text.rs	RUN_ID_CHECKSUM_DOMAIN	&[u8]	b"horsies.text_form.v1\0"	no
 core/src/web/trace_link.rs	MAX_TRACE_LINK_TEMPLATE_BYTES	usize	2_048	no
 core/src/web/view.rs	SEGMENT_FILL_WARNING_DENOMINATOR	u32	5	no
 core/src/web/view.rs	SEGMENT_FILL_WARNING_NUMERATOR	u32	4	no
@@ -1021,6 +1035,7 @@ core/src/workflow_engine/durable/input_change.rs	PLACE_NAME_MAXIMUM	usize	120	no
 core/src/workflow_engine/durable/journal_state.rs	FRAME_HEADER_BYTES	usize	4 + 4 + 1	no
 core/src/workflow_engine/durable/observed_definitions.rs	EDGE_KIND_OBSERVED	i16	2	no
 core/src/workflow_engine/durable/recorded_calls.rs	DOMAIN_RECORDED_COMMAND_ID	&[u8]	b"horsies:0.9:recorded_command_id"	no
+core/src/workflow_engine/durable/recorded_calls/send_start.rs	DURABLE_INPUT_DIGEST_DOMAIN	&[u8]	b"horsies:0.9:durable_input:v1"	no
 core/src/workflow_engine/durable/replay.rs	DURABLE_INPUT_DIGEST_DOMAIN	&[u8]	b"horsies:0.9:durable_input:v1"	no
 core/src/workflow_engine/durable/replay.rs	DURABLE_SLEEP_DIGEST_DOMAIN	&[u8]	b"horsies:0.9:durable_sleep:v1"	no
 core/src/workflow_engine/durable/run_stop_watch.rs	FIRST_LOOK_AFTER	Duration	Duration::from_secs(1)	no

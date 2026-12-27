@@ -69,6 +69,7 @@ def test_each_name_goes_to_its_runner() -> None:
         ['clients/python/tests/unit/test_that_does_not_exist.py'],
         ['tests/unit/test_codec.py'],
         ['clients/rust/tests/e2e/tests/dur_01_orders.rs'],
+        ['core/tests/public_surface.rs'],
         ['core::tests;echo'],
         ['$(true)'],
         ['--skip'],

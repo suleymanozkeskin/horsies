@@ -9,8 +9,8 @@
 [[check]]
 id = "a-leaf-creation-has-a-lock-wait-for-each-of-its-statements"
 file = "core/src/core/history/maintenance/coverage.rs"
-find = "const LEAF_CREATE_LOCK_STEPS: NonZeroU32 = match NonZeroU32::new(5) {"
-replace = "const LEAF_CREATE_LOCK_STEPS: NonZeroU32 = match NonZeroU32::new(4) {"
+find = "const LEAF_CREATE_LOCK_STEPS: NonZeroU32 = match NonZeroU32::new(6) {"
+replace = "const LEAF_CREATE_LOCK_STEPS: NonZeroU32 = match NonZeroU32::new(5) {"
 command = 'cargo test -p horsies-core --lib -- broker::partition_maintenance::tests::the_time_of_a_leaf_creation_has_a_lock_wait_for_each_of_its_statements --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -19,9 +19,9 @@ timeout_minutes = 45
 id = "a-new-leaf-keeps-no-range-check"
 file = "core/src/core/history/partitions/manager.rs"
 find = '''        run_ddl_in(&mut tx, log, &plan.drop_check, deadline).await?;
-        Ok(true)
+        record_a_lost_leaf_in(&mut tx, log, spec, (class_id, lower_date), deadline).await
 '''
-replace = '''        Ok(true)
+replace = '''        record_a_lost_leaf_in(&mut tx, log, spec, (class_id, lower_date), deadline).await
 '''
 command = 'cargo test -p horsies-core --lib -- broker::partition_maintenance::tests::a_new_leaf_takes_four_ddl_statements_and_keeps_no_check --exact'
 expect = "fail"
@@ -53,19 +53,6 @@ find = '''        .chain(gap_notice)
 '''
 replace = ''
 command = 'cargo test -p horsies-contract-check -- tests::the_gap_notice_item_is_the_gap_payload_of_the_listener_and_of_the_drain --exact'
-expect = "fail"
-timeout_minutes = 45
-
-[[check]]
-id = "each-release-reason-has-its-own-label"
-file = "core/src/telemetry/labels.rs"
-find = '''
-            Self::AwaitingCapableWorker => 9,
-'''
-replace = '''
-            Self::AwaitingCapableWorker => 8,
-'''
-command = 'cargo test -p horsies-core --lib -- telemetry::labels::tests::each_label_enum_has_one_value_per_variant_at_its_position --exact'
 expect = "fail"
 timeout_minutes = 45
 
@@ -652,8 +639,14 @@ timeout_minutes = 45
 [[check]]
 id = "a-leaf-statement-of-a-missing-relation-leaves-the-held-ones"
 file = "core/src/db/pool.rs"
-find = "            let _gone = self.pooled_mut().leaf_statements.forget(sql);"
-replace = "            let _kept = sql;"
+find = '''        if answer.as_ref().is_err_and(names_a_missing_relation) {
+            // The statement that leaves is closed on the server when this
+            // handle of it drops.
+            let _gone = self.pooled_mut().leaf_statements.forget(sql);
+        }'''
+replace = '''        if answer.as_ref().is_err_and(names_a_missing_relation) {
+            let _kept = sql;
+        }'''
 command = 'cargo test -p horsies-core --lib -- db::pool::leaf_statement_tests::a_statement_of_a_relation_that_is_gone_is_refused_and_leaves_the_held_ones --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -723,8 +716,16 @@ timeout_minutes = 45
 [[check]]
 id = "a-repeated-inline-end-with-a-retry-waits-for-the-next-attempt"
 file = "core/src/workflow_engine/durable/inline_step.rs"
-find = "            next_attempt: None,"
-replace = "            next_attempt: _,"
+find = '''        if let EndTaskRunItemOutcome::AlreadyApplied {
+            ended_at,
+            next_attempt: None,
+            ..
+        } = end_res'''
+replace = '''        if let EndTaskRunItemOutcome::AlreadyApplied {
+            ended_at,
+            next_attempt: _,
+            ..
+        } = end_res'''
 command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::step_attempt_tests::an_inline_end_with_a_retry_that_lost_its_connection_is_written_again_and_leaves_one_retry --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -752,9 +753,9 @@ timeout_minutes = 45
 [[check]]
 id = "an-inline-begin-asks-no-function-for-the-wake-up-span"
 file = "core/src/workflow_engine/durable/inline_step.rs"
-find = '''                 $14, $6, $15, horsies.horsies_step_span_id($1, $6), \
+find = '''                 CASE WHEN look.raw_span_id = 0 THEN 1::bigint ELSE look.raw_span_id END, \
                  $18, \'''
-replace = '''                 $14, $6, $15, horsies.horsies_step_span_id($1, $6), \
+replace = '''                 CASE WHEN look.raw_span_id = 0 THEN 1::bigint ELSE look.raw_span_id END, \
                  horsies.horsies_active_wake_up_span_id($1, $2), \'''
 command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::inline_step::begin_statement_tests::the_begin_statement_asks_no_function_for_the_wake_up_span --exact'
 expect = "fail"
@@ -2764,8 +2765,8 @@ timeout_minutes = 45
 [[check]]
 id = "the-release-counts-a-refused-statement-toward-the-crash-limit"
 file = "core/baseline/0005_workflow_functions.sql"
-find = "        ELSIF p_ended_how IN (8, 9, 13, 14, 28, 29) THEN"
-replace = "        ELSIF p_ended_how IN (8, 9, 13, 14, 29) THEN"
+find = "        ELSIF p_ended_how IN (8, 9, 13, 14, 28, 29, 30) THEN"
+replace = "        ELSIF p_ended_how IN (8, 9, 13, 14, 29, 30) THEN"
 command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::engine_failure_tests::the_third_failure_that_stays_quarantines_the_run_with_its_cause --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -2773,8 +2774,8 @@ timeout_minutes = 45
 [[check]]
 id = "the-crash-count-leaves-out-a-database-failure-that-can-clear"
 file = "core/baseline/0005_workflow_functions.sql"
-find = "        ELSIF p_ended_how IN (8, 9, 13, 14, 28, 29) THEN"
-replace = "        ELSIF p_ended_how IN (8, 9, 13, 14, 26, 28, 29) THEN"
+find = "        ELSIF p_ended_how IN (8, 9, 13, 14, 28, 29, 30) THEN"
+replace = "        ELSIF p_ended_how IN (8, 9, 13, 14, 26, 28, 29, 30) THEN"
 command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::engine_failure_tests::deadlocks_before_a_failure_that_stays_do_not_quarantine_the_run --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -2815,9 +2816,27 @@ timeout_minutes = 45
 [[check]]
 id = "the-delay-after-a-stopped-engine-counts-a-refused-statement"
 file = "core/baseline/0005_workflow_functions.sql"
-find = "bool_and(r.ended_how IN (26, 28, 29)) OVER"
-replace = "bool_and(r.ended_how IN (26, 29)) OVER"
+find = "bool_and(r.ended_how IN (26, 28, 29, 30)) OVER"
+replace = "bool_and(r.ended_how IN (26, 29, 30)) OVER"
 command = 'cargo test -p horsies-core --lib -- workflow_engine::wake_up::database_failure_tests::each_end_of_a_stopped_engine_grows_the_same_delay_and_two_of_them_count --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-value-codec-that-fails-on-the-end-of-a-run-counts"
+file = "core/baseline/0005_workflow_functions.sql"
+find = "        ELSIF p_ended_how IN (8, 9, 13, 14, 28, 29, 30) THEN"
+replace = "        ELSIF p_ended_how IN (8, 9, 13, 14, 28, 29) THEN"
+command = 'cargo test -p horsies-core --lib -- workflow_engine::durable::engine_failure_tests::the_third_failure_that_stays_quarantines_the_run_with_its_cause --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a-refused-end-of-a-run-waits-the-longest-delay-each-time"
+file = "core/baseline/0005_workflow_functions.sql"
+find = "    IF p_ended_how = 30 THEN"
+replace = "    IF p_ended_how IS NULL THEN"
+command = 'cargo test -p horsies-core --lib -- workflow_engine::wake_up::database_failure_tests::a_refused_end_waits_the_longest_delay_each_time_and_counts --exact'
 expect = "fail"
 timeout_minutes = 45
 
@@ -2956,8 +2975,8 @@ timeout_minutes = 45
 [[check]]
 id = "a-result-that-the-storage-refuses-is-retried-by-its-policy"
 file = "core/src/worker/end_write_span.rs"
-find = "            Self::ByPolicyOf(task) => retry_after_refused_result(task),"
-replace = "            Self::ByPolicyOf(_task) => None,"
+find = "            Self::ByPolicyOf(task) => retry_after_refused_result(task, code),"
+replace = "            Self::ByPolicyOf(_task) => { let _ = code; None }"
 command = 'cargo test -p horsies-core --lib -- worker::executor::slots::outcome_tests::a_result_that_the_codec_refuses_is_retried_when_the_policy_names_its_code --exact'
 expect = "fail"
 timeout_minutes = 45

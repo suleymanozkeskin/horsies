@@ -1147,6 +1147,8 @@ class WakeUpEndCode(Enum):
     """The database refused a statement of the wake-up for a cause that stays. The refused transaction writes nothing. The run is due again after a delay that grows with each failure in a row. This end counts toward `wake_up_crash_limit`. At the limit the run is quarantined with this reason."""
     RECORD_UNREADABLE = "RECORD_UNREADABLE"
     """A stored record of the run, or an answer of the database, broke the contract of its reader. The transaction that met it writes nothing. The run is due again after a delay that grows with each failure in a row. This end counts toward `wake_up_crash_limit`. At the limit the run is quarantined with this reason."""
+    RESULT_REFUSED_BY_VALUE_CODEC = "RESULT_REFUSED_BY_VALUE_CODEC"
+    """The value codec of the app failed on the value that ends the run: its output, or the data of its error. The run is due again after 30 seconds. This end counts toward `wake_up_crash_limit`. At the limit the run is quarantined with this reason."""
 
 @final
 @dataclass(frozen=True)
@@ -1358,6 +1360,7 @@ type HeldCallRefusalCode = Literal[
     "RERUN_SOURCE_IS_CHILD",
     "RUN_NOT_FOUND",
     "RUN_DROPPED_BY_RETENTION",
+    "RUN_DROPPED_OUTSIDE_RETENTION",
     "RUN_NOT_FOUND_MAY_STILL_COMMIT",
     "RUN_OF_ANOTHER_DEFINITION",
     "RUN_ALREADY_ENDED",

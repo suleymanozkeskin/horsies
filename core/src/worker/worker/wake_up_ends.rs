@@ -646,6 +646,9 @@ fn not_written_end(code: SeatEndCode) -> NotWrittenEnd {
             engine_stopped(EngineStopCause::DatabaseStatementRefused)
         }
         SeatEndCode::RecordUnreadable => engine_stopped(EngineStopCause::RecordUnreadable),
+        SeatEndCode::ResultRefusedByValueCodec => {
+            engine_stopped(EngineStopCause::ResultRefusedByValueCodec)
+        }
         SeatEndCode::WorkflowRunEnded
         | SeatEndCode::QuarantinedWorkflowRun
         | SeatEndCode::NewSegment => panic!(
@@ -696,7 +699,7 @@ fn log_end_not_written(
 #[cfg(test)]
 mod kept_claim_tests;
 #[cfg(test)]
-mod route_tests;
+pub(super) mod route_tests;
 
 #[cfg(test)]
 mod tests {
@@ -733,6 +736,7 @@ mod tests {
             EngineStopCause::DatabaseCallFailed,
             EngineStopCause::DatabaseStatementRefused,
             EngineStopCause::RecordUnreadable,
+            EngineStopCause::ResultRefusedByValueCodec,
         ] {
             assert!(
                 matches!(

@@ -70,6 +70,7 @@ fn state_on(url: &str) -> WebState {
         sequencer_watch: Arc::default(),
         fleet: Arc::default(),
         due_history: Arc::new(super::due_history::DueHistory::not_sampled()),
+        connected_cache: Arc::default(),
     }
 }
 
@@ -950,6 +951,11 @@ fn every_refusal_of_every_web_command_maps_to_its_own_status_and_code() {
             RefusalKind::RunDroppedByRetention,
             StatusCode::NOT_FOUND,
             ApiCode::RunDroppedByRetention,
+        ),
+        (
+            RefusalKind::RunDroppedOutsideRetention,
+            StatusCode::NOT_FOUND,
+            ApiCode::RunDroppedOutsideRetention,
         ),
         (
             RefusalKind::RunNotFoundMayStillCommit,

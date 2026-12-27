@@ -123,13 +123,27 @@ impl SendNames {
     pub(super) fn retention_class(&self, kind: RetentionKind) -> Option<i16> {
         self.classes.get(&kind).copied()
     }
+
+    #[cfg(test)]
+    pub(super) fn for_test(
+        tasks: HashMap<String, TaskDefaults>,
+        queue_priorities: HashMap<String, i16>,
+        classes: HashMap<RetentionKind, i16>,
+    ) -> Self {
+        Self {
+            tasks,
+            queue_priorities,
+            classes,
+        }
+    }
 }
 
 /// The registered names of the items of one start or start batch.
 pub(super) struct StartNames {
     classes: HashMap<RetentionKind, i16>,
-    /// The retention class of each version, by workflow name and version.
-    version_classes: HashMap<(String, i16), i16>,
+    /// The retention class of each version, indexed by workflow name so lookups
+    /// borrow `&str` with zero `String` allocations.
+    version_classes: HashMap<String, Vec<(i16, i16)>>,
 }
 
 impl StartNames {
@@ -162,8 +176,20 @@ impl StartNames {
     /// Pure.
     pub(super) fn version_class(&self, name: &str, version: i16) -> Option<i16> {
         self.version_classes
-            .get(&(name.to_owned(), version))
-            .copied()
+            .get(name)?
+            .iter()
+            .find_map(|&(ver, class)| (ver == version).then_some(class))
+    }
+
+    #[cfg(test)]
+    pub(super) fn for_test(
+        classes: HashMap<RetentionKind, i16>,
+        version_classes: HashMap<String, Vec<(i16, i16)>>,
+    ) -> Self {
+        Self {
+            classes,
+            version_classes,
+        }
     }
 }
 
@@ -184,14 +210,14 @@ async fn read_tasks(
 ) -> Result<HashMap<String, TaskDefaults>, BrokerError> {
     let statement = &REGISTERED_TASKS;
     let distinct: BTreeSet<&str> = items.iter().map(|item| item.task_name.as_str()).collect();
-    let names: Vec<String> = distinct.into_iter().map(str::to_owned).collect();
+    let names: Vec<&str> = distinct.into_iter().collect();
     let bound = statement.bind().value(&names).finish();
     let rows = query_in(tx, log, &bound, deadline).await?;
     let mut tasks = HashMap::with_capacity(rows.len());
     for row in &rows {
         let name: String = column(row, statement, "name")?;
-        let options: Vec<u8> = column(row, statement, "task_options")?;
-        let max_attempts = max_attempts_of_options(&options).map_err(|failure| {
+        let options: &[u8] = column(row, statement, "task_options")?;
+        let max_attempts = max_attempts_of_options(options).map_err(|failure| {
             ContractBreach::does_not_decode(
                 format!("the options row of task {name:?}"),
                 format_args!("it does not give the attempts of the task: {failure:?}"),
@@ -225,7 +251,7 @@ async fn read_queue_priorities(
         return Ok(priorities);
     }
     let statement = &REGISTERED_QUEUES;
-    let names: Vec<String> = distinct.into_iter().map(str::to_owned).collect();
+    let names: Vec<&str> = distinct.into_iter().collect();
     let bound = statement.bind().value(&names).finish();
     let rows = query_in(tx, log, &bound, deadline).await?;
     for row in &rows {
@@ -274,21 +300,18 @@ async fn read_version_classes(
     log: StatementLog,
     items: &[OutboxStartItem],
     deadline: WorkDeadline,
-) -> Result<HashMap<(String, i16), i16>, BrokerError> {
+) -> Result<HashMap<String, Vec<(i16, i16)>>, BrokerError> {
     let distinct: BTreeSet<(&str, i16)> = items
         .iter()
         .filter(|item| item.retention.kind().is_none())
         .map(|item| (item.workflow_name.as_str(), item.version))
         .collect();
-    let mut classes = HashMap::with_capacity(distinct.len());
+    let mut classes: HashMap<String, Vec<(i16, i16)>> = HashMap::with_capacity(distinct.len());
     if distinct.is_empty() {
         return Ok(classes);
     }
     let statement = &REGISTERED_VERSIONS;
-    let names: Vec<String> = distinct
-        .iter()
-        .map(|(name, _)| (*name).to_owned())
-        .collect();
+    let names: Vec<&str> = distinct.iter().map(|(name, _)| *name).collect();
     let versions: Vec<i16> = distinct.iter().map(|(_, version)| *version).collect();
     let bound = statement.bind().value(&names).value(&versions).finish();
     let rows = query_in(tx, log, &bound, deadline).await?;
@@ -296,7 +319,38 @@ async fn read_version_classes(
         let name: String = column(row, statement, "name")?;
         let version: i16 = column(row, statement, "version")?;
         let class: i16 = column(row, statement, "retention_class_id")?;
-        let _none_before = classes.insert((name, version), class);
+        classes.entry(name).or_default().push((version, class));
     }
     Ok(classes)
+}
+
+#[cfg(test)]
+mod wk03_registered_names_tests {
+    use super::*;
+
+    /// WK-03 exact-count test: `StartNames::version_class` borrows `&str`
+    /// without allocating a `String` on every lookup.
+    #[test]
+    fn wk03_start_names_version_class_lookup_makes_zero_allocs() {
+        use crate::test_support::allocator::alloc_count_of_this_thread;
+
+        let mut version_classes = HashMap::new();
+        version_classes.insert("orders.flow".to_owned(), vec![(1, 10), (2, 20)]);
+        let names = StartNames {
+            classes: HashMap::new(),
+            version_classes,
+        };
+
+        let before = alloc_count_of_this_thread();
+        for _ in 0..100 {
+            assert_eq!(names.version_class("orders.flow", 2), Some(20));
+            assert_eq!(names.version_class("orders.flow", 99), None);
+            assert_eq!(names.version_class("missing.flow", 1), None);
+        }
+        let allocs = alloc_count_of_this_thread() - before;
+        assert_eq!(
+            allocs, 0,
+            "StartNames::version_class lookups must make 0 heap allocs, got {allocs}"
+        );
+    }
 }

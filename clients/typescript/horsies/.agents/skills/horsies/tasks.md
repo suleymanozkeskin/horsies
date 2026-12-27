@@ -90,7 +90,8 @@ Rules of a definition:
 - `h.date()` does not exist. A `Date` holds milliseconds, so it is not a schema value: use `h.instant()`.
 - Each time that a call gives (`sentAt`, `endedAt`, `at`, `fireTime`) is an `Instant`, never a `Date`. `a < b` compares two instants and `a.equals(b)` tests for the same time; `===` compares the objects. Take a difference with `a.epochMicroseconds - b.epochMicroseconds` (a `bigint`). `instanceof Date` is false for a fact.
 - A repeated key in stored JSON is refused when the value is read.
-- There is no schema for unions: build the value from these kinds.
+- `h.union([A, B])` is one of two or more records (`h.object`, or `h.recursive` of an object). A required `h.enumOf(["x"])` field with different values, or required field names that the other member does not take, tell them apart (`RECORD_UNION_MEMBERS_OVERLAP`). The stored form is the fields of the member, with no tag. There is no union of other kinds.
+- `h.recursive<T>(name, (self) => schema)` is a schema that holds itself. A written value has at most 200 JSON levels.
 
 List the implementation of every task in `Definitions` (see `configs.md`). A send of a task that no worker registered gives `NOT_SENT` with the `DEPLOY_ERROR` code `TASK_NOT_REGISTERED`.
 
@@ -162,7 +163,7 @@ const STEADY = Retry.fixed({ maxAttempts: 3, delay: Duration.seconds(5), on: [Ca
 
 - `maxAttempts` counts every attempt. The delay before attempt `n` is `min(base * 2^(n-2), maxDelay)`, moved by up to `jitterPct` percent. The delay never exceeds `maxDelay`, with its jitter too.
 - `on` lists declared errors of this task and built-in codes. `PROCESS_LOSS_CODES` are the codes of a lost process that the attempt did not cause. `TIMEOUT_CODES` are `TASK_TIMEOUT` and `TASK_STUCK`: a body that does not stop after its timeout ends with the second one, so write `on: [...TIMEOUT_CODES]` to retry after every timeout.
-- `UNHANDLED_FAILED_OUTCOME` and `FAILED_OUTCOME_RETURNED` retry only when listed. `UNHANDLED_MAYBE_OUTCOME` never retries: the type of `on` refuses it, and `create` refuses a policy that names it. The same holds for `STORED_INPUT_UNREADABLE`, `TASK_RUN_RECORD_UNREADABLE`, `RESULT_TOO_LARGE`, `STEP_INPUT_REFUSED`, `RUN_LIMIT_FULL`, `CHILD_DEPTH_LIMIT_REACHED` and `SIGNAL_WAIT_TIMED_OUT`.
+- `UNHANDLED_FAILED_OUTCOME` and `FAILED_OUTCOME_RETURNED` retry only when listed. `UNHANDLED_MAYBE_OUTCOME` never retries: the type of `on` refuses it, and `create` refuses a policy that names it. The same holds for `STORED_INPUT_UNREADABLE`, `TASK_RUN_RECORD_UNREADABLE`, `TASK_RUN_BEGIN_REFUSED`, `RESULT_TOO_LARGE`, `STEP_INPUT_REFUSED`, `RUN_LIMIT_FULL`, `CHILD_DEPTH_LIMIT_REACHED` and `SIGNAL_WAIT_TIMED_OUT`.
 - `attempt.operationKey` is the same in every attempt of a run. Pass it to an outside system as its idempotency key.
 - `attempt.fencingToken` grows with every attempt. Pass it only to a store that refuses a lower token.
 

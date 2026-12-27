@@ -82,15 +82,15 @@ use super::notice::{ConnectionNotices, NoticeSlot};
 use super::payload::{OversizedEvictions, OversizedPayload, Payload, PayloadFit, PAYLOAD_LIMIT};
 use super::pooling_check::{run_pooling_check, PoolingCheckPassed};
 use super::statement::{
-    execute_count, execute_count_unnamed, prepared_form, query_first_rows_unnamed, query_rows,
-    query_rows_leaf, query_rows_unnamed, query_rows_with_follower, run_command, AttemptError,
-    BoundStatement, CountedFirstRows, CountedRows, FirstAnswer, FollowerAttempt, LargestRow,
-    LeafRun, ParameterBytes, ParameterType, SqlScript, Stage, StatementProtocol, CANCEL_GRACE,
-    CANCEL_REQUEST_BOUND,
+    begin_and_query_rows_leaf, execute_count, execute_count_unnamed, prepared_form,
+    query_first_rows_unnamed, query_rows, query_rows_leaf, query_rows_unnamed,
+    query_rows_with_follower, run_command, AttemptError, BoundStatement, CountedFirstRows,
+    CountedRows, FirstAnswer, FollowerAttempt, LargestRow, LeafRun, ParameterBytes, ParameterType,
+    SqlScript, Stage, StatementProtocol, CANCEL_GRACE, CANCEL_REQUEST_BOUND,
 };
-use super::transaction::TransactionCommand;
+use super::transaction::{TransactionCommand, BEGIN_STATEMENT_NAME};
 #[cfg(test)]
-use super::transaction::{BEGIN_STATEMENT_NAME, COMMIT_STATEMENT_NAME, ROLLBACK_STATEMENT_NAME};
+use super::transaction::{COMMIT_STATEMENT_NAME, ROLLBACK_STATEMENT_NAME};
 use crate::broker::migrations::proof::{InstallLockHeld, SchemaChange};
 use crate::broker::retention_class_cache::RetentionClassCache;
 use crate::broker::send_defaults_cache::SendDefaultsCache;
@@ -1054,6 +1054,14 @@ impl CorePool {
             || self.commit_bell.get().is_some()
     }
 
+    /// Whether a write of the running call may run in autocommit if it rings
+    /// the commit bell itself ([`PooledConnection::ring_commit_bell_after`]):
+    /// no claim of a running call to check at commit, and no [`FeedTap`]
+    /// ([`Self::tap_feed`]) to read before commit.
+    pub(crate) fn autocommit_write_allowed(&self) -> bool {
+        super::claim_of_call::claim_of_running_call().is_none() && self.feed_tap.get().is_none()
+    }
+
     /// How the statements of this pool reach the server: prepared on each
     /// connection, or unnamed for a transaction pooler.
     pub(crate) fn protocol(&self) -> StatementProtocol {
@@ -1786,6 +1794,7 @@ impl PooledConnection {
                 &read,
             ),
             bounding,
+            || self.cancel_target(),
         )
         .await;
         self.carried(name, Payload::SentParameters(sent.encoded()));
@@ -1894,7 +1903,7 @@ impl PooledConnection {
             prepared_follower,
             &first_answer,
         ));
-        let outcome = run_bounded(pair, bounding).await;
+        let outcome = run_bounded(pair, bounding, || self.cancel_target()).await;
         self.carried(name, Payload::SentParameters(sent.encoded()));
         self.carried(name, Payload::ReadRow(read.bytes()));
         self.carried(
@@ -2021,7 +2030,12 @@ impl PooledConnection {
             return;
         };
         self.discard();
-        let read = run_bounded(prepared_form(&self.pooled().client, follower), bounding).await;
+        let read = run_bounded(
+            prepared_form(&self.pooled().client, follower),
+            bounding,
+            || self.cancel_target(),
+        )
+        .await;
         match read {
             BoundedOutcome::Completed(Ok(prepared)) => {
                 self.disposition = Disposition::Reusable;
@@ -2052,6 +2066,7 @@ impl PooledConnection {
         let outcome = run_bounded(
             execute_count(&self.pooled().client, self.protocol, statement, &sent),
             bounding,
+            || self.cancel_target(),
         )
         .await;
         self.carried(name, Payload::SentParameters(sent.encoded()));
@@ -2336,7 +2351,10 @@ impl PooledConnection {
         let bounding = self.bounding(name, deadline)?;
         self.start_run();
         let text = command.text(self.pooled().idle_bound_at_begin, deadline);
-        let outcome = run_bounded(run_command(&self.pooled().client, &text), bounding).await;
+        let outcome = run_bounded(run_command(&self.pooled().client, &text), bounding, || {
+            self.cancel_target()
+        })
+        .await;
         #[cfg(not(test))]
         let answer = self.settle(name, outcome);
         #[cfg(test)]
@@ -2369,7 +2387,10 @@ impl PooledConnection {
         self.before_statement(name).await?;
         let bounding = self.bounding(name, deadline)?;
         self.start_run();
-        let outcome = run_bounded(run_command(&self.pooled().client, sql), bounding).await;
+        let outcome = run_bounded(run_command(&self.pooled().client, sql), bounding, || {
+            self.cancel_target()
+        })
+        .await;
         #[cfg(not(test))]
         let answer = self.settle(name, outcome);
         #[cfg(test)]
@@ -2418,8 +2439,12 @@ impl PooledConnection {
                 target: self.cancel_target(),
             },
         };
-        let outcome =
-            run_bounded(run_command(&self.pooled().client, sql), Bounding::Unbounded).await;
+        let outcome = run_bounded(
+            run_command(&self.pooled().client, sql),
+            Bounding::Unbounded,
+            || self.cancel_target(),
+        )
+        .await;
         cancel.disarm();
         #[cfg(not(test))]
         let answer = self.settle(name, outcome);
@@ -2467,6 +2492,7 @@ impl PooledConnection {
                 &read,
             ),
             bounding,
+            || self.cancel_target(),
         )
         .await;
         self.carried(name, Payload::SentParameters(sent.encoded()));
@@ -2544,6 +2570,7 @@ impl PooledConnection {
                 &read,
             ),
             bounding,
+            || self.cancel_target(),
         )
         .await;
         self.carried(name, Payload::SentParameters(sent.encoded()));
@@ -2563,6 +2590,170 @@ impl PooledConnection {
             let _gone = self.pooled_mut().leaf_statements.forget(sql);
         }
         answer
+    }
+
+    /// Rings the commit bell of the pool ([`CorePool::ring_at_commits`]) after
+    /// an autocommit write whose outcome is `result`: after `Ok` and after
+    /// [`StatementFailure::OutcomeUnknown`], as [`super::Transaction::commit`]
+    /// does.
+    pub(crate) fn ring_commit_bell_after<T>(&self, result: &Result<T, StatementFailure>) {
+        if let (Some(bell), Ok(_) | Err(StatementFailure::OutcomeUnknown { .. })) =
+            (&self.commit_bell, result)
+        {
+            bell.notify_one();
+        }
+    }
+
+    /// Pipelines `begin` (`BEGIN`) and the already-held prepared leaf query
+    /// `(name, sql, parameter_types, values)` in one round trip when this
+    /// connection uses [`StatementProtocol::PreparedPerConnection`], holds
+    /// `sql` prepared, and (in tests) has no step gate or statement-site watch.
+    ///
+    /// Returns `None` when the connection must run `BEGIN` and the leaf query
+    /// in sequence (transaction pooler, first use before prepare, or test
+    /// site watch). Returns `Some(Err(begin_failure))` when `BEGIN` failed, or
+    /// `Some(Ok(query_result))` when `BEGIN` opened the transaction and the
+    /// leaf query produced `query_result`.
+    pub(super) async fn pipeline_begin_and_leaf(
+        &mut self,
+        begin: TransactionCommand,
+        (name, sql, parameter_types, values): (
+            &'static str,
+            &str,
+            &[ParameterType],
+            &[&dyn crate::db::SizedValue],
+        ),
+        deadline: WorkDeadline,
+    ) -> Option<Result<Result<CountedRows, StatementFailure>, StatementFailure>> {
+        assert!(
+            !sql.starts_with(LEAVES_IN_DROP_ORDER),
+            "the statement {name} sets the order of its locks in its text, so it runs unnamed"
+        );
+        let prepared = self.held_leaf_for_pipeline(sql, parameter_types)?;
+        if let Err(failure) = self.ensure_usable(BEGIN_STATEMENT_NAME) {
+            return Some(Err(failure));
+        }
+        #[cfg(test)]
+        {
+            sent_statements::record(name);
+            self.sent_by_name.record(name);
+        }
+        let bounding = match self.bounding(BEGIN_STATEMENT_NAME, deadline) {
+            Ok(bounding) => bounding,
+            Err(failure) => return Some(Err(failure)),
+        };
+        self.start_run();
+        let begin_text = begin.text(self.pooled().idle_bound_at_begin, deadline);
+        let sent = ParameterBytes::default();
+        let read = LargestRow::default();
+        let outcome = run_bounded(
+            begin_and_query_rows_leaf(
+                &self.pooled().client,
+                &begin_text,
+                &prepared,
+                (sql, parameter_types, values),
+                &sent,
+                &read,
+            ),
+            bounding,
+            || self.cancel_target(),
+        )
+        .await;
+        self.carried(name, Payload::SentParameters(sent.encoded()));
+        self.carried(name, Payload::ReadRow(read.bytes()));
+        Some(self.settle_begin_and_leaf(name, sql, outcome))
+    }
+
+    /// The held prepared form of `sql` for [`Self::pipeline_begin_and_leaf`],
+    /// when this connection prepares statements, holds `sql`, and (in tests)
+    /// does not stop each statement at its own site.
+    fn held_leaf_for_pipeline(
+        &mut self,
+        sql: &str,
+        parameter_types: &[ParameterType],
+    ) -> Option<tokio_postgres::Statement> {
+        match self.protocol {
+            StatementProtocol::UnnamedOnly => return None,
+            StatementProtocol::PreparedPerConnection => {}
+        }
+        #[cfg(test)]
+        {
+            if self.runs_each_statement_at_its_site() {
+                return None;
+            }
+        }
+        self.pooled_mut().leaf_statements.held(sql, parameter_types)
+    }
+
+    /// Settles the outcome of [`Self::pipeline_begin_and_leaf`].
+    fn settle_begin_and_leaf(
+        &mut self,
+        name: &'static str,
+        sql: &str,
+        outcome: BoundedOutcome<Result<CountedRows, AttemptError>>,
+    ) -> Result<Result<CountedRows, StatementFailure>, StatementFailure> {
+        match outcome {
+            BoundedOutcome::Completed(Ok(Ok(rows))) => {
+                let answer = success_reply(name, rows, self.pooled().notices.read());
+                self.disposition = match answer {
+                    Ok(_) => Disposition::Reusable,
+                    Err(_) => Disposition::Discard,
+                };
+                Ok(answer)
+            }
+            BoundedOutcome::Completed(Ok(Err(query_err))) => {
+                self.disposition = Disposition::Reusable;
+                let failure = self.classify(name, query_err, CancelContext::NotCancelled);
+                if names_a_missing_relation(&failure) {
+                    let _gone = self.pooled_mut().leaf_statements.forget(sql);
+                }
+                Ok(Err(failure))
+            }
+            BoundedOutcome::Completed(Err(begin_err)) => {
+                self.discard();
+                Err(self.classify(BEGIN_STATEMENT_NAME, begin_err, CancelContext::NotCancelled))
+            }
+            BoundedOutcome::CompletedAfterCancel {
+                result: Ok(Ok(rows)),
+                ..
+            } => {
+                self.discard();
+                Ok(success_reply(name, rows, self.pooled().notices.read()))
+            }
+            BoundedOutcome::CompletedAfterCancel {
+                result: Ok(Err(query_err)),
+                bound,
+            } => {
+                self.discard();
+                let failure = self.classify(name, query_err, CancelContext::CancelledAfter(bound));
+                if names_a_missing_relation(&failure) {
+                    let _gone = self.pooled_mut().leaf_statements.forget(sql);
+                }
+                Ok(Err(failure))
+            }
+            BoundedOutcome::CompletedAfterCancel {
+                result: Err(begin_err),
+                bound,
+            } => {
+                self.discard();
+                Err(self.classify(
+                    BEGIN_STATEMENT_NAME,
+                    begin_err,
+                    CancelContext::CancelledAfter(bound),
+                ))
+            }
+            BoundedOutcome::Abandoned { bound, cancel } => {
+                self.discard();
+                Err(StatementFailure::OutcomeUnknown {
+                    statement: BEGIN_STATEMENT_NAME,
+                    cause: UnknownOutcomeCause::NoReplyWithinBound {
+                        bound,
+                        grace: CANCEL_GRACE,
+                        cancel,
+                    },
+                })
+            }
+        }
     }
 
     /// Counts one prepare of the leaf statement `statement` for the pool of
@@ -2619,6 +2810,7 @@ impl PooledConnection {
         let outcome = run_bounded(
             query_first_rows_unnamed(&self.pooled().client, sql, parameters, most, &sent, &read),
             bounding,
+            || self.cancel_target(),
         )
         .await;
         self.carried(name, Payload::SentParameters(sent.encoded()));
@@ -2646,6 +2838,7 @@ impl PooledConnection {
         let outcome = run_bounded(
             execute_count_unnamed(&self.pooled().client, sql, parameter_types, values, &sent),
             bounding,
+            || self.cancel_target(),
         )
         .await;
         self.carried(name, Payload::SentParameters(sent.encoded()));
@@ -2678,7 +2871,10 @@ impl PooledConnection {
         let bounding = self.bounding(name, deadline)?;
         self.start_run();
         let sql = ddl.sql();
-        let outcome = run_bounded(run_command(&self.pooled().client, &sql), bounding).await;
+        let outcome = run_bounded(run_command(&self.pooled().client, &sql), bounding, || {
+            self.cancel_target()
+        })
+        .await;
         #[cfg(not(test))]
         let answer = self.settle(name, outcome);
         #[cfg(test)]
@@ -2710,7 +2906,10 @@ impl PooledConnection {
                 target: self.cancel_target(),
             },
         };
-        let outcome = run_bounded(run_command(&self.pooled().client, sql), bounding).await;
+        let outcome = run_bounded(run_command(&self.pooled().client, sql), bounding, || {
+            self.cancel_target()
+        })
+        .await;
         cancel.disarm();
         self.settle(name, outcome)
     }
@@ -2736,7 +2935,6 @@ impl PooledConnection {
         Ok(Bounding::CancelAfter {
             left,
             bound: deadline.statement_bound(),
-            target: Box::new(self.cancel_target()),
         })
     }
 
@@ -3079,7 +3277,10 @@ fn log_cancel_on_drop(statement: &'static str, outcome: &CancelRequestOutcome) {
     }
 }
 
-/// The bound of one run, with what a cancel needs.
+/// The bound of one run. The [`CancelTarget`] is built lazily only if the
+/// run actually hits its deadline, avoiding a heap allocation and TLS/token
+/// clones on every normal statement.
+#[derive(Clone, Copy)]
 enum Bounding {
     /// No deadline: [`PooledConnection::run_schema_change_in_transaction`] only. Its caller
     /// holds a [`CancelOnDrop`] for the time of the run.
@@ -3087,11 +3288,7 @@ enum Bounding {
     /// After `left` the core sends a cancel request, then waits
     /// [`CANCEL_GRACE`]. `bound` is the declared bound of the deadline, for
     /// the error.
-    CancelAfter {
-        left: Duration,
-        bound: Duration,
-        target: Box<CancelTarget>,
-    },
+    CancelAfter { left: Duration, bound: Duration },
 }
 
 /// How a bounded run ended.
@@ -3110,22 +3307,19 @@ enum BoundedOutcome<T> {
     },
 }
 
-async fn run_bounded<T, F>(future: F, bounding: Bounding) -> BoundedOutcome<T>
+async fn run_bounded<T, F, C>(future: F, bounding: Bounding, make_cancel: C) -> BoundedOutcome<T>
 where
     F: std::future::Future<Output = Result<T, AttemptError>>,
+    C: FnOnce() -> CancelTarget,
 {
     match bounding {
         Bounding::Unbounded => BoundedOutcome::Completed(future.await),
-        Bounding::CancelAfter {
-            left,
-            bound,
-            target,
-        } => {
+        Bounding::CancelAfter { left, bound } => {
             tokio::pin!(future);
             match tokio::time::timeout(left, &mut future).await {
                 Ok(result) => BoundedOutcome::Completed(result),
                 Err(_elapsed) => {
-                    let cancel = target.send().await;
+                    let cancel = make_cancel().send().await;
                     match tokio::time::timeout(CANCEL_GRACE, &mut future).await {
                         Ok(result) => BoundedOutcome::CompletedAfterCancel { result, bound },
                         Err(_elapsed) => BoundedOutcome::Abandoned { bound, cancel },
@@ -3481,8 +3675,29 @@ mod tests {
 
     #[tokio::test]
     async fn an_unbounded_run_is_completed() {
-        let outcome = run_bounded(async { Ok::<u64, AttemptError>(7) }, Bounding::Unbounded).await;
+        let outcome = run_bounded(
+            async { Ok::<u64, AttemptError>(7) },
+            Bounding::Unbounded,
+            || unreachable!("unbounded run builds no cancel target"),
+        )
+        .await;
         assert!(matches!(outcome, BoundedOutcome::Completed(Ok(7))));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn db03_completed_bounded_run_builds_no_cancel_target() {
+        let cancel_builds = std::sync::atomic::AtomicUsize::new(0);
+        let bounding = Bounding::CancelAfter {
+            left: Duration::from_secs(10),
+            bound: Duration::from_secs(10),
+        };
+        let outcome = run_bounded(async { Ok::<u64, AttemptError>(42) }, bounding, || {
+            cancel_builds.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            unreachable!("completing run must never construct CancelTarget")
+        })
+        .await;
+        assert!(matches!(outcome, BoundedOutcome::Completed(Ok(42))));
+        assert_eq!(cancel_builds.load(std::sync::atomic::Ordering::Relaxed), 0);
     }
 
     /// A run with no deadline (a schema change) that its caller drops before

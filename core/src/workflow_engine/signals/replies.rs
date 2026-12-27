@@ -106,9 +106,13 @@ pub(crate) async fn read_reply_fact_in_tx(
     deadline: WorkDeadline,
 ) -> Result<ReplyFact<Vec<u8>>, BrokerError> {
     let Some(leaves) = workflow_run_leaves_in(tx, log, sent.receiver, deadline).await? else {
-        return Ok(ReplyFact::ReceiverAbsent(
-            WorkflowAbsenceReason::RunDroppedByRetention,
-        ));
+        let receiver = (
+            sent.receiver.workflow_run_id,
+            sent.receiver.retention_class_id,
+        );
+        let gone = LeafPresence::Missing;
+        let reason = classify_absent_run_in(tx, log, receiver, gone, deadline).await?;
+        return Ok(ReplyFact::ReceiverAbsent(reason));
     };
     let rows = query_unnamed_in(
         tx,

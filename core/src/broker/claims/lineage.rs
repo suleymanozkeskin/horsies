@@ -18,16 +18,16 @@
     clippy::unused_result_ok
 )]
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use uuid::Uuid;
 
 use super::{
-    decode_unnamed_col, is_undefined_table, registered_class, retention_leaf_name,
-    RetentionClassMeta, TaskRunInputReadOutcome,
+    decode_unnamed_col, is_undefined_table, leaf_key_of, leaf_name_of_key, registered_class,
+    LeafKey, RetentionClassMeta, TaskRunInputReadOutcome,
 };
 use crate::broker::contract_breach::ContractBreach;
-use crate::broker::core_rows::{first_row, query_unnamed_on, StatementLog};
+use crate::broker::core_rows::{query_unnamed_on, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::catalog::WorkflowOrigin;
 use crate::core::history::identity::uuid7::uuid7_birth_at;
@@ -71,21 +71,19 @@ pub(super) const fn owner_origin_columns(owned: bool) -> &'static str {
     }
 }
 
-/// Where the root origin of a task run is read from.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum PendingRoot {
-    /// The read gave it.
+/// Where the root origin of an owned task run comes from.
+enum OwnerRootResolution {
+    /// The owner is the root of its workflow tree, so its origin is already known.
     Known(RootOrigin),
-    /// The root of the workflow tree of the owner is a row of another run:
-    /// the workflow run `root`.
-    WorkflowRoot { root: Uuid },
+    /// The root of the workflow tree of the owner is another workflow run.
+    WorkflowRoot(Uuid),
 }
 
-/// The lineage that a pre-begin read row holds, and where its root origin
-/// still has to be read from.
+/// The lineage that a pre-begin read row holds, and the optional root workflow
+/// run id that still has to be read when the owner is a nested child workflow.
 pub(super) struct ReadLineage {
     pub(super) lineage: AttemptLineage,
-    pub(super) pending: PendingRoot,
+    pub(super) pending_workflow_root: Option<Uuid>,
 }
 
 /// A fact that the CHECKs of the stored row require, and the row lacks.
@@ -134,9 +132,12 @@ pub(super) fn read_lineage(
     };
     let origin = facts.origin()?;
     facts.check_owner_and_step()?;
-    let pending = match code {
-        1 | 2 | 3 | 7 | 8 => PendingRoot::Known(RootOrigin::Known(origin.clone())),
-        4..=6 => owner_root_of(row, task_run_id, code, workflow_run_id, owner_root)?,
+    let (root_origin, pending_workflow_root) = match code {
+        1 | 2 | 3 | 7 | 8 => (RootOrigin::Known(origin.clone()), None),
+        4..=6 => match owner_root_of(row, task_run_id, code, workflow_run_id, owner_root)? {
+            OwnerRootResolution::Known(known) => (known, None),
+            OwnerRootResolution::WorkflowRoot(root) => (RootOrigin::NoLongerStored, Some(root)),
+        },
         other => {
             return Err(ContractBreach::outside_its_set(
                 format!("task run {task_run_id}"),
@@ -147,8 +148,8 @@ pub(super) fn read_lineage(
         }
     };
     Ok(ReadLineage {
-        lineage: AttemptLineage::new(rerun_epoch, origin, RootOrigin::NoLongerStored),
-        pending,
+        lineage: AttemptLineage::new(rerun_epoch, origin, root_origin),
+        pending_workflow_root,
     })
 }
 
@@ -161,11 +162,11 @@ fn owner_root_of(
     code: i16,
     workflow_run_id: Option<Uuid>,
     owner_root: Option<Uuid>,
-) -> Result<PendingRoot, BrokerError> {
+) -> Result<OwnerRootResolution, BrokerError> {
     let owner = workflow_run_id.ok_or_else(|| missing_fact(task_run_id, code, "owner"))?;
     let root = owner_root.ok_or_else(|| missing_fact(task_run_id, code, "owner root"))?;
     if root != owner {
-        return Ok(PendingRoot::WorkflowRoot { root });
+        return Ok(OwnerRootResolution::WorkflowRoot(root));
     }
     let owner_code: i16 = column(row, "owner_origin")?;
     let Some(origin) = WorkflowOrigin::from_db_code(owner_code) else {
@@ -176,11 +177,11 @@ fn owner_root_of(
         )
         .into());
     };
-    let schedule: Option<String> = column(row, "owner_schedule_name")?;
+    let schedule: Option<&str> = column(row, "owner_schedule_name")?;
     let facts = OriginFacts {
         run: owner,
         origin,
-        schedule_name: schedule.as_deref(),
+        schedule_name: schedule,
         parent_workflow_run_id: column(row, "owner_parent_workflow_run_id")?,
         lineage: RunLineage {
             parent_step_seq: column(row, "owner_parent_step_seq")?,
@@ -191,9 +192,9 @@ fn owner_root_of(
             hook_of_step_seq: column(row, "owner_hook_of_step_seq")?,
         },
     };
-    Ok(PendingRoot::Known(RootOrigin::Known(attempt_origin_of(
-        facts.origin()?,
-    ))))
+    Ok(OwnerRootResolution::Known(RootOrigin::Known(
+        attempt_origin_of(facts.origin()?),
+    )))
 }
 
 /// The stored facts that name what made a task run.
@@ -316,97 +317,106 @@ fn attempt_origin_of(origin: WorkflowRunOrigin) -> AttemptOrigin {
     }
 }
 
-/// Reads the roots that the pre-begin read left open, and sets the root
-/// origin of each run of `outcome`. Each distinct root is read once.
+/// Reads the workflow roots that the pre-begin read left open, batched once
+/// per distinct workflow leaf, and sets the root origin of each matching run
+/// of `outcome`.
 ///
-/// Errors: a failed read, and a root row that its leaf lacks while the leaf
-/// exists (a defect of the stored data). A root whose leaf is gone is
-/// [`RootOrigin::NoLongerStored`].
+/// Errors: a failed read, and a root row that breaks its origin CHECKs. A root
+/// whose leaf is gone or whose row is absent stays [`RootOrigin::NoLongerStored`].
 pub(super) async fn resolve_roots(
     conn: &mut PooledConnection,
     log: StatementLog,
     class_meta: &HashMap<i16, RetentionClassMeta>,
-    pending: HashMap<Uuid, PendingRoot>,
+    pending: Vec<(Uuid, i16, Uuid)>,
     outcome: &mut TaskRunInputReadOutcome,
     deadline: WorkDeadline,
 ) -> Result<(), BrokerError> {
-    let mut read: HashMap<(i16, Uuid), RootOrigin> = HashMap::new();
-    for (task_run_id, open) in pending {
+    if pending.is_empty() {
+        return Ok(());
+    }
+    let by_leaf = group_pending_roots_by_leaf(&pending, class_meta)?;
+    let mut resolved: HashMap<(i16, Uuid), RootOrigin> = HashMap::with_capacity(pending.len());
+    for (leaf_key, root_ids) in by_leaf {
+        read_workflow_roots_of_leaf(conn, log, leaf_key, &root_ids, &mut resolved, deadline)
+            .await?;
+    }
+    for (task_run_id, class, root) in pending {
         let Some(row) = outcome.found.get_mut(&task_run_id) else {
             continue;
         };
-        let class = row.retention_class_id;
-        let root_origin = match open {
-            PendingRoot::Known(known) => known,
-            PendingRoot::WorkflowRoot { root } => {
-                resolve_cached(&mut read, (class, root), || {
-                    workflow_root_origin(conn, log, class_meta, class, root, deadline)
-                })
-                .await?
-            }
-        };
-        row.lineage = row.lineage.with_root_origin(root_origin);
+        if let Some(root_origin) = resolved.get(&(class, root)) {
+            row.lineage = row.lineage.with_root_origin(root_origin.clone());
+        }
     }
     Ok(())
 }
 
-async fn resolve_cached<F, Fut>(
-    read: &mut HashMap<(i16, Uuid), RootOrigin>,
-    key: (i16, Uuid),
-    fetch: F,
-) -> Result<RootOrigin, BrokerError>
-where
-    F: FnOnce() -> Fut,
-    Fut: std::future::Future<Output = Result<RootOrigin, BrokerError>>,
-{
-    if let Some(known) = read.get(&key) {
-        return Ok(known.clone());
+/// Groups distinct `(class, root)` pairs by their workflow-runs [`LeafKey`] so
+/// each leaf is queried once with `r.id = ANY($1)`. Pure.
+fn group_pending_roots_by_leaf(
+    pending: &[(Uuid, i16, Uuid)],
+    class_meta: &HashMap<i16, RetentionClassMeta>,
+) -> Result<BTreeMap<LeafKey, Vec<Uuid>>, BrokerError> {
+    let mut seen: HashSet<(i16, Uuid)> = HashSet::with_capacity(pending.len());
+    let mut by_leaf: BTreeMap<LeafKey, Vec<Uuid>> = BTreeMap::new();
+    for &(_, class, root) in pending {
+        if !seen.insert((class, root)) {
+            continue;
+        }
+        let meta = registered_class(class_meta, class, format_args!("workflow run {root}"))?;
+        let leaf_key = leaf_key_of("horsies_workflow_runs", root, class, meta)?;
+        by_leaf.entry(leaf_key).or_default().push(root);
     }
-    let fetched = fetch().await?;
-    let _first_read = read.insert(key, fetched.clone());
-    Ok(fetched)
+    Ok(by_leaf)
 }
 
 const READ_WORKFLOW_ROOT: &str = "claims_read_workflow_root_origin";
 
-/// The origin of the root workflow run `root` of class `class`.
-async fn workflow_root_origin(
+/// Reads the origins of all workflow roots `root_ids` belonging to `leaf_key`
+/// in one batched query.
+async fn read_workflow_roots_of_leaf(
     conn: &mut PooledConnection,
     log: StatementLog,
-    class_meta: &HashMap<i16, RetentionClassMeta>,
-    class: i16,
-    root: Uuid,
+    leaf_key: LeafKey,
+    root_ids: &[Uuid],
+    resolved: &mut HashMap<(i16, Uuid), RootOrigin>,
     deadline: WorkDeadline,
-) -> Result<RootOrigin, BrokerError> {
-    let meta = registered_class(class_meta, class, format_args!("workflow run {root}"))?;
-    let leaf = retention_leaf_name("horsies_workflow_runs", root, class, meta)?;
+) -> Result<(), BrokerError> {
+    let leaf = leaf_name_of_key("horsies_workflow_runs", leaf_key)?;
     let sql = format!(
-        "SELECT r.origin, r.parent_workflow_run_id, r.parent_step_seq, \
+        "SELECT r.id, r.origin, r.parent_workflow_run_id, r.parent_step_seq, \
                 r.started_by_workflow_run_id, r.started_by_step_seq, \
                 r.rerun_of_workflow_run_id, r.hook_of_workflow_run_id, r.hook_of_step_seq, \
                 (SELECT sn.name FROM horsies.horsies_schedule_names sn \
                  WHERE sn.schedule_name_id = r.schedule_name_id) AS schedule_name \
-         FROM horsies.{leaf} r WHERE r.id = $1 AND r.retention_class_id = $2"
+         FROM horsies.{leaf} r WHERE r.id = ANY($1) AND r.retention_class_id = $2"
     );
+    let class = leaf_key.retention_class_id;
     let result = query_unnamed_on(
         conn,
         log,
         READ_WORKFLOW_ROOT,
         &sql,
-        &[ParameterType::Uuid, ParameterType::Int2],
-        &[&root, &class],
+        &[ParameterType::UuidArray, ParameterType::Int2],
+        &[&root_ids, &class],
         deadline,
     )
     .await;
     let rows = match result {
         Ok(rows) => rows,
-        Err(failure) if is_undefined_table(&failure) => return Ok(RootOrigin::NoLongerStored),
+        Err(failure) if is_undefined_table(&failure) => return Ok(()),
         Err(failure) => return Err(BrokerError::from(failure)),
     };
-    let Some(row) = first_row(rows) else {
-        return Ok(RootOrigin::NoLongerStored);
-    };
-    let code: i16 = decode_named(&row, READ_WORKFLOW_ROOT, "origin")?;
+    for row in &rows {
+        let (root, origin) = decode_workflow_root_row(row)?;
+        let _inserted = resolved.insert((class, root), origin);
+    }
+    Ok(())
+}
+
+fn decode_workflow_root_row(row: &Row) -> Result<(Uuid, RootOrigin), BrokerError> {
+    let root: Uuid = decode_named(row, READ_WORKFLOW_ROOT, "id")?;
+    let code: i16 = decode_named(row, READ_WORKFLOW_ROOT, "origin")?;
     let Some(origin) = WorkflowOrigin::from_db_code(code) else {
         return Err(ContractBreach::outside_its_set(
             format!("workflow run {root}"),
@@ -415,34 +425,34 @@ async fn workflow_root_origin(
         )
         .into());
     };
-    let schedule: Option<String> = decode_named(&row, READ_WORKFLOW_ROOT, "schedule_name")?;
+    let schedule: Option<&str> = decode_named(row, READ_WORKFLOW_ROOT, "schedule_name")?;
     let facts = OriginFacts {
         run: root,
         origin,
-        schedule_name: schedule.as_deref(),
-        parent_workflow_run_id: decode_named(&row, READ_WORKFLOW_ROOT, "parent_workflow_run_id")?,
+        schedule_name: schedule,
+        parent_workflow_run_id: decode_named(row, READ_WORKFLOW_ROOT, "parent_workflow_run_id")?,
         lineage: RunLineage {
-            parent_step_seq: decode_named(&row, READ_WORKFLOW_ROOT, "parent_step_seq")?,
+            parent_step_seq: decode_named(row, READ_WORKFLOW_ROOT, "parent_step_seq")?,
             started_by_workflow_run_id: decode_named(
-                &row,
+                row,
                 READ_WORKFLOW_ROOT,
                 "started_by_workflow_run_id",
             )?,
-            started_by_step_seq: decode_named(&row, READ_WORKFLOW_ROOT, "started_by_step_seq")?,
+            started_by_step_seq: decode_named(row, READ_WORKFLOW_ROOT, "started_by_step_seq")?,
             rerun_of_workflow_run_id: decode_named(
-                &row,
+                row,
                 READ_WORKFLOW_ROOT,
                 "rerun_of_workflow_run_id",
             )?,
             hook_of_workflow_run_id: decode_named(
-                &row,
+                row,
                 READ_WORKFLOW_ROOT,
                 "hook_of_workflow_run_id",
             )?,
-            hook_of_step_seq: decode_named(&row, READ_WORKFLOW_ROOT, "hook_of_step_seq")?,
+            hook_of_step_seq: decode_named(row, READ_WORKFLOW_ROOT, "hook_of_step_seq")?,
         },
     };
-    Ok(RootOrigin::Known(attempt_origin_of(facts.origin()?)))
+    Ok((root, RootOrigin::Known(attempt_origin_of(facts.origin()?))))
 }
 
 fn decode_named<'a, T: tokio_postgres::types::FromSql<'a>>(
@@ -696,5 +706,26 @@ mod tests {
             attempt_origin_of(WorkflowRunOrigin::SentByCaller),
             AttemptOrigin::SentByCaller
         );
+    }
+
+    #[test]
+    fn wk07_group_pending_roots_by_leaf_deduplicates_32_roots_into_one_leaf_batch() {
+        let mut class_meta = HashMap::new();
+        class_meta.insert(2, RetentionClassMeta::Period { leaf_days: 7 });
+        let base_ms = 1_800_000_000_000_i64;
+        let mut pending = Vec::new();
+        for i in 0..32_i64 {
+            let task = mint_task_id_at(base_ms + i * 1_000).expect("task id");
+            let root = mint_task_id_at(base_ms + i * 2_000).expect("root id");
+            pending.push((task, 2, root));
+            // Duplicate reference to the same root from a second step.
+            let task2 = mint_task_id_at(base_ms + (i + 100) * 1_000).expect("task2 id");
+            pending.push((task2, 2, root));
+        }
+
+        let grouped = group_pending_roots_by_leaf(&pending, &class_meta).expect("group roots");
+        assert_eq!(grouped.len(), 1, "all 32 roots belong to 1 leaf batch");
+        let roots = grouped.values().next().expect("1 leaf");
+        assert_eq!(roots.len(), 32, "duplicate root references deduplicated");
     }
 }

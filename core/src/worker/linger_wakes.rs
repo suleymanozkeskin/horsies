@@ -31,8 +31,6 @@
 )]
 
 use std::collections::BTreeSet;
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::Arc;
 use std::task::Poll;
 
@@ -176,18 +174,11 @@ fn route_payload(payload: &str, live: &LiveWakeUps, routes: &mut LingerWakeRoute
     }
 }
 
-/// One pending wait of [`next_event`].
-type ChannelWait<'a> = Pin<Box<dyn Future<Output = PayloadEvent> + Send + 'a>>;
-
 /// The first event of any of `subscriptions`. With none it never returns.
 async fn next_event(subscriptions: &[PayloadSubscription]) -> PayloadEvent {
-    let mut waits: Vec<ChannelWait<'_>> = subscriptions
-        .iter()
-        .map(|subscription| Box::pin(subscription.recv()) as ChannelWait<'_>)
-        .collect();
     std::future::poll_fn(|context| {
-        for wait in &mut waits {
-            if let Poll::Ready(event) = wait.as_mut().poll(context) {
+        for subscription in subscriptions {
+            if let Poll::Ready(event) = subscription.poll_recv(context) {
                 return Poll::Ready(event);
             }
         }
@@ -282,5 +273,67 @@ mod tests {
             }
         );
         assert_eq!(held.take_signal(), Some(WakeUpSignal::LingerWake));
+    }
+
+    /// WK-08 exact-count test: `next_event` polls all payload subscriptions
+    /// directly with 0 `Vec` / 0 `Box::pin` allocations per wake.
+    #[tokio::test(flavor = "current_thread")]
+    async fn wk08_next_event_polls_subscriptions_with_zero_heap_allocs() {
+        use crate::db::{ConnectPurpose, PayloadFilter, WakeEvent, DEFAULT_SOCKET_SETTINGS};
+        use crate::test_support::allocator::alloc_count_of_this_thread;
+        use crate::test_support::TestDatabase;
+        use std::time::Duration;
+
+        let database = TestDatabase::create_empty().await;
+        let listener = ProcessListener::on_session_url(
+            database.url(),
+            DEFAULT_SOCKET_SETTINGS,
+            ConnectPurpose::Writes,
+        );
+        let route_ids: BTreeSet<i32> = (1..=8).collect();
+        let notices = LingerWakeNotices::subscribe(&listener, &route_ids)
+            .await
+            .expect("subscribe 8 routes");
+        let marker = listener
+            .subscribe_wake(
+                crate::broker::process_listener::fixed_channel("horsies_linger_wk08_marker"),
+                PayloadFilter::AnyPayload,
+            )
+            .await
+            .expect("subscribe marker");
+
+        let mut batch = String::from("BEGIN;");
+        for id in 1..=8 {
+            batch.push_str(&format!("SELECT pg_notify('horsies_route_{id}', 'send');"));
+        }
+        batch.push_str("COMMIT;");
+        database
+            .client()
+            .batch_execute(&batch)
+            .await
+            .expect("send payloads");
+        database
+            .client()
+            .batch_execute("SELECT pg_notify('horsies_linger_wk08_marker', 'x')")
+            .await
+            .expect("send marker");
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(10), marker.recv()).await,
+            Ok(WakeEvent::Notified)
+        );
+
+        let before = alloc_count_of_this_thread();
+        for _ in 0..8 {
+            let event = next_event(&notices.subscriptions).await;
+            assert!(matches!(event, PayloadEvent::Payload(ref s) if s == "send"));
+        }
+        let allocs = alloc_count_of_this_thread() - before;
+        assert_eq!(
+            allocs, 0,
+            "8 next_event() calls across 8 subscriptions must make 0 heap allocations, got {allocs}"
+        );
+
+        drop((notices, marker, listener));
+        database.drop().await;
     }
 }
