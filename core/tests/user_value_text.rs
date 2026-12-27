@@ -171,33 +171,6 @@ const KNOWN_SITES: &[Known] = &[
     },
     Known {
         file: "core/src/workflow_engine/durable/journal_state.rs",
-        item: "StoredChangeAnswer::decode_member_answer",
-        kind: SiteKind::FromValue,
-        count: 1,
-        allowed: Allowed::NotUserValue(
-            "the metadata of a journal frame: public run facts and catalog codes; every user value is a binary slot of the frame",
-        ),
-    },
-    Known {
-        file: "core/src/workflow_engine/durable/journal_state.rs",
-        item: "StoredRecordedRead::decode",
-        kind: SiteKind::FromValue,
-        count: 1,
-        allowed: Allowed::NotUserValue(
-            "the metadata of a journal frame: public run facts and catalog codes; every user value is a binary slot of the frame",
-        ),
-    },
-    Known {
-        file: "core/src/workflow_engine/durable/journal_state.rs",
-        item: "StoredRecordedWaitAnswer::decode",
-        kind: SiteKind::FromValue,
-        count: 1,
-        allowed: Allowed::NotUserValue(
-            "the metadata of a journal frame: public run facts and catalog codes; every user value is a binary slot of the frame",
-        ),
-    },
-    Known {
-        file: "core/src/workflow_engine/durable/journal_state.rs",
         item: "TaskStateMeta",
         kind: SiteKind::DeserializeField,
         count: 5,
@@ -219,15 +192,6 @@ const KNOWN_SITES: &[Known] = &[
         item: "WorkflowStateMeta",
         kind: SiteKind::DeserializeField,
         count: 2,
-        allowed: Allowed::NotUserValue(
-            "the metadata of a journal frame: public run facts and catalog codes; every user value is a binary slot of the frame",
-        ),
-    },
-    Known {
-        file: "core/src/workflow_engine/durable/journal_state.rs",
-        item: "decode_framed",
-        kind: SiteKind::TypedLetParse,
-        count: 1,
         allowed: Allowed::NotUserValue(
             "the metadata of a journal frame: public run facts and catalog codes; every user value is a binary slot of the frame",
         ),
@@ -263,7 +227,7 @@ const KNOWN_SITES: &[Known] = &[
     Known {
         file: "core/src/core/history/enqueue.rs",
         item: "parse_optional_object",
-        kind: SiteKind::TypedLetParse,
+        kind: SiteKind::ValueDeserialize,
         count: 1,
         allowed: Allowed::NotUserValue(
             "the task options; an integer outside the i64 and u64 range is refused before the parse",
