@@ -130,7 +130,7 @@ impl DispatchedAttempts {
                             &format!("task run {}", attempt.task_run_id),
                             attempt.suspect_count,
                         ),
-                        is_stuck: occupant.is_stuck,
+                        stuck: occupant.stuck,
                         is_stop_requested: occupant.is_stop_requested,
                         own_timeout_passed: occupant.own_timeout_passed,
                     },

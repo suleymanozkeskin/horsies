@@ -55,8 +55,13 @@ fn classify_builtin_code(code: BuiltInCode) -> (CrashCauseCategory, &'static str
             CrashCauseCategory::WorkerOrHostLost,
             "attempt lost to seat defect",
         ),
+        BuiltInCode::AttemptLostSeatStartTimedOut | BuiltInCode::AttemptLostSeatStartFailed => (
+            CrashCauseCategory::WorkerOrHostLost,
+            "attempt lost because its seat did not start",
+        ),
         BuiltInCode::TaskTimeout
         | BuiltInCode::TaskStuck
+        | BuiltInCode::TaskStuckAfterReturn
         | BuiltInCode::TaskBlockedEventLoop
         | BuiltInCode::InlineStepStoppedByWakeUpTimeLimit => (
             CrashCauseCategory::TimeoutOrBlockedLoop,
@@ -65,10 +70,12 @@ fn classify_builtin_code(code: BuiltInCode) -> (CrashCauseCategory, &'static str
         BuiltInCode::UnhandledException
         | BuiltInCode::ReturnTypeMismatch
         | BuiltInCode::ReturnNotATaskResult
+        | BuiltInCode::ResultDoesNotReadBack
         | BuiltInCode::ReturnValueNotStorable
         | BuiltInCode::ReturnTextNotJson
         | BuiltInCode::StoredInputUnreadable
         | BuiltInCode::TaskRunRecordUnreadable
+        | BuiltInCode::TaskRunBeginRefused
         | BuiltInCode::ResultTooLarge
         | BuiltInCode::StepInputRefused
         | BuiltInCode::RunLimitFull
@@ -101,6 +108,7 @@ fn health_check_name(name: HealthCheckName) -> &'static str {
         HealthCheckName::PinnedRanges => "pinned_ranges",
         HealthCheckName::EndingRuns => "ending_runs",
         HealthCheckName::UnservedRoutes => "unserved_routes",
+        HealthCheckName::AppDatabaseRelays => "app_database_relays",
     }
 }
 

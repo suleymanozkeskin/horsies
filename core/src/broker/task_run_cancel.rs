@@ -40,10 +40,9 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use crate::broker::claims::{load_retention_classes_in, retention_leaf_name};
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
-    checkout_batch, column, one_row, query_in, roll_back, RowDecodeError, StatementLog,
+    checkout_batch, column, query_in, roll_back, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::owed_notices::NoticePump;
@@ -94,12 +93,6 @@ static LOCK_ATTEMPT_FOR_CANCEL: TypedStatement = TypedStatement::new(
      WHERE task_run_id = $1 \
      FOR NO KEY UPDATE",
     &[ParameterType::Uuid],
-);
-
-static CHECK_LEAF_EXISTS: TypedStatement = TypedStatement::new(
-    "lifecycle_check_leaf_exists",
-    "SELECT to_regclass('horsies.' || $1) IS NOT NULL AS exists",
-    &[ParameterType::Text],
 );
 
 static PROBE_ENDED_WITH_CLASS: TypedStatement = TypedStatement::new(
@@ -246,8 +239,13 @@ pub enum CancelTaskRunOutcome {
     CommandIdReused { stored: OtherCommand },
     /// No row of this command id, and the sweep may have deleted it.
     RequestRecordLostToRetention { deleted_below: DateTime<Utc> },
-    /// The end leaf of the task run does not exist yet.
+    /// The end leaf of the task run does not exist yet, and partition
+    /// maintenance covers its window.
     MissingLeaf { leaf_name: String },
+    /// The end leaf of the task run does not exist, and partition maintenance
+    /// does not cover its window (an earlier period window, or a range that is
+    /// closed-purged, detaching or dropped).
+    EndLeafNotCovered { leaf_name: String },
 }
 
 /// A cancel that the client boundary refuses.
@@ -707,14 +705,6 @@ async fn end_cancelled_in(
     (prior_state, retention_class_id): (AttemptQueueState, i16),
     deadline: WorkDeadline,
 ) -> Result<(CancelTaskRunOutcome, CancelWrites), CancelTaskRunError> {
-    if let Some(leaf_name) =
-        missing_end_leaf(tx, log, cancel.task_run_id, retention_class_id, deadline).await?
-    {
-        return Ok((
-            CancelTaskRunOutcome::MissingLeaf { leaf_name },
-            CancelWrites::Nothing,
-        ));
-    }
     let cause = CancelTaskRunCause::of(cancel.issuer);
     let item = EndTaskRunItem::cancelled(
         cancel.task_run_id,
@@ -737,10 +727,30 @@ async fn end_cancelled_in(
             "its batch answered no item",
         )
     })?;
+    finish_cancelled_end_in(
+        tx,
+        log,
+        cancel,
+        (prior_state, retention_class_id),
+        (item_out, batch.emitted_notices),
+        deadline,
+    )
+    .await
+}
+
+/// Completes a non-running cancel after `end_task_run_batch_in_tx` answered.
+async fn finish_cancelled_end_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    cancel: &TaskRunCancel,
+    (prior_state, retention_class_id): (AttemptQueueState, i16),
+    (item_out, emitted_notices): (EndTaskRunItemOutcome, bool),
+    deadline: WorkDeadline,
+) -> Result<(CancelTaskRunOutcome, CancelWrites), CancelTaskRunError> {
     match item_out {
         EndTaskRunItemOutcome::Applied { ended_at, .. } => {
             record_cancel_in(tx, log, cancel, StoredAnswer::Applied, ended_at, deadline).await?;
-            let writes = match batch.emitted_notices {
+            let writes = match emitted_notices {
                 true => CancelWrites::WrittenWithNotice,
                 false => CancelWrites::Written,
             };
@@ -765,47 +775,18 @@ async fn end_cancelled_in(
             .await?;
             Ok((ended, CancelWrites::Nothing))
         }
-        EndTaskRunItemOutcome::MissingLeaf { leaf_name } => Ok((
+        EndTaskRunItemOutcome::LeafNotMade { leaf_name } => Ok((
             CancelTaskRunOutcome::MissingLeaf { leaf_name },
+            CancelWrites::Nothing,
+        )),
+        EndTaskRunItemOutcome::LeafGone { leaf_name } => Ok((
+            CancelTaskRunOutcome::EndLeafNotCovered { leaf_name },
             CancelWrites::Nothing,
         )),
         EndTaskRunItemOutcome::TaskAbsent => {
             Ok((CancelTaskRunOutcome::TaskAbsent, CancelWrites::Nothing))
         }
     }
-}
-
-/// The name of the task run's end leaf when it does not exist yet.
-async fn missing_end_leaf(
-    tx: &mut Transaction<'_>,
-    log: StatementLog,
-    task_run_id: Uuid,
-    retention_class_id: i16,
-    deadline: WorkDeadline,
-) -> Result<Option<String>, CancelTaskRunError> {
-    let classes = load_retention_classes_in(tx, log, &[retention_class_id], deadline).await?;
-    let Some(&meta) = classes.get(&retention_class_id) else {
-        return Ok(None);
-    };
-    let leaf_name = retention_leaf_name(
-        "horsies_task_run_ends",
-        task_run_id,
-        retention_class_id,
-        meta,
-    )?;
-    let exists_rows = query_in(
-        tx,
-        log,
-        &CHECK_LEAF_EXISTS.bind().value(&leaf_name).finish(),
-        deadline,
-    )
-    .await?;
-    let exists: bool = column(
-        &one_row(exists_rows, &CHECK_LEAF_EXISTS)?,
-        &CHECK_LEAF_EXISTS,
-        "exists",
-    )?;
-    Ok((!exists).then_some(leaf_name))
 }
 
 /// Inserts the cancel's operator command row (kind 9).

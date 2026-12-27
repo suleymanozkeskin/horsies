@@ -299,6 +299,28 @@ async fn a_stored_run_limit_refusal_names_the_limit_that_was_full() {
     );
 }
 
+/// The stored refusals of a call on the run `id` that is absent, each with its class.
+fn refusals_of_an_absent_run(id: Uuid) -> [(CallRefusedAtApply, RefusalKind); 4] {
+    [
+        (
+            CallRefusedAtApply::RunNotFound { target_id: id },
+            RefusalKind::RunNotFound,
+        ),
+        (
+            CallRefusedAtApply::RunDroppedByRetention { target_id: id },
+            RefusalKind::RunDroppedByRetention,
+        ),
+        (
+            CallRefusedAtApply::RunDroppedOutsideRetention { target_id: id },
+            RefusalKind::RunDroppedOutsideRetention,
+        ),
+        (
+            CallRefusedAtApply::RunNotFoundMayStillCommit { target_id: id },
+            RefusalKind::RunNotFoundMayStillCommit,
+        ),
+    ]
+}
+
 #[tokio::test]
 async fn the_other_stored_refusals_have_their_classes() {
     let fx = TaskSendFixture::new().await;
@@ -346,25 +368,13 @@ async fn the_other_stored_refusals_have_their_classes() {
             RefusalKind::RerunRefusedSourceNotEnded,
         ),
         (
-            CallRefusedAtApply::RunNotFound { target_id: id },
-            RefusalKind::RunNotFound,
-        ),
-        (
-            CallRefusedAtApply::RunDroppedByRetention { target_id: id },
-            RefusalKind::RunDroppedByRetention,
-        ),
-        (
-            CallRefusedAtApply::RunNotFoundMayStillCommit { target_id: id },
-            RefusalKind::RunNotFoundMayStillCommit,
-        ),
-        (
             CallRefusedAtApply::ValueErased {
                 root: crate::core::value_codec::CodecRoot::HeldCall(id),
             },
             RefusalKind::ValueErased,
         ),
     ];
-    for (refusal, expected) in cases {
+    for (refusal, expected) in cases.into_iter().chain(refusals_of_an_absent_run(id)) {
         let kind = stored(&fx, CallerCommandKind::TaskSend, refusal)
             .await
             .expect("a refusal");
@@ -402,13 +412,12 @@ fn call_answer_answers_the_codes_of_its_expected_union() {
 }
 
 /// The verbs whose held answer can be a key conflict of the call: the keyed
-/// single verbs and the signal or start.
-const VERBS_WITH_A_KEY_CONFLICT: [DeferredVerb; 5] = [
+/// single verbs. A signal or start looks at a taken key again.
+const VERBS_WITH_A_KEY_CONFLICT: [DeferredVerb; 4] = [
     DeferredVerb::TaskSendKeyed,
     DeferredVerb::WorkflowStartKeyed,
     DeferredVerb::TaskRerunKeyed,
     DeferredVerb::WorkflowRerunKeyed,
-    DeferredVerb::SignalOrStart,
 ];
 
 #[test]

@@ -291,9 +291,9 @@ pub enum SignalFacts<R, N> {
     Signaled(Signaled<R>),
     /// Nothing was written.
     NotSignaled(N),
-    /// The reply was lost; the signal went to `run`.
+    /// The reply was lost; the signal went to the run `run_id`.
     Lost {
-        run: WorkflowRunId,
+        run_id: WorkflowRunId,
         reply: LostReply<RepairByRepeat>,
     },
 }
@@ -304,8 +304,8 @@ impl<R, N> SignalFacts<R, N> {
         match self {
             SignalFacts::Signaled(sent) => SignalOutcome::Signaled(sent),
             SignalFacts::NotSignaled(reason) => SignalOutcome::NotSignaled(reason),
-            SignalFacts::Lost { run, reply } => SignalOutcome::MaybeSignaled(MaybeSignaled {
-                run,
+            SignalFacts::Lost { run_id, reply } => SignalOutcome::MaybeSignaled(MaybeSignaled {
+                run_id,
                 reason: reply.retyped_checked("signal"),
                 reply: std::marker::PhantomData,
             }),
@@ -317,9 +317,9 @@ impl<R, N> SignalFacts<R, N> {
         match self {
             SignalFacts::Signaled(sent) => KeyedSignalOutcome::Signaled(sent),
             SignalFacts::NotSignaled(reason) => KeyedSignalOutcome::NotSignaled(reason),
-            SignalFacts::Lost { run, reply } => {
+            SignalFacts::Lost { run_id, reply } => {
                 KeyedSignalOutcome::MaybeKeyedSignaled(MaybeKeyedSignaled {
-                    run,
+                    run_id,
                     reason: reply.into_same_call(),
                     reply: std::marker::PhantomData,
                 })

@@ -14,7 +14,16 @@
 //! Nothing is pickled: each frame is built from a fixed set of fields, and a
 //! field outside that set makes the frame malformed.
 //!
-//! Version 24 ([`PROTOCOL_VERSION`]) keeps the framing and the content of
+//! Version 25 ([`PROTOCOL_VERSION`]) keeps the framing and the content of
+//! version 24, and adds the child frame `host_seat`: `report` is `starting`
+//! when a run waits for the start of a seat of the host, and `ready` when its
+//! body begins. It names the run as `attempt_call` does, by `dispatch` or by
+//! `claim_generation`. The parent counts the timeout of the run from `ready`
+//! on. A run that finds a ready seat sends no such frame.
+//!
+//! A peer of version 24 is refused at boot.
+//!
+//! Version 24 ([`PROTOCOL_VERSION`] before version 25) keeps the framing and the content of
 //! version 23, and changes the end of a run (`end`, `returned`): the kind
 //! `result`, whose body was a result envelope, is two kinds.
 //!
@@ -319,11 +328,11 @@ pub use child_frames::{
     decode_child_frame, encode_child_frame, BodyEnd, BodyReturnedFrame, BootFailedFrame,
     CancelledBody, CancelledLoop, ChildAfterFrame, ChildFrame, ChildFrameRefusal, EndProgressFrame,
     EndWork, HandlerCounts, HandlerCountsInvalid, HandlerCountsList, HandlerStatsFrame,
-    IsolatedEndPathFrame, LeftWorkEnd, LeftWorkEndedFrame, LeftWorkStuckFrame, LeftoverCancelFrame,
-    LeftoverStuckFrame, LoopBlockedFrame, LoopCulprit, NoLeftWork, ReadyFrame, ReportedBootCause,
-    ResultFrame, RunCancelledFrame, RunEnd, RunRef, RunStuckFrame, SeatEnd, SharedResultFrame,
-    ShortageErrno, WakeUpCodeMissingFrame, WakeUpEndNotWrittenFrame, WakeUpEndedFrame, WakeUpPhase,
-    WakeUpStuckFrame,
+    HostSeatFrame, HostSeatReport, IsolatedEndPathFrame, LeftWorkEnd, LeftWorkEndedFrame,
+    LeftWorkStuckFrame, LeftoverCancelFrame, LeftoverStuckFrame, LoopBlockedFrame, LoopCulprit,
+    NoLeftWork, ReadyFrame, ReportedBootCause, ResultFrame, RunCancelledFrame, RunEnd, RunRef,
+    RunStuckFrame, SeatEnd, SharedResultFrame, ShortageErrno, WakeUpCodeMissingFrame,
+    WakeUpEndNotWrittenFrame, WakeUpEndedFrame, WakeUpPhase, WakeUpStuckFrame,
 };
 pub use event_batch::{EventBatch, EventCountOutOfBounds, WireEvent, WireEventRefusal};
 pub use exit_codes::{
@@ -360,8 +369,8 @@ pub use reader::{
 };
 pub use run_workflow::RunWorkflow;
 pub use timing::{
-    END_PROGRESS_INTERVAL, END_WORK_PER_BYTE, LOOP_BLOCK_LIMIT, STOOD_STILL_AFTER,
-    STUCK_REPORT_DELAY,
+    END_PROGRESS_INTERVAL, END_WORK_PER_BYTE, HOST_SEAT_START_BOUND, LOOP_BLOCK_LIMIT,
+    STOOD_STILL_AFTER, STUCK_REPORT_DELAY,
 };
 pub use values::MemoryLimit;
 pub use values::{
@@ -373,4 +382,4 @@ pub use values::{
 
 /// The version of the frame content. `init` and `ready` carry it; a child
 /// or a parent that reads another number stops with a named mismatch.
-pub const PROTOCOL_VERSION: u32 = 24;
+pub const PROTOCOL_VERSION: u32 = 25;

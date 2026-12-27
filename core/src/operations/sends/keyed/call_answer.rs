@@ -204,6 +204,7 @@ const RERUN_REFUSALS: &[RefusalCode] = &[
     RefusalCode::RunLimitFull,
     RefusalCode::RunNotFound,
     RefusalCode::RunDroppedByRetention,
+    RefusalCode::RunDroppedOutsideRetention,
     RefusalCode::RunOfAnotherDefinition,
     RefusalCode::IdRangeClosed,
     RefusalCode::ApplyRefused,
@@ -218,6 +219,7 @@ const RERUN_KEYED_REFUSALS: &[RefusalCode] = &[
     RefusalCode::RunLimitFull,
     RefusalCode::RunNotFound,
     RefusalCode::RunDroppedByRetention,
+    RefusalCode::RunDroppedOutsideRetention,
     RefusalCode::RunOfAnotherDefinition,
     RefusalCode::IdRangeClosed,
     RefusalCode::ValueErased,
@@ -228,6 +230,7 @@ const RERUN_KEYED_REFUSALS: &[RefusalCode] = &[
 const SIGNAL_REFUSALS: &[RefusalCode] = &[
     RefusalCode::RunNotFound,
     RefusalCode::RunDroppedByRetention,
+    RefusalCode::RunDroppedOutsideRetention,
     RefusalCode::RunNotFoundMayStillCommit,
     RefusalCode::RunOfAnotherDefinition,
     RefusalCode::RunAlreadyEnded,
@@ -240,7 +243,6 @@ const SIGNAL_REFUSALS: &[RefusalCode] = &[
 ];
 
 const SIGNAL_OR_START_REFUSALS: &[RefusalCode] = &[
-    RefusalCode::KeyConflict,
     RefusalCode::KeyRunEnding,
     RefusalCode::KeyRunEndedInsideWindow,
     RefusalCode::KeyRunEndedKeyKeptForever,
@@ -467,6 +469,7 @@ fn defect_of(what: ContractDefect) -> Failure {
 /// Splits the stored refusal `refusal` of the call kind `kind` into the class
 /// that it names alone, or the read that its class needs. Pure.
 fn classify(kind: CallerCommandKind, refusal: CallRefusedAtApply) -> Stored {
+    use RefusalKind as Kind;
     let ready = |class: RefusalKind| Stored::Ready(Ok(class));
     match refusal {
         CallRefusedAtApply::KeyConflict {
@@ -495,15 +498,15 @@ fn classify(kind: CallerCommandKind, refusal: CallRefusedAtApply) -> Stored {
             item_index,
             run_limit_id,
         },
-        CallRefusedAtApply::IdRangeClosed { .. } => ready(RefusalKind::IdRangeClosed),
+        CallRefusedAtApply::IdRangeClosed { .. } => ready(Kind::IdRangeClosed),
         CallRefusedAtApply::TaskRunIdConflict { .. }
         | CallRefusedAtApply::WorkflowRunIdConflict { .. } => {
             Stored::Ready(Err(defect_of(ContractDefect::RunIdAlreadyExists)))
         }
-        CallRefusedAtApply::DeployRefused { code, .. } => ready(RefusalKind::ApplyRefused {
+        CallRefusedAtApply::DeployRefused { code, .. } => ready(Kind::ApplyRefused {
             cause: ApplyRefusedCause::Deploy(code),
         }),
-        CallRefusedAtApply::InvalidCallRefused { code, .. } => ready(RefusalKind::ApplyRefused {
+        CallRefusedAtApply::InvalidCallRefused { code, .. } => ready(Kind::ApplyRefused {
             cause: ApplyRefusedCause::InvalidCall {
                 code,
                 field: CallField::Call,
@@ -512,28 +515,25 @@ fn classify(kind: CallerCommandKind, refusal: CallRefusedAtApply) -> Stored {
         CallRefusedAtApply::PayloadMalformed => {
             Stored::Ready(Err(defect_of(ContractDefect::HeldCommandPayloadMalformed)))
         }
-        CallRefusedAtApply::RerunSourceCompleted { .. } => {
-            ready(RefusalKind::RerunRefusedSourceCompleted)
-        }
-        CallRefusedAtApply::RerunSourceNotEnded { .. } => {
-            ready(RefusalKind::RerunRefusedSourceNotEnded)
-        }
+        CallRefusedAtApply::RerunSourceCompleted { .. } => ready(Kind::RerunRefusedSourceCompleted),
+        CallRefusedAtApply::RerunSourceNotEnded { .. } => ready(Kind::RerunRefusedSourceNotEnded),
         CallRefusedAtApply::RerunSourceIsChild {
             root_workflow_run_id,
-        } => ready(RefusalKind::RerunSourceIsChild {
+        } => ready(Kind::RerunSourceIsChild {
             root: WorkflowRunId::new(root_workflow_run_id),
         }),
-        CallRefusedAtApply::RunNotFound { .. } => ready(RefusalKind::RunNotFound),
-        CallRefusedAtApply::RunDroppedByRetention { .. } => {
-            ready(RefusalKind::RunDroppedByRetention)
+        CallRefusedAtApply::RunNotFound { .. } => ready(Kind::RunNotFound),
+        CallRefusedAtApply::RunDroppedByRetention { .. } => ready(Kind::RunDroppedByRetention),
+        CallRefusedAtApply::RunDroppedOutsideRetention { .. } => {
+            ready(Kind::RunDroppedOutsideRetention)
         }
         CallRefusedAtApply::RunNotFoundMayStillCommit { .. } => {
-            ready(RefusalKind::RunNotFoundMayStillCommit)
+            ready(Kind::RunNotFoundMayStillCommit)
         }
         CallRefusedAtApply::RunOfAnotherDefinition { target_id } => {
             Stored::OtherDefinition { target_id }
         }
-        CallRefusedAtApply::ValueErased { .. } => ready(RefusalKind::ValueErased),
+        CallRefusedAtApply::ValueErased { .. } => ready(Kind::ValueErased),
         CallRefusedAtApply::Signal(refusal) => Stored::Signal(refusal),
     }
 }
@@ -628,6 +628,7 @@ impl CoreOperation for CallAnswer {
             RefusalCode::RunLimitFull,
             RefusalCode::RunNotFound,
             RefusalCode::RunDroppedByRetention,
+            RefusalCode::RunDroppedOutsideRetention,
             RefusalCode::RunOfAnotherDefinition,
             RefusalCode::SignalRefusedWorkflowRunEnding,
             RefusalCode::RunAlreadyEnded,

@@ -37,7 +37,9 @@ use crate::core::history::commands::{CloseOptions, DropOptions};
 use crate::core::history::ddl::classes::{built_identifier, class_partition_name};
 use crate::core::history::ddl::runtime_names::{feed_leaf_name, period_leaf_name};
 use crate::core::history::errors::HistoryError;
-use crate::core::history::names::{fact_tables_for_family, FEED_EVENTS, WORKFLOW_RUNS_TABLE};
+use crate::core::history::names::{
+    fact_tables_for_family, run_rows_table, FEED_EVENTS, WORKFLOW_RUNS_TABLE,
+};
 use crate::core::history::outcomes::{
     contain_unit, ClosePassReport, DropPassReport, FeedLeafDropOutcome, FeedLeavesDropped,
     PartitionUnit, RangeCloseOutcome, RangeDropOutcome,
@@ -56,7 +58,8 @@ use crate::core::history::partitions::session_timeouts::{
 use crate::core::history::periods::{first_day_of_range, sql_days};
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, PartitionDdl, PartitionDdlBound, PooledConnection,
-    SqlIdentifier, StatementFailure, TypedStatement, WorkDeadline, WORST_END_AFTER_DEADLINE,
+    SqlIdentifier, StatementFailure, TypedStatement, WorkDeadline, HORSIES_SCHEMA,
+    WORST_END_AFTER_DEADLINE,
 };
 
 /// Default upper bound on feed drop decision calls per pass when the caller
@@ -164,9 +167,12 @@ static DROP_CANDIDATES: TypedStatement = TypedStatement::new(
 static MARK_RANGE_DETACHING: TypedStatement = TypedStatement::new(
     "partition_mark_range_detaching",
     "UPDATE horsies.horsies_partition_ranges \
-     SET state = 3 \
+     SET state = 3, \
+         run_rows_lost_at = CASE WHEN purged_at IS NULL AND to_regclass($2) IS NULL \
+                                 THEN horsies.horsies_clock_timestamp() \
+                                 ELSE run_rows_lost_at END \
      WHERE range_id = $1 AND state = 2",
-    &[ParameterType::Int4],
+    &[ParameterType::Int4, ParameterType::Text],
 );
 
 static REVERT_RANGE_OPEN: TypedStatement = TypedStatement::new(
@@ -670,7 +676,9 @@ async fn drop_one_fact_range(
 }
 
 /// Moves a closed range to `state = 3` under the tried id range lock (which
-/// a purge batch of the range holds too), then probes live work again.
+/// a purge batch of the range holds too), then probes live work again. A leaf of the
+/// run rows that is missing before the drop is recorded with the state: retention
+/// did not drop it.
 async fn start_detaching(
     pool: &CorePool,
     log: StatementLog,
@@ -684,9 +692,16 @@ async fn start_detaching(
         let _rolled = tx.rollback(deadline).await;
         return Ok(DetachingStart::HeldByAnotherWorker);
     }
+    let run_leaf = period_leaf_name(
+        run_rows_table(candidate.family),
+        candidate.retention_class_id,
+        lower_date,
+    )?;
+    let run_leaf = format!("{HORSIES_SCHEMA}.{}", run_leaf.as_str());
     let bound = MARK_RANGE_DETACHING
         .bind()
         .value(&candidate.range_id)
+        .value(&run_leaf)
         .finish();
     let updated = execute_in(&mut tx, log, &bound, deadline).await?;
     tx.commit(deadline).await?;

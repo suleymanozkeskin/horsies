@@ -92,7 +92,7 @@ describe("the state of a step task run, on a live worker", () => {
         assert.ok(step.state === "ENDED", `step ${step.number} (${step.kind}) has not ended: ${JSON.stringify(step)}`);
         assert.ok(step.run.kind === "RUN", `step ${step.number} (${step.kind}) made no run: ${JSON.stringify(step)}`);
 
-        const made = step.run.run;
+        const made = step.run.runId;
 
         assert.ok(made.kind === "TASK_RUN_ID", `step ${step.number} (${step.kind}) made a workflow run: ${made.toText()}`);
 

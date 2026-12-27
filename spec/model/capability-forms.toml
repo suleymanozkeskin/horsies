@@ -108,7 +108,7 @@ rs = "EndHook::workflow(W::definition())"
 ts = "EndHook.workflow(workflow)"
 
 [row.DEF-30]
-py = "RunEndHookInput[In, T, E] (end: ChildOutcome | NotCompleted[EndJoinNotMet]), StepEndHookInput[In, T, E] (+ NotCompleted[ChildStepReleased])"
+py = "RunEndHookInput[In, T, E] (end: ChildOutcome | NotCompleted[EndJoinNotMet]), StepEndHookInput[In, T, E] (+ NotCompleted[ChildStepKeptRunning])"
 rs = "RunEndHookInput<W>, StepEndHookInput<D>"
 ts = "RunEndHookInput<...>, StepEndHookInput<...>"
 

@@ -216,8 +216,8 @@ function historyEventJson(event: unknown): JsonObject {
       };
     case "STEP_RECORDED_EVENT":
       return { event: "StepRecorded", step: rec.step, kind: rec.stepKind, state: rec.state };
-    case "CHILD_STEP_RELEASED_EVENT":
-      return { event: "ChildStepReleased", step: rec.step };
+    case "CHILD_STEP_KEPT_RUNNING_EVENT":
+      return { event: "ChildStepKeptRunning", step: rec.step };
     case "DUPLICATE_INBOX_ITEM_DROPPED_EVENT":
       return { event: "DuplicateInboxItemDropped", item_kind: rec.itemKind };
     case "VERSION_MOVED_EVENT":
@@ -265,11 +265,11 @@ function stepJson(step: unknown): JsonObject {
   }
 
   return {
-    event: "StepReleased",
+    event: "StepKeptRunning",
     number: rec.number,
     node,
     kind: rec.kind,
-    state: "RELEASED",
+    state: "KEPT_RUNNING",
   };
 }
 

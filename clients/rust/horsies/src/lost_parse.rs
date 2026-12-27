@@ -401,8 +401,12 @@ fn with_key(
         LostCall::StartBatchGraph(MaybeBatchStarted { runs, .. }) => {
             LostCall::KeyedStartBatchGraph(MaybeKeyedBatchStarted { runs, reason })
         }
-        LostCall::Signal(MaybeSignaled { run, reply, .. }) => {
-            LostCall::KeyedSignal(MaybeKeyedSignaled { run, reason, reply })
+        LostCall::Signal(MaybeSignaled { run_id, reply, .. }) => {
+            LostCall::KeyedSignal(MaybeKeyedSignaled {
+                run_id,
+                reason,
+                reply,
+            })
         }
         LostCall::SignalOrStartDurable(_) | LostCall::SignalOrStartGraph(_) => {
             return Err(InvalidCall {
@@ -473,7 +477,7 @@ fn lost_call_of(repeat: &Repeat, text: &str) -> Result<LostCall, InvalidCall<Par
         }
         (RepeatedCall::Signal(_), LostCallRuns::Workflow { runs, .. }) => {
             Ok(LostCall::Signal(MaybeSignaled {
-                run: workflow_run_of(first_workflow_of(runs)),
+                run_id: workflow_run_of(first_workflow_of(runs)),
                 reason: reason(),
                 reply: std::marker::PhantomData,
             }))

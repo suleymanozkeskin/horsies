@@ -38,8 +38,9 @@ use crate::operations::wire::scalars::{Decimal, Items, Text};
 use crate::workflow_engine::durable::recorded_calls::{
     KeptUntil, RecordedLimit, RecordedRunRefusal, RecordedSend, RecordedSignal,
     RecordedSignalOrStart, RecordedSignalOrStartRefusal, RecordedSignalRefusal, RecordedStart,
-    ReplayedRunState,
+    RecordedStartWithSignalRefusal, ReplayedRunState,
 };
+use crate::workflow_engine::durable::StepStopCause;
 use crate::workflow_engine::signals::{SignalRefusal, SignalSendAnswer};
 
 /// A name of PostgreSQL (a type name, a transaction control word).
@@ -95,6 +96,9 @@ context_union! {
         NoOpenStep = "no_open_step" {},
         TransactionControl = "transaction_control" { word: PostgresNameText },
         TransactionAborted = "transaction_aborted" {},
+        StepTimeoutPassed = "step_timeout_passed" {},
+        WakeUpStopped = "wake_up_stopped" {},
+        WorkflowRunEnding = "workflow_run_ending" {},
         AnswerTooLarge = "answer_too_large" { rows: Count },
         ColumnTypeNotSupported = "column_type_not_supported" {
             column: Count,
@@ -111,6 +115,11 @@ impl From<StepStatementRefusal> for StatementRefusalWire {
                 word: Text(word.to_owned()),
             },
             StepStatementRefusal::TransactionAborted { by: _ } => Self::TransactionAborted {},
+            StepStatementRefusal::StepStopped { by } => match by {
+                StepStopCause::StepTimeout => Self::StepTimeoutPassed {},
+                StepStopCause::WakeUpStopped => Self::WakeUpStopped {},
+                StepStopCause::RunEnding => Self::WorkflowRunEnding {},
+            },
             StepStatementRefusal::AnswerTooLarge { rows } => {
                 Self::AnswerTooLarge { rows: Count(rows) }
             }
@@ -488,7 +497,43 @@ context_union! {
             window_ends_at: Option<DateTime<Utc>>,
         },
         Signal = "signal" { refusal: SignalRefusalWire },
-        Start = "start" { refusal: RunRefusalWire },
+        Start = "start" { refusal: StartWithSignalRefusalWire },
+    }
+}
+
+context_union! {
+    /// A recorded refusal of the start half of a signal-or-start.
+    pub enum StartWithSignalRefusalWire, tag "kind" {
+        RunLimitFull = "run_limit_full" {
+            run_limit_id: Int32,
+            limit_name: NameText,
+            max_open: Int32,
+            limit_key_digest: Uuid,
+        },
+        InputRefused = "input_refused" { cause: Text<ERROR_MESSAGE_MAXIMUM> },
+    }
+}
+
+impl StartWithSignalRefusalWire {
+    /// Encodes the refusal with the facts in force when it was recorded, as
+    /// [`RunRefusalWire::of`].
+    fn of(refusal: RecordedStartWithSignalRefusal) -> Self {
+        match refusal {
+            RecordedStartWithSignalRefusal::RunLimitFull {
+                run_limit_id,
+                limit_name,
+                limit_key_digest,
+                max_open,
+            } => Self::RunLimitFull {
+                run_limit_id: Int32(run_limit_id),
+                limit_name: Text(limit_name),
+                max_open: Int32(max_open),
+                limit_key_digest,
+            },
+            RecordedStartWithSignalRefusal::InputRefused { cause } => {
+                Self::InputRefused { cause: Text(cause) }
+            }
+        }
     }
 }
 
@@ -509,7 +554,7 @@ impl SignalOrStartRefusalWire {
                 refusal: refusal.into(),
             },
             RecordedSignalOrStartRefusal::Start(refusal) => Self::Start {
-                refusal: RunRefusalWire::of(refusal),
+                refusal: StartWithSignalRefusalWire::of(refusal),
             },
         }
     }

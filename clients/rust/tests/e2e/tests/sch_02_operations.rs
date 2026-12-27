@@ -6,8 +6,9 @@ use std::time::Duration;
 
 use chrono_tz::UTC;
 use horsies::{
-    AnyRunRef, CommandOutcome, PageRequest, RunFilter, RunId, Schedule, ScheduleCreateOutcome,
-    ScheduleFireOutcome, SchedulePattern, ScheduleReadReason, ScheduleStateCode, WaitAnswer,
+    AnyRunRef, CommandOutcome, PageRequest, RunFilter, RunId, Schedule, ScheduleChangeOutcome,
+    ScheduleCreateOutcome, ScheduleFireOutcome, SchedulePattern, ScheduleReadReason,
+    ScheduleStateCode, WaitAnswer,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until};
 use horsies_e2e::invariants;
@@ -83,7 +84,7 @@ async fn sch_02_two_schedulers_pause_resume_fire_by_hand_and_a_data_schedule_thr
         .collect();
     // guarantee: SC2
     assert_eq!(tick_times.len(), ticks.len(), "a fire time listed twice");
-    let tick_runs: BTreeSet<String> = ticks.iter().map(|fire| fire.run.to_string()).collect();
+    let tick_runs: BTreeSet<String> = ticks.iter().map(|fire| fire.run_id.to_string()).collect();
     // guarantee: SC10
     // guarantee: T05p
     assert_eq!(tick_runs.len(), ticks.len(), "one run for two fire times");
@@ -237,7 +238,7 @@ async fn sch_02_two_schedulers_pause_resume_fire_by_hand_and_a_data_schedule_thr
         .filter(|fire| fire.fire_time == fired_time)
         .collect();
     assert_eq!(listed.len(), 1, "{listed:?}");
-    assert_eq!(listed[0].run, fired_run_id, "{listed:?}");
+    assert_eq!(listed[0].run_id, fired_run_id, "{listed:?}");
 
     // A data schedule: made, changed (its next fire is recomputed) and removed (no more fires).
     let created = app
@@ -303,7 +304,7 @@ async fn sch_02_two_schedulers_pause_resume_fire_by_hand_and_a_data_schedule_thr
         )
         .await;
     assert!(
-        matches!(changed, CommandOutcome::Applied { .. }),
+        matches!(changed, ScheduleChangeOutcome::Applied { .. }),
         "change audit: {changed:?}"
     );
     let changed_at = database_time(&app).await;
@@ -322,7 +323,7 @@ async fn sch_02_two_schedulers_pause_resume_fire_by_hand_and_a_data_schedule_thr
     let audit_fires_after_change = fires_of(&app, "audit", &base_allowed()).await.len();
     let removed = app.schedules().remove("audit", "scenario").await;
     assert!(
-        matches!(removed, CommandOutcome::Applied { .. }),
+        matches!(removed, ScheduleChangeOutcome::Applied { .. }),
         "remove audit: {removed:?}"
     );
     match app.schedules().state("audit").await {
@@ -423,7 +424,7 @@ async fn sch_02_two_schedulers_pause_resume_fire_by_hand_and_a_data_schedule_thr
     assert_eq!(applied, expected);
     // No run is made before its fire time.
     for fire in &tick_fires {
-        let id = match &fire.run {
+        let id = match &fire.run_id {
             RunId::Task(id) => id.clone(),
             RunId::Workflow(id) => panic!("the tick run is a workflow run: {id}"),
         };
@@ -436,7 +437,7 @@ async fn sch_02_two_schedulers_pause_resume_fire_by_hand_and_a_data_schedule_thr
         );
     }
     for fire in &nightly_fires {
-        let id = match &fire.run {
+        let id = match &fire.run_id {
             RunId::Workflow(id) => id.clone(),
             RunId::Task(id) => panic!("the nightly run is a task run: {id}"),
         };

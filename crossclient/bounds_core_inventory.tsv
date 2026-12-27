@@ -6,7 +6,20 @@ clients/python/bridge/src/bridge/completion_queue.rs	MAX_CALLS_IN_FLIGHT_PER_LOO
 clients/python/bridge/src/bridge/completion_queue.rs	MAX_DRAIN_BATCH	usize	4_096	no
 clients/python/bridge/src/bridge/completion_queue.rs	WAKE_READ_BYTES	usize	64	no
 clients/python/bridge/src/encode/blocks.rs	BLOCK_BYTES	usize	1 << 20	no
+clients/python/bridge/src/encode/json_scan.rs	MAX_STORED_JSON_DEPTH	usize	300	no
+clients/python/bridge/src/encode/plan.rs	KIND_BOOL	u8	1 << 1	no
+clients/python/bridge/src/encode/plan.rs	KIND_DICT	u8	1 << 6	no
+clients/python/bridge/src/encode/plan.rs	KIND_FLOAT	u8	1 << 3	no
+clients/python/bridge/src/encode/plan.rs	KIND_INT	u8	1 << 2	no
+clients/python/bridge/src/encode/plan.rs	KIND_LIST	u8	1 << 5	no
+clients/python/bridge/src/encode/plan.rs	KIND_NONE	u8	1 << 0	no
+clients/python/bridge/src/encode/plan.rs	KIND_STR	u8	1 << 4	no
+clients/python/bridge/src/encode/text.rs	B64_ENC	&[u8; 64]	b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"	no
 clients/python/bridge/src/encode/text.rs	HEX	&[u8; 16]	b"0123456789abcdef"	no
+clients/python/bridge/src/encode/walk_decode.rs	CORE_MAX_INT_DIGITS	usize	4300	no
+clients/python/bridge/src/encode/walk_decode.rs	STEP_CHECK_MASK	u32	3	no
+clients/python/bridge/src/encode/walk_encode.rs	CORE_MAX_INT_DIGITS	usize	4300	no
+clients/python/bridge/src/encode/walk_encode.rs	STEP_CHECK_MASK	u32	3	no
 clients/python/bridge/src/logging/forwarder.rs	FORWARD_BATCH	usize	256	no
 clients/python/bridge/src/logging/forwarder.rs	LEVEL_REFRESH_INTERVAL	Duration	Duration::from_secs(5)	no
 clients/python/bridge/src/logging/levels.rs	DEFAULT_THRESHOLD	u8	30	no
@@ -64,6 +77,7 @@ clients/typescript/bridge/src/child/exit.rs	CHILD_READY_TIMEOUT	Duration	Duratio
 clients/typescript/bridge/src/child/exit.rs	CHILD_STOP_TIMEOUT	Duration	Duration::from_secs(10)	no
 clients/typescript/bridge/src/child/exit.rs	FIRST_DUPLICATE_DESCRIPTOR	RawFd	libc::STDERR_FILENO + 1	no
 clients/typescript/bridge/src/child/exit.rs	MAX_CHILD_EXIT_FLUSH_BOUND	Duration	Duration::from_secs(8)	no
+clients/typescript/bridge/src/child/host_seats.rs	FREE_SEATS	AtomicUsize	AtomicUsize::new(0)	no
 clients/typescript/bridge/src/declared_number.rs	FLOAT_ABOVE_64_BITS	f64	9_223_372_036_854_775_808.0	no
 clients/typescript/bridge/src/declared_number.rs	JAVASCRIPT_FIXED_NOTATION	std::ops::Range<f64>	1e-6..1e21	no
 clients/typescript/bridge/src/logging/bridge.rs	DRAIN_POLL_PAUSE	Duration	Duration::from_millis(5)	no
@@ -91,7 +105,10 @@ clients/typescript/bridge/src/process_core/runtime.rs	RUNTIME_WORKER_THREADS	Non
 clients/typescript/bridge/src/run_work.rs	NEXT_RUN_TOKEN	AtomicU64	AtomicU64::new(1)	no
 clients/typescript/bridge/src/values/boundary.rs	I64_RULE	&str	"an integer from -9223372036854775808 to 9223372036854775807"	no
 clients/typescript/bridge/src/values/boundary.rs	U64_RULE	&str	"an integer from 0 to 18446744073709551615"	no
+core/src/broker/claims/failed_begin.rs	CHECK_VIOLATION	&str	"23514"	no
 core/src/broker/claims/failed_begin.rs	DATA_CORRUPTED	&str	"XX001"	no
+core/src/broker/claims/failed_begin.rs	DATA_EXCEPTION_CLASS	&str	"22"	no
+core/src/broker/claims/failed_begin.rs	NOT_NULL_VIOLATION	&str	"23502"	no
 core/src/broker/claims/fresh_rule_walk.rs	FRESH_RULE_PROBE_DEPTH	i16	8	no
 core/src/broker/class_coverage_reads.rs	LIVE_SNAPSHOT_READ_LIMIT	i64	LIVE_SNAPSHOT_ROW_LIMIT as i64 + 1	no
 core/src/broker/class_coverage_reads.rs	LIVE_SNAPSHOT_ROW_LIMIT	usize	20_000	no
@@ -234,9 +251,22 @@ core/src/core/codec/strict.rs	PYTHON_FIXED_EXPONENTS	std::ops::RangeInclusive<i3
 core/src/core/codec/strict.rs	STORED_FLOAT_TEXT_MAXIMUM	usize	24	no
 core/src/core/codec/strict.rs	ZEROS	&str	"000000000000000"	no
 core/src/core/codec/strict/oracle.rs	PYTHON_FIXED_EXPONENTS	std::ops::RangeInclusive<i32>	-4..=15	no
-core/src/core/codec/strict_read.rs	MAX_INT_DIGITS	usize	4300	no
+core/src/core/codec/strict_read.rs	EMPTY	Self	Self::Input { start: 0, len: 0 }	no
+core/src/core/codec/strict_read.rs	HI_BITS	u64	0x8080_8080_8080_8080	no
+core/src/core/codec/strict_read.rs	KEYS_LINEAR_THRESHOLD	usize	16	no
+core/src/core/codec/strict_read.rs	LO_BITS	u64	0x0101_0101_0101_0101	no
+core/src/core/codec/strict_read.rs	MASK_TOP3	u64	0xE0E0_E0E0_E0E0_E0E0	no
+core/src/core/codec/strict_read.rs	MAX_INT_DIGITS	usize	4300	yes
 core/src/core/codec/strict_read.rs	MAX_JSON_DEPTH	usize	300	yes
 core/src/core/codec/strict_read.rs	STREAM_READ_BYTES	usize	64 * 1024	no
+core/src/core/codec/type_plan/check.rs	JS_MAX_SAFE_INT	i64	9_007_199_254_740_991	no
+core/src/core/codec/type_plan/mod.rs	KIND_ARRAY	u8	1 << 5	no
+core/src/core/codec/type_plan/mod.rs	KIND_BOOL	u8	1 << 1	no
+core/src/core/codec/type_plan/mod.rs	KIND_FLOAT	u8	1 << 3	no
+core/src/core/codec/type_plan/mod.rs	KIND_INT	u8	1 << 2	no
+core/src/core/codec/type_plan/mod.rs	KIND_NULL	u8	1 << 0	no
+core/src/core/codec/type_plan/mod.rs	KIND_OBJECT	u8	1 << 6	no
+core/src/core/codec/type_plan/mod.rs	KIND_STR	u8	1 << 4	no
 core/src/core/codec/user_value.rs	MAX_ENGINE_LEVELS	usize	16	no
 core/src/core/codec/user_value.rs	MAX_VALUE_JSON_DEPTH	usize	200	yes
 core/src/core/config/app_databases.rs	APP_DATABASE_NAME_MAX_BYTES	usize	63	no
@@ -505,7 +535,6 @@ core/src/core/history/rerun/workflow.rs	RERUN_DETAIL_BYTES	usize	34	no
 core/src/core/length.rs	MICROS_PER_MILLI	u64	1_000	no
 core/src/core/lifecycle/attempt.rs	MAX_SUSPECT_COUNT	u8	2	no
 core/src/core/lifecycle/attempt.rs	MAX_TASK_ATTEMPTS	i16	32_767	no
-core/src/core/task/crash_rule.rs	MAX_ATTEMPTS	u32	MAX_RETRIES + 1	no
 core/src/core/task/error.rs	ERROR_DATA_DEPTH_LIMIT	usize	MAX_VALUE_JSON_DEPTH - 1	no
 core/src/core/task/error.rs	SUMMARY_OUTPUT_DEPTH_LIMIT	usize	MAX_VALUE_JSON_DEPTH - 2	no
 core/src/core/task/exception_text.rs	MAX_EXCEPTION_TEXT_BYTES	usize	16 * 1024	no
@@ -564,7 +593,7 @@ core/src/db/failure.rs	TRANSACTION_ROLLBACK_CLASS	&str	"40"	no
 core/src/db/failure.rs	TRANSIENT_SQLSTATE_CLASSES	[&str; 5]	["08", "40", "53", "55", "57"]	no
 core/src/db/feed_tap.rs	TAP_BYTES_MAXIMUM	usize	16 * 1024 * 1024	no
 core/src/db/feed_tap.rs	TAP_GROUPS_MAXIMUM	usize	1_024	no
-core/src/db/leaf_statements.rs	CLASSES_HELD	usize	4	no
+core/src/db/leaf_statements.rs	CLASSES_HELD	usize	2	no
 core/src/db/leaf_statements.rs	LEAVES_IN_WORK_OF_ONE_CLASS	usize	2	no
 core/src/db/listener.rs	DEFAULT_PAYLOAD_QUEUE_CAPACITY	usize	4096	no
 core/src/db/listener.rs	LISTENER_CLOSE_BOUND	Duration	Duration::from_secs(5)	no
@@ -720,6 +749,8 @@ core/src/test_runtime/engine.rs	WORKER_CAPABILITIES	[u8; 3]	[1, 2, 3]	no
 core/src/test_runtime/stepping.rs	WAKE_UP_TIME_LIMIT	std::time::Duration	std::time::Duration::from_secs(60)	no
 core/src/test_support/allocator.rs	HELD_BYTES	Cell<isize>	const { Cell::new(0) }	no
 core/src/test_support/allocator.rs	PEAK_BYTES	Cell<isize>	const { Cell::new(0) }	no
+core/src/test_support/commit_waits.rs	MEASURED_RUNS	usize	5	no
+core/src/test_support/database.rs	DROP_AT_SHUTDOWN_BOUND	std::time::Duration	std::time::Duration::from_secs(2)	no
 core/src/test_support/database.rs	MAX_PREFIX_BYTES	usize	24	no
 core/src/test_support/database.rs	TERMINATE_WAIT_MS	i64	10_000	no
 core/src/test_support/isolation.rs	LOCK_WAIT_LIMIT	Duration	Duration::from_secs(20)	no
@@ -731,6 +762,7 @@ core/src/test_support/log_capture.rs	MAX_CAPTURED_EVENTS	usize	10_000	no
 core/src/test_support/mod.rs	MIGRATED_POOL_CONNECTIONS	u32	5	no
 core/src/test_support/mod.rs	TEST_KEY_HORIZON	crate::KeyHorizon	match crate::KeyHorizon::from_days(1) {	no
 core/src/test_support/mod.rs	TEST_WORK_BOUND	Duration	Duration::from_secs(60)	no
+core/src/test_support/overtaken.rs	READER	SessionIndex	SessionIndex(0)	no
 core/src/test_support/owed_notices.rs	OUTBOX_EMPTY_DRAINS	u32	500	no
 core/src/test_support/owed_notices.rs	OUTBOX_EMPTY_INTERVAL	Duration	Duration::from_millis(10)	no
 core/src/test_support/owed_notices.rs	PUMP_IDLE_INTERVAL	Duration	Duration::from_millis(10)	no
@@ -790,6 +822,9 @@ core/src/worker/executor/child_host/run_lease.rs	LEASE_END_LOG_BOUND	Duration	Du
 core/src/worker/executor/child_host/run_lease.rs	LEASE_WATCH_TICK	Duration	Duration::from_millis(100)	no
 core/src/worker/executor/child_host/run_work.rs	CANCEL_ROUND_INTERVAL	Duration	Duration::from_millis(100)	no
 core/src/worker/executor/child_host/run_work.rs	EXTRA_CANCEL_ROUNDS	u32	2	no
+core/src/worker/executor/child_host/run_work.rs	HOST_SEAT_NOT_STARTED	u8	0	no
+core/src/worker/executor/child_host/run_work.rs	HOST_SEAT_READY	u8	2	no
+core/src/worker/executor/child_host/run_work.rs	HOST_SEAT_STARTING	u8	1	no
 core/src/worker/executor/child_host/run_work.rs	MAX_RUN_WORK	usize	10_000	no
 core/src/worker/executor/child_host/run_work.rs	NO_POLL_IN_PROGRESS	u64	0	no
 core/src/worker/executor/child_host/run_work.rs	SIGNAL_CLAIM_LOST	u64	3	no
@@ -855,6 +890,7 @@ core/src/worker/executor/protocol/reader.rs	DIRECT_BODY_BYTES	usize	1 << 16	no
 core/src/worker/executor/protocol/reader.rs	FRAME_READ_BUFFER_BYTES	usize	1 << 16	no
 core/src/worker/executor/protocol/timing.rs	END_PROGRESS_INTERVAL	Duration	Duration::from_secs(1)	no
 core/src/worker/executor/protocol/timing.rs	END_WORK_PER_BYTE	u64	16	no
+core/src/worker/executor/protocol/timing.rs	HOST_SEAT_START_BOUND	Duration	Duration::from_secs(30)	no
 core/src/worker/executor/protocol/timing.rs	LOOP_BLOCK_LIMIT	Duration	Duration::from_millis(5_000)	no
 core/src/worker/executor/protocol/timing.rs	STOOD_STILL_AFTER	Duration	Duration::from_millis(2_500)	no
 core/src/worker/executor/protocol/timing.rs	STUCK_REPORT_DELAY	Duration	Duration::from_millis(300)	no
@@ -1082,9 +1118,9 @@ core/src/workflow_engine/start_statement/resolve.rs	WORKFLOW_FAMILY	i16	2	no
 core/src/workflow_engine/steps/run_steps.rs	CHILD_STEP	i16	WorkflowStepKind::ChildWorkflow as i16	no
 core/src/workflow_engine/steps/run_steps.rs	SIGNAL_WAIT_STEP	i16	WorkflowStepKind::SignalWait as i16	no
 core/src/workflow_engine/steps/run_steps.rs	SLEEP_STEP	i16	WorkflowStepKind::Sleep as i16	no
+core/src/workflow_engine/steps/run_steps.rs	STEP_KEPT_RUNNING	i16	WorkflowStepState::KeptRunning as i16	no
 core/src/workflow_engine/steps/run_steps.rs	STEP_PENDING	i16	WorkflowStepState::Pending as i16	no
 core/src/workflow_engine/steps/run_steps.rs	STEP_READY	i16	WorkflowStepState::Ready as i16	no
-core/src/workflow_engine/steps/run_steps.rs	STEP_RELEASED	i16	WorkflowStepState::Released as i16	no
 core/src/workflow_engine/steps/run_steps.rs	STEP_STARTED	i16	WorkflowStepState::Started as i16	no
 core/src/workflow_engine/steps/run_steps.rs	STEP_SUCCEEDED	i16	WorkflowStepState::Succeeded as i16	no
 core/src/workflow_engine/steps/run_steps.rs	TASK_STEP	i16	WorkflowStepKind::QueuedTask as i16	no

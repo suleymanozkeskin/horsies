@@ -15,13 +15,14 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
 
+use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use super::claim_fence_tests::database_target;
 use super::started_step_tests::{cancel, cancel_with};
 use super::step_attempt_tests::{
     long_wake_up, runs_no_code, states_after_the_ending, step_end_hook, step_run_end, turn,
-    StepRunEnd,
+    turn_of, StepRunEnd,
 };
 use super::tests::DurableFixture;
 use super::*;
@@ -29,6 +30,9 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
 use crate::broker::pools::handle_for_test_url;
 use crate::catalog::{AttemptEndedBy, EndingTaskPolicy, RunEndKind, SeatEndCode, WorkflowRunState};
+use crate::host::{
+    answer_step_statement, StepStatement, StepStatementOutcome, StepStatementRefusal,
+};
 use crate::worker::executor::child_host::{run_cancel_signal, CancelCause, RunStopRequest};
 use crate::worker::executor::wake_up_host::WakeUpWorkBell;
 
@@ -345,4 +349,97 @@ async fn a_database_step_that_returned_before_the_stop_of_its_run_commits() {
         (end.outcome, end.final_attempt),
         (RunEndKind::Completed.to_db_code(), Some(1))
     );
+}
+
+/// What stops the wake-up while the body of its database step runs.
+#[derive(Debug, Clone, Copy)]
+enum StopOfTheBody {
+    /// The run ends with its running steps.
+    ByTheRun(RunStop),
+    /// The time limit of the wake-up passes.
+    ByTheWakeUpLimit,
+}
+
+/// The time limit of the wake-up that [`StopOfTheBody::ByTheWakeUpLimit`] meets.
+const SHORT_WAKE_UP_LIMIT: Duration = Duration::from_secs(2);
+
+/// Runs a database step whose body goes on after `stop`, and gives the answer of
+/// the statement that the body runs then.
+async fn answer_after(fx: &Arc<DurableFixture>, stop: StopOfTheBody) -> StepStatementOutcome {
+    let options = match stop {
+        StopOfTheBody::ByTheRun(_) => long_wake_up(fx),
+        StopOfTheBody::ByTheWakeUpLimit => DurableRunOptions {
+            wake_up_time_limit: SHORT_WAKE_UP_LIMIT,
+            ..DurableRunOptions::for_test_url(fx.db.url())
+        },
+    };
+    let work_came = options.work_came.clone();
+    let run = fx.start_parent(b"{}").await;
+    let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let target = database_target(fx);
+    let during = Arc::clone(fx);
+    let (told, heard) = oneshot::channel();
+    let mut told = Some(told);
+    let turn = turn_of(fx, &begun, &options, |ctx| {
+        Box::pin(async move {
+            let config = DatabaseStepConfig::default();
+            let input = b"{}".to_vec();
+            let _step = ctx
+                .database_step(&target, "work.db", input, config, &[], |mut tx| {
+                    let (during, work_came) = (Arc::clone(&during), work_came.clone());
+                    let told = told.take().expect("one run of the body");
+                    Box::pin(async move {
+                        match stop {
+                            StopOfTheBody::ByTheRun(by) => {
+                                by.happens(&during, run, &work_came).await;
+                            }
+                            StopOfTheBody::ByTheWakeUpLimit => {}
+                        }
+                        while tx.stopped_by().is_none() {
+                            tokio::time::sleep(Duration::from_millis(10)).await;
+                        }
+                        let late = StepStatement {
+                            sql: "SELECT 1".to_owned(),
+                            params: Vec::new(),
+                        };
+                        let answer = answer_step_statement(&mut tx, &late).await?;
+                        told.send(answer).expect("the test waits for the answer");
+                        Ok(b"\"done\"".to_vec())
+                    })
+                })
+                .await?;
+            Ok(DurableBodyResult::Completed(b"\"ok\"".to_vec()))
+        })
+    });
+    let _ended = tokio::time::timeout(STOPPED_WITHIN, turn)
+        .await
+        .expect("the wake-up ends soon after the stop");
+    heard.await.expect("the body ran its late statement")
+}
+
+/// A body that goes on after a stop learns from its next statement what stopped
+/// it: the end of its run, or its wake-up.
+#[tokio::test]
+async fn a_statement_after_a_stop_is_refused_with_the_cause_of_the_stop() {
+    for (stop, by) in [
+        (
+            StopOfTheBody::ByTheRun(RunStop::Cancel),
+            StepStopCause::RunEnding,
+        ),
+        (
+            StopOfTheBody::ByTheRun(RunStop::Deadline),
+            StepStopCause::RunEnding,
+        ),
+        (
+            StopOfTheBody::ByTheWakeUpLimit,
+            StepStopCause::WakeUpStopped,
+        ),
+    ] {
+        let fx = Arc::new(DurableFixture::new().await);
+        assert_eq!(
+            answer_after(&fx, stop).await,
+            StepStatementOutcome::Refused(StepStatementRefusal::StepStopped { by }),
+            "{stop:?}"
+        );
+    }
 }

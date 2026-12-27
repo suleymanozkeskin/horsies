@@ -574,6 +574,9 @@ class RefusalCode(Enum):
     DATABASE_AUTHENTICATION_FAILED_IN_CLIENT = 'DATABASE_AUTHENTICATION_FAILED_IN_CLIENT'
     """The client could not complete the login exchange the server asked for. `detail` names what to check."""
 
+    DATABASE_PARTITION_MISSING = 'DATABASE_PARTITION_MISSING'
+    """A required partition of a live run's window is missing and partition maintenance does not cover that window."""
+
     INPUT_REFUSED = 'INPUT_REFUSED'
     """Two workflow declarations have the same name. A workflow is declared once.
     The code of an `InvalidCall` refusal: a call argument failed its boundary check.
@@ -756,6 +759,9 @@ class RefusalCode(Enum):
     RUN_DROPPED_BY_RETENTION = 'RUN_DROPPED_BY_RETENTION'
     """The code of a domain or recovery class of refusal."""
 
+    RUN_DROPPED_OUTSIDE_RETENTION = 'RUN_DROPPED_OUTSIDE_RETENTION'
+    """The code of a domain or recovery class of refusal."""
+
     RUN_ALREADY_ENDED = 'RUN_ALREADY_ENDED'
     """The code of a domain or recovery class of refusal."""
 
@@ -885,7 +891,7 @@ class RefusalCode(Enum):
     FEED_READER_NOT_REGISTERED = 'FEED_READER_NOT_REGISTERED'
     """The code of a domain or recovery class of refusal."""
 
-    CHILD_STEP_RELEASED = 'CHILD_STEP_RELEASED'
+    CHILD_STEP_KEPT_RUNNING = 'CHILD_STEP_KEPT_RUNNING'
     """The code of a domain or recovery class of refusal."""
 
     OUTCOME_UNKNOWN = 'OUTCOME_UNKNOWN'
@@ -1449,6 +1455,9 @@ class CheckProblemCode(Enum):
     APP_DATABASE_UNREADABLE = 'APP_DATABASE_UNREADABLE'
     """Live check: an `AppDatabase` cannot be read, so its outbox cannot be checked."""
 
+    APP_DATABASE_RELAY_WITHOUT_LISTEN = 'APP_DATABASE_RELAY_WITHOUT_LISTEN'
+    """Live check: the relay of an app database on a live worker should listen and has no LISTEN now, so it polls: every call is relayed, only later. A finding."""
+
     SERVER_CONNECTION_LIMIT_UNREADABLE = 'SERVER_CONNECTION_LIMIT_UNREADABLE'
     """Live check: the server's connection limit cannot be read, so `CONNECTIONS_ABOVE_SERVER_LIMIT` cannot be checked."""
 
@@ -1585,6 +1594,8 @@ class BuiltInCode(Enum):
 
     RETURN_NOT_A_TASK_RESULT = 'RETURN_NOT_A_TASK_RESULT'
 
+    RESULT_DOES_NOT_READ_BACK = 'RESULT_DOES_NOT_READ_BACK'
+
     RETURN_VALUE_NOT_STORABLE = 'RETURN_VALUE_NOT_STORABLE'
 
     RETURN_TEXT_NOT_JSON = 'RETURN_TEXT_NOT_JSON'
@@ -1593,11 +1604,15 @@ class BuiltInCode(Enum):
 
     TASK_RUN_RECORD_UNREADABLE = 'TASK_RUN_RECORD_UNREADABLE'
 
+    TASK_RUN_BEGIN_REFUSED = 'TASK_RUN_BEGIN_REFUSED'
+
     RESULT_TOO_LARGE = 'RESULT_TOO_LARGE'
 
     TASK_TIMEOUT = 'TASK_TIMEOUT'
 
     TASK_STUCK = 'TASK_STUCK'
+
+    TASK_STUCK_AFTER_RETURN = 'TASK_STUCK_AFTER_RETURN'
 
     INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT = 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT'
 
@@ -1618,6 +1633,10 @@ class BuiltInCode(Enum):
     ATTEMPT_LOST_SEAT_LEASE_EXPIRED = 'ATTEMPT_LOST_SEAT_LEASE_EXPIRED'
 
     ATTEMPT_LOST_SEAT_DEFECT = 'ATTEMPT_LOST_SEAT_DEFECT'
+
+    ATTEMPT_LOST_SEAT_START_TIMED_OUT = 'ATTEMPT_LOST_SEAT_START_TIMED_OUT'
+
+    ATTEMPT_LOST_SEAT_START_FAILED = 'ATTEMPT_LOST_SEAT_START_FAILED'
 
     NEIGHBOUR_BLOCKED_LOOP = 'NEIGHBOUR_BLOCKED_LOOP'
 
@@ -1863,6 +1882,8 @@ class DeployCode(Enum):
 
     DATABASE_AUTHENTICATION_FAILED_IN_CLIENT = 'DATABASE_AUTHENTICATION_FAILED_IN_CLIENT'
 
+    DATABASE_PARTITION_MISSING = 'DATABASE_PARTITION_MISSING'
+
 
 class InvalidCallCode(Enum):
     """Why a call is not valid."""
@@ -2018,6 +2039,10 @@ class QuarantineReason(Enum):
     RETURN_VALUE_NOT_STORABLE = 'RETURN_VALUE_NOT_STORABLE'
 
     RETURN_TEXT_NOT_JSON = 'RETURN_TEXT_NOT_JSON'
+
+    RESULT_DOES_NOT_READ_BACK = 'RESULT_DOES_NOT_READ_BACK'
+
+    RESULT_REFUSED_BY_VALUE_CODEC = 'RESULT_REFUSED_BY_VALUE_CODEC'
 
 
 class RetryCondition(Enum):
@@ -2201,6 +2226,8 @@ class SeatEndCode(Enum):
 
     RECORD_UNREADABLE = 'RECORD_UNREADABLE'
 
+    RESULT_REFUSED_BY_VALUE_CODEC = 'RESULT_REFUSED_BY_VALUE_CODEC'
+
 
 class WakeUpEndCode(Enum):
     """How a workflow wake-up ended."""
@@ -2276,6 +2303,9 @@ class WakeUpEndCode(Enum):
 
     RECORD_UNREADABLE = 'RECORD_UNREADABLE'
     """A stored record of the run, or an answer of the database, broke the contract of its reader. The transaction that met it writes nothing. The run is due again after a delay that grows with each failure in a row. This end counts toward `wake_up_crash_limit`. At the limit the run is quarantined with this reason."""
+
+    RESULT_REFUSED_BY_VALUE_CODEC = 'RESULT_REFUSED_BY_VALUE_CODEC'
+    """The value codec of the app failed on the value that ends the run: its output, or the data of its error. The run is due again after 30 seconds. This end counts toward `wake_up_crash_limit`. At the limit the run is quarantined with this reason."""
 
 
 class StateChangeCause(Enum):
@@ -2426,6 +2456,8 @@ PROCESS_LOSS_CODES: Final[tuple[BuiltInCode, ...]] = (
     BuiltInCode.ATTEMPT_LOST_AT_WORKER_SHUTDOWN,
     BuiltInCode.ATTEMPT_LOST_SEAT_LEASE_EXPIRED,
     BuiltInCode.ATTEMPT_LOST_SEAT_DEFECT,
+    BuiltInCode.ATTEMPT_LOST_SEAT_START_TIMED_OUT,
+    BuiltInCode.ATTEMPT_LOST_SEAT_START_FAILED,
     BuiltInCode.NEIGHBOUR_BLOCKED_LOOP,
     BuiltInCode.NEIGHBOUR_STUCK,
 )

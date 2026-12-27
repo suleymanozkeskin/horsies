@@ -57,9 +57,9 @@ pub enum PublicStepOutcome {
     /// A graph node that never ran.
     NodeSkipped { node: String },
     /// The parent run ended and left the run of this child step running.
-    ChildStepReleased {
+    ChildStepKeptRunning {
         child: Uuid,
-        released_at: DateTime<Utc>,
+        parent_ended_at: DateTime<Utc>,
     },
 }
 
@@ -134,12 +134,13 @@ impl From<&WorkflowStepOutcomeRead> for PublicStepOutcome {
             WorkflowStepOutcomeRead::NodeSkipped { node } => {
                 Self::NodeSkipped { node: node.clone() }
             }
-            WorkflowStepOutcomeRead::ChildStepReleased { child, released_at } => {
-                Self::ChildStepReleased {
-                    child: *child,
-                    released_at: *released_at,
-                }
-            }
+            WorkflowStepOutcomeRead::ChildStepKeptRunning {
+                child,
+                parent_ended_at,
+            } => Self::ChildStepKeptRunning {
+                child: *child,
+                parent_ended_at: *parent_ended_at,
+            },
         }
     }
 }

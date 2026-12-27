@@ -1086,6 +1086,15 @@ DECLARE
     v_retry_wf_id uuid;
     v_error_code_ids integer[];
     v_leaf text;
+    v_rc_kind smallint;
+    v_rc_leaf_days smallint;
+    v_birth_date date;
+    v_leaf_width integer;
+    v_lower_date date;
+    v_upper_date date;
+    v_today date;
+    v_range_state smallint;
+    v_range_purged_at timestamptz;
     v_ma smallint;
     v_kd uuid;
     v_ord integer;
@@ -1219,7 +1228,7 @@ BEGIN
        AND p_direct_invocations IS NOT NULL
        AND p_direct_invocations[1] IS NOT NULL
        AND (p_retries IS NULL OR p_retries[1] IS NOT TRUE) THEN
-        IF p_ended_bys[1] IS NULL OR p_ended_bys[1] NOT BETWEEN 1 AND 9 THEN
+        IF p_ended_bys[1] IS NULL OR p_ended_bys[1] NOT BETWEEN 1 AND 10 THEN
             RAISE EXCEPTION 'horsies_end_task_run: invalid ended_by code %', p_ended_bys[1];
         END IF;
         IF p_direct_invocations[1] NOT IN (2, 3) THEN
@@ -1380,7 +1389,7 @@ BEGIN
     v_out_missing_leaves := array_fill(NULL::text, ARRAY[v_n]);
 
     FOR v_i IN 1..v_n LOOP
-        IF p_ended_bys[v_i] IS NULL OR p_ended_bys[v_i] NOT BETWEEN 1 AND 9 THEN
+        IF p_ended_bys[v_i] IS NULL OR p_ended_bys[v_i] NOT BETWEEN 1 AND 10 THEN
             RAISE EXCEPTION 'horsies_end_task_run: invalid ended_by code %', p_ended_bys[v_i];
         END IF;
         IF p_direct_invocations IS NOT NULL AND p_direct_invocations[v_i] IS NOT NULL THEN
@@ -1469,8 +1478,10 @@ BEGIN
         END LOOP;
     END IF;
 
-    -- An insert into a missing leaf fails the whole batch. So an entry whose leaf is missing is not ended: its item
-    -- answers MISSING_LEAF with the name of the leaf, and the other items of the batch are written.
+    -- An insert into a missing leaf fails the whole batch. So an entry whose leaf is missing is not ended, and the
+    -- other items of the batch are written. The answer tells apart a leaf of a window that maintenance covers
+    -- (LEAF_NOT_MADE: try again later) from a leaf of a window that maintenance does not cover (LEAF_GONE: upper date
+    -- at or before today, or range closed-purged, detaching, or dropped).
     FOR v_i, v_leaf IN
         SELECT DISTINCT ON (u.ord) u.ord::integer, leaf.leaf_name
         FROM unnest(p_task_run_ids, p_retention_class_ids)
@@ -1488,11 +1499,48 @@ BEGIN
                    )
             WHERE p_retries IS NOT NULL AND p_retries[u.ord] IS TRUE
         ) leaf
-        WHERE leaf.leaf_name IS NOT NULL
+        WHERE v_out_statuses[u.ord] IS NULL
+          AND leaf.leaf_name IS NOT NULL
           AND to_regclass(format('horsies.%I', leaf.leaf_name)) IS NULL
         ORDER BY u.ord, leaf.place
     LOOP
-        v_out_statuses[v_i] := 'MISSING_LEAF';
+        v_tid := p_task_run_ids[v_i];
+        v_cls := p_retention_class_ids[v_i];
+        SELECT rc.kind, rc.leaf_days
+        INTO v_rc_kind, v_rc_leaf_days
+        FROM horsies_retention_classes rc
+        WHERE rc.retention_class_id = v_cls;
+
+        IF v_rc_kind = 2 THEN
+            v_out_statuses[v_i] := 'LEAF_NOT_MADE';
+        ELSIF v_rc_kind = 1 THEN
+            v_birth_date := (horsies_uuid_time(v_tid) AT TIME ZONE 'UTC')::date;
+            v_leaf_width := greatest(coalesce(v_rc_leaf_days, 1)::integer, 1);
+            v_lower_date := DATE '1970-01-01'
+                + ((floor((v_birth_date - DATE '1970-01-01')::numeric / v_leaf_width)::integer) * v_leaf_width);
+            v_upper_date := v_lower_date + v_leaf_width;
+            v_today := (horsies_now() AT TIME ZONE 'UTC')::date;
+
+            SELECT r.state, r.purged_at
+            INTO v_range_state, v_range_purged_at
+            FROM horsies_partition_ranges r
+            WHERE r.retention_class_id = v_cls
+              AND r.lower_id <= v_tid
+              AND r.upper_id > v_tid;
+
+            IF v_upper_date > v_today
+               AND (
+                   NOT FOUND
+                   OR v_range_state IN (1, 5)
+                   OR (v_range_state = 2 AND v_range_purged_at IS NULL)
+               ) THEN
+                v_out_statuses[v_i] := 'LEAF_NOT_MADE';
+            ELSE
+                v_out_statuses[v_i] := 'LEAF_GONE';
+            END IF;
+        ELSE
+            v_out_statuses[v_i] := 'LEAF_GONE';
+        END IF;
         v_out_missing_leaves[v_i] := v_leaf;
     END LOOP;
 
@@ -1709,7 +1757,7 @@ BEGIN
                   AND q.state IN (1, 4, 6, 7))
               OR (inp.ended_by = 8
                   AND q.state = 7)
-              OR (inp.ended_by = 9
+              OR (inp.ended_by IN (9, 10)
                   AND q.worker_id = inp.worker_id
                   AND q.claim_generation = inp.claim_generation
                   AND q.state = 2)
@@ -1798,8 +1846,8 @@ BEGIN
             coalesce(d.item_next_suspect_count, d.suspect_count) AS next_suspect_count,
             d.item_key_digest AS req_key_digest,
             -- the origins that may hold an idempotency key (horsies_task_runs_key_by_origin)
-            -- An end for an unreadable record (9) gives its key: the record is not read here.
-            (d.item_lookup_key_digest AND d.origin IN (1, 3, 7, 8) AND d.item_ended_by <> 9) AS lookup_key_digest,
+            -- An end of a run that no claim could begin (9, 10) gives its key: the record is not read here.
+            (d.item_lookup_key_digest AND d.origin IN (1, 3, 7, 8) AND d.item_ended_by NOT IN (9, 10)) AS lookup_key_digest,
             (d.state IN (3, 5)) AS has_attempt,
             CASE WHEN d.state IN (3, 5) THEN greatest(v_now, d.begun_at) ELSE v_now END AS final_ended_at,
             (
@@ -2662,8 +2710,8 @@ END;
 $horsies$;
 
 -- The end of one item over `horsies_end_task_run_batch`, for the SQL functions and the statements that end one run.
--- It raises where the batch answers MISSING_LEAF or NEEDS_TRANSACTION: these callers have written rows of the same
--- transaction or do not read the answer, and an end that was not written must undo them.
+-- It raises where the batch answers LEAF_NOT_MADE, LEAF_GONE, or NEEDS_TRANSACTION: these callers have written rows of
+-- the same transaction or do not read the answer, and an end that was not written must undo them.
 CREATE FUNCTION horsies_end_task_run(
     p_task_run_id uuid,
     p_retention_class_id smallint,
@@ -2727,9 +2775,9 @@ BEGIN
         p_lookup_key_digests => ARRAY[p_key_digest IS NULL]
     ) b;
 
-    IF v_end.write_status = 'MISSING_LEAF' THEN
-        RAISE EXCEPTION 'horsies_end_task_run: task run % is not ended, its leaf % is missing',
-            p_task_run_id, v_end.missing_leaf
+    IF v_end.write_status IN ('LEAF_NOT_MADE', 'LEAF_GONE') THEN
+        RAISE EXCEPTION 'horsies_end_task_run: task run % is not ended, its leaf % is missing (%)',
+            p_task_run_id, v_end.missing_leaf, v_end.write_status
             USING ERRCODE = 'check_violation';
     ELSIF v_end.write_status = 'NEEDS_TRANSACTION' THEN
         RAISE EXCEPTION 'horsies_end_task_run: task run % is not ended, the transaction is not READ COMMITTED',
@@ -2877,11 +2925,12 @@ BEGIN
 END;
 $horsies$;
 
--- Counts one begin that failed because the stored record of the claimed task run could not be read, under fence, and
--- settles the claim (state 2):
+-- Counts one begin that failed because of the claimed task run itself, under fence, and settles the claim (state 2). The
+-- cause is p_ended_by: 9, the stored record of the run could not be read; 10, the database refused the begin for a
+-- value of the run's own row.
 --   - below the max_attempts of the run: the attempt goes back to waiting as horsies_release_attempt puts it, not
 --     due before p_delay. The answer is RELEASED;
---   - at the max_attempts: the task run ends failed (ended_by 9) with p_error_code and p_error_message. The end names
+--   - at the max_attempts: the task run ends failed (p_ended_by) with p_error_code and p_error_message. The end names
 --     no attempt, because none began. The answer is ENDED;
 --   - on a database that holds a schema version above p_schema_version, the version of the caller's build: a newer
 --     build can have written the record in a form that the caller does not know. The attempt goes back to waiting and
@@ -2897,6 +2946,7 @@ CREATE FUNCTION horsies_count_failed_begin(
     p_worker_id integer,
     p_generation bigint,
     p_schema_version bigint,
+    p_ended_by smallint,
     p_error_code text,
     p_error_message text,
     p_delay interval
@@ -2969,7 +3019,7 @@ BEGIN
     FROM horsies_end_task_run(
         p_task_run_id => p_task_run_id,
         p_retention_class_id => v_entry.retention_class_id,
-        p_ended_by => 9::smallint,
+        p_ended_by => p_ended_by,
         p_outcome => 2::smallint,
         p_worker_id => p_worker_id,
         p_claim_generation => p_generation,

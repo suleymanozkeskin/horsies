@@ -125,7 +125,8 @@ class Database:
 
 @final
 class RelayWake:
-    """How a worker learns that an app database's outbox has new rows. Required; there is no fallback.
+    """How a worker learns that an app database's outbox has new rows. Required.
+    A relay that listens polls until its LISTEN works, when the database does not answer.
     `listen_on_database_url()`: LISTEN through the app database `url` (a worker refuses to start when `url` goes through a
     transaction pooler, where LISTEN does not work). `listen_on_session_url(url)`: LISTEN through a session-mode URL of the
     same database (never logged). `poll(every)`: no LISTEN; read the outbox every `every` (at least 100 ms, which keeps a

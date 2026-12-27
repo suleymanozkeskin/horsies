@@ -56,6 +56,11 @@ before you upgrade a 0.8 deployment.
   `Ok(value)` or `Err(declared_error)`.
 - **The end of a run.** A run, a node or a step ends `COMPLETED`, with a
   declared error, or `NOT_COMPLETED` with a reason.
+- **A child run can go on after its parent.** With
+  `ChildAtParentEnd.KEEP_RUNNING` a child run goes on when the parent run
+  ends. The step of the parent has the state `KEPT_RUNNING`, its end hook
+  gets the reason `ChildStepKeptRunning`, and the event is
+  `ChildStepKeptRunningEvent`.
 - **A body answers for the outcomes of its calls.** A body that never looks
   at a failed outcome ends as failed (`UNHANDLED_FAILED_OUTCOME`, or
   `UNHANDLED_MAYBE_OUTCOME` for a `Maybe...`). A body that returns a failed
@@ -152,16 +157,23 @@ before you upgrade a 0.8 deployment.
   that does not start with `A-Z`, that has another character than `A-Z`,
   `0-9` and `_`, or that is longer than 64 bytes
   (`ERROR_CODE_TEXT_INVALID`). They also refuse a built-in code,
-  `WORKFLOW_STOPPED`, an outcome kind, and a reason name or code
-  (`ERROR_CODE_RESERVED`). Migration: rename the code.
+  `WORKFLOW_STOPPED`, another end code of a run such as `CANCELLED_BY_RUN`,
+  an outcome kind, and a reason name or code (`ERROR_CODE_RESERVED`). Migration: rename the code.
 - **The codes of a lost process.** `WORKER_CRASHED` is replaced by
   `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, when the attempt was alone in a fresh
   child process, and by the `ATTEMPT_LOST_...` codes, when the attempt did
   not cause the loss. `TASK_BLOCKED_EVENT_LOOP` replaces `TASK_BLOCKED_LOOP`.
   A body in a shared child process that does not stop after its timeout ends
-  with `TASK_STUCK`, in place of `TASK_TIMEOUT`. A stored input that cannot
-  be read ends with `STORED_INPUT_UNREADABLE`, in place of
-  `WORKER_SERIALIZATION_ERROR`. `BuiltInCode` holds only the codes that 0.9.0
+  with `TASK_STUCK`, in place of `TASK_TIMEOUT`. When the body returned, and
+  the send of its result made no progress, the code is
+  `TASK_STUCK_AFTER_RETURN`: `TIMEOUT_CODES` does not hold it, so a policy
+  that wants a retry names it. `WORKER_SERIALIZATION_ERROR`
+  is split by cause. A stored input that cannot be read ends with
+  `STORED_INPUT_UNREADABLE`, and any other unreadable part of the record with
+  `TASK_RUN_RECORD_UNREADABLE`. A result that cannot be stored ends with
+  `RESULT_TOO_LARGE`, `RETURN_VALUE_NOT_STORABLE`, `RETURN_TEXT_NOT_JSON`,
+  `RESULT_REFUSED_BY_VALUE_CODEC` or `RESULT_REFUSED_BY_DATABASE`.
+  `BuiltInCode` holds only the codes that 0.9.0
   writes, so a type checker reports an old code in a retry policy.
   Migration: name `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` and
   `PROCESS_LOSS_CODES` in the retry policy of a task that may run again after
@@ -265,8 +277,17 @@ before you upgrade a 0.8 deployment.
   is removed. `h.none`, `h.bool`, `h.int64`, `h.enumOf`, `h.map`,
   `h.nodeOutcome` and `h.optional(value)` replace `h.null`, `h.boolean`,
   `h.bigint`, `h.enum`, `h.record`, `h.taskOutcome` and `.optional()`.
-  `h.union`, `h.literal`, `h.tuple`, `h.lazy`, `h.offsetDateTime`,
-  `.nullable()` and `.default()` have no 0.9.0 form. `h.instant()` holds an
+  `h.union` takes records only, two or more, and `h.recursive<T>(name, build)`
+  replaces `h.lazy`; a literal field is `h.enumOf(["x"])`.
+  `check` refuses members that a decoder cannot tell apart
+  (`RECORD_UNION_MEMBERS_OVERLAP`). `h.literal`, `h.tuple`, `h.offsetDateTime`,
+  `.nullable()` and `.default()` have no 0.9.0 form. A written value, `h.json()`
+  too, has at most 200 JSON levels, and the data of a declared error at most
+  199, in Python and TypeScript. An `h.object` field of `h.optional` with no
+  value is stored as `null`, as Python stores `None`. A value or a stored
+  text with several faults is refused for the first one in the order of its
+  text; the TypeScript client refuses a reserved key and an integer above 4300
+  digits itself, and reads at most 300 levels. `h.instant()` holds an
   `Instant` with microseconds, and `h.plainDate()`, `h.plainTime()` and
   `h.plainDateTime()` hold plain objects, in place of `Temporal` values. New
   kinds: `h.bytes()` and `h.intEnumOf([...])`. Migration: rewrite each
@@ -425,10 +446,31 @@ before you upgrade a 0.8 deployment.
   `PENDING`). `horsies.task.attempts` and `horsies.task.run.duration` have no
   queue label. `horsies.end_path.retries` has the label `cause` in place of
   `stage`: `send_failed`, `queue_full`, or `lock_held` for an end that waits
-  for a lock of another transaction. `horsies.result` of a send is `ok`, `KEY_CONFLICT`,
+  for a lock of another transaction. The reasons `held_for_queue_cap`,
+  `workflow_not_runnable` and `returned_as_isolated` of
+  `horsies.task.claims.released` are gone, and it has new ones, such as
+  `no_body` for a task that this worker does not serve. `horsies.result` of a send is `ok`, `KEY_CONFLICT`,
   `RUN_LIMIT_FULL`, `LOST_REPLY`, `INVALID_CALL`, `DEPLOY_ERROR`,
   `TRANSIENT_ERROR` or `ATTEMPT_LOST_CLAIM`. Migration: take the dashboard
   and the alert rules of this release from `deploy/`.
+- **A transaction pooler takes two URLs.** `Database(url=,
+  pooler_session_url=)` replaces `pgbouncer_transaction_mode` and
+  `session_database`: `url` is the pooled URL, and `pooler_session_url` the
+  direct one. A worker checks the direct URL at its start, and an app with no
+  worker at its first call. A URL that keeps no session state is refused with
+  `SESSION_URL_KEEPS_NO_SESSION_STATE`. When an app cannot reach it, the app
+  logs a warning, and its waits poll. Migration: set both URLs.
+- **The memory of a pooled connection.** A connection keeps up to 112
+  prepared statements for the partitions that it works on. They take at most
+  10.4 MB in its server process. Migration: count that memory for each
+  connection of each pool when you size the server.
+- **Closing a client.** The close waits up to 5 seconds for the calls in
+  flight that write. A write that takes longer can end with a defect, and what
+  it wrote may be stored. The close does not wait for reads and waits. A call
+  after the close is a defect.
+- **TypeScript: an unknown key is refused.** A key that the configuration or
+  the options of a call do not have is refused with `CONFIG_KEY_UNKNOWN` or
+  `OPTION_KEY_UNKNOWN`. Migration: remove the key, or correct its name.
 - **Rust: Cargo features.** `cli`, `web` and `otel` are removed. The features
   are `tokio-postgres` and `sqlx`, and none is on by default. Migration:
   remove the old names from `Cargo.toml`.
@@ -459,8 +501,10 @@ before you upgrade a 0.8 deployment.
 - **Signals.** `app.signal` sends a typed payload to an open workflow run,
   with a buffer, a dedup key and an optional reply. A signal declares whether
   its sends and waits give a match key (`MatchKey.REQUIRED`).
-  `app.signal_or_start` signals the open run of a key or starts it, and needs
-  a dedup key. A signal to an ended run is refused with `RUN_ALREADY_ENDED`.
+  `app.signal_or_start` signals the open run of a key or starts it. Its dedup
+  key is optional: with one, the same call again repairs a lost reply, and
+  without one `app.repeat` does. A signal to an ended run is refused with
+  `RUN_ALREADY_ENDED`.
 - **Published values and live output.** A body publishes named values and
   writes output chunks of 1 to 65,536 bytes while it runs. `app.published`,
   `app.wait_published` and `app.wait_output` read them. These writes give no
@@ -509,7 +553,8 @@ before you upgrade a 0.8 deployment.
   applies it after the commit (`...Held`), and `app.held_answer` reads its
   answer. A held call that horsies refuses after the commit is counted by
   call and code: in the metric `horsies.held_calls.refused` with an alert
-  rule, in `app.ops.health()` and in `horsies check --live`. A failed call
+  rule, in `app.ops.health()`, on the Health page of the web UI and in
+  `horsies check --live`. A failed call
   answers
   `CallerTransactionFailed`, and a call after the end of the transaction
   `CALLER_TRANSACTION_NOT_OPEN` (Python, TypeScript).
@@ -520,11 +565,16 @@ before you upgrade a 0.8 deployment.
   `app.ops.install_outbox(name)` installs the table. A worker refuses to
   start when the application database is the horsies database
   (`APP_DATABASE_IS_HORSIES_DATABASE`), or when a LISTEN goes through a
-  transaction pooler. An application database that it cannot read gives one
-  WARNING record, and the start goes on.
+  transaction pooler. An application database that does not answer stops no
+  worker: the start goes on, and the relay polls until its `LISTEN` works.
+  `app.ops.health()` (`APP_DATABASE_RELAYS`) and `horsies check --live`
+  (`APP_DATABASE_RELAY_WITHOUT_LISTEN`) name such a database, and since when.
 - **Run refs from an id.** `TaskRunRef.of_id`, `DurableRunRef.of_id` and
   `GraphRunRef.of_id` make a ref from an id alone. Its name and version read
   `NOT_KNOWN`. Every call that takes a run ref accepts it.
+- **`run` is a ref, `run_id` is an id.** A field with the name `run` holds a
+  run ref, and a raw id has the name `run_id` (TypeScript `runId`), for
+  example `attempt.run_id` in a body.
 - **Schedules as data.** `app.schedules.create`, `change` and `remove` own
   schedules in the database; `pause`, `resume`, `fire`, `state` and `fires`
   work on every schedule. A fire that the database refuses is recorded once
@@ -577,7 +627,8 @@ before you upgrade a 0.8 deployment.
 - **Web UI: the detail of a workflow run.** The page shows the steps or the
   graph, what the run waits for, its signals, its published values, its end
   hooks and its wake-ups. `GET /api/workflows/{id}` has them in `open_waits`,
-  `signals`, `published_values`, `end_hooks` and `wake_ups`.
+  `signals`, `published_values`, `end_hooks` and `wake_ups`. A section of the
+  page shows the live output, and where `output_limit` cut it.
 - **Web UI: a published value as its text.** The page shows the JSON text of
   a published value, up to 64 KiB, read with the value codec of the app.
   Every other value shows as a size.
@@ -616,11 +667,20 @@ before you upgrade a 0.8 deployment.
   breaks a rule of a stored value, such as `NaN` in a float field, ends a task
   run or a step with this code. A value of another type keeps
   `RETURN_TYPE_MISMATCH`. The retry policy treats both codes the same.
+- **Python: a returned value reads back equal.** A value that reads back from
+  its stored form as another value is refused, and nothing of it is stored. A
+  task run ends with `RESULT_DOES_NOT_READ_BACK`. The message names the class
+  and the field.
 - **A workflow with a bad return is quarantined with a precise reason.** The
   reasons are `RETURN_VALUE_NOT_STORABLE`, `RETURN_TYPE_MISMATCH`,
-  `RETURN_NOT_A_TASK_RESULT` and `RESULT_REFUSED_BY_STORAGE`. The last one is
+  `RETURN_NOT_A_TASK_RESULT`, `RESULT_DOES_NOT_READ_BACK` and
+  `RETURN_TEXT_NOT_JSON`. The last one is
   for a text that is no JSON. The run keeps its recorded steps, so a corrected
   build and an unblock complete it.
+- **A value codec that keeps failing on the end of a workflow holds the run.**
+  Such a wake-up counts toward `wake_up_crash_limit`, and the next one is due
+  after 30 seconds. At the limit the run is quarantined with
+  `RESULT_REFUSED_BY_VALUE_CODEC`, and its steps stay.
 
 ### Changed
 - **TypeScript logs.** A worker process writes INFO and above, as its children
@@ -633,6 +693,11 @@ before you upgrade a 0.8 deployment.
   refusal of the fault that comes first in its text, in all three clients.
 
 ### Fixed
+- **Python and TypeScript: log records at the end of a process.** A record that
+  was logged while the log forwarder ended could be lost. It is written to
+  stderr or to your sink.
+- **Python: an enum value is no level of a value.** A value of 200 levels with
+  an enum member at its bottom was refused.
 - **A finished attempt is no longer read as lost when its child exits under
   load.** After a child exits, the worker reads the result frames that the
   child wrote until the reader ends, at most 5 s. Before, it stopped after

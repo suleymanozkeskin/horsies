@@ -28,8 +28,8 @@ use crate::broker::error::BrokerError;
 use crate::broker::ops::worker_configuration::{start_of, worker_start_columns, WorkerStart};
 use crate::db::{CorePool, ParameterType, Row, TypedStatement};
 use crate::worker::worker_state::{
-    drain_clocks_of, stored_child_mode, ChildDrainClock, ChildState, HandlerChildSnapshotState,
-    TelemetryState, WorkerStateError,
+    app_databases_without_listen_of, drain_clocks_of, stored_child_mode, AppDatabaseWithoutListen,
+    ChildDrainClock, ChildState, HandlerChildSnapshotState, TelemetryState, WorkerStateError,
 };
 
 /// The most workers one read lists. A fleet of this size is beyond what a
@@ -127,6 +127,9 @@ pub struct SnapshotFacts {
     pub child_processes: Vec<ChildProcessFacts>,
     /// The true total of child processes, at least `child_processes.len()`.
     pub child_process_count: u32,
+    /// The app databases whose relay should listen and has no LISTEN now: it
+    /// polls, and the worker tries the LISTEN again.
+    pub app_databases_without_listen: Vec<AppDatabaseWithoutListen>,
 }
 
 /// One worker with its latest snapshot.
@@ -224,6 +227,7 @@ static READ_WORKER_FACTS: TypedStatement = TypedStatement::new(
          s.child_process_count, s.tasks_without_body_count, s.telemetry_state, s.handler_child_state, \
          s.child_pids, s.child_modes, s.child_states, s.child_occupants, s.child_stuck, \
          s.child_drain_started_at, s.child_drain_deadline, s.hostname, s.profile_name, \
+         s.app_databases_without_listen, s.app_databases_without_listen_since, \
          coalesce((SELECT array_agg(q.name ORDER BY q.name) FROM horsies.horsies_queues q \
                    WHERE q.queue_id = ANY (s.queue_ids)), ARRAY[]::text[]) AS queue_names, \
          coalesce((SELECT array_agg(t.name ORDER BY t.name) FROM horsies.horsies_task_names t \
@@ -398,7 +402,26 @@ fn decode_snapshot(
         tasks_without_body_count: count(row, "tasks_without_body_count")
             .map_err(BrokerError::from)?,
         child_process_count: count(row, "child_process_count").map_err(BrokerError::from)?,
+        app_databases_without_listen: decode_without_listen(row, worker_id)?,
         child_processes,
+    })
+}
+
+/// The app databases without a LISTEN of the two arrays of a row.
+fn decode_without_listen(
+    row: &Row,
+    worker_id: i32,
+) -> Result<Vec<AppDatabaseWithoutListen>, WorkerFactsError> {
+    let statement = &READ_WORKER_FACTS;
+    let names: Vec<String> =
+        column(row, statement, "app_databases_without_listen").map_err(BrokerError::from)?;
+    let since: Vec<DateTime<Utc>> =
+        column(row, statement, "app_databases_without_listen_since").map_err(BrokerError::from)?;
+    app_databases_without_listen_of(names, &since).map_err(|shape| {
+        WorkerFactsError::Broker(BrokerError::RowDecode(RowDecodeError::Shape {
+            statement: statement.name(),
+            reason: format!("worker {worker_id}: {shape}"),
+        }))
     })
 }
 

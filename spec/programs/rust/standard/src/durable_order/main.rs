@@ -77,10 +77,10 @@ pub async fn submit_and_pay_order(
         }
     };
     match signaled.delivery {
-        SignalDelivery::Delivered => println!("payment signal delivered to {}", signaled.run),
-        SignalDelivery::Buffered => println!("payment signal buffered for {}", signaled.run),
+        SignalDelivery::Delivered => println!("payment signal delivered to {}", signaled.run_id),
+        SignalDelivery::Buffered => println!("payment signal buffered for {}", signaled.run_id),
         SignalDelivery::Duplicate => {
-            println!("payment signal already recorded for {}", signaled.run)
+            println!("payment signal already recorded for {}", signaled.run_id)
         }
     }
 

@@ -9,8 +9,9 @@ use horsies_core::host::{
     FailureMessage, KeptUntil, ObservedFact, RecordBegun, RecordedEndRequest, RecordedLimit,
     RecordedRead, RecordedReadRefusal, RecordedRunRefusal, RecordedSend, RecordedSignal,
     RecordedSignalOrStart, RecordedSignalOrStartRefusal, RecordedSignalRefusal, RecordedStart,
-    RecordedTaskRunCancel, RecordedWorkflowCommand, ReplayedRunState, SignalRefusal,
-    SignalSendAnswer, TaskEndFailure, WaitAllAnswer, WaitAllMemberAnswer, WaitFirstAnswer,
+    RecordedStartWithSignalRefusal, RecordedTaskRunCancel, RecordedWorkflowCommand,
+    ReplayedRunState, SignalRefusal, SignalSendAnswer, TaskEndFailure, WaitAllAnswer,
+    WaitAllMemberAnswer, WaitFirstAnswer,
 };
 use horsies_core::operations::reads::SentSignalRef;
 use horsies_core::operations::wire::context::answers::*;
@@ -98,12 +99,12 @@ impl CoreForm for StepOutcomeWire {
                 cancel_cause: cancel_cause.map(|code| code.0),
                 deadline_cause: deadline_cause.map(|code| code.0),
             },
-            Self::Released {
+            Self::KeptRunning {
                 child_run,
-                released_at,
-            } => DurableStepOutcome::Released {
+                parent_ended_at,
+            } => DurableStepOutcome::KeptRunning {
                 child: child_run,
-                released_at,
+                parent_ended_at,
             },
         }
     }
@@ -190,6 +191,28 @@ impl CoreForm for RunRefusalWire {
                 max_open: max_open.0,
             },
             Self::InputRefused { cause } => RecordedRunRefusal::InputRefused {
+                cause: cause.into(),
+            },
+        }
+    }
+}
+
+impl CoreForm for StartWithSignalRefusalWire {
+    type Core = RecordedStartWithSignalRefusal;
+    fn core(self) -> RecordedStartWithSignalRefusal {
+        match self {
+            Self::RunLimitFull {
+                run_limit_id,
+                limit_name,
+                max_open,
+                limit_key_digest,
+            } => RecordedStartWithSignalRefusal::RunLimitFull {
+                run_limit_id: run_limit_id.0,
+                limit_name: limit_name.into(),
+                limit_key_digest,
+                max_open: max_open.0,
+            },
+            Self::InputRefused { cause } => RecordedStartWithSignalRefusal::InputRefused {
                 cause: cause.into(),
             },
         }
@@ -555,6 +578,9 @@ impl CoreForm for RecordedReadWire {
                 ReadRefusalWire::RunDroppedByRetention {} => {
                     RecordedReadRefusal::RunDroppedByRetention
                 }
+                ReadRefusalWire::RunDroppedOutsideRetention {} => {
+                    RecordedReadRefusal::RunDroppedOutsideRetention
+                }
                 ReadRefusalWire::RunOfAnotherDefinition { found } => {
                     RecordedReadRefusal::RunOfAnotherDefinition {
                         found: name_of(found),
@@ -674,6 +700,7 @@ impl CoreForm for ChangeRefusalWire {
             Self::RunNotFound {} => ChangeMemberRefusal::RunNotFound,
             Self::RunNotFoundMayStillCommit {} => ChangeMemberRefusal::RunNotFoundMayStillCommit,
             Self::RunDroppedByRetention {} => ChangeMemberRefusal::RunDroppedByRetention,
+            Self::RunDroppedOutsideRetention {} => ChangeMemberRefusal::RunDroppedOutsideRetention,
             Self::WaitTargetRunsInsideWakeUp {} => ChangeMemberRefusal::WaitTargetRunsInsideWakeUp,
             Self::RunOfAnotherDefinition { found } => ChangeMemberRefusal::RunOfAnotherDefinition {
                 found: name_of(found),

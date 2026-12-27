@@ -27,7 +27,9 @@ use crate::core::defaults::{
     DEFINITION_NAME_MAX_BYTES, QUARANTINE_DETAIL_MAXIMUM, TEXT_FORM_MAX_FEED_POSITION,
     TEXT_FORM_MAX_PAGE_CURSOR,
 };
-use crate::operations::commands::types::{AppliedByRepeat, CommandApplied, CommandEffect};
+use crate::operations::commands::types::{
+    AppliedByRepeat, CommandApplied, CommandCommitted, CommandEffect,
+};
 use crate::operations::ops::public_runs::PublicRunSummary;
 use crate::operations::reads::public_state::PublicQuarantine;
 use crate::operations::wire::families::sends::answers::{int2_of, raise_unreadable};
@@ -122,6 +124,14 @@ wire_union_rw!(CommandApplied, "kind", {
     } => CommandApplied::Applied { applied_at, repeat: effect },
     CommandApplied::AlreadyInTargetState => "already_in_target_state" {}
         => CommandApplied::AlreadyInTargetState,
+});
+
+wire_answer_rw!(CommandCommitted {
+    applied_at: DateTime<Utc> = |answer| answer.applied_at,
+    effect: AppliedByRepeat = |answer| answer.repeat,
+} reads CommandCommitted {
+    applied_at,
+    repeat: effect,
 });
 
 /// Raises the defect of an answer whose text form cannot be written: every

@@ -1478,10 +1478,7 @@ async fn durable_inline_step_replays_once_and_emits_code_22_on_wake_up_time_limi
     // Part B: slow inline step exceeds WAKE_UP_TIME_LIMIT -> emits code 22!
     let run_b = fx.start_parent(b"{}").await;
     let bb = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
-    let tight_opts = DurableRunOptions {
-        wake_up_time_limit: Duration::from_millis(120),
-        ..DurableRunOptions::for_test_url(fx.db.url())
-    };
+    let tight_opts = super::step_attempt_tests::long_wake_up(&fx);
     let rb = run_durable_wake_up(
         Arc::clone(&fx.pool),
         StatementLog::Off,
@@ -1496,8 +1493,11 @@ async fn durable_inline_step_replays_once_and_emits_code_22_on_wake_up_time_limi
                         InlineStepConfig::default(),
                         &[],
                         |_| async {
-                            tokio::time::sleep(Duration::from_secs(5)).await;
-                            Ok(b"\"too-late\"".to_vec())
+                            crate::test_support::pass_time(
+                                super::step_attempt_tests::WAKE_UP_LIMIT,
+                            )
+                            .await;
+                            std::future::pending::<Result<Vec<u8>, InlineStepBodyError>>().await
                         },
                     )
                     .await?;
@@ -1555,9 +1555,7 @@ async fn inline_step_time_limit_keeps_inline_phase_during_end_write() {
     let body_started = Arc::new(tokio::sync::Notify::new());
     let body_started_in = Arc::clone(&body_started);
     let tight_opts = DurableRunOptions {
-        // The limit counts from the start of the wake-up: the begin of the step
-        // must fit in it on a loaded host, or the body never starts.
-        wake_up_time_limit: Duration::from_secs(2),
+        wake_up_time_limit: super::step_attempt_tests::WAKE_UP_LIMIT,
         phase: phase.clone(),
         ..DurableRunOptions::for_test_url(fx.db.url())
     };
@@ -1577,8 +1575,7 @@ async fn inline_step_time_limit_keeps_inline_phase_during_end_write() {
                             let body_started_in = Arc::clone(&body_started_in);
                             async move {
                                 body_started_in.notify_one();
-                                tokio::time::sleep(Duration::from_secs(5)).await;
-                                Ok(b"\"too-late\"".to_vec())
+                                std::future::pending::<Result<Vec<u8>, InlineStepBodyError>>().await
                             }
                         },
                     )
@@ -1605,6 +1602,9 @@ async fn inline_step_time_limit_keeps_inline_phase_during_end_write() {
         )
         .await
         .unwrap();
+    // Advance the client clock past the wake-up limit now that the row lock is
+    // held, so `finish_inline_failure_tx` starts and blocks on it immediately.
+    crate::test_support::pass_time(super::step_attempt_tests::WAKE_UP_LIMIT).await;
 
     // Wait until `finish_inline_failure_tx` is blocked on our row lock.
     let (observer, observer_conn) = tokio_postgres::connect(fx.db.url(), tokio_postgres::NoTls)
@@ -3391,7 +3391,7 @@ async fn durable_child_runs_cancel_vs_keep_running_depth_refuse_and_atomic_end_i
         .await
         .unwrap()
         .get(0);
-    assert_eq!(keep_step_state, DurableStepState::Released.to_db_code());
+    assert_eq!(keep_step_state, DurableStepState::KeptRunning.to_db_code());
 
     // Drive both children: Cancel child sees cancel inbox -> drains to state 9 (Cancelled);
     // KeepRunning child has NO cancel -> runs normally and completes state 7 (Completed)!

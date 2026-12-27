@@ -192,7 +192,6 @@ _CONFLICT_VERBS: frozenset[HeldVerb] = frozenset(
         HeldVerb.TASK_RERUN_KEYED,
         HeldVerb.WORKFLOW_START_KEYED,
         HeldVerb.WORKFLOW_RERUN_KEYED,
-        HeldVerb.SIGNAL_OR_START,
     }
 )
 

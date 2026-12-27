@@ -6,7 +6,7 @@
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use horsies_core::operations::commands::types::VersionNumber;
+use horsies_core::operations::commands::types::{CommandCommitted, VersionNumber};
 use horsies_core::operations::commands::{
     ChangeSchedule, CreateSchedule, FireSchedule, FiredRunTarget, ListScheduleFires, PauseSchedule,
     ReadScheduleState, RemoveSchedule, ResumeSchedule, ScheduleCreateAnswer, ScheduleFireEntryKind,
@@ -29,7 +29,7 @@ use crate::calls::reason_of_invalid;
 use crate::client::PageRequest;
 use crate::client_shared::ClientShared;
 use crate::code_sets::*;
-use crate::commands::command_error;
+use crate::commands::{CommandRefused, command_error};
 use crate::definitions::{Retention, Schedule};
 use crate::outcomes::*;
 use crate::reasons::*;
@@ -210,17 +210,39 @@ pub(crate) async fn schedule_change(
     shared: &ClientShared,
     schedule: Schedule,
     reason: &str,
-) -> CommandOutcome<ScheduleChangeReason> {
+) -> ScheduleChangeOutcome<ScheduleChangeReason> {
     let call = CallName::ChangeSchedule;
     let entry = schedule.into_entry();
     let request = match definition_request(call, &shared.registry, &entry, reason) {
         Ok(request) => request,
-        Err(invalid) => return CommandOutcome::NotApplied(reason_of_invalid(invalid)),
+        Err(invalid) => return ScheduleChangeOutcome::NotApplied(reason_of_invalid(invalid)),
     };
-    match shared.link.run::<ChangeSchedule>(request).await {
-        Ok(applied) => command_applied_of(applied).into(),
-        Err(refusal) => command_error(refusal).into(),
+    schedule_changed(shared.link.run::<ChangeSchedule>(request).await)
+}
+
+/// The outcome of a change or a removal from the answer of the core.
+fn schedule_changed<N: crate::refusal_map::FromAnyRefusal>(
+    answer: Result<CommandCommitted, horsies_core::refusal::Refusal>,
+) -> ScheduleChangeOutcome<N> {
+    match answer {
+        Ok(CommandCommitted { applied_at, .. }) => ScheduleChangeOutcome::Applied { applied_at },
+        Err(refusal) => match command_error(refusal) {
+            CommandRefused::NotApplied(reason) => ScheduleChangeOutcome::NotApplied(reason),
+            CommandRefused::MaybeApplied(maybe) => ScheduleChangeOutcome::MaybeApplied(maybe),
+        },
     }
+}
+
+/// The request of a command that names a schedule or a queue and gives a reason.
+fn named_request<N: crate::refusal_map::FromAnyRefusal>(
+    call: CallName,
+    name: &str,
+    reason: &str,
+) -> Result<NamedCommandArgs, N> {
+    Ok(NamedCommandArgs {
+        name: wire::registered_name(call, "name", name).map_err(reason_of_invalid::<N>)?,
+        reason: wire::operator_reason(call, reason).map_err(reason_of_invalid::<N>)?,
+    })
 }
 
 async fn named_command<O, N: crate::refusal_map::FromAnyRefusal>(
@@ -235,19 +257,11 @@ where
             Answer = horsies_core::operations::commands::types::CommandApplied,
         >,
 {
-    let name = match wire::registered_name(call, "name", name) {
-        Ok(name) => name,
-        Err(invalid) => return CommandOutcome::NotApplied(reason_of_invalid::<N>(invalid)),
+    let request = match named_request(call, name, reason) {
+        Ok(request) => request,
+        Err(refused) => return CommandOutcome::NotApplied(refused),
     };
-    let reason = match wire::operator_reason(call, reason) {
-        Ok(reason) => reason,
-        Err(invalid) => return CommandOutcome::NotApplied(reason_of_invalid::<N>(invalid)),
-    };
-    match shared
-        .link
-        .run::<O>(NamedCommandArgs { name, reason })
-        .await
-    {
+    match shared.link.run::<O>(request).await {
         Ok(applied) => command_applied_of(applied).into(),
         Err(refusal) => command_error(refusal).into(),
     }
@@ -258,8 +272,11 @@ pub(crate) async fn schedule_remove(
     shared: &ClientShared,
     name: &str,
     reason: &str,
-) -> CommandOutcome<ScheduleRemoveReason> {
-    named_command::<RemoveSchedule, _>(shared, CallName::RemoveSchedule, name, reason).await
+) -> ScheduleChangeOutcome<ScheduleRemoveReason> {
+    match named_request(CallName::RemoveSchedule, name, reason) {
+        Ok(request) => schedule_changed(shared.link.run::<RemoveSchedule>(request).await),
+        Err(refused) => ScheduleChangeOutcome::NotApplied(refused),
+    }
 }
 
 /// `Schedules::pause`.
@@ -463,7 +480,7 @@ pub(crate) async fn schedule_fires(
                             ..
                         } => Fire::Fired {
                             fire_time,
-                            run: RunId::Task(task_run_of(task_run_id)),
+                            run_id: RunId::Task(task_run_of(task_run_id)),
                             skipped_before: crate::link::narrowed::<_, u32>(
                                 "schedule fires",
                                 skipped_before,
@@ -475,7 +492,7 @@ pub(crate) async fn schedule_fires(
                             ..
                         } => Fire::Fired {
                             fire_time,
-                            run: RunId::Workflow(workflow_run_of(workflow_run_id)),
+                            run_id: RunId::Workflow(workflow_run_of(workflow_run_id)),
                             skipped_before: crate::link::narrowed::<_, u32>(
                                 "schedule fires",
                                 skipped_before,
@@ -577,7 +594,7 @@ pub(crate) fn run_summary_of(summary: &PublicRunSummary) -> RunSummary {
                 }),
             };
             RunSummary::Task(TaskRunSummary {
-                run: task_run_of(id),
+                run_id: task_run_of(id),
                 name: summary.name.clone(),
                 state,
                 sent_at: summary.sent_at,
@@ -647,7 +664,7 @@ pub(crate) fn run_summary_of(summary: &PublicRunSummary) -> RunSummary {
                 },
             };
             RunSummary::Workflow(WorkflowRunSummary {
-                run,
+                run_id: run,
                 form,
                 name: summary.name.clone(),
                 workflow_version: version,
@@ -1094,6 +1111,7 @@ fn health_check_name_of(name: horsies_core::operations::ops::HealthCheckName) ->
         Core::PinnedRanges => HealthCheckName::PinnedRanges,
         Core::EndingRuns => HealthCheckName::EndingRuns,
         Core::UnservedRoutes => HealthCheckName::UnservedRoutes,
+        Core::AppDatabaseRelays => HealthCheckName::AppDatabaseRelays,
     }
 }
 
@@ -1165,6 +1183,14 @@ fn worker_entry_of(entry: horsies_core::operations::ops::WorkerEntry) -> WorkerE
                     })
                     .collect(),
                 child_process_count: snap.child_process_count,
+                app_databases_without_listen: snap
+                    .app_databases_without_listen
+                    .into_iter()
+                    .map(|database| AppDatabaseWithoutListen {
+                        name: database.name,
+                        since: database.since,
+                    })
+                    .collect(),
             })
         }
     }

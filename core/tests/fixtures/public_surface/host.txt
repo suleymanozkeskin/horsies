@@ -166,6 +166,9 @@ use HostCoreStop
 use HostCoreWatch
 use HostLoop
 use HostLoopProgram
+use HostSeat
+use HostSeatRefused
+use HostSeatStart
 use HostStopState
 use HostWork
 use HostWorkRefused
@@ -218,6 +221,7 @@ use RecordedSignalOrStart
 use RecordedSignalOrStartRefusal
 use RecordedSignalRefusal
 use RecordedStart
+use RecordedStartWithSignalRefusal
 use RecordedTaskRunCancel
 use RecordedWorkflowCommand
 use RefusalOfCall
@@ -229,7 +233,6 @@ use ResultBlocks
 use ResultOverBound
 use ReturnFault
 use ReturnedFailedOutcome
-use RootOrigin
 use RunCancelSignal
 use RunCancelState
 use RunHandle
@@ -266,6 +269,7 @@ use StepStatement
 use StepStatementFailure
 use StepStatementOutcome
 use StepStatementRefusal
+use StepStopCause
 use StepTxHandle
 use StepTxToken
 use StepValue

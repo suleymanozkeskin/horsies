@@ -22,8 +22,13 @@ use crate::db::{BoundStatement, ParameterType, TypedStatement};
 /// The name of the function in the message of a broken answer.
 const FUNCTION: &str = "horsies_end_task_run_batch";
 
-/// The status of an item whose leaf is missing: nothing of it is written.
-const MISSING_LEAF: &str = "MISSING_LEAF";
+/// The status of an item whose leaf is not made yet (maintenance covers its
+/// window): nothing of it is written, and the caller can try again later.
+const LEAF_NOT_MADE: &str = "LEAF_NOT_MADE";
+
+/// The status of an item whose leaf is gone (maintenance does not cover its
+/// window): nothing of it is written.
+const LEAF_GONE: &str = "LEAF_GONE";
 
 /// The status of an item whose workflow run or limit key another transaction
 /// still held after the wait of the batch: nothing of it is written.
@@ -281,9 +286,15 @@ fn outcome_of_row(
     if status == LOCK_HELD {
         return Ok(RowAnswer::LockHeld);
     }
-    if status == MISSING_LEAF {
+    if status == LEAF_NOT_MADE {
         let leaf_name: String = column(row, &CALL_END_TASK_RUN_BATCH, "missing_leaf")?;
-        return Ok(RowAnswer::Ended(EndTaskRunItemOutcome::MissingLeaf {
+        return Ok(RowAnswer::Ended(EndTaskRunItemOutcome::LeafNotMade {
+            leaf_name,
+        }));
+    }
+    if status == LEAF_GONE {
+        let leaf_name: String = column(row, &CALL_END_TASK_RUN_BATCH, "missing_leaf")?;
+        return Ok(RowAnswer::Ended(EndTaskRunItemOutcome::LeafGone {
             leaf_name,
         }));
     }

@@ -596,7 +596,7 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
     assert.equal(fireTaken.kind, "FIRE_TIME_TAKEN_BY_ANOTHER_RUN");
 
     if (fireTaken.kind === "FIRE_TIME_TAKEN_BY_ANOTHER_RUN") {
-      assert.equal(fireTaken.run.toText(), taskIdText);
+      assert.equal(fireTaken.runId.toText(), taskIdText);
     }
 
     const newSegOpen = refusalFromRecord(
@@ -752,7 +752,7 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
     assert.equal(keyEnding.kind, "KEY_RUN_ENDING");
 
     if (keyEnding.kind === "KEY_RUN_ENDING") {
-      assert.equal(keyEnding.run.toText(), wfIdText);
+      assert.equal(keyEnding.runId.toText(), wfIdText);
     }
 
     const keyWindow = refusalFromRecord(
@@ -859,6 +859,7 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
       ["ATTEMPT_LOST_CLAIM", "NEVER"],
       ["RUN_NOT_FOUND", "NEVER"],
       ["RUN_DROPPED_BY_RETENTION", "NEVER"],
+      ["RUN_DROPPED_OUTSIDE_RETENTION", "NEVER"],
       ["SIGNAL_REFUSED_WORKFLOW_RUN_ENDING", "NEVER"],
       ["SCHEDULE_WAS_REMOVED", "NEVER"],
       ["REPEAT_REFUSED_FIRST_CALL_NOT_COMMITTED", "NEVER"],
@@ -955,7 +956,7 @@ describe("RunFilter (9 builders) and ChangeOf (5 builders)", () => {
     // SAFETY: constructing a minimal branded SignalAwaitingReply stand-in to test ChangeOf.reply builder.
     const fakeSent = {
       [brand]: "SignalAwaitingReply",
-      run: parsedWfId.value,
+      runId: parsedWfId.value,
       signal: "approve",
       sentAt: Instant.fromDate(new Date("2026-07-01T00:00:00.000Z")),
     } as unknown as SignalAwaitingReply<string>;

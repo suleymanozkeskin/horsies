@@ -48,7 +48,7 @@ const STEP_ICONS: Record<StepState, LucideIcon> = {
   FAILED: CircleX,
   SKIPPED: CircleMinus,
   CANCELLED: Ban,
-  RELEASED: CircleArrowRight,
+  KEPT_RUNNING: CircleArrowRight,
 };
 
 export function StepMark({ state }: { state: StepState }): ReactNode {

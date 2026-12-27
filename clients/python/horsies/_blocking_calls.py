@@ -124,6 +124,7 @@ from horsies.core.wire_reads import (
     decode_registered_workflow_reply,
     decode_replay_test_reply,
     decode_request_end_reply,
+    decode_schedule_changed_reply,
     decode_schedule_fires_reply,
     decode_schedule_state_reply,
     decode_set_max_open_reply,
@@ -2296,7 +2297,7 @@ class Schedules:
                 start_within=start_within,
             ),
             NotApplied,
-            _decoder(decode_command_applied_reply, wo.decode_change_schedule_answer),
+            _decoder(decode_schedule_changed_reply, wo.decode_change_schedule_answer),
         )
 
     def remove(self, name: str, *, reason: str) -> ScheduleRemoveOutcome:
@@ -2308,7 +2309,7 @@ class Schedules:
             return NotApplied(cast('Any', refused_reason))
         meta, values = wo.encode_remove_schedule(wo.RemoveScheduleReq(name=name, reason=reason))
         answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
-        return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_remove_schedule_answer)
+        return decode_schedule_changed_reply(answered, ans_meta, ans_values, wo.decode_remove_schedule_answer)
 
     def pause(self, name: str, *, reason: str) -> SchedulePauseOutcome:
         refused_name = text_refusal(CallName.PAUSE_SCHEDULE, 'name', name)

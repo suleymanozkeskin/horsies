@@ -18,7 +18,7 @@ from ._reasons import (
     ApplyRefused, BatchItemKeyConflict, BatchItemRefused, BatchItemRunLimitFull, CallerTransactionFailed,
     DeployError, IdRangeClosed, InvalidCall, KeyRunEndedInsideWindow, KeyRunEndedKeyKeptForever, KeyRunEnding,
     OutcomeUnknowable, RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild,
-    RunDroppedByRetention, RunLimitFull, RunNotFound, RunOfAnotherDefinition, SignalBufferFull,
+    RunDroppedByRetention, RunDroppedOutsideRetention, RunLimitFull, RunNotFound, RunOfAnotherDefinition, SignalBufferFull,
     SignalDedupKeyConflict, TransientError, ValueErased,
 )
 from ._transaction_codes import (
@@ -70,7 +70,7 @@ type HeldSignalAnswer[S] = (
     | MaybeSignaled[S, OutcomeUnknowable]
 )
 type HeldSignalOrStartAnswer[R, S] = (
-    SignaledOpenRun[R, S] | StartedWithSignal[R, S] | KeyConflict[R] | NotSignaledOrStarted[KeyRunEnding]
+    SignaledOpenRun[R, S] | StartedWithSignal[R, S] | NotSignaledOrStarted[KeyRunEnding]
     | NotSignaledOrStarted[KeyRunEndedInsideWindow] | NotSignaledOrStarted[KeyRunEndedKeyKeptForever]
     | NotSignaledOrStarted[RunLimitFull] | NotSignaledOrStarted[SignalBufferFull]
     | NotSignaledOrStarted[SignalDedupKeyConflict] | NotSignaledOrStarted[IdRangeClosed]
@@ -79,7 +79,7 @@ type HeldSignalOrStartAnswer[R, S] = (
 )
 type HeldRerunAnswer[R] = (
     Rerun[R] | NotRerun[RerunRefusedSourceCompleted] | NotRerun[RerunRefusedSourceNotEnded]
-    | NotRerun[RerunSourceIsChild] | NotRerun[RunLimitFull] | NotRerun[RunNotFound] | NotRerun[RunDroppedByRetention]
+    | NotRerun[RerunSourceIsChild] | NotRerun[RunLimitFull] | NotRerun[RunNotFound] | NotRerun[RunDroppedByRetention] | NotRerun[RunDroppedOutsideRetention]
     | NotRerun[RunOfAnotherDefinition] | NotRerun[IdRangeClosed] | NotRerun[ApplyRefused]
     | MaybeRerun[R, OutcomeUnknowable]
 )
@@ -88,6 +88,7 @@ type HeldRerunAnswer[R] = (
 type HeldKeyedRerunAnswer[R] = (
     Rerun[R] | AlreadyRerun[R] | KeyConflict[R] | NotRerun[RerunRefusedSourceCompleted] | NotRerun[RerunRefusedSourceNotEnded]
     | NotRerun[RerunSourceIsChild] | NotRerun[RunLimitFull] | NotRerun[RunNotFound] | NotRerun[RunDroppedByRetention]
+    | NotRerun[RunDroppedOutsideRetention]
     | NotRerun[RunOfAnotherDefinition] | NotRerun[IdRangeClosed] | NotRerun[ApplyRefused]
     | NotRerun[ValueErased] | MaybeKeyedRerun[R, OutcomeUnknowable]
 )

@@ -7,7 +7,9 @@ use chrono::{DateTime, Utc};
 use serde::Serialize;
 use uuid::Uuid;
 
-use super::attempt_frames::{decode_attempt_call, AttemptCallFrame};
+use super::attempt_frames::{
+    decode_attempt_call, decode_occupant, AttemptCallFrame, AttemptOccupant,
+};
 use super::bounds::MAX_EVENT_HANDLERS;
 use super::header::{pack, EncodedFrame, FrameBody, FrameEncodeError, MAX_BODY_BYTES, NO_BODY};
 use super::metadata::{
@@ -341,6 +343,35 @@ pub struct EndProgressFrame {
     pub work: EndWork,
 }
 
+/// How the start of the seat of a run stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostSeatReport {
+    /// The seat starts, and the body waits for it.
+    Starting,
+    /// The seat is ready: the body begins now.
+    Ready,
+}
+
+impl HostSeatReport {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Starting => "starting",
+            Self::Ready => "ready",
+        }
+    }
+}
+
+/// The body of a run needs a seat of the host that is not ready
+/// (`HostSeat::Starting`). The child sends `Starting` before it waits, and
+/// `Ready` when the body begins. No time of the start counts against the
+/// timeout of the run. A run that finds a ready seat sends neither, and a run
+/// whose seat did not start sends its result after `Starting`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HostSeatFrame {
+    pub occupant: AttemptOccupant,
+    pub report: HostSeatReport,
+}
+
 /// The body of an isolated run returned before its deadline, and its end
 /// path works. `work` is the count of that end path so far, as in
 /// [`EndProgressFrame`].
@@ -594,6 +625,8 @@ pub enum ChildFrame {
     /// The end path of an isolated run that returned before its deadline
     /// works; the first frame is the latch of the run.
     IsolatedEndPath(IsolatedEndPathFrame),
+    /// The seat of the host that a run waits for starts, or is ready.
+    HostSeat(HostSeatFrame),
     LoopBlocked(LoopBlockedFrame),
     HandlerStats(HandlerStatsFrame),
     /// The feed events that the child committed, for the handlers of the app.
@@ -731,6 +764,12 @@ enum ChildWire<'a> {
     IsolatedEndPath {
         task_id: Uuid,
         work: u64,
+    },
+    HostSeat {
+        dispatch: Option<u64>,
+        task_id: Uuid,
+        claim_generation: Option<i64>,
+        report: &'static str,
     },
     LoopBlocked {
         culprit: CulpritWire,
@@ -1153,6 +1192,15 @@ pub fn encode_child_frame(frame: &ChildFrame) -> Result<EncodedFrame<'_>, FrameE
             },
             NO_BODY,
         ),
+        ChildFrame::HostSeat(seat) => pack(
+            &ChildWire::HostSeat {
+                dispatch: seat.occupant.dispatch().map(DispatchNumber::get),
+                task_id: seat.occupant.task_id(),
+                claim_generation: seat.occupant.claim_generation(),
+                report: seat.report.as_str(),
+            },
+            NO_BODY,
+        ),
         ChildFrame::IsolatedEndPath(end_path) => pack(
             &ChildWire::IsolatedEndPath {
                 task_id: end_path.task_id,
@@ -1274,6 +1322,7 @@ pub fn decode_child_frame(meta: &[u8], body: Vec<u8>) -> Result<ChildFrame, Chil
         "isolated_end_path" => {
             ChildFrame::IsolatedEndPath(decode_isolated_end_path(&fields, &body)?)
         }
+        "host_seat" => ChildFrame::HostSeat(decode_host_seat(&fields, &body)?),
         "loop_blocked" => ChildFrame::LoopBlocked(decode_loop_blocked(&fields, &body)?),
         "handler_stats" => ChildFrame::HandlerStats(decode_handler_stats(&fields, &body)?),
         "notice_events" => ChildFrame::NoticeEvents(decode_notice_events(&fields, body)?),
@@ -1751,6 +1800,20 @@ fn decode_end_progress(
     Ok(EndProgressFrame {
         run: decode_run_ref(fields)?,
         work,
+    })
+}
+
+fn decode_host_seat(fields: &Fields<'_>, body: &[u8]) -> Result<HostSeatFrame, MalformedFrame> {
+    fields.only(&["kind", "dispatch", "task_id", "claim_generation", "report"])?;
+    no_body("host_seat", body)?;
+    let report = match fields.text("report")? {
+        "starting" => HostSeatReport::Starting,
+        "ready" => HostSeatReport::Ready,
+        _other => return Err(fields.broken_rule("report", "it is `starting` or `ready`")),
+    };
+    Ok(HostSeatFrame {
+        occupant: decode_occupant(fields)?,
+        report,
     })
 }
 

@@ -24,7 +24,7 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 use super::{
-    lose_child, run_backstops, serve_step, Backstop, Beats, ChildLost, Flow, Generation,
+    lose_child, run_backstops, serve_step, Backstop, Beats, BodyClock, ChildLost, Flow, Generation,
     GenerationExit, GenerationRole, HoldRecord, KillReason, KillSent, RunHold, RunRef,
     RunStopReport, RunWork, SeatRun, SeatRuns,
 };
@@ -190,7 +190,7 @@ impl Slot {
         self.generation.runs.add(SeatRun {
             run: run_ref(dispatch),
             work: async_work(),
-            sent_at,
+            clock: BodyClock::From(sent_at),
             report: RunStopReport::NotReported,
             attached: RunHold {
                 answer: Answer::new(sender),
@@ -224,7 +224,7 @@ impl Slot {
         self.generation.runs.add(SeatRun {
             run,
             work: async_work(),
-            sent_at,
+            clock: BodyClock::From(sent_at),
             report: RunStopReport::NotReported,
             attached: RunHold {
                 answer: Answer::new(sender),
@@ -377,8 +377,8 @@ async fn advance_to(at: Instant) {
 
 /// The run `1` reports a growing end path, and keeps its seat past its first
 /// backstop (each frame moves the backstop of the slot). When the count stops
-/// growing, the backstop kills the child, and the run ends `TASK_TIMEOUT`,
-/// retried isolated.
+/// growing, the backstop kills the child, and the run ends
+/// `TASK_STUCK_AFTER_RETURN`.
 #[tokio::test]
 async fn an_end_path_whose_work_grows_keeps_its_seat_and_a_stopped_end_path_is_killed() {
     let mut slot = Slot::start(1).await;

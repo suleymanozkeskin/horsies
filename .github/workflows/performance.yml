@@ -21,11 +21,6 @@ env:
 
 jobs:
   harness:
-    # Off until crossclient/perf is ported to the Python client of this
-    # checkout: the harness is written for horsies 0.8.2, its telemetry levels
-    # and its seeded rows included, and the steps below install the checkout.
-    # The port is issue #2993.
-    if: false
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -36,6 +31,11 @@ jobs:
         with:
           version: 0.11.14
           enable-cache: true
+
+      # Install the pinned Rust toolchain from rust-toolchain.toml so uv sync
+      # builds horsies._core with the toolchain of this checkout.
+      - name: Install the Rust toolchain
+        run: rustup toolchain install
 
       - name: Install dependencies
         run: uv sync --dev

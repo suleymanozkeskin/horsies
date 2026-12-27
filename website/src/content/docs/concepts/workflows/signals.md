@@ -310,7 +310,6 @@ A durable body can wait for the reply of a signal that it sent with `ChangeOf.re
 |---------|---------|
 | `StartedWithSignal(run, sent)` | No open run had the key. A run started with the signal. |
 | `SignaledOpenRun(run, sent)` | The key named an open run. The signal went to it. The call does not compare its `input` with the input of that run. |
-| `KeyConflict(run)` | The key names a run that was made from another request. |
 | `NotSignaledOrStarted(reason)` | The key run is ending (`KEY_RUN_ENDING`), the run ended inside the keep window (`KEY_RUN_ENDED_INSIDE_WINDOW`), or the key is kept for ever (`KEY_RUN_ENDED_KEY_KEPT_FOREVER`). It also gives `RunLimitFull`, `SignalBufferFull` and `SignalDedupKeyConflict`, and the reasons of every call. |
 | `MaybeSignaledOrStarted(reason)` | The reply was lost. With no `dedup_key`, `retry` is `ONLY_AS_REPEAT`: call `app.repeat(maybe)`. It answers what the first call did, `StartedWithSignal` or `SignaledOpenRun`, or it makes the call now. With a `dedup_key`, `retry` is `SAME_CALL_AGAIN`: make the same call again. After an applied first call it answers `SignaledOpenRun` with delivery `DUPLICATE`. This holds while the key refuses a new start: also when the run ends, and after its end inside the window of the key. After the window, the same call starts a new run, as a keyed start does. |
 

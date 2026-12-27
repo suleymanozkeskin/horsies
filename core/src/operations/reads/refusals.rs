@@ -50,7 +50,7 @@ pub(super) const TRANSIENT_CODES: [RefusalCode; 30] = [
 ];
 
 /// Every code of the `DeployError` class.
-pub(super) const DEPLOY_CODES: [RefusalCode; 78] = [
+pub(super) const DEPLOY_CODES: [RefusalCode; 79] = [
     RefusalCode::DatabaseServerDiskFull,
     RefusalCode::DatabaseAuthenticationRefused,
     RefusalCode::DatabasePermissionDenied,
@@ -129,12 +129,14 @@ pub(super) const DEPLOY_CODES: [RefusalCode; 78] = [
     RefusalCode::DatabaseConnectionVariableRefused,
     RefusalCode::DatabasePasswordMissing,
     RefusalCode::DatabaseAuthenticationFailedInClient,
+    RefusalCode::DatabasePartitionMissing,
 ];
 
 /// The three answers of a run that is not there.
-pub(super) const ABSENT_RUN_CODES: [RefusalCode; 3] = [
+pub(super) const ABSENT_RUN_CODES: [RefusalCode; 4] = [
     RefusalCode::RunNotFound,
     RefusalCode::RunDroppedByRetention,
+    RefusalCode::RunDroppedOutsideRetention,
     RefusalCode::RunNotFoundMayStillCommit,
 ];
 
@@ -143,7 +145,7 @@ pub(super) const ABSENT_RUN_CODES: [RefusalCode; 3] = [
 /// no name (`NAME_INVALID`) or has a NUL character (`TEXT_HAS_NUL`), or the
 /// database could not serve the call.
 pub(super) const READ_REFUSAL_CODES: [RefusalCode;
-    3 + 1 + 2 + TRANSIENT_CODES.len() + DEPLOY_CODES.len()] = join_codes(&[
+    ABSENT_RUN_CODES.len() + 1 + 2 + TRANSIENT_CODES.len() + DEPLOY_CODES.len()] = join_codes(&[
     &ABSENT_RUN_CODES as &[RefusalCode],
     &[RefusalCode::RunOfAnotherDefinition] as &[RefusalCode],
     &[RefusalCode::NameInvalid, RefusalCode::TextHasNul] as &[RefusalCode],

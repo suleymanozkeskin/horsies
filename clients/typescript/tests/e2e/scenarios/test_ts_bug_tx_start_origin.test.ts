@@ -116,11 +116,11 @@ describe("TypeScript finding: tx.now.start inside a database step", () => {
         const item = runs.value.items[0];
 
         assert.ok(item !== undefined, "missing child run");
-        const child = CHILD.ref(item.run as never);
+        const child = CHILD.ref(item.runId as never);
 
         await invariants.checkOrigin(rt.app, child, {
           kind: "SENT_BY_RUN",
-          run: started.run.id,
+          runId: started.run.id,
           step: 1,
         });
       } finally {

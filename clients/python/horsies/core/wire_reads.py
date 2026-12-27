@@ -111,7 +111,7 @@ from horsies._reasons import (
     BuiltInCode,
     CallName,
     CancelCause,
-    ChildStepReleased,
+    ChildStepKeptRunning,
     DeployCode,
     DeployError,
     DeadlineCause,
@@ -155,6 +155,7 @@ from horsies._runs import (
     AttemptReleasedAtDrain,
     AttemptFailed,
     ChangeToken,
+    AppDatabaseWithoutListen,
     ChildProcessFacts,
     CreatedByNoRun,
     DrainClock,
@@ -211,7 +212,7 @@ from horsies._runs import (
     StepHasNoRun,
     StepHasRun,
     StepOpen,
-    StepReleased,
+    StepKeptRunning,
     StepRun,
     StepRunNotMadeYet,
     StepSkipped,
@@ -333,12 +334,12 @@ def _origin_from_wire(origin: Any) -> Origin:
         return ScheduledFire(schedule=origin.schedule, fire_time=origin.fire_time)
     if name.endswith('SentByRun'):
         r = origin.run
-        return SentByRun(run=wire_run_id(r.kind, r.id, 'wire.origin'), step=origin.step)
+        return SentByRun(run_id=wire_run_id(r.kind, r.id, 'wire.origin'), step=origin.step)
     if name.endswith('RerunOf'):
         s = origin.source
         return RerunOf(source=wire_run_id(s.kind, s.id, 'wire.origin'))
     if name.endswith('EndHookOf'):
-        return EndHookOf(run=WorkflowRunId._from_uuid(origin.run), step=origin.step)
+        return EndHookOf(run_id=WorkflowRunId._from_uuid(origin.run), step=origin.step)
     if name.endswith('SentByCaller'):
         return SentByCaller()
     raise HorsiesDefect('wire.origin', f'core fact broken: the run origin {name} is none of the five origins')
@@ -742,7 +743,7 @@ def _ended_step_run(kind: StepKind, number: int, run_id: TaskRunId | WorkflowRun
         case (StepRunRule.MAY_MAKE_A_RUN, None):
             return StepHasNoRun()
         case (StepRunRule.MAY_MAKE_A_RUN, run):
-            return StepHasRun(run=run)
+            return StepHasRun(run_id=run)
 
 
 def _open_step_run(kind: StepKind, number: int, run_id: TaskRunId | WorkflowRunId | None) -> OpenStepRun:
@@ -755,7 +756,7 @@ def _open_step_run(kind: StepKind, number: int, run_id: TaskRunId | WorkflowRunI
         case (StepRunRule.MAY_MAKE_A_RUN, None):
             return StepRunNotMadeYet()
         case (StepRunRule.MAY_MAKE_A_RUN, run):
-            return StepHasRun(run=run)
+            return StepHasRun(run_id=run)
 
 
 def _step_deadline_cause_from_wire(
@@ -781,7 +782,7 @@ def _step_deadline_cause_from_wire(
             | wo.ReadStepAnsOutcomeEndJoinNotMet()
             | wo.ReadStepAnsOutcomeEndJoinNotMetErased()
             | wo.ReadStepAnsOutcomeNodeSkipped()
-            | wo.ReadStepAnsOutcomeChildStepReleased()
+            | wo.ReadStepAnsOutcomeChildStepKeptRunning()
             | None
         ):
             return None
@@ -819,13 +820,13 @@ def _step_facts_from_wire(item: wo.ReadStepsAnsItemsItem | wo.ReadStepAns) -> St
             )
         case StepStateCode.SKIPPED:
             return StepSkipped(number=number, node=node, kind=kind, state=state, recorded_at=recorded_at)
-        case StepStateCode.RELEASED:
-            released = item.outcome
-            if not isinstance(released, (wo.ReadStepsAnsItemsItemOutcomeChildStepReleased, wo.ReadStepAnsOutcomeChildStepReleased)):
-                raise HorsiesDefect('wire.step', 'core fact missing: a released step carries no child run and release time')
-            return StepReleased(
-                number=number, node=node, kind=kind, state=state, child=WorkflowRunId._from_uuid(released.child),
-                recorded_at=recorded_at, released_at=released.released_at,
+        case StepStateCode.KEPT_RUNNING:
+            kept = item.outcome
+            if not isinstance(kept, (wo.ReadStepsAnsItemsItemOutcomeChildStepKeptRunning, wo.ReadStepAnsOutcomeChildStepKeptRunning)):
+                raise HorsiesDefect('wire.step', 'core fact missing: a kept step carries no child run and no end of the parent run')
+            return StepKeptRunning(
+                number=number, node=node, kind=kind, state=state, child=WorkflowRunId._from_uuid(kept.child),
+                recorded_at=recorded_at, parent_ended_at=kept.parent_ended_at,
             )
 
 
@@ -957,13 +958,13 @@ def _decode_step_outcome_wire(
             return NotCompleted(
                 NodeSkipped(node=n, subject=_STEP_SUBJECT, detail='the node was skipped')
             )
-        case wo.ReadStepAnsOutcomeChildStepReleased(child=cid, released_at=at):
+        case wo.ReadStepAnsOutcomeChildStepKeptRunning(child=cid, parent_ended_at=at):
             return NotCompleted(
-                ChildStepReleased(
+                ChildStepKeptRunning(
                     child=WorkflowRunId._from_uuid(cid),
-                    released_at=at,
+                    parent_ended_at=at,
                     subject=_STEP_SUBJECT,
-                    detail='the parent run ended and released the child run of this step',
+                    detail='the parent run ended and the child run of this step kept running',
                 )
             )
         case _:
@@ -1304,7 +1305,7 @@ def build_wait_signal_reply_call(sent: SignalAwaitingReply[Any], max_wait: timed
     req = wo.WaitReplyReq(
         sent=wo.WaitReplyReqSent(
             receiver=wo.WaitReplyReqSentReceiver(
-                workflow_run_id=sent.run._uuid,
+                workflow_run_id=sent.run_id._uuid,
                 retention_class_id=sent._retention_class_id,
             ),
             dedup_digest=required_dedup_digest(sent, 'wire.wait_signal_reply'),
@@ -1396,6 +1397,23 @@ def decode_command_applied_reply(
     raise HorsiesDefect(
         'wire.command', f'core fact broken: the command answer {name} is neither applied nor already in target state'
     )
+
+
+def decode_schedule_changed_reply(
+    answered: bool,
+    meta: bytes,
+    values: bytes,
+    decode_fn: Callable[[bytes, bytes], wo.ChangeScheduleAns | wo.RemoveScheduleAns],
+) -> Applied | NotApplied[Never] | MaybeApplied:
+    """`Applied` or the failed outcome of a change or a removal of a schedule. The caller's outcome alias narrows the
+    refusal reason to the reasons of its call."""
+    if not answered:
+        # SAFETY: `WriteVerb.APPLY` builds only `NotApplied` or `MaybeApplied`; the caller's outcome alias narrows its reason.
+        return cast(
+            'NotApplied[Never] | MaybeApplied',
+            failed_write(decode_refusal(meta), WriteVerb.APPLY, decoder=lambda r: r),
+        )
+    return Applied(applied_at=decode_fn(meta, values).applied_at)
 
 
 def decode_request_end_reply(answered: bool, meta: bytes, values: bytes) -> RequestEndOutcome:
@@ -1581,9 +1599,9 @@ def decode_schedule_fires_reply(answered: bool, meta: bytes, values: bytes) -> S
         at = entry.fire_time
         match entry.kind:
             case wo.ListScheduleFiresAnsEntriesItemKindFiredTaskRun(task_run_id=run, skipped_before=skipped):
-                out.append(FiredRun(fire_time=at, run=TaskRunId._from_uuid(run), skipped_before=skipped))
+                out.append(FiredRun(fire_time=at, run_id=TaskRunId._from_uuid(run), skipped_before=skipped))
             case wo.ListScheduleFiresAnsEntriesItemKindFiredWorkflowRun(workflow_run_id=run, skipped_before=skipped):
-                out.append(FiredRun(fire_time=at, run=WorkflowRunId._from_uuid(run), skipped_before=skipped))
+                out.append(FiredRun(fire_time=at, run_id=WorkflowRunId._from_uuid(run), skipped_before=skipped))
             case wo.ListScheduleFiresAnsEntriesItemKindRefused(cause=cause, skipped_before=skipped):
                 out.append(FireRefused(fire_time=at, code=FireRefusalCode(cause), skipped_before=skipped))
             case _:
@@ -1671,7 +1689,7 @@ def _decode_run_summary(item: Any) -> RunSummary:
     match item.run.kind:
         case 'task':
             return TaskRunSummary(
-                run=TaskRunId._from_uuid(item.run.id),
+                run_id=TaskRunId._from_uuid(item.run.id),
                 form=RunForm.TASK,
                 name=item.name,
                 state=task_status_of(TaskRunStateCode(item.state.state), item.end, 'wire.run_summary'),
@@ -1684,7 +1702,7 @@ def _decode_run_summary(item: Any) -> RunSummary:
             if item.workflow_version is None:
                 raise HorsiesDefect('wire.run_summary', 'core fact missing: a workflow run of a list has no version')
             return WorkflowRunSummary(
-                run=WorkflowRunId._from_uuid(item.run.id),
+                run_id=WorkflowRunId._from_uuid(item.run.id),
                 form=form,
                 name=item.name,
                 workflow_version=item.workflow_version,
@@ -1919,6 +1937,9 @@ def _worker_facts(w: wo.ReadHealthAnsWorkersWorkersItemReportedWorker) -> Worker
         tasks_without_body_count=s.tasks_without_body_count,
         child_processes=children,
         child_process_count=s.child_process_count,
+        app_databases_without_listen=tuple(
+            AppDatabaseWithoutListen(name=database.name, since=database.since) for database in s.app_databases_without_listen
+        ),
     )
 
 

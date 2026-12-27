@@ -5,6 +5,7 @@ use super::test_cancels::cancel_of;
 use super::*;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
 use crate::broker::terminalization::{end_task_run, EndTaskRunRetry};
+use crate::core::history::ddl::runtime_names::period_leaf_name;
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::core::history::identity::uuid7::mint_task_id;
 use crate::core::lifecycle::AttemptFence;
@@ -691,4 +692,77 @@ async fn a_broken_entry_or_end_refuses_the_cancel_with_the_task_run() {
         change_one_row(&client, change, &[&task_run]).await;
         assert_eq!(refused_cancel(&fx, task_run).await, refusal);
     }
+}
+
+/// Drops the `horsies_task_run_ends` leaf partition of `task_run_id` and
+/// returns its `(range_id, leaf_name)`.
+async fn drop_ends_leaf_of(fx: &TaskSendFixture, task_run_id: Uuid) -> (i32, String) {
+    let (range_id, lower_id): (i32, Uuid) = sql::query_as(
+        "SELECT range_id, lower_id FROM horsies.horsies_partition_ranges \
+         WHERE retention_class_id = $1 AND lower_id <= $2 AND upper_id > $2",
+    )
+    .bind(fx.period_14d_class)
+    .bind(task_run_id)
+    .fetch_one(&fx.pool)
+    .await
+    .expect("range row exists");
+    let lower_date =
+        crate::core::history::periods::uuid_utc_date(lower_id).expect("range lower date");
+    let leaf = period_leaf_name("horsies_task_run_ends", fx.period_14d_class, lower_date)
+        .expect("end leaf name");
+    sql::raw_sql(&format!("DROP TABLE horsies.{}", leaf.as_str()))
+        .execute(&fx.pool)
+        .await
+        .expect("drop end leaf");
+    (range_id, leaf.as_str().to_owned())
+}
+
+#[tokio::test]
+async fn a_missing_end_leaf_is_distinguished_by_whether_maintenance_covers_its_window() {
+    let fx = fixture().await;
+    let waiting = send_plain(&fx, "leaf-covered-vs-uncovered").await;
+    let (range_id, leaf_name) = drop_ends_leaf_of(&fx, waiting).await;
+
+    // Today's open window: maintenance recreates it -> MissingLeaf.
+    assert_eq!(
+        run(&fx, &cancel(&fx, waiting, OPERATOR, STOP)).await,
+        CancelTaskRunOutcome::MissingLeaf {
+            leaf_name: leaf_name.clone(),
+        }
+    );
+
+    // Closed-purged range even on today's date: maintenance leaves it as it is -> EndLeafNotCovered.
+    sql::query(
+        "UPDATE horsies.horsies_partition_ranges \
+         SET state = 2, closed_at = horsies.horsies_now(), purged_at = horsies.horsies_now() \
+         WHERE range_id = $1",
+    )
+    .bind(range_id)
+    .execute(&fx.pool)
+    .await
+    .expect("mark range closed-purged");
+    assert_eq!(
+        run(&fx, &cancel(&fx, waiting, OPERATOR, STOP)).await,
+        CancelTaskRunOutcome::EndLeafNotCovered {
+            leaf_name: leaf_name.clone(),
+        }
+    );
+
+    // Reopen the range, then advance database clock past its window -> EndLeafNotCovered.
+    sql::query(
+        "UPDATE horsies.horsies_partition_ranges \
+         SET state = 1, closed_at = NULL, purged_at = NULL \
+         WHERE range_id = $1",
+    )
+    .bind(range_id)
+    .execute(&fx.pool)
+    .await
+    .expect("reopen range");
+    let _now = fx
+        .advance_clock(std::time::Duration::from_secs(2 * 86_400))
+        .await;
+    assert_eq!(
+        run(&fx, &cancel(&fx, waiting, OPERATOR, STOP)).await,
+        CancelTaskRunOutcome::EndLeafNotCovered { leaf_name }
+    );
 }

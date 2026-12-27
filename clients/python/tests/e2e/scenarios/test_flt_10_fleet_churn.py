@@ -231,7 +231,7 @@ async def test_flt_10_a_four_worker_fleet_loses_three_workers_while_ten_runs_fan
             assert len(steps) == fc.STEPS_PER_RUN, (label, len(steps))
             for step in steps:
                 assert isinstance(step, horsies.StepEnded) and isinstance(step.run, horsies.StepHasRun), step
-                made = step.run.run
+                made = step.run.run_id
                 assert isinstance(made, horsies.TaskRunId), step
                 ref = prog.step.ref(made)
                 key = f'{label}:{step.number}'
@@ -255,7 +255,7 @@ async def test_flt_10_a_four_worker_fleet_loses_three_workers_while_ten_runs_fan
                 loss_count += loss_here
                 attempts_by_key[key] = attempts
                 expected_starts[('step', key)] = len(attempts)
-                await inv.check_origin(app, ref, horsies.SentByRun(run=roots[label].id, step=step.number))
+                await inv.check_origin(app, ref, horsies.SentByRun(run_id=roots[label].id, step=step.number))
 
         inv.check_effects_once(url, {'step': {f'{label}:{number}' for label in LABELS for number in range(1, fc.STEPS_PER_RUN + 1)}})
         inv.check_body_starts(url, expected_starts)

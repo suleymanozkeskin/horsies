@@ -292,7 +292,7 @@ fires that made a run: true
 | Call | Returns |
 |------|---------|
 | `app.schedules.state(name)` | `FOUND` with `state` (`"FIRING"` or `"PAUSED"`), `owner` (`"CODE"` or `"DATA"`), `target` and `nextFireAt`. `NOT_READ` when no schedule has the name or the schedule was removed. |
-| `app.schedules.fires(name, { pageSize, after, from, to })` | `FOUND` with a page of `Fire` values. A `Fire` is `FIRED_RUN` (`fireTime`, `run`, `skippedBefore`) or `FIRE_REFUSED` (`fireTime`, `code`, `skippedBefore`). The `code` is a `FireRefusalCode`, a closed union of [eight causes](/horsies/scheduling/scheduler-overview/#refused-fire-times). `pageSize` is 1 to 1,000. `from` and `to` bound the list. |
+| `app.schedules.fires(name, { pageSize, after, from, to })` | `FOUND` with a page of `Fire` values. A `Fire` is `FIRED_RUN` (`fireTime`, `runId`, `skippedBefore`) or `FIRE_REFUSED` (`fireTime`, `code`, `skippedBefore`). The `code` is a `FireRefusalCode`, a closed union of [eight causes](/horsies/scheduling/scheduler-overview/#refused-fire-times). `pageSize` is 1 to 1,000. `from` and `to` bound the list. |
 
 ## Data Schedules
 
@@ -393,9 +393,9 @@ Each call takes a `reason` of 1 to 1,024 bytes. A call whose reply was lost give
 | Call | Outcomes |
 |------|----------|
 | `schedules.create({ ...declaration, reason })` | `SCHEDULE_CREATED`, `SCHEDULE_ALREADY_CREATED`, `SCHEDULE_NAME_TAKEN`, `SCHEDULE_NOT_CREATED`, `MAYBE_SCHEDULE_CREATED`. |
-| `schedules.change({ ...declaration, reason })` | `APPLIED`, `ALREADY_IN_TARGET_STATE`, `NOT_APPLIED` (`SCHEDULE_OWNED_BY_CODE`, `SCHEDULE_WAS_REMOVED`, ...), `MAYBE_APPLIED`. |
+| `schedules.change({ ...declaration, reason })` | `APPLIED`, `NOT_APPLIED` (`SCHEDULE_OWNED_BY_CODE`, `SCHEDULE_WAS_REMOVED`, ...), `MAYBE_APPLIED`. |
 | `schedules.remove(name, { reason })` | The same as `change`. |
-| `schedules.pause(name, { reason })`, `schedules.resume(name, { reason })` | The same. Both work on a code schedule. |
+| `schedules.pause(name, { reason })`, `schedules.resume(name, { reason })` | `APPLIED`, `ALREADY_IN_TARGET_STATE`, `NOT_APPLIED`, `MAYBE_APPLIED`. Both work on a code schedule. |
 | `schedules.fire(name, { fireTime, reason })` | `FIRED`, `ALREADY_FIRED`, `NOT_FIRED`, `MAYBE_FIRED`. |
 
 - `fireTime` must be a fire time of the pattern in the time zone of the schedule. Any other time gives `NOT_A_FIRE_TIME_OF_PATTERN`.

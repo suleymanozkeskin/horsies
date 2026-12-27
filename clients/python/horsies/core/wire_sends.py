@@ -930,15 +930,14 @@ def decode_signal_or_start_reply(
     values: bytes,
     workflow: WorkflowDefinition,
     payload: Signal[Any],
-) -> SignaledOpenRun | StartedWithSignal | NotSignaledOrStarted | MaybeSignaledOrStarted | KeyConflict[AnyWorkflowRunRef]:
+) -> SignaledOpenRun | StartedWithSignal | NotSignaledOrStarted | MaybeSignaledOrStarted:
     reply_tp = extract_signal_reply_type(type(payload))
     if not answered:
         # SAFETY: the call's own decoder gives the narrow reason union of this call.
-        return cast('SignaledOpenRun | StartedWithSignal | NotSignaledOrStarted | MaybeSignaledOrStarted | KeyConflict[AnyWorkflowRunRef]', failed_write(
+        return cast('SignaledOpenRun | StartedWithSignal | NotSignaledOrStarted | MaybeSignaledOrStarted', failed_write(
             decode_refusal(meta, lost_decoder=lambda raw: decode_repeat_sos(raw, workflow.ref, reply_tp)),
             WriteVerb.SIGNAL_OR_START,
             refs_of=_workflow_refs(workflow),
-            conflict_ref_of=lambda run: workflow.ref(_as_workflow_run(run)),
             decoder=lambda r: r,
         ))
 
@@ -1665,7 +1664,6 @@ type RepeatReply = (
     | NotStarted
     | NotSignaled
     | NotSignaledOrStarted
-    | KeyConflict[AnyWorkflowRunRef]
     | NotRerun
     | MaybeSent
     | MaybeKeyedSent
@@ -1702,12 +1700,28 @@ def _runs_of_lost_write(maybe: LostWrite) -> tuple[AnyRunRef, ...]:
             return ()
 
 
-def _ref_of_the_same_definition(refs: tuple[AnyRunRef, ...], run: TaskRunId | WorkflowRunId) -> AnyRunRef:
-    """The ref of `run`, which the key of a repeated call names: a key names runs of one definition, that of `refs`."""
-    if not refs:
-        raise HorsiesDefect('repeat', 'a lost write that names no run met a key conflict')
-    named = refs[0]
-    return _ref_for_rerun_task(named, run._uuid) if isinstance(named, TaskRunRef) else _ref_for_rerun_wf(named, run._uuid)
+def _conflict_refs_of(maybe: LostWrite) -> Callable[[TaskRunId | WorkflowRunId], AnyRunRef] | None:
+    """Makes the ref of the run of a key conflict: a key names runs of one definition, that of the lost write. Only a
+    keyed write of one run can meet a key conflict; for each other write it is a defect."""
+    match maybe:
+        case MaybeKeyedSent() | MaybeKeyedStarted() | MaybeKeyedRerun():
+            named = maybe.run
+        case (
+            MaybeSent()
+            | MaybeBatchSent()
+            | MaybeKeyedBatchSent()
+            | MaybeStarted()
+            | MaybeBatchStarted()
+            | MaybeKeyedBatchStarted()
+            | MaybeSignaled()
+            | MaybeKeyedSignaled()
+            | MaybeSignaledOrStarted()
+            | MaybeRerun()
+        ):
+            return None
+    if isinstance(named, TaskRunRef):
+        return lambda run: _ref_for_rerun_task(named, _as_task_run(run)._uuid)
+    return lambda run: _ref_for_rerun_wf(named, _as_workflow_run(run)._uuid)
 
 
 def decode_repeat_reply(
@@ -1722,7 +1736,7 @@ def decode_repeat_reply(
             decode_refusal(meta, lost_decoder=decoder),
             verb,
             refs_of=lambda _ids: refs,
-            conflict_ref_of=lambda run: _ref_of_the_same_definition(refs, run),
+            conflict_ref_of=_conflict_refs_of(maybe),
             decoder=lambda r: r,
             lost_text=maybe._text,
         ))

@@ -436,7 +436,7 @@ function decodeRunSummary(item: WireRunSummaryLike): RunSummary {
   if (item.run.kind === "task" && item.state.kind === "task") {
     return {
       kind: "TASK",
-      run: makeTaskRunIdFromUuid(item.run.id),
+      runId: makeTaskRunIdFromUuid(item.run.id),
       form: "TASK",
       name: item.name,
       state: taskRunStatus(item.state.state, item.end ?? undefined, "ops.listRuns"),
@@ -450,7 +450,7 @@ function decodeRunSummary(item: WireRunSummaryLike): RunSummary {
 
   return {
     kind: "WORKFLOW",
-    run: makeWorkflowRunIdFromUuid(item.run.id),
+    runId: makeWorkflowRunIdFromUuid(item.run.id),
     form: item.form,
     name: item.name,
     workflowVersion: item.workflowVersion,
@@ -481,6 +481,12 @@ export function appliedOutcome(
   }
 
   return makeOutcome("ALREADY_IN_TARGET_STATE", {}, ledger, "command");
+}
+
+/** The outcome of a change or a removal of a schedule that the core answered. It always writes, so there is no answer for
+ * a schedule that is in its state already. */
+function scheduleChangedOutcome(ans: { readonly appliedAt: number }, ledger: LedgerSlot): Applied {
+  return makeOutcome("APPLIED", { appliedAt: microsToInstant(ans.appliedAt) }, ledger, "command");
 }
 
 /** The outcome kind of a call of a surface that the core refused. */
@@ -1044,7 +1050,7 @@ export function createSchedules(
         return failedOutcome(decodeWireRefusal(reply.meta), "NOT_APPLIED", "MAYBE_APPLIED", ledger, "schedules.change");
       }
 
-      return appliedOutcome(decodeChangeScheduleAnswer(reply.meta, reply.values), ledger);
+      return scheduleChangedOutcome(decodeChangeScheduleAnswer(reply.meta, reply.values), ledger);
     },
 
     async remove(name, options) {
@@ -1083,7 +1089,7 @@ export function createSchedules(
         return failedOutcome(decodeWireRefusal(reply.meta), "NOT_APPLIED", "MAYBE_APPLIED", ledger, "schedules.remove");
       }
 
-      return appliedOutcome(decodeRemoveScheduleAnswer(reply.meta, reply.values), ledger);
+      return scheduleChangedOutcome(decodeRemoveScheduleAnswer(reply.meta, reply.values), ledger);
     },
 
     async pause(name, options) {
@@ -1298,7 +1304,7 @@ export function createSchedules(
           return {
             kind: "FIRED_RUN",
             fireTime,
-            run: makeTaskRunIdFromUuid(k.taskRunId),
+            runId: makeTaskRunIdFromUuid(k.taskRunId),
             skippedBefore: k.skippedBefore,
           };
         }
@@ -1307,7 +1313,7 @@ export function createSchedules(
           return {
             kind: "FIRED_RUN",
             fireTime,
-            run: makeWorkflowRunIdFromUuid(k.workflowRunId),
+            runId: makeWorkflowRunIdFromUuid(k.workflowRunId),
             skippedBefore: k.skippedBefore,
           };
         }
@@ -2076,6 +2082,10 @@ export function createOps(
             tasksWithoutBodyCount: s.tasksWithoutBodyCount,
             childProcesses,
             childProcessCount: s.childProcessCount,
+            appDatabasesWithoutListen: s.appDatabasesWithoutListen.map((database) => ({
+              name: database.name,
+              since: microsToInstant(database.since),
+            })),
           };
 
           return facts;

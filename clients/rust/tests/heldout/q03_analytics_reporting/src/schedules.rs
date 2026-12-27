@@ -1,7 +1,7 @@
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 use horsies::{
-    Client, CommandApplied, CommandOutcome, Fire, FireRefusalCode, PageRequest, Reason, Schedule,
+    Client, Fire, FireRefusalCode, PageRequest, Reason, Schedule, ScheduleChangeOutcome,
     ScheduleCreateOutcome, ScheduleOwner, SchedulePattern, ScheduleStateCode, Task,
 };
 
@@ -94,20 +94,20 @@ pub async fn create_company_schedule(
 }
 
 /// Moves an existing company schedule to a new daily time (02:00 -> 03:00). A change is a command: safe to make again
-/// once when its reply was lost.
+/// once when its reply was lost. Gives the time at which the change committed.
 pub async fn move_schedule_time(
     app: &Client,
     cfg: &CompanyScheduleConfig,
     new_hour: u8,
     new_minute: u8,
     reason: &str,
-) -> Result<CommandApplied, ReportingOpsError> {
+) -> Result<DateTime<Utc>, ReportingOpsError> {
     let first = app
         .schedules()
         .change(company_schedule(cfg, new_hour, new_minute), reason)
         .await;
     let outcome = match first {
-        CommandOutcome::MaybeApplied(_) => {
+        ScheduleChangeOutcome::MaybeApplied(_) => {
             app.schedules()
                 .change(company_schedule(cfg, new_hour, new_minute), reason)
                 .await
@@ -115,10 +115,9 @@ pub async fn move_schedule_time(
         other => other,
     };
     match outcome {
-        CommandOutcome::Applied { applied_at } => Ok(CommandApplied::Applied { applied_at }),
-        CommandOutcome::AlreadyInTargetState => Ok(CommandApplied::AlreadyInTargetState),
-        CommandOutcome::NotApplied(reason) => Err(to_ops_error(&reason)),
-        CommandOutcome::MaybeApplied(maybe) => Err(to_ops_error(&maybe.reason)),
+        ScheduleChangeOutcome::Applied { applied_at } => Ok(applied_at),
+        ScheduleChangeOutcome::NotApplied(reason) => Err(to_ops_error(&reason)),
+        ScheduleChangeOutcome::MaybeApplied(maybe) => Err(to_ops_error(&maybe.reason)),
     }
 }
 
@@ -159,7 +158,7 @@ pub async fn read_schedule_audit(
         .map(|fire| match fire {
             Fire::Fired {
                 fire_time,
-                run,
+                run_id: run,
                 skipped_before,
             } => FireOutcomeView::Started {
                 fire_time,

@@ -8,6 +8,7 @@ pub mod result;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use detail::absence_of_ranges;
 pub use detail::{
     classify_covering_ranges, DecodedValue, LiveAttemptFacts, RangeAbsenceObservation,
     TaskAbsenceReason, TaskAttemptEntryStatus, TaskReadOutcome, TaskRunAttemptEntry, TaskRunDetail,

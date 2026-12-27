@@ -815,13 +815,13 @@ describe("DUR-02 ledger posting through inline steps and database steps", () => 
           const item = reconcileRuns.value.items[0];
 
           assert.ok(item !== undefined, "missing reconcile run");
-          const reconcile = prog.reconcile.ref(item.run as H.WorkflowRunId);
+          const reconcile = prog.reconcile.ref(item.runId as H.WorkflowRunId);
           const reconciled = { kind: "COMPLETED", value: { entryId: ENTRY } };
 
           await invariants.checkWorkflowEnd(app, reconcile, "COMPLETED", reconciled);
           await invariants.checkOrigin(app, reconcile, {
             kind: "SENT_BY_RUN",
-            run: run.id,
+            runId: run.id,
             step: dbNumbers[0] ?? -1,
           });
           await invariants.checkOrigin(app, run, { kind: "SENT_BY_CALLER" });

@@ -481,6 +481,49 @@ def test_codec_encode_accepts_the_core_maximum_of_levels_and_refuses_one_more_in
     assert refused.error.limit == CORE_MAX_VALUE_LEVELS
 
 
+def _lists_around(leaf: int | _Color, levels: int) -> object:
+    nested: object = leaf
+    for _ in range(levels):
+        nested = [nested]
+    return nested
+
+
+def test_codec_encode_counts_no_level_for_an_enum_value() -> None:
+    """The core counts arrays and objects only: an enum member at the bottom of 200 levels is written."""
+    result = encode_value(_lists_around(next(iter(_Color)), CORE_MAX_VALUE_LEVELS))
+    assert isinstance(result, Ok), result
+
+
+class _DeepData(horsies.Error, code='DEEP_DATA'):
+    items: object
+
+
+def test_declared_error_data_takes_one_level_less_than_a_value() -> None:
+    """The core stores the data of an error inside the error object, so the data has at most 199 levels."""
+    at_maximum = _DeepData(items=_lists_around(1, CORE_MAX_VALUE_LEVELS - 2))
+    assert isinstance(extract_declared_error_payload(at_maximum), Ok)
+    refused = extract_declared_error_payload(_DeepData(items=_lists_around(1, CORE_MAX_VALUE_LEVELS - 1)))
+    assert isinstance(refused, Err) and isinstance(refused.error, NestingTooDeep), refused
+
+
+# SAFETY: `value` is a test value of any type that the parametrized test gives to `encode_value`, which checks it.
+def _in_an_input_object(value: object) -> object:
+    return {'items': value}
+
+
+@pytest.mark.parametrize(
+    'holder',
+    [
+        pytest.param(_in_an_input_object, id='input_object'),
+        pytest.param(Completed, id='node_outcome'),
+    ],
+)
+def test_codec_encode_counts_the_object_around_a_value_as_one_level(holder: Callable[[object], object]) -> None:
+    assert isinstance(encode_value(holder(_lists_around(1, CORE_MAX_VALUE_LEVELS - 1))), Ok)
+    refused = encode_value(holder(_lists_around(1, CORE_MAX_VALUE_LEVELS)))
+    assert isinstance(refused, Err) and isinstance(refused.error, NestingTooDeep), refused
+
+
 @pytest.mark.parametrize(
     ('raw', 'tp'),
     [
@@ -588,31 +631,31 @@ def test_codec_graph_node_outcome_union_decoding() -> None:
 
 
 def test_codec_released_graph_node_outcome_carries_its_child_run_and_release_time() -> None:
-    """A `released` node outcome decodes to `ChildStepReleased` with its child run and release time."""
-    from horsies import ChildStepReleased
+    """A `kept_running` node outcome decodes to `ChildStepKeptRunning` with its child run and the end time of its parent."""
+    from horsies import ChildStepKeptRunning
 
-    tp = NodeOutcome[_NestedAddress, _PaymentDeclined] | NotCompleted[ChildStepReleased]
+    tp = NodeOutcome[_NestedAddress, _PaymentDeclined] | NotCompleted[ChildStepKeptRunning]
     child = uuid.UUID(int=0x5EED)
     released = _dec_parsed(
         {
-            'kind': 'released',
-            'code': 'CHILD_STEP_RELEASED',
+            'kind': 'kept_running',
+            'code': 'CHILD_STEP_KEPT_RUNNING',
             'node_id': 'child',
             'step_seq': 1,
             'child_run': str(child),
-            'released_at': '2026-01-02T03:04:05.000006Z',
+            'parent_ended_at': '2026-01-02T03:04:05.000006Z',
         },
         tp,
         error_map=extract_error_classes(_PaymentDeclined),
     )
     assert isinstance(released, NotCompleted)
-    # SAFETY: the decoded released node outcome is `NotCompleted` with a `ChildStepReleased` reason
-    released_not = cast('NotCompleted[ChildStepReleased]', released)
-    assert isinstance(released_not.reason, ChildStepReleased)
+    # SAFETY: the decoded released node outcome is `NotCompleted` with a `ChildStepKeptRunning` reason
+    released_not = cast('NotCompleted[ChildStepKeptRunning]', released)
+    assert isinstance(released_not.reason, ChildStepKeptRunning)
     assert released_not.reason.child == WorkflowRunId(child)
-    assert released_not.reason.released_at == datetime(2026, 1, 2, 3, 4, 5, 6, tzinfo=timezone.utc)
+    assert released_not.reason.parent_ended_at == datetime(2026, 1, 2, 3, 4, 5, 6, tzinfo=timezone.utc)
     with pytest.raises(horsies.HorsiesDefect):
-        _dec_parsed({'kind': 'released', 'node_id': 'child', 'step_seq': 1}, tp, error_map={})
+        _dec_parsed({'kind': 'kept_running', 'node_id': 'child', 'step_seq': 1}, tp, error_map={})
 
 
 def test_codec_declared_errors_extraction_and_round_trip() -> None:
@@ -1184,7 +1227,7 @@ def test_codec_graph_err_outcome_carries_ended_at() -> None:
             {'kind': 'err', 'code': BuiltInCode.TASK_TIMEOUT.value, 'message': None, 'data': None, 'ended_at': None},
             id='err_without_ended_at',
         ),
-        pytest.param({'kind': 'released', 'node_id': 'c', 'step_seq': 3}, id='released_without_child_and_instant'),
+        pytest.param({'kind': 'kept_running', 'node_id': 'c', 'step_seq': 3}, id='released_without_child_and_instant'),
     ],
 )
 # SAFETY: the parameter is a parsed wire outcome: a JSON object with values of different types
@@ -1259,8 +1302,8 @@ class _ErrCodeMessage:
 
 
 @dataclass(frozen=True)
-class _ReleasedMessage:
-    kind: Literal['released']
+class _KeptRunningMessage:
+    kind: Literal['kept_running']
     sku: str
 
 
@@ -1281,14 +1324,14 @@ class _OkMessage:
     [
         _ErrMessage(kind='err', reason='late'),
         _ErrCodeMessage(kind='err', code='E1'),
-        _ReleasedMessage(kind='released', sku='s'),
+        _KeptRunningMessage(kind='kept_running', sku='s'),
         _CancelledMessage(kind='cancelled', deadline_cause='x'),
         _OkMessage(kind='ok', value='v'),
     ],
     ids=['err', 'err_with_a_code', 'released', 'cancelled', 'ok'],
 )
 def test_a_union_of_the_author_with_the_kind_of_a_node_outcome_decodes_as_the_union(
-    message: _ErrMessage | _ErrCodeMessage | _ReleasedMessage | _CancelledMessage | _OkMessage,
+    message: _ErrMessage | _ErrCodeMessage | _KeptRunningMessage | _CancelledMessage | _OkMessage,
 ) -> None:
     tp = type(message) | int
     assert decode_bytes(_enc(message), tp) == Ok(message)
@@ -1509,13 +1552,13 @@ def _is_not_completed(value: object) -> TypeGuard[NotCompleted[Any]]:
 
 
 def test_codec_graph_node_outcome_values_round_trip_through_the_core_wire_form() -> None:
-    from horsies import ChildStepReleased, EndJoinNotMet, FailedOutcomeReturned, NodeNotEnded, ReasonSubject
+    from horsies import ChildStepKeptRunning, EndJoinNotMet, FailedOutcomeReturned, NodeNotEnded, ReasonSubject
 
     ended = datetime(2026, 1, 2, 3, 4, 5, 6, tzinfo=timezone.utc)
     child_id = WorkflowRunId(uuid.UUID(int=0x5EED))
     subject = ReasonSubject(call=horsies.CallName.WAIT, target=None)
     err_map = extract_error_classes(_PaymentDeclined)
-    tp = NodeOutcome[int, _PaymentDeclined] | NotCompleted[EndJoinNotMet] | NotCompleted[ChildStepReleased]
+    tp = NodeOutcome[int, _PaymentDeclined] | NotCompleted[EndJoinNotMet] | NotCompleted[ChildStepKeptRunning]
 
     encoded_ok = encode_value(Completed(7))
     assert isinstance(encoded_ok, Ok), encoded_ok
@@ -1533,7 +1576,7 @@ def test_codec_graph_node_outcome_values_round_trip_through_the_core_wire_form()
         ('skipped', NotCompleted(NodeSkipped(node='n1', subject=subject, detail='skipped'))),
         ('cancelled', NotCompleted(Cancelled(code=CancelCause.CANCELLED_BY_OPERATOR, ended_at=ended, subject=subject, detail='op'))),
         ('deadline', NotCompleted(DeadlinePassed(code=DeadlineCause.DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE, ended_at=ended, subject=subject, detail='dl'))),
-        ('released', NotCompleted(ChildStepReleased(child=child_id, released_at=ended, subject=subject, detail='rel'))),
+        ('kept_running', NotCompleted(ChildStepKeptRunning(child=child_id, parent_ended_at=ended, subject=subject, detail='rel'))),
         ('system', NotCompleted(BuiltInFailure(code=BuiltInCode.UNHANDLED_EXCEPTION, ended_at=ended, subject=subject, detail='boom'))),
         ('end_join', NotCompleted(EndJoinNotMet(not_completed=('a',), total=1, ended_at=ended, subject=subject, detail='unmet'))),
         (

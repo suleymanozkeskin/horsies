@@ -12,6 +12,8 @@
 //! - The value codec of the worker failed: its key service can answer later,
 //!   or a worker of the new deployment has the codec. The run is due after the
 //!   same delay, no crash is counted, and a warning names the setting.
+//!   A codec that failed on the end of the run is no deferred call: it stops the
+//!   engine, and the end counts (`crate::workflow_engine::engine_failure`).
 
 #![deny(
     clippy::too_many_lines,
@@ -103,7 +105,7 @@ pub(super) async fn yield_at_once(
 
 /// Suspends the wake-up: the run is due [`CALL_AGAIN_DELAY`] after the
 /// database time.
-async fn suspend_to_call_again(
+pub(super) async fn suspend_to_call_again(
     pool: &CorePool,
     log: StatementLog,
     begun: &BegunWakeUp,

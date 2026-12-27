@@ -12,6 +12,8 @@ pub const PROCESS_LOSS_CODES: &[BuiltInCode] = &[
     BuiltInCode::AttemptLostAtWorkerShutdown,
     BuiltInCode::AttemptLostSeatLeaseExpired,
     BuiltInCode::AttemptLostSeatDefect,
+    BuiltInCode::AttemptLostSeatStartTimedOut,
+    BuiltInCode::AttemptLostSeatStartFailed,
     BuiltInCode::NeighbourBlockedLoop,
     BuiltInCode::NeighbourStuck,
 ];
@@ -412,6 +414,9 @@ pub(crate) fn deploy_code_to_core(value: DeployCode) -> horsies_core::catalog::D
         DeployCode::DatabaseAuthenticationFailedInClient => {
             horsies_core::catalog::DeployCode::DatabaseAuthenticationFailedInClient
         }
+        DeployCode::DatabasePartitionMissing => {
+            horsies_core::catalog::DeployCode::DatabasePartitionMissing
+        }
     }
 }
 
@@ -620,6 +625,9 @@ pub(crate) fn deploy_code_of_core(value: horsies_core::catalog::DeployCode) -> D
         }
         horsies_core::catalog::DeployCode::DatabaseAuthenticationFailedInClient => {
             DeployCode::DatabaseAuthenticationFailedInClient
+        }
+        horsies_core::catalog::DeployCode::DatabasePartitionMissing => {
+            DeployCode::DatabasePartitionMissing
         }
     }
 }
@@ -917,6 +925,9 @@ pub(crate) fn built_in_code_to_core(value: BuiltInCode) -> horsies_core::catalog
         BuiltInCode::ReturnNotATaskResult => {
             horsies_core::catalog::BuiltInCode::ReturnNotATaskResult
         }
+        BuiltInCode::ResultDoesNotReadBack => {
+            horsies_core::catalog::BuiltInCode::ResultDoesNotReadBack
+        }
         BuiltInCode::ReturnValueNotStorable => {
             horsies_core::catalog::BuiltInCode::ReturnValueNotStorable
         }
@@ -927,9 +938,13 @@ pub(crate) fn built_in_code_to_core(value: BuiltInCode) -> horsies_core::catalog
         BuiltInCode::TaskRunRecordUnreadable => {
             horsies_core::catalog::BuiltInCode::TaskRunRecordUnreadable
         }
+        BuiltInCode::TaskRunBeginRefused => horsies_core::catalog::BuiltInCode::TaskRunBeginRefused,
         BuiltInCode::ResultTooLarge => horsies_core::catalog::BuiltInCode::ResultTooLarge,
         BuiltInCode::TaskTimeout => horsies_core::catalog::BuiltInCode::TaskTimeout,
         BuiltInCode::TaskStuck => horsies_core::catalog::BuiltInCode::TaskStuck,
+        BuiltInCode::TaskStuckAfterReturn => {
+            horsies_core::catalog::BuiltInCode::TaskStuckAfterReturn
+        }
         BuiltInCode::InlineStepStoppedByWakeUpTimeLimit => {
             horsies_core::catalog::BuiltInCode::InlineStepStoppedByWakeUpTimeLimit
         }
@@ -959,6 +974,12 @@ pub(crate) fn built_in_code_to_core(value: BuiltInCode) -> horsies_core::catalog
         }
         BuiltInCode::AttemptLostSeatDefect => {
             horsies_core::catalog::BuiltInCode::AttemptLostSeatDefect
+        }
+        BuiltInCode::AttemptLostSeatStartTimedOut => {
+            horsies_core::catalog::BuiltInCode::AttemptLostSeatStartTimedOut
+        }
+        BuiltInCode::AttemptLostSeatStartFailed => {
+            horsies_core::catalog::BuiltInCode::AttemptLostSeatStartFailed
         }
         BuiltInCode::NeighbourBlockedLoop => {
             horsies_core::catalog::BuiltInCode::NeighbourBlockedLoop
@@ -1008,6 +1029,9 @@ pub(crate) fn built_in_code_of_core(value: horsies_core::catalog::BuiltInCode) -
         horsies_core::catalog::BuiltInCode::ReturnNotATaskResult => {
             BuiltInCode::ReturnNotATaskResult
         }
+        horsies_core::catalog::BuiltInCode::ResultDoesNotReadBack => {
+            BuiltInCode::ResultDoesNotReadBack
+        }
         horsies_core::catalog::BuiltInCode::ReturnValueNotStorable => {
             BuiltInCode::ReturnValueNotStorable
         }
@@ -1018,9 +1042,13 @@ pub(crate) fn built_in_code_of_core(value: horsies_core::catalog::BuiltInCode) -
         horsies_core::catalog::BuiltInCode::TaskRunRecordUnreadable => {
             BuiltInCode::TaskRunRecordUnreadable
         }
+        horsies_core::catalog::BuiltInCode::TaskRunBeginRefused => BuiltInCode::TaskRunBeginRefused,
         horsies_core::catalog::BuiltInCode::ResultTooLarge => BuiltInCode::ResultTooLarge,
         horsies_core::catalog::BuiltInCode::TaskTimeout => BuiltInCode::TaskTimeout,
         horsies_core::catalog::BuiltInCode::TaskStuck => BuiltInCode::TaskStuck,
+        horsies_core::catalog::BuiltInCode::TaskStuckAfterReturn => {
+            BuiltInCode::TaskStuckAfterReturn
+        }
         horsies_core::catalog::BuiltInCode::InlineStepStoppedByWakeUpTimeLimit => {
             BuiltInCode::InlineStepStoppedByWakeUpTimeLimit
         }
@@ -1050,6 +1078,12 @@ pub(crate) fn built_in_code_of_core(value: horsies_core::catalog::BuiltInCode) -
         }
         horsies_core::catalog::BuiltInCode::AttemptLostSeatDefect => {
             BuiltInCode::AttemptLostSeatDefect
+        }
+        horsies_core::catalog::BuiltInCode::AttemptLostSeatStartTimedOut => {
+            BuiltInCode::AttemptLostSeatStartTimedOut
+        }
+        horsies_core::catalog::BuiltInCode::AttemptLostSeatStartFailed => {
+            BuiltInCode::AttemptLostSeatStartFailed
         }
         horsies_core::catalog::BuiltInCode::NeighbourBlockedLoop => {
             BuiltInCode::NeighbourBlockedLoop
@@ -1294,6 +1328,12 @@ pub(crate) fn quarantine_reason_to_core(
         QuarantineReason::ReturnTextNotJson => {
             horsies_core::catalog::QuarantineReason::ReturnTextNotJson
         }
+        QuarantineReason::ResultDoesNotReadBack => {
+            horsies_core::catalog::QuarantineReason::ResultDoesNotReadBack
+        }
+        QuarantineReason::ResultRefusedByValueCodec => {
+            horsies_core::catalog::QuarantineReason::ResultRefusedByValueCodec
+        }
     }
 }
 
@@ -1364,6 +1404,12 @@ pub(crate) fn quarantine_reason_of_core(
         }
         horsies_core::catalog::QuarantineReason::ReturnTextNotJson => {
             QuarantineReason::ReturnTextNotJson
+        }
+        horsies_core::catalog::QuarantineReason::ResultDoesNotReadBack => {
+            QuarantineReason::ResultDoesNotReadBack
+        }
+        horsies_core::catalog::QuarantineReason::ResultRefusedByValueCodec => {
+            QuarantineReason::ResultRefusedByValueCodec
         }
     }
 }
@@ -2102,6 +2148,9 @@ pub(crate) fn check_problem_code_to_core(
         CheckProblemCode::AppDatabaseUnreadable => {
             horsies_core::check::CheckProblemCode::AppDatabaseUnreadable
         }
+        CheckProblemCode::AppDatabaseRelayWithoutListen => {
+            horsies_core::check::CheckProblemCode::AppDatabaseRelayWithoutListen
+        }
         CheckProblemCode::ServerConnectionLimitUnreadable => {
             horsies_core::check::CheckProblemCode::ServerConnectionLimitUnreadable
         }
@@ -2554,6 +2603,9 @@ pub(crate) fn check_problem_code_of_core(
         horsies_core::check::CheckProblemCode::AppDatabaseUnreadable => {
             Some(CheckProblemCode::AppDatabaseUnreadable)
         }
+        horsies_core::check::CheckProblemCode::AppDatabaseRelayWithoutListen => {
+            Some(CheckProblemCode::AppDatabaseRelayWithoutListen)
+        }
         horsies_core::check::CheckProblemCode::ServerConnectionLimitUnreadable => {
             Some(CheckProblemCode::ServerConnectionLimitUnreadable)
         }
@@ -2658,6 +2710,9 @@ pub(crate) fn reason_code_to_core(value: ReasonCode) -> Option<horsies_core::ref
         ReasonCode::RunDroppedByRetention => {
             Some(horsies_core::refusal::RefusalCode::RunDroppedByRetention)
         }
+        ReasonCode::RunDroppedOutsideRetention => {
+            Some(horsies_core::refusal::RefusalCode::RunDroppedOutsideRetention)
+        }
         ReasonCode::RunNotFoundMayStillCommit => {
             Some(horsies_core::refusal::RefusalCode::RunNotFoundMayStillCommit)
         }
@@ -2758,8 +2813,8 @@ pub(crate) fn reason_code_to_core(value: ReasonCode) -> Option<horsies_core::ref
         ReasonCode::ItemLimitReached => Some(horsies_core::refusal::RefusalCode::ItemLimitReached),
         ReasonCode::EndJoinNotMet => None,
         ReasonCode::NodeSkipped => None,
-        ReasonCode::ChildStepReleased => {
-            Some(horsies_core::refusal::RefusalCode::ChildStepReleased)
+        ReasonCode::ChildStepKeptRunning => {
+            Some(horsies_core::refusal::RefusalCode::ChildStepKeptRunning)
         }
         ReasonCode::DatabaseUnreachable => {
             Some(horsies_core::refusal::RefusalCode::DatabaseUnreachable)
@@ -3075,6 +3130,9 @@ pub(crate) fn reason_code_to_core(value: ReasonCode) -> Option<horsies_core::ref
         ReasonCode::DatabaseAuthenticationFailedInClient => {
             Some(horsies_core::refusal::RefusalCode::DatabaseAuthenticationFailedInClient)
         }
+        ReasonCode::DatabasePartitionMissing => {
+            Some(horsies_core::refusal::RefusalCode::DatabasePartitionMissing)
+        }
         ReasonCode::InputRefused => Some(horsies_core::refusal::RefusalCode::InputRefused),
         ReasonCode::PayloadRefused => Some(horsies_core::refusal::RefusalCode::PayloadRefused),
         ReasonCode::ValueTooLarge => Some(horsies_core::refusal::RefusalCode::ValueTooLarge),
@@ -3210,13 +3268,16 @@ pub(crate) fn reason_code_to_core(value: ReasonCode) -> Option<horsies_core::ref
         ReasonCode::UnhandledException => None,
         ReasonCode::ReturnTypeMismatch => None,
         ReasonCode::ReturnNotATaskResult => None,
+        ReasonCode::ResultDoesNotReadBack => None,
         ReasonCode::ReturnValueNotStorable => None,
         ReasonCode::ReturnTextNotJson => None,
         ReasonCode::StoredInputUnreadable => None,
         ReasonCode::TaskRunRecordUnreadable => None,
+        ReasonCode::TaskRunBeginRefused => None,
         ReasonCode::ResultTooLarge => None,
         ReasonCode::TaskTimeout => None,
         ReasonCode::TaskStuck => None,
+        ReasonCode::TaskStuckAfterReturn => None,
         ReasonCode::InlineStepStoppedByWakeUpTimeLimit => None,
         ReasonCode::InlineStepStoppedByDatabaseFailure => None,
         ReasonCode::StepTransactionAborted => None,
@@ -3227,6 +3288,8 @@ pub(crate) fn reason_code_to_core(value: ReasonCode) -> Option<horsies_core::ref
         ReasonCode::AttemptLostAtWorkerShutdown => None,
         ReasonCode::AttemptLostSeatLeaseExpired => None,
         ReasonCode::AttemptLostSeatDefect => None,
+        ReasonCode::AttemptLostSeatStartTimedOut => None,
+        ReasonCode::AttemptLostSeatStartFailed => None,
         ReasonCode::NeighbourBlockedLoop => None,
         ReasonCode::NeighbourStuck => None,
         ReasonCode::TaskBlockedEventLoop => None,
@@ -3585,6 +3648,9 @@ pub(crate) fn reason_code_of_core(value: horsies_core::refusal::RefusalCode) -> 
         horsies_core::refusal::RefusalCode::DatabaseAuthenticationFailedInClient => {
             Some(ReasonCode::DatabaseAuthenticationFailedInClient)
         }
+        horsies_core::refusal::RefusalCode::DatabasePartitionMissing => {
+            Some(ReasonCode::DatabasePartitionMissing)
+        }
         horsies_core::refusal::RefusalCode::InputRefused => Some(ReasonCode::InputRefused),
         horsies_core::refusal::RefusalCode::PayloadRefused => Some(ReasonCode::PayloadRefused),
         horsies_core::refusal::RefusalCode::ValueTooLarge => Some(ReasonCode::ValueTooLarge),
@@ -3733,6 +3799,9 @@ pub(crate) fn reason_code_of_core(value: horsies_core::refusal::RefusalCode) -> 
         horsies_core::refusal::RefusalCode::RunDroppedByRetention => {
             Some(ReasonCode::RunDroppedByRetention)
         }
+        horsies_core::refusal::RefusalCode::RunDroppedOutsideRetention => {
+            Some(ReasonCode::RunDroppedOutsideRetention)
+        }
         horsies_core::refusal::RefusalCode::RunAlreadyEnded => Some(ReasonCode::RunAlreadyEnded),
         horsies_core::refusal::RefusalCode::SignalRefusedWorkflowRunEnding => {
             Some(ReasonCode::SignalRefusedWorkflowRunEnding)
@@ -3826,8 +3895,8 @@ pub(crate) fn reason_code_of_core(value: horsies_core::refusal::RefusalCode) -> 
         horsies_core::refusal::RefusalCode::FeedReaderNotRegistered => {
             Some(ReasonCode::FeedReaderNotRegistered)
         }
-        horsies_core::refusal::RefusalCode::ChildStepReleased => {
-            Some(ReasonCode::ChildStepReleased)
+        horsies_core::refusal::RefusalCode::ChildStepKeptRunning => {
+            Some(ReasonCode::ChildStepKeptRunning)
         }
         horsies_core::refusal::RefusalCode::OutcomeUnknown => None,
         horsies_core::refusal::RefusalCode::OutcomeUnknownCallAgain => None,

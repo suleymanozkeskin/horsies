@@ -277,7 +277,7 @@ async def _count_task_ended_feed_events(
                     position = last_position
                     for item in events:
                         if isinstance(item.event, horsies.TaskRunEndedEvent):
-                            tid = db_uuid_of(item.event.run)
+                            tid = db_uuid_of(item.event.run_id)
                             if tid in target_ids:
                                 seen.add(tid)
                 case horsies.FeedEmpty(position=last_position):

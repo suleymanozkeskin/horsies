@@ -73,7 +73,7 @@ async def list_unsent_welcome_emails(app: AsyncHorsies) -> list[AdminNotSent]:
         match await app.ops.list_runs(run_filter, page_size=100, after=cursor):
             case Found(page):
                 for summary in page.items:
-                    match summary.run:
+                    match summary.run_id:
                         case TaskRunId() as task_id:
                             match await _read_status_by_id(app, task_id):
                                 case AdminNotSent() as item:

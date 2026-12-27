@@ -20,7 +20,7 @@ use super::schedules::*;
 use super::test_kit::{
     app_on, refusal_of, run_first, run_repeat, run_under, seam_of, LostReplyHooks,
 };
-use super::types::{CommandEffect, CommandId, OperatorReason};
+use super::types::{AppliedByRepeat, CommandEffect, CommandId, OperatorReason};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::registries::code_schedules::declare_code_schedules;
 use crate::broker::registries::CodeScheduleDeclaration;
@@ -204,10 +204,10 @@ async fn a_change_applies_and_a_repeat_of_it_answers_the_stored_time() {
     let first = run_first(&on, op.clone())
         .await
         .expect("the change applies");
-    assert_eq!(first.effect(), CommandEffect::Applied);
+    assert_eq!(first.repeat, AppliedByRepeat::ThisCall);
     let repeated = run_repeat(&on, op).await.expect("the repeat answers");
-    assert_eq!(repeated.effect(), CommandEffect::AlreadyApplied);
-    assert_eq!(repeated.applied_at(), first.applied_at());
+    assert_eq!(repeated.repeat, AppliedByRepeat::FirstCopyFound);
+    assert_eq!(repeated.applied_at, first.applied_at);
 }
 
 #[tokio::test]
@@ -218,7 +218,7 @@ async fn a_removed_schedule_refuses_every_later_command_and_read_with_schedule_w
         .await
         .expect("created");
     let removed = run_first(&on, remove("data.gone")).await.expect("removed");
-    assert_eq!(removed.effect(), CommandEffect::Applied);
+    assert_eq!(removed.repeat, AppliedByRepeat::ThisCall);
     let gone = RefusalKind::ScheduleWasRemoved;
     assert_eq!(
         refusal_of(run_first(&on, pause("data.gone")).await).kind,

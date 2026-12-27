@@ -389,7 +389,7 @@ async fn the_ends_of_completed_children_run_the_same_statements_for_three_and_fo
 }
 
 /// The events of `run` of the kind `kind` that name a child step with its child: as
-/// the data of the event for a released child, and with the state after the change
+/// the data of the event for a kept child, and with the state after the change
 /// for a step change.
 async fn events_of_children(h: &GraphTestHarness, run: Uuid) -> (i64, i64) {
     let row =
@@ -403,7 +403,7 @@ async fn events_of_children(h: &GraphTestHarness, run: Uuid) -> (i64, i64) {
                  WHERE e.workflow_run_id = $1",
                 &[
                     &run,
-                    &WorkflowEventKind::ReleasedChildStep.to_db_code(),
+                    &WorkflowEventKind::ChildStepKeptRunning.to_db_code(),
                     &WorkflowEventKind::NonTaskStepChange.to_db_code(),
                 ],
             )

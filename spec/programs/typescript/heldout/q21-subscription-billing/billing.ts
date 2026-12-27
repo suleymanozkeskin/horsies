@@ -507,8 +507,6 @@ function toDelivery(res: CustomerSignalOrStart): SignalOrStartOutcome {
         startedNewRun: true,
         delivery: res.sent.delivery,
       };
-    case "KEY_CONFLICT":
-      return { kind: "REFUSED", reason: `KEY_CONFLICT: the key names run ${res.run.id.toText()}` };
     case "NOT_SIGNALED_OR_STARTED":
     case "MAYBE_SIGNALED_OR_STARTED":
       return { kind: "REFUSED", reason: formatReason(res.reason) };
@@ -571,6 +569,7 @@ async function lookupRunById(
     case "NOT_READ":
       switch (stateRes.reason.kind) {
         case "RUN_DROPPED_BY_RETENTION":
+        case "RUN_DROPPED_OUTSIDE_RETENTION":
           return { kind: "NO_LONGER_KEPT", runId };
         case "RUN_NOT_FOUND":
           return runNotFound(stateRes.reason);

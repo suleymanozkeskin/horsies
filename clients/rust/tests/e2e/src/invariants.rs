@@ -117,16 +117,16 @@ pub async fn step_run_id<W: WorkflowRef>(
         }
         return match facts {
             StepFacts::Open(open) => match open.run {
-                horsies::OpenStepRun::StepHasRun(made) => Some(made.run),
+                horsies::OpenStepRun::StepHasRun(made) => Some(made.run_id),
                 horsies::OpenStepRun::StepHasNoRun | horsies::OpenStepRun::StepRunNotMadeYet => {
                     None
                 }
             },
             StepFacts::Ended(ended) => match ended.run {
-                StepRun::StepHasRun(made) => Some(made.run),
+                StepRun::StepHasRun(made) => Some(made.run_id),
                 StepRun::StepHasNoRun => None,
             },
-            StepFacts::Skipped(_) | StepFacts::Released(_) => None,
+            StepFacts::Skipped(_) | StepFacts::KeptRunning(_) => None,
         };
     }
     None
@@ -166,7 +166,7 @@ pub fn event_kind(event: &WorkflowRunEvent) -> &'static str {
         WorkflowRunEvent::CommandApplied { .. } => "CommandApplied",
         WorkflowRunEvent::EndRequested { .. } => "EndRequested",
         WorkflowRunEvent::EndHookNotStarted { .. } => "EndHookNotStarted",
-        WorkflowRunEvent::ChildStepReleased { .. } => "ChildStepReleased",
+        WorkflowRunEvent::ChildStepKeptRunning { .. } => "ChildStepKeptRunning",
         WorkflowRunEvent::StepRecorded { .. } => "StepRecorded",
         WorkflowRunEvent::DuplicateInboxItemDropped { .. } => "DuplicateInboxItemDropped",
         WorkflowRunEvent::VersionMoved { .. } => "VersionMoved",
@@ -524,11 +524,13 @@ pub const LOSS_ATTEMPT_CODES: [BuiltInCode; 9] = [
 /// writes such a code as the end of a lost inline attempt (`lost_inline_end` in
 /// core/src/workflow_engine/durable/inline_step.rs), so the end reads `Recovery` although the worker lived on. A seat
 /// lease expires when the worker no longer renews it, so `AttemptLostSeatLeaseExpired` is not here.
-pub const WORKER_LIVED_ON_CODES: [BuiltInCode; 9] = [
+pub const WORKER_LIVED_ON_CODES: [BuiltInCode; 11] = [
     BuiltInCode::AttemptCrashedItsChildProcess,
     BuiltInCode::AttemptLostWithSharedChildProcess,
     BuiltInCode::AttemptLostWhenReusedChildProcessDied,
     BuiltInCode::AttemptLostSeatDefect,
+    BuiltInCode::AttemptLostSeatStartTimedOut,
+    BuiltInCode::AttemptLostSeatStartFailed,
     BuiltInCode::NeighbourBlockedLoop,
     BuiltInCode::NeighbourStuck,
     BuiltInCode::TaskBlockedEventLoop,
@@ -677,7 +679,7 @@ pub async fn every_workflow_run<W: WorkflowRef>(
         rows.extend(
             page.items
                 .into_iter()
-                .map(|row| (row.run().to_string(), row)),
+                .map(|row| (row.run_id().to_string(), row)),
         );
     }
     rows.into_values().collect()
@@ -841,7 +843,7 @@ pub async fn check_signals_once<W: WorkflowRef>(
             | WorkflowRunEvent::CommandApplied { .. }
             | WorkflowRunEvent::EndRequested { .. }
             | WorkflowRunEvent::EndHookNotStarted { .. }
-            | WorkflowRunEvent::ChildStepReleased { .. }
+            | WorkflowRunEvent::ChildStepKeptRunning { .. }
             | WorkflowRunEvent::StepRecorded { .. }
             | WorkflowRunEvent::DuplicateInboxItemDropped { .. }
             | WorkflowRunEvent::VersionMoved { .. }
@@ -934,7 +936,7 @@ fn feed_ends_of(
         .iter()
         .filter_map(|item| match &item.event {
             FeedEvent::WorkflowRun(WorkflowRunEvent::Ended {
-                run: ended,
+                run_id: ended,
                 end,
                 cause,
             }) if ended == run => Some(EndFacts {
@@ -1058,7 +1060,7 @@ pub fn is_graph_step_end(state: StepStateCode) -> bool {
         | StepStateCode::Failed
         | StepStateCode::Skipped
         | StepStateCode::Cancelled
-        | StepStateCode::Released => true,
+        | StepStateCode::KeptRunning => true,
         StepStateCode::Pending | StepStateCode::Ready | StepStateCode::Started => false,
     }
 }
@@ -1098,7 +1100,7 @@ pub async fn check_graph_end_order<W: WorkflowRef>(app: &Client, run: &W) {
     let ends: Vec<DateTime<Utc>> = rows
         .iter()
         .filter_map(|row| match &row.event {
-            WorkflowRunEvent::Ended { run: ended, .. } if ended == run.id() => Some(row.at),
+            WorkflowRunEvent::Ended { run_id: ended, .. } if ended == run.id() => Some(row.at),
             _ => None,
         })
         .collect();
@@ -1110,7 +1112,7 @@ pub async fn check_graph_end_order<W: WorkflowRef>(app: &Client, run: &W) {
             .iter()
             .filter_map(|row| match &row.event {
                 WorkflowRunEvent::StepRecorded {
-                    run: recorded,
+                    run_id: recorded,
                     step: number,
                     state,
                     ..
@@ -1131,17 +1133,17 @@ pub async fn check_graph_end_order<W: WorkflowRef>(app: &Client, run: &W) {
         }
         match &step {
             StepFacts::Open(_) => panic!("{subject} is open at the run end: {step}"),
-            StepFacts::Released(released) => {
+            StepFacts::KeptRunning(released) => {
                 assert!(
-                    released.released_at <= end_at,
+                    released.parent_ended_at <= end_at,
                     "{subject} released at {}, after the run end at {end_at}",
-                    released.released_at
+                    released.parent_ended_at
                 );
             }
             StepFacts::Ended(ended) => match ended.kind {
                 StepKind::Task => {
                     if let StepRun::StepHasRun(made) = &ended.run {
-                        let task = TaskRunRef::of_id(task_id(made.run.clone(), &subject));
+                        let task = TaskRunRef::of_id(task_id(made.run_id.clone(), &subject));
                         check_node_attempts(app, &task, &subject, end_at).await;
                     }
                 }
@@ -1636,7 +1638,8 @@ pub fn is_wake_up_loss(code: WakeUpEndCode) -> bool {
         | WakeUpEndCode::SeatDefect
         | WakeUpEndCode::DatabaseCallFailed
         | WakeUpEndCode::DatabaseStatementRefused
-        | WakeUpEndCode::RecordUnreadable => true,
+        | WakeUpEndCode::RecordUnreadable
+        | WakeUpEndCode::ResultRefusedByValueCodec => true,
     }
 }
 
@@ -1672,7 +1675,8 @@ pub fn attempt_code_for_wake_up(code: WakeUpEndCode) -> Option<BuiltInCode> {
         | WakeUpEndCode::SeatDefect
         | WakeUpEndCode::DatabaseCallFailed
         | WakeUpEndCode::DatabaseStatementRefused
-        | WakeUpEndCode::RecordUnreadable => None,
+        | WakeUpEndCode::RecordUnreadable
+        | WakeUpEndCode::ResultRefusedByValueCodec => None,
     }
 }
 
@@ -1839,22 +1843,22 @@ pub fn same_origin(left: &Origin, right: &Origin) -> bool {
         ) => a == b && at == bt,
         (
             Origin::SentByRun {
-                run: a,
+                run_id: a,
                 step: astep,
             },
             Origin::SentByRun {
-                run: b,
+                run_id: b,
                 step: bstep,
             },
         ) => a == b && astep == bstep,
         (Origin::RerunOf { source: a }, Origin::RerunOf { source: b }) => a == b,
         (
             Origin::EndHookOf {
-                run: a,
+                run_id: a,
                 step: astep,
             },
             Origin::EndHookOf {
-                run: b,
+                run_id: b,
                 step: bstep,
             },
         ) => a == b && astep == bstep,
@@ -2058,7 +2062,7 @@ pub async fn state_causes<W: WorkflowRef>(app: &Client, run: &W) -> Vec<horsies:
         .into_iter()
         .filter_map(|row| match row.event {
             WorkflowRunEvent::StateChanged {
-                run: changed,
+                run_id: changed,
                 cause,
                 ..
             } if &changed == run.id() => Some(cause),
@@ -2146,7 +2150,7 @@ mod tests {
             .single()
             .expect("valid ended_at");
         WorkflowRunEvent::WakeUpEnded {
-            run: run.clone(),
+            run_id: run.clone(),
             began_at,
             ended_at,
             steps_recorded: 0,

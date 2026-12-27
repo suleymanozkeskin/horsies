@@ -372,10 +372,14 @@ impl Schedules {
     }
     /// Changes a schedule that data owns to `schedule` (found by its name).
     // `change` takes the same `Schedule` value as `create` (not one argument per field).
-    pub fn change(&self, schedule: Schedule, reason: &str) -> CommandOutcome<ScheduleChangeReason> {
+    pub fn change(
+        &self,
+        schedule: Schedule,
+        reason: &str,
+    ) -> ScheduleChangeOutcome<ScheduleChangeReason> {
         unimplemented!("API design crate")
     }
-    pub fn remove(&self, name: &str, reason: &str) -> CommandOutcome<ScheduleRemoveReason> {
+    pub fn remove(&self, name: &str, reason: &str) -> ScheduleChangeOutcome<ScheduleRemoveReason> {
         unimplemented!("API design crate")
     }
     /// Pauses the schedule: it fires no run until `resume`.
@@ -1051,7 +1055,7 @@ impl Attempt {
     pub fn app(&self) -> &NoWaitApp {
         &self.app
     }
-    pub fn run(&self) -> &TaskRunId {
+    pub fn run_id(&self) -> &TaskRunId {
         unimplemented!("API design crate")
     }
     /// 1-based attempt number.

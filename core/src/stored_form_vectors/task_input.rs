@@ -112,6 +112,10 @@ fn prepare_task_send_preserves_each_python_text_byte_for_byte() {
 
 #[test]
 fn the_send_refuses_each_refused_text_with_its_refusal() {
+    let any_plan = crate::core::codec::type_plan::CompiledTypePlan::from_json(
+        r#"{"root":0,"nodes":[{"kind":"any"}]}"#,
+    )
+    .expect("any plan");
     for refused in form().refused_texts {
         match send(&refused.text) {
             Err(EnqueuePreparationError::StrictJson {
@@ -127,6 +131,13 @@ fn the_send_refuses_each_refused_text_with_its_refusal() {
                 if let Some(python_text) = &refused.refusal_text {
                     assert_eq!(&source.to_string(), python_text, "{}", refused.name);
                 }
+                let plan_err = any_plan
+                    .check_bytes(
+                        refused.text.as_bytes(),
+                        crate::core::codec::type_plan::CheckMode::Stored,
+                    )
+                    .expect_err(&refused.name);
+                assert_eq!(plan_err.reason, source.to_string(), "{}", refused.name);
             }
             other => panic!(
                 "{}: expected the strict read refusal {}, got {other:?}",

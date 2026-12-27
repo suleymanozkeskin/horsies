@@ -114,6 +114,10 @@ fn domain_classes_1() -> Vec<ClassSample> {
             RefusalKind::RunDroppedByRetention,
         ),
         (
+            "RUN_DROPPED_OUTSIDE_RETENTION",
+            RefusalKind::RunDroppedOutsideRetention,
+        ),
+        (
             "RUN_ALREADY_ENDED",
             RefusalKind::RunAlreadyEnded {
                 end: RunEndKind::Failed,
@@ -300,10 +304,10 @@ fn domain_classes_4() -> Vec<ClassSample> {
             RefusalKind::FeedReaderNotRegistered,
         ),
         (
-            "CHILD_STEP_RELEASED",
-            RefusalKind::ChildStepReleased {
+            "CHILD_STEP_KEPT_RUNNING",
+            RefusalKind::ChildStepKeptRunning {
                 child: workflow_run(),
-                released_at: at(),
+                parent_ended_at: at(),
             },
         ),
     ]

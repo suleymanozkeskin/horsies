@@ -38,7 +38,7 @@ async def _send_and_read(attempt: horsies.AsyncAttempt, value: str) -> horsies.T
         SentByStep(
             run=sent.run.id.to_text(),
             state=str(state.value.state),
-            origin_is_the_step=state.value.origin == horsies.SentByRun(run=attempt.run, step=None),
+            origin_is_the_step=state.value.origin == horsies.SentByRun(run_id=attempt.run_id, step=None),
         ),
     )
 

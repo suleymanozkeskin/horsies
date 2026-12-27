@@ -175,7 +175,7 @@ async def test_cmp_08_release_train_joins_skips_and_nested_failures_through_a_wo
         inner = await child_run(app, children['deep'], 'inner', prog.inner_graph, what='the run of the inner graph')
         inner_end = await app.wait(inner, max_wait=timedelta(0))
         assert text_of(inner_end) == 'FAILED EndJoinNotMet', inner_end
-        await inv.check_origin(app, inner, horsies.SentByRun(run=children['deep'].id, step=1))
+        await inv.check_origin(app, inner, horsies.SentByRun(run_id=children['deep'].id, step=1))
 
         # first_build began before build_b ended.
         first_build = await app.step(root, 'first_build', prog.note_task)
@@ -223,19 +223,19 @@ async def test_cmp_08_release_train_joins_skips_and_nested_failures_through_a_wo
             step = await app.step(graph, node_id, task)
             assert isinstance(step, horsies.Found) and isinstance(step.value.facts, horsies.StepEnded), (child_name, step)
             assert isinstance(step.value.facts.run, horsies.StepHasRun), step.value.facts
-            _task_ref(key, task, step.value.facts.run.run, horsies.SentByRun(run=graph.id, step=step.value.facts.number))
+            _task_ref(key, task, step.value.facts.run.run_id, horsies.SentByRun(run_id=graph.id, step=step.value.facts.number))
         break_step = await app.step(children['build_c'], 'broken', prog.break_task)
         assert isinstance(break_step, horsies.Found) and isinstance(break_step.value.facts.run, horsies.StepHasRun), break_step
         break_run = _task_ref(
-            ('break', 'c'), prog.break_task, break_step.value.facts.run.run,
-            horsies.SentByRun(run=children['build_c'].id, step=break_step.value.facts.number),
+            ('break', 'c'), prog.break_task, break_step.value.facts.run.run_id,
+            horsies.SentByRun(run_id=children['build_c'].id, step=break_step.value.facts.number),
         )
         inner = await child_run(app, children['deep'], 'inner', prog.inner_graph, what='the run of the inner graph')
         inner_step = await app.step(inner, 'broken', prog.inner_break_task)
         assert isinstance(inner_step, horsies.Found) and isinstance(inner_step.value.facts.run, horsies.StepHasRun), inner_step
         _task_ref(
-            ('inner_break', 'deep-inner'), prog.inner_break_task, inner_step.value.facts.run.run,
-            horsies.SentByRun(run=inner.id, step=inner_step.value.facts.number),
+            ('inner_break', 'deep-inner'), prog.inner_break_task, inner_step.value.facts.run.run_id,
+            horsies.SentByRun(run_id=inner.id, step=inner_step.value.facts.number),
         )
         for node_id, task, key in (
             ('first_build', prog.note_task, ('note', TRAIN_ID)),
@@ -244,25 +244,25 @@ async def test_cmp_08_release_train_joins_skips_and_nested_failures_through_a_wo
         ):
             step = await app.step(root, node_id, task)
             assert isinstance(step, horsies.Found) and isinstance(step.value.facts.run, horsies.StepHasRun), (node_id, step)
-            _task_ref(key, task, step.value.facts.run.run, horsies.SentByRun(run=root.id, step=step.value.facts.number))
+            _task_ref(key, task, step.value.facts.run.run_id, horsies.SentByRun(run_id=root.id, step=step.value.facts.number))
         lint_step = await app.step(root, 'lint', prog.lint_task)
         assert isinstance(lint_step, horsies.Found) and isinstance(lint_step.value.facts.run, horsies.StepHasRun), lint_step
-        lint_run = prog.lint_task.ref(lint_step.value.facts.run.run)
+        lint_run = prog.lint_task.ref(lint_step.value.facts.run.run_id)
         lint_attempts = await inv.attempts(app, lint_run)
         assert len(lint_attempts) == 1 and isinstance(lint_attempts[0], horsies.AttemptEnded), lint_attempts
         assert isinstance(lint_attempts[0].end, horsies.AttemptFailed), lint_attempts[0]
         assert lint_attempts[0].end.error.code == 'LINT_FAILED', lint_attempts[0]
-        await inv.check_origin(app, lint_run, horsies.SentByRun(run=root.id, step=lint_step.value.facts.number))
+        await inv.check_origin(app, lint_run, horsies.SentByRun(run_id=root.id, step=lint_step.value.facts.number))
         x_step = await child_run(app, children['test_x'], 1, prog.test_gated_step, what='the step of test_x')
         task_runs[('test', 'x')] = x_step
         x_step_facts = await app.step(children['test_x'], 1, prog.test_gated_step)
         assert isinstance(x_step_facts, horsies.Found), x_step_facts
-        task_origins[('test', 'x')] = horsies.SentByRun(run=children['test_x'].id, step=x_step_facts.value.facts.number)
+        task_origins[('test', 'x')] = horsies.SentByRun(run_id=children['test_x'].id, step=x_step_facts.value.facts.number)
         y_step = await child_run(app, children['test_y'], 1, prog.test_ok_step, what='the step of test_y')
         task_runs[('test', 'y')] = y_step
         y_step_facts = await app.step(children['test_y'], 1, prog.test_ok_step)
         assert isinstance(y_step_facts, horsies.Found), y_step_facts
-        task_origins[('test', 'y')] = horsies.SentByRun(run=children['test_y'].id, step=y_step_facts.value.facts.number)
+        task_origins[('test', 'y')] = horsies.SentByRun(run_id=children['test_y'].id, step=y_step_facts.value.facts.number)
         await check_attempts_match_ledger(app, scenario.url, task_runs)
         for key, task_run in task_runs.items():
             await inv.check_origin(app, task_run, task_origins[key])
@@ -290,7 +290,7 @@ async def test_cmp_08_release_train_joins_skips_and_nested_failures_through_a_wo
         await inv.check_origin(app, root, horsies.SentByCaller())
         for node, child in children.items():
             number = (await app.step(root, node, definitions[node])).value.facts.number
-            await inv.check_origin(app, child, horsies.SentByRun(run=root.id, step=number))
+            await inv.check_origin(app, child, horsies.SentByRun(run_id=root.id, step=number))
         await inv.check_no_stuck_run(app)
 
 

@@ -157,7 +157,7 @@ use crate::workflow_engine::durable::step_hooks::{
 };
 use crate::workflow_engine::durable::step_retry::{AfterFailure, StepRetry};
 use crate::workflow_engine::durable::{
-    lookup_error_code_id_in, DurableBodyError, DurableStepMetadata,
+    lookup_error_code_id_in, DeferredCallCause, DurableBodyError, DurableStepMetadata,
 };
 use crate::workflow_engine::graph_runtime::mint_step_task_run_id;
 use crate::workflow_engine::hooks::model::DeclaredEndHooks;
@@ -516,6 +516,17 @@ impl<'a, 'tx> DatabaseStepTx<'a, 'tx> {
         }
     }
 
+    /// What stopped the body, or `None` while nothing did. A stopped body sends
+    /// no statement, and a stop never goes away.
+    pub(crate) fn stopped_by(&self) -> Option<StepStopCause> {
+        match self.fired.read() {
+            WatchdogFire::NotFired => None,
+            WatchdogFire::StepTimeout => Some(StepStopCause::StepTimeout),
+            WatchdogFire::WakeUpLimit => Some(StepStopCause::WakeUpStopped),
+            WatchdogFire::RunStop => Some(StepStopCause::RunEnding),
+        }
+    }
+
     /// The held-call origin of the calls that this database step makes: the
     /// parent run and this step's sequence. Pure.
     pub(crate) const fn held_origin(&self) -> crate::broker::outbox::HeldCallOrigin {
@@ -797,6 +808,21 @@ pub enum DatabaseStepOutcome {
     },
     LostClaim,
     RunAbsent,
+}
+
+/// What stopped the body of a database step before it returned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum StepStopCause {
+    /// The timeout of the step passed.
+    #[error("the timeout of the step passed")]
+    StepTimeout,
+    /// The wake-up that runs the step passed its time limit, or its worker
+    /// stopped it.
+    #[error("the wake-up that runs the step was stopped")]
+    WakeUpStopped,
+    /// The run ends with its running steps.
+    #[error("the workflow run ends with its running steps")]
+    RunEnding,
 }
 
 /// What made the watchdog fire.
@@ -2346,6 +2372,16 @@ async fn end_attempt_row_in(
     let written = end_direct_step_task_in_tx(tx, call.log, &end, deadline)
         .await
         .map_err(BrokerError::from)?;
+    decode_direct_attempt_end(req.step_seq, end.task_run_id, &written)
+}
+
+/// Maps the batch-end outcome of a direct database step attempt to the row
+/// facts or the corresponding body error. Pure.
+fn decode_direct_attempt_end(
+    step_seq: i32,
+    task_run_id: Uuid,
+    written: &EndTaskRunItemOutcome,
+) -> Result<EndedAttemptRow, DurableBodyError> {
     match written {
         EndTaskRunItemOutcome::Applied {
             ended_at,
@@ -2357,14 +2393,18 @@ async fn end_attempt_row_in(
             retry_due_at,
             ..
         } => Ok(EndedAttemptRow {
-            ended_at,
-            retry_due_at,
+            ended_at: *ended_at,
+            retry_due_at: *retry_due_at,
         }),
         // The wake-up no longer holds this step's attempt (the same rule as a task end).
         EndTaskRunItemOutcome::LostClaim { .. }
         | EndTaskRunItemOutcome::SourceStateConflict { .. }
         | EndTaskRunItemOutcome::TaskAbsent => Err(DurableBodyError::LostClaim),
-        EndTaskRunItemOutcome::MissingLeaf { .. } => Err(DurableBodyError::RunAbsent),
+        EndTaskRunItemOutcome::LeafGone { .. } => Err(DurableBodyError::RunAbsent),
+        EndTaskRunItemOutcome::LeafNotMade { .. } => Err(DurableBodyError::CallDeferred {
+            step_seq,
+            cause: DeferredCallCause::TaskRunEndLeafMissing { task_run_id },
+        }),
     }
 }
 

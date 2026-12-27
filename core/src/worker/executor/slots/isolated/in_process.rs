@@ -23,10 +23,10 @@ use super::super::in_process::{
 };
 use super::super::route::{IsolatedCancelStop, IsolatedDeadline};
 use super::{
-    after_stopped_run, cancel_grace_of, grace_end_of, isolated_leftover_backstop,
+    after_stopped_run, cancel_grace_of, end_at_bound, grace_end_of, isolated_leftover_backstop,
     killed_after_stop, reported_after_stop, reported_after_timeout, stopped_run_at_loss,
-    timeout_end, timeout_stop_frame, AfterStoppedRun, AtBound, CancelBound, CancelSent, EndAtLoss,
-    IsolatedOccupant, ProgressNotGrowing, RunClock, EXIT_OF_THE_CHILD,
+    timeout_stop_frame, AfterStoppedRun, AtBound, CancelBound, CancelSent, EndAtLoss,
+    HostSeatOutOfTurn, IsolatedOccupant, ProgressNotGrowing, RunClock, EXIT_OF_THE_CHILD,
 };
 use crate::events::LostClaimEnd;
 use crate::worker::cancel_router::StopCause;
@@ -98,6 +98,17 @@ fn child_after(stopped: &RunCancelledFrame) -> ChildAfterRun {
     }
 }
 
+/// The cancel grace of `work`, and whether a stop has something to stop: a
+/// refusal of the stored options runs no task code.
+fn stop_of(work: &IsolatedWork, cancel_stop: IsolatedCancelStop) -> (CancelGraceMicros, bool) {
+    match work {
+        IsolatedWork::Run {
+            cancel_grace_micros,
+        } => (*cancel_grace_micros, true),
+        IsolatedWork::Refusal(_) => (cancel_grace_of(cancel_stop), false),
+    }
+}
+
 /// Runs `frame` on the child of `slot` to its end, as [`super::run_one`] does:
 /// the body gets a stop when `deadline` passes, and `cancel_stop` says when a
 /// stopped run is killed.
@@ -107,14 +118,7 @@ pub(in crate::worker::executor::slots) async fn run_to_end(
     deadline: IsolatedDeadline,
     cancel_stop: IsolatedCancelStop,
 ) -> RunOver {
-    // A refusal of the stored options runs no task code: a stop has nothing to
-    // stop.
-    let (grace, takes_a_stop) = match &frame.work {
-        IsolatedWork::Run {
-            cancel_grace_micros,
-        } => (*cancel_grace_micros, true),
-        IsolatedWork::Refusal(_) => (cancel_grace_of(cancel_stop), false),
-    };
+    let (grace, takes_a_stop) = stop_of(&frame.work, cancel_stop);
     let mut run = RunOnChild {
         occupant: IsolatedOccupant {
             task_id: frame.task_id,
@@ -143,6 +147,14 @@ pub(in crate::worker::executor::slots) async fn run_to_end(
                     Err(ProgressNotGrowing) => return run.lost_by_violation(),
                 }
             }
+            SlotEvent::FromChild(FromChild::Frame(ChildFrame::HostSeat(seat)))
+                if seat.occupant.task_id() == run.task_id() =>
+            {
+                match clock.after_host_seat(seat.report, timeout, Instant::now()) {
+                    Ok(next) => clock = next,
+                    Err(HostSeatOutOfTurn) => return run.lost_by_violation(),
+                }
+            }
             SlotEvent::FromChild(FromChild::Frame(ChildFrame::RunCancelled(stopped)))
                 if stopped.task_id == run.task_id()
                     && matches!(clock, RunClock::GraceAfterDeadline { .. }) =>
@@ -165,9 +177,10 @@ pub(in crate::worker::executor::slots) async fn run_to_end(
                     clock = RunClock::GraceAfterDeadline { until };
                     slot.send(timeout_stop_frame(run.task_id())).await;
                 }
+                AtBound::GiveUpTheChild => return run.lost_by_violation(),
                 AtBound::KillTheChild => {
                     let killed = killed_child(LossCause::KilledByParent);
-                    return run.lost(timeout_end(timeout), &killed);
+                    return run.lost(end_at_bound(clock, timeout), &killed);
                 }
             },
         }
@@ -226,6 +239,8 @@ async fn end_after_stop(
             // The child sent it before it read the stop: it moves no bound.
             SlotEvent::FromChild(FromChild::Frame(ChildFrame::IsolatedEndPath(end_path)))
                 if end_path.task_id == task_id => {}
+            SlotEvent::FromChild(FromChild::Frame(ChildFrame::HostSeat(seat)))
+                if seat.occupant.task_id() == task_id => {}
             SlotEvent::FromChild(FromChild::Frame(ChildFrame::RunCancelled(cancelled)))
                 if cancelled.task_id == task_id =>
             {

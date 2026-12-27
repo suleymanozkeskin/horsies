@@ -46,7 +46,7 @@ macro_rules! impl_str_code_boilerplate {
 }
 
 // ---------------------------------------------------------------------------
-// 1. BuiltInCode (34 variants) + PROCESS_LOSS_CODES (8) + TIMEOUT_CODES (2)
+// 1. BuiltInCode (41 variants) + PROCESS_LOSS_CODES (10) + TIMEOUT_CODES (2)
 // ---------------------------------------------------------------------------
 
 /// Built-in failure codes written by horsies for task runs, attempts, and steps.
@@ -56,6 +56,9 @@ pub enum BuiltInCode {
     UnhandledException,
     ReturnTypeMismatch,
     ReturnNotATaskResult,
+    /// The body returned a value whose stored form reads back as another value
+    /// (a class that changes a field when it is made). Nothing is stored.
+    ResultDoesNotReadBack,
     /// The body returned a value, or the data of a declared error, of the
     /// declared type that has no stored form: it breaks a rule of a stored
     /// value.
@@ -67,9 +70,17 @@ pub enum BuiltInCode {
     /// The stored record of the task run (its row, its options, its input, or
     /// the row of an earlier attempt) could not be read or used.
     TaskRunRecordUnreadable,
+    /// The database refused the begin of the task run for a value of its own
+    /// row, at each claim of its attempts. No attempt began.
+    TaskRunBeginRefused,
     ResultTooLarge,
     TaskTimeout,
     TaskStuck,
+    /// The body of the attempt returned, and the work of horsies after the
+    /// return (the encode and the send of the result) made no progress for its
+    /// window, so the worker killed the child process. A retry runs a body
+    /// again that had returned, so it needs this code by its name.
+    TaskStuckAfterReturn,
     InlineStepStoppedByWakeUpTimeLimit,
     /// The end of an inline step was not written, because a database call of
     /// its wake-up failed.
@@ -84,6 +95,10 @@ pub enum BuiltInCode {
     AttemptLostAtWorkerShutdown,
     AttemptLostSeatLeaseExpired,
     AttemptLostSeatDefect,
+    /// The seat of the run did not start within its bound: no body ran.
+    AttemptLostSeatStartTimedOut,
+    /// The seat of the run cannot start: no body ran.
+    AttemptLostSeatStartFailed,
     NeighbourBlockedLoop,
     NeighbourStuck,
     TaskBlockedEventLoop,
@@ -114,22 +129,25 @@ pub enum BuiltInCode {
     ValueTooLargeToPublish,
 }
 
-/// The 8 codes of an attempt that a process loss ended and that the attempt did
+/// The 10 codes of an attempt that a process loss ended and that the attempt did
 /// not cause.
-pub const PROCESS_LOSS_CODES: [BuiltInCode; 8] = [
+pub const PROCESS_LOSS_CODES: [BuiltInCode; 10] = [
     BuiltInCode::AttemptLostWithSharedChildProcess,
     BuiltInCode::AttemptLostWhenReusedChildProcessDied,
     BuiltInCode::AttemptLostWithWorker,
     BuiltInCode::AttemptLostAtWorkerShutdown,
     BuiltInCode::AttemptLostSeatLeaseExpired,
     BuiltInCode::AttemptLostSeatDefect,
+    BuiltInCode::AttemptLostSeatStartTimedOut,
+    BuiltInCode::AttemptLostSeatStartFailed,
     BuiltInCode::NeighbourBlockedLoop,
     BuiltInCode::NeighbourStuck,
 ];
 
 /// The codes of an attempt that ran longer than its timeout: its body stopped
 /// (`TASK_TIMEOUT`), or it did not stop and its child process was killed
-/// (`TASK_STUCK`).
+/// (`TASK_STUCK`). `TASK_STUCK_AFTER_RETURN` is not one of them: that body
+/// returned.
 pub const TIMEOUT_CODES: [BuiltInCode; 2] = [BuiltInCode::TaskTimeout, BuiltInCode::TaskStuck];
 
 /// The names of built-in codes that no end has any more. A new code never takes one
@@ -138,17 +156,20 @@ pub const TIMEOUT_CODES: [BuiltInCode; 2] = [BuiltInCode::TaskTimeout, BuiltInCo
 pub const RETIRED_BUILT_IN_CODES: [&str; 1] = ["WORKER_SERIALIZATION_ERROR"];
 
 impl BuiltInCode {
-    pub const ALL: [Self; 36] = [
+    pub const ALL: [Self; 41] = [
         Self::UnhandledException,
         Self::ReturnTypeMismatch,
         Self::ReturnNotATaskResult,
+        Self::ResultDoesNotReadBack,
         Self::ReturnValueNotStorable,
         Self::ReturnTextNotJson,
         Self::StoredInputUnreadable,
         Self::TaskRunRecordUnreadable,
+        Self::TaskRunBeginRefused,
         Self::ResultTooLarge,
         Self::TaskTimeout,
         Self::TaskStuck,
+        Self::TaskStuckAfterReturn,
         Self::InlineStepStoppedByWakeUpTimeLimit,
         Self::InlineStepStoppedByDatabaseFailure,
         Self::StepTransactionAborted,
@@ -159,6 +180,8 @@ impl BuiltInCode {
         Self::AttemptLostAtWorkerShutdown,
         Self::AttemptLostSeatLeaseExpired,
         Self::AttemptLostSeatDefect,
+        Self::AttemptLostSeatStartTimedOut,
+        Self::AttemptLostSeatStartFailed,
         Self::NeighbourBlockedLoop,
         Self::NeighbourStuck,
         Self::TaskBlockedEventLoop,
@@ -182,13 +205,16 @@ impl BuiltInCode {
             Self::UnhandledException => "UNHANDLED_EXCEPTION",
             Self::ReturnTypeMismatch => "RETURN_TYPE_MISMATCH",
             Self::ReturnNotATaskResult => "RETURN_NOT_A_TASK_RESULT",
+            Self::ResultDoesNotReadBack => "RESULT_DOES_NOT_READ_BACK",
             Self::ReturnValueNotStorable => "RETURN_VALUE_NOT_STORABLE",
             Self::ReturnTextNotJson => "RETURN_TEXT_NOT_JSON",
             Self::StoredInputUnreadable => "STORED_INPUT_UNREADABLE",
             Self::TaskRunRecordUnreadable => "TASK_RUN_RECORD_UNREADABLE",
+            Self::TaskRunBeginRefused => "TASK_RUN_BEGIN_REFUSED",
             Self::ResultTooLarge => "RESULT_TOO_LARGE",
             Self::TaskTimeout => "TASK_TIMEOUT",
             Self::TaskStuck => "TASK_STUCK",
+            Self::TaskStuckAfterReturn => "TASK_STUCK_AFTER_RETURN",
             Self::InlineStepStoppedByWakeUpTimeLimit => "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT",
             Self::InlineStepStoppedByDatabaseFailure => "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE",
             Self::StepTransactionAborted => "STEP_TRANSACTION_ABORTED",
@@ -201,6 +227,8 @@ impl BuiltInCode {
             Self::AttemptLostAtWorkerShutdown => "ATTEMPT_LOST_AT_WORKER_SHUTDOWN",
             Self::AttemptLostSeatLeaseExpired => "ATTEMPT_LOST_SEAT_LEASE_EXPIRED",
             Self::AttemptLostSeatDefect => "ATTEMPT_LOST_SEAT_DEFECT",
+            Self::AttemptLostSeatStartTimedOut => "ATTEMPT_LOST_SEAT_START_TIMED_OUT",
+            Self::AttemptLostSeatStartFailed => "ATTEMPT_LOST_SEAT_START_FAILED",
             Self::NeighbourBlockedLoop => "NEIGHBOUR_BLOCKED_LOOP",
             Self::NeighbourStuck => "NEIGHBOUR_STUCK",
             Self::TaskBlockedEventLoop => "TASK_BLOCKED_EVENT_LOOP",
@@ -225,13 +253,16 @@ impl BuiltInCode {
             "UNHANDLED_EXCEPTION" => Some(Self::UnhandledException),
             "RETURN_TYPE_MISMATCH" => Some(Self::ReturnTypeMismatch),
             "RETURN_NOT_A_TASK_RESULT" => Some(Self::ReturnNotATaskResult),
+            "RESULT_DOES_NOT_READ_BACK" => Some(Self::ResultDoesNotReadBack),
             "RETURN_VALUE_NOT_STORABLE" => Some(Self::ReturnValueNotStorable),
             "RETURN_TEXT_NOT_JSON" => Some(Self::ReturnTextNotJson),
             "STORED_INPUT_UNREADABLE" => Some(Self::StoredInputUnreadable),
             "TASK_RUN_RECORD_UNREADABLE" => Some(Self::TaskRunRecordUnreadable),
+            "TASK_RUN_BEGIN_REFUSED" => Some(Self::TaskRunBeginRefused),
             "RESULT_TOO_LARGE" => Some(Self::ResultTooLarge),
             "TASK_TIMEOUT" => Some(Self::TaskTimeout),
             "TASK_STUCK" => Some(Self::TaskStuck),
+            "TASK_STUCK_AFTER_RETURN" => Some(Self::TaskStuckAfterReturn),
             "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT" => {
                 Some(Self::InlineStepStoppedByWakeUpTimeLimit)
             }
@@ -250,6 +281,8 @@ impl BuiltInCode {
             "ATTEMPT_LOST_AT_WORKER_SHUTDOWN" => Some(Self::AttemptLostAtWorkerShutdown),
             "ATTEMPT_LOST_SEAT_LEASE_EXPIRED" => Some(Self::AttemptLostSeatLeaseExpired),
             "ATTEMPT_LOST_SEAT_DEFECT" => Some(Self::AttemptLostSeatDefect),
+            "ATTEMPT_LOST_SEAT_START_TIMED_OUT" => Some(Self::AttemptLostSeatStartTimedOut),
+            "ATTEMPT_LOST_SEAT_START_FAILED" => Some(Self::AttemptLostSeatStartFailed),
             "NEIGHBOUR_BLOCKED_LOOP" => Some(Self::NeighbourBlockedLoop),
             "NEIGHBOUR_STUCK" => Some(Self::NeighbourStuck),
             "TASK_BLOCKED_EVENT_LOOP" => Some(Self::TaskBlockedEventLoop),
@@ -281,6 +314,8 @@ impl BuiltInCode {
                 | Self::AttemptLostAtWorkerShutdown
                 | Self::AttemptLostSeatLeaseExpired
                 | Self::AttemptLostSeatDefect
+                | Self::AttemptLostSeatStartTimedOut
+                | Self::AttemptLostSeatStartFailed
                 | Self::NeighbourBlockedLoop
                 | Self::NeighbourStuck
         )
@@ -288,7 +323,7 @@ impl BuiltInCode {
 
     /// Whether a task retry policy may list and retry this code.
     ///
-    /// Unreadable stored inputs and records, and workflow-step pre-execution refusals are
+    /// Unreadable stored inputs and records, refused begins, and workflow-step pre-execution refusals are
     /// never retried by a task retry policy, and neither is a result that is too large. A
     /// passed deadline is no failure: its codes are [`DeadlineCause`]s, which no policy names.
     pub const fn is_retryable_by_policy(self) -> bool {
@@ -296,6 +331,7 @@ impl BuiltInCode {
             self,
             Self::StoredInputUnreadable
                 | Self::TaskRunRecordUnreadable
+                | Self::TaskRunBeginRefused
                 | Self::ResultTooLarge
                 | Self::StepInputRefused
                 | Self::RunLimitFull
@@ -463,7 +499,19 @@ const DURABLE_STEP_ERROR_CODES: [&str; 2] = [
 /// registration declares them all, so no app declares a code that only the
 /// engine writes. Pure.
 pub fn engine_written_error_codes() -> Vec<&'static str> {
-    let every = BuiltInCode::ALL
+    let mut codes: Vec<&'static str> = Vec::with_capacity(ENGINE_WRITTEN_CODES_BOUND);
+    for code in each_engine_written_error_code() {
+        if !codes.contains(&code) {
+            codes.push(code);
+        }
+    }
+    codes
+}
+
+/// The codes of [`engine_written_error_codes`] in the same order, with no list:
+/// a code that two enums name comes twice. For a search of one code. Pure.
+pub(crate) fn each_engine_written_error_code() -> impl Iterator<Item = &'static str> {
+    BuiltInCode::ALL
         .iter()
         .map(|code| code.as_str())
         .chain(OperationalCode::ALL.iter().map(|code| code.wire_value()))
@@ -473,14 +521,7 @@ pub fn engine_written_error_codes() -> Vec<&'static str> {
         .chain(DeadlineCause::ALL.iter().map(|cause| cause.as_str()))
         .chain(WorkflowFailureCause::ALL.iter().map(|cause| cause.as_str()))
         .chain(DURABLE_STEP_ERROR_CODES)
-        .chain(std::iter::once(TASK_CANCELLED_CODE));
-    let mut codes: Vec<&'static str> = Vec::with_capacity(ENGINE_WRITTEN_CODES_BOUND);
-    for code in every {
-        if !codes.contains(&code) {
-            codes.push(code);
-        }
-    }
-    codes
+        .chain(std::iter::once(TASK_CANCELLED_CODE))
 }
 
 // ---------------------------------------------------------------------------
@@ -546,7 +587,7 @@ impl DeadlineCause {
 impl_str_code_boilerplate!(DeadlineCause, "DeadlineCause");
 
 // ---------------------------------------------------------------------------
-// 5. QuarantineReason (22 variants, explicit DB smallint 1..=23 bijection; 8 is unused)
+// 5. QuarantineReason (an explicit DB smallint for each variant; 8 is unused)
 // ---------------------------------------------------------------------------
 
 /// Why the engine quarantined a workflow run.
@@ -599,10 +640,18 @@ pub enum QuarantineReason {
     /// fault is in the writer of the text, and the value of the function can be
     /// good.
     ReturnTextNotJson,
+    /// The function returned a value, or the data of a declared error, whose
+    /// stored form reads back as another value (a class that changes a field when
+    /// it is made).
+    ResultDoesNotReadBack,
+    /// The value codec of the app failed on the value that ends the run, in the
+    /// wake-up that reached `wake_up_crash_limit`. The detail names what the codec
+    /// did.
+    ResultRefusedByValueCodec,
 }
 
 impl QuarantineReason {
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 24] = [
         Self::WorkflowCodeRaised,
         Self::JournalMismatch,
         Self::StepInputChanged,
@@ -625,6 +674,8 @@ impl QuarantineReason {
         Self::ReturnNotATaskResult,
         Self::ReturnValueNotStorable,
         Self::ReturnTextNotJson,
+        Self::ResultDoesNotReadBack,
+        Self::ResultRefusedByValueCodec,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -651,6 +702,8 @@ impl QuarantineReason {
             Self::ReturnNotATaskResult => "RETURN_NOT_A_TASK_RESULT",
             Self::ReturnValueNotStorable => "RETURN_VALUE_NOT_STORABLE",
             Self::ReturnTextNotJson => "RETURN_TEXT_NOT_JSON",
+            Self::ResultDoesNotReadBack => "RESULT_DOES_NOT_READ_BACK",
+            Self::ResultRefusedByValueCodec => "RESULT_REFUSED_BY_VALUE_CODEC",
         }
     }
 
@@ -678,11 +731,13 @@ impl QuarantineReason {
             "RETURN_NOT_A_TASK_RESULT" => Some(Self::ReturnNotATaskResult),
             "RETURN_VALUE_NOT_STORABLE" => Some(Self::ReturnValueNotStorable),
             "RETURN_TEXT_NOT_JSON" => Some(Self::ReturnTextNotJson),
+            "RESULT_DOES_NOT_READ_BACK" => Some(Self::ResultDoesNotReadBack),
+            "RESULT_REFUSED_BY_VALUE_CODEC" => Some(Self::ResultRefusedByValueCodec),
             _ => None,
         }
     }
 
-    /// Explicit database `smallint` code (`1..=23`; 8 is unused) matching `horsies_workflow_runs.quarantine_reason`.
+    /// Explicit database `smallint` code (from 1; 8 is unused) matching `horsies_workflow_runs.quarantine_reason`.
     pub const fn to_db_code(self) -> i16 {
         match self {
             Self::WorkflowCodeRaised => 1,
@@ -707,10 +762,12 @@ impl QuarantineReason {
             Self::ReturnNotATaskResult => 21,
             Self::ReturnValueNotStorable => 22,
             Self::ReturnTextNotJson => 23,
+            Self::ResultDoesNotReadBack => 24,
+            Self::ResultRefusedByValueCodec => 25,
         }
     }
 
-    /// Decode a database `smallint` code (`1..=23`) into [`QuarantineReason`].
+    /// Decode a database `smallint` code into [`QuarantineReason`].
     pub const fn from_db_code(code: i16) -> Option<Self> {
         match code {
             1 => Some(Self::WorkflowCodeRaised),
@@ -735,6 +792,8 @@ impl QuarantineReason {
             21 => Some(Self::ReturnNotATaskResult),
             22 => Some(Self::ReturnValueNotStorable),
             23 => Some(Self::ReturnTextNotJson),
+            24 => Some(Self::ResultDoesNotReadBack),
+            25 => Some(Self::ResultRefusedByValueCodec),
             _ => None,
         }
     }
@@ -997,10 +1056,11 @@ pub enum DeployCode {
     DatabaseConnectionVariableRefused,
     DatabasePasswordMissing,
     DatabaseAuthenticationFailedInClient,
+    DatabasePartitionMissing,
 }
 
 impl DeployCode {
-    pub const ALL: [Self; 78] = [
+    pub const ALL: [Self; 79] = [
         Self::DatabaseServerDiskFull,
         Self::DatabaseAuthenticationRefused,
         Self::DatabasePermissionDenied,
@@ -1079,6 +1139,7 @@ impl DeployCode {
         Self::DatabaseConnectionVariableRefused,
         Self::DatabasePasswordMissing,
         Self::DatabaseAuthenticationFailedInClient,
+        Self::DatabasePartitionMissing,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -1171,6 +1232,7 @@ impl DeployCode {
             Self::DatabaseAuthenticationFailedInClient => {
                 "DATABASE_AUTHENTICATION_FAILED_IN_CLIENT"
             }
+            Self::DatabasePartitionMissing => "DATABASE_PARTITION_MISSING",
         }
     }
 
@@ -1270,6 +1332,7 @@ impl DeployCode {
             "DATABASE_AUTHENTICATION_FAILED_IN_CLIENT" => {
                 Some(Self::DatabaseAuthenticationFailedInClient)
             }
+            "DATABASE_PARTITION_MISSING" => Some(Self::DatabasePartitionMissing),
             _ => None,
         }
     }
@@ -1768,10 +1831,13 @@ pub enum AttemptEndedBy {
     /// A claim that could not read the stored record of the run ended it. No
     /// attempt began.
     TaskRunRecordUnreadable,
+    /// A claim whose begin the database refused for a value of the run's own row
+    /// ended it. No attempt began.
+    TaskRunBeginRefused,
 }
 
 impl AttemptEndedBy {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Worker,
         Self::Recovery,
         Self::TaskRunCancel,
@@ -1781,6 +1847,7 @@ impl AttemptEndedBy {
         Self::TaskRunCancelByRun,
         Self::RefusedByRunLimit,
         Self::TaskRunRecordUnreadable,
+        Self::TaskRunBeginRefused,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -1794,6 +1861,7 @@ impl AttemptEndedBy {
             Self::TaskRunCancelByRun => "TASK_RUN_CANCEL_BY_RUN",
             Self::RefusedByRunLimit => "REFUSED_BY_RUN_LIMIT",
             Self::TaskRunRecordUnreadable => "TASK_RUN_RECORD_UNREADABLE",
+            Self::TaskRunBeginRefused => "TASK_RUN_BEGIN_REFUSED",
         }
     }
 
@@ -1808,6 +1876,7 @@ impl AttemptEndedBy {
             "TASK_RUN_CANCEL_BY_RUN" => Some(Self::TaskRunCancelByRun),
             "REFUSED_BY_RUN_LIMIT" => Some(Self::RefusedByRunLimit),
             "TASK_RUN_RECORD_UNREADABLE" => Some(Self::TaskRunRecordUnreadable),
+            "TASK_RUN_BEGIN_REFUSED" => Some(Self::TaskRunBeginRefused),
             _ => None,
         }
     }
@@ -1823,6 +1892,7 @@ impl AttemptEndedBy {
             Self::TaskRunCancelByRun => 7,
             Self::RefusedByRunLimit => 8,
             Self::TaskRunRecordUnreadable => 9,
+            Self::TaskRunBeginRefused => 10,
         }
     }
 
@@ -1837,6 +1907,7 @@ impl AttemptEndedBy {
             7 => Some(Self::TaskRunCancelByRun),
             8 => Some(Self::RefusedByRunLimit),
             9 => Some(Self::TaskRunRecordUnreadable),
+            10 => Some(Self::TaskRunBeginRefused),
             _ => None,
         }
     }
@@ -1875,7 +1946,8 @@ impl AttemptEndedBy {
             | Self::StoppedByWorkflowCode
             | Self::TaskRunCancelByRun
             | Self::RefusedByRunLimit
-            | Self::TaskRunRecordUnreadable => EndedBy::Recovery,
+            | Self::TaskRunRecordUnreadable
+            | Self::TaskRunBeginRefused => EndedBy::Recovery,
         }
     }
 }
@@ -1913,7 +1985,7 @@ impl EndedBy {
 impl_str_code_boilerplate!(EndedBy, "EndedBy");
 
 // ---------------------------------------------------------------------------
-// 14. SeatEndCode (29 variants, DB smallint 1..=29)
+// 14. SeatEndCode (30 variants, DB smallint 1..=30)
 // ---------------------------------------------------------------------------
 
 /// How a seat occupant (attempt or wake-up) ended on its seat (`ended_how`).
@@ -1967,10 +2039,16 @@ pub enum SeatEndCode {
     /// counts toward `wake_up_crash_limit`. At the limit the run is quarantined
     /// with this reason.
     RecordUnreadable,
+    /// The value codec of the app failed on the value that ends the run: its
+    /// output, or the data of its error. The run does not end, and it is due again
+    /// after the longest delay of a failed wake-up, because a key service can be
+    /// away for a while. This end counts toward `wake_up_crash_limit`. At the limit
+    /// the run is quarantined with this reason.
+    ResultRefusedByValueCodec,
 }
 
 impl SeatEndCode {
-    pub const ALL: [Self; 29] = [
+    pub const ALL: [Self; 30] = [
         Self::Suspended,
         Self::ReArmed,
         Self::Yielded,
@@ -2000,6 +2078,7 @@ impl SeatEndCode {
         Self::InlineStepStoppedByDatabaseFailure,
         Self::DatabaseStatementRefused,
         Self::RecordUnreadable,
+        Self::ResultRefusedByValueCodec,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -2033,6 +2112,7 @@ impl SeatEndCode {
             Self::InlineStepStoppedByDatabaseFailure => "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE",
             Self::DatabaseStatementRefused => "DATABASE_STATEMENT_REFUSED",
             Self::RecordUnreadable => "RECORD_UNREADABLE",
+            Self::ResultRefusedByValueCodec => "RESULT_REFUSED_BY_VALUE_CODEC",
         }
     }
 
@@ -2071,6 +2151,7 @@ impl SeatEndCode {
             }
             "DATABASE_STATEMENT_REFUSED" => Some(Self::DatabaseStatementRefused),
             "RECORD_UNREADABLE" => Some(Self::RecordUnreadable),
+            "RESULT_REFUSED_BY_VALUE_CODEC" => Some(Self::ResultRefusedByValueCodec),
             _ => None,
         }
     }
@@ -2106,6 +2187,7 @@ impl SeatEndCode {
             Self::InlineStepStoppedByDatabaseFailure => 27,
             Self::DatabaseStatementRefused => 28,
             Self::RecordUnreadable => 29,
+            Self::ResultRefusedByValueCodec => 30,
         }
     }
 
@@ -2140,6 +2222,7 @@ impl SeatEndCode {
             27 => Some(Self::InlineStepStoppedByDatabaseFailure),
             28 => Some(Self::DatabaseStatementRefused),
             29 => Some(Self::RecordUnreadable),
+            30 => Some(Self::ResultRefusedByValueCodec),
             _ => None,
         }
     }
@@ -2179,7 +2262,7 @@ impl SeatEndCode {
     }
 
     /// Valid for `horsies_workflow_run_wake_ups.ended_how` (codes 1..=18, 21, 24..=26,
-    /// 28, 29).
+    /// 28, 29, 30).
     pub const fn is_wake_up_code(self) -> bool {
         matches!(
             self,
@@ -2207,12 +2290,13 @@ impl SeatEndCode {
                 | Self::DatabaseCallFailed
                 | Self::DatabaseStatementRefused
                 | Self::RecordUnreadable
+                | Self::ResultRefusedByValueCodec
         )
     }
 
     /// Whether this seat end counts as a blamed culprit verdict (codes 8, 9, 13, 14
     /// on wake-ups; see [`Self::is_blamed_attempt`] for attempts). A blamed wake-up
-    /// moves its run to the `ISOLATED` route. Codes 28 and 29 count toward
+    /// moves its run to the `ISOLATED` route. Codes 28, 29 and 30 count toward
     /// `wake_up_crash_limit` too, but no child process is their culprit, so they
     /// are not blamed.
     pub const fn is_blamed(self) -> bool {
@@ -2308,6 +2392,7 @@ impl SeatEndCode {
             | Self::DatabaseCallFailed
             | Self::DatabaseStatementRefused
             | Self::RecordUnreadable
+            | Self::ResultRefusedByValueCodec
             | Self::BodyEnded
             | Self::StoppedAtStopRequest => None,
         }
@@ -2364,10 +2449,16 @@ pub enum WakeUpEndCode {
     /// counts toward `wake_up_crash_limit`. At the limit the run is quarantined
     /// with this reason.
     RecordUnreadable,
+    /// The value codec of the app failed on the value that ends the run: its
+    /// output, or the data of its error. The run does not end, and it is due again
+    /// after the longest delay of a failed wake-up, because a key service can be
+    /// away for a while. This end counts toward `wake_up_crash_limit`. At the limit
+    /// the run is quarantined with this reason.
+    ResultRefusedByValueCodec,
 }
 
 impl WakeUpEndCode {
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 25] = [
         Self::Suspended,
         Self::ReArmed,
         Self::Yielded,
@@ -2392,6 +2483,7 @@ impl WakeUpEndCode {
         Self::DatabaseCallFailed,
         Self::DatabaseStatementRefused,
         Self::RecordUnreadable,
+        Self::ResultRefusedByValueCodec,
     ];
 
     /// The seat end code of this wake-up end code.
@@ -2421,6 +2513,7 @@ impl WakeUpEndCode {
             Self::DatabaseCallFailed => SeatEndCode::DatabaseCallFailed,
             Self::DatabaseStatementRefused => SeatEndCode::DatabaseStatementRefused,
             Self::RecordUnreadable => SeatEndCode::RecordUnreadable,
+            Self::ResultRefusedByValueCodec => SeatEndCode::ResultRefusedByValueCodec,
         }
     }
 
@@ -2457,6 +2550,7 @@ impl WakeUpEndCode {
             SeatEndCode::DatabaseCallFailed => Some(Self::DatabaseCallFailed),
             SeatEndCode::DatabaseStatementRefused => Some(Self::DatabaseStatementRefused),
             SeatEndCode::RecordUnreadable => Some(Self::RecordUnreadable),
+            SeatEndCode::ResultRefusedByValueCodec => Some(Self::ResultRefusedByValueCodec),
             SeatEndCode::BodyEnded
             | SeatEndCode::StoppedAtStopRequest
             | SeatEndCode::InlineStepStoppedByWakeUpTimeLimit
@@ -3195,7 +3289,7 @@ pub enum WorkflowEventKind {
     NonTaskStepChange,
     UnconsumedSignalAtEnd,
     DuplicateInboxDropped,
-    ReleasedChildStep,
+    ChildStepKeptRunning,
     NoStateChangeCommand,
     VersionMoveRefused,
     VersionMoved,
@@ -3210,7 +3304,7 @@ impl WorkflowEventKind {
         Self::NonTaskStepChange,
         Self::UnconsumedSignalAtEnd,
         Self::DuplicateInboxDropped,
-        Self::ReleasedChildStep,
+        Self::ChildStepKeptRunning,
         Self::NoStateChangeCommand,
         Self::VersionMoveRefused,
         Self::VersionMoved,
@@ -3225,7 +3319,7 @@ impl WorkflowEventKind {
             Self::NonTaskStepChange => "NON_TASK_STEP_CHANGE",
             Self::UnconsumedSignalAtEnd => "UNCONSUMED_SIGNAL_AT_END",
             Self::DuplicateInboxDropped => "DUPLICATE_INBOX_DROPPED",
-            Self::ReleasedChildStep => "RELEASED_CHILD_STEP",
+            Self::ChildStepKeptRunning => "CHILD_STEP_KEPT_RUNNING",
             Self::NoStateChangeCommand => "NO_STATE_CHANGE_COMMAND",
             Self::VersionMoveRefused => "VERSION_MOVE_REFUSED",
             Self::VersionMoved => "VERSION_MOVED",
@@ -3241,7 +3335,7 @@ impl WorkflowEventKind {
             "NON_TASK_STEP_CHANGE" => Some(Self::NonTaskStepChange),
             "UNCONSUMED_SIGNAL_AT_END" => Some(Self::UnconsumedSignalAtEnd),
             "DUPLICATE_INBOX_DROPPED" => Some(Self::DuplicateInboxDropped),
-            "RELEASED_CHILD_STEP" => Some(Self::ReleasedChildStep),
+            "CHILD_STEP_KEPT_RUNNING" => Some(Self::ChildStepKeptRunning),
             "NO_STATE_CHANGE_COMMAND" => Some(Self::NoStateChangeCommand),
             "VERSION_MOVE_REFUSED" => Some(Self::VersionMoveRefused),
             "VERSION_MOVED" => Some(Self::VersionMoved),
@@ -3258,7 +3352,7 @@ impl WorkflowEventKind {
             Self::NonTaskStepChange => 3,
             Self::UnconsumedSignalAtEnd => 4,
             Self::DuplicateInboxDropped => 5,
-            Self::ReleasedChildStep => 6,
+            Self::ChildStepKeptRunning => 6,
             Self::NoStateChangeCommand => 7,
             Self::VersionMoveRefused => 8,
             Self::VersionMoved => 9,
@@ -3274,7 +3368,7 @@ impl WorkflowEventKind {
             3 => Some(Self::NonTaskStepChange),
             4 => Some(Self::UnconsumedSignalAtEnd),
             5 => Some(Self::DuplicateInboxDropped),
-            6 => Some(Self::ReleasedChildStep),
+            6 => Some(Self::ChildStepKeptRunning),
             7 => Some(Self::NoStateChangeCommand),
             8 => Some(Self::VersionMoveRefused),
             9 => Some(Self::VersionMoved),
@@ -3608,6 +3702,10 @@ mod tests {
         assert_eq!(
             shared,
             [
+                // One fault in two places: a task ends with it, and it quarantines
+                // the run of a durable function.
+                ("RESULT_DOES_NOT_READ_BACK", both()),
+                ("RESULT_REFUSED_BY_VALUE_CODEC", both()),
                 ("RETURN_NOT_A_TASK_RESULT", both()),
                 ("RETURN_TEXT_NOT_JSON", both()),
                 ("RETURN_TYPE_MISMATCH", both()),
@@ -3619,21 +3717,20 @@ mod tests {
 
     #[test]
     fn exact_variant_counts_and_string_round_trips() {
-        assert_eq!(BuiltInCode::ALL.len(), 36);
-        assert_eq!(PROCESS_LOSS_CODES.len(), 8);
+        assert_eq!(BuiltInCode::ALL.len(), 41);
+        assert_eq!(PROCESS_LOSS_CODES.len(), 10);
         assert_eq!(WorkflowFailureCause::ALL.len(), 3);
         assert_eq!(CancelCause::ALL.len(), 11);
         assert_eq!(DeadlineCause::ALL.len(), 6);
-        assert_eq!(QuarantineReason::ALL.len(), 22);
         assert_eq!(TransientCode::ALL.len(), 30);
-        assert_eq!(DeployCode::ALL.len(), 78);
+        assert_eq!(DeployCode::ALL.len(), 79);
         assert_eq!(InvalidCallCode::ALL.len(), 52);
         assert_eq!(RetryCondition::ALL.len(), 10);
         assert_eq!(RunEndKind::ALL.len(), 4);
         assert_eq!(TaskRunStateCode::ALL.len(), 6);
         assert_eq!(LimitPlace::ALL.len(), 5);
-        assert_eq!(AttemptEndedBy::ALL.len(), 9);
-        assert_eq!(SeatEndCode::ALL.len(), 29);
+        assert_eq!(AttemptEndedBy::ALL.len(), 10);
+        assert_eq!(SeatEndCode::ALL.len(), 30);
         assert_eq!(ChildProcessExitKind::ALL.len(), 5);
         assert_eq!(WorkflowCommand::ALL.len(), 7);
         assert_eq!(WorkflowRunStateCode::ALL.len(), 7);
@@ -3800,6 +3897,7 @@ mod tests {
         }
         assert!(!BuiltInCode::StoredInputUnreadable.is_retryable_by_policy());
         assert!(!BuiltInCode::TaskRunRecordUnreadable.is_retryable_by_policy());
+        assert!(!BuiltInCode::TaskRunBeginRefused.is_retryable_by_policy());
         assert!(!BuiltInCode::ResultTooLarge.is_retryable_by_policy());
         assert!(BuiltInCode::ReturnTypeMismatch.is_retryable_by_policy());
         assert!(BuiltInCode::ReturnValueNotStorable.is_retryable_by_policy());
@@ -3815,16 +3913,73 @@ mod tests {
         assert!(BuiltInCode::StepTransactionAborted.is_retryable_by_policy());
     }
 
+    fn highest_quarantine_reason() -> i16 {
+        QuarantineReason::ALL
+            .into_iter()
+            .map(QuarantineReason::to_db_code)
+            .max()
+            .expect("the enum has a reason")
+    }
+
+    /// A plain SQL file cannot read the enum, so it states the highest reason as a
+    /// number, four times. A bound that is behind refuses the newest reason.
+    #[test]
+    fn each_sql_bound_of_a_quarantine_reason_is_the_highest_reason_of_the_enum() {
+        let highest = highest_quarantine_reason().to_string();
+        let files = [
+            (
+                "core/baseline/0001_schema.sql",
+                include_str!("../../baseline/0001_schema.sql"),
+            ),
+            (
+                "core/baseline/0005_workflow_functions.sql",
+                include_str!("../../baseline/0005_workflow_functions.sql"),
+            ),
+        ];
+        let mut bounds = 0;
+        for (file, text) in files {
+            for (place, line) in text.lines().enumerate() {
+                // An event of kind 2 is a quarantine: its code is the reason.
+                if !line.contains("quarantine_reason") && !line.contains("kind <> 2 OR") {
+                    continue;
+                }
+                let Some((_, bound)) = line.split_once("BETWEEN 1 AND ") else {
+                    continue;
+                };
+                let digits = bound
+                    .split(|character: char| !character.is_ascii_digit())
+                    .next();
+                assert_eq!(
+                    digits,
+                    Some(highest.as_str()),
+                    "{file}:{}: this bound is the highest quarantine reason of the enum. Leave the bound of \
+                     v_event_code in horsies_end_workflow_run (0005): it is the ending cause of a run, another list",
+                    place + 1
+                );
+                bounds += 1;
+            }
+        }
+        assert_eq!(
+            bounds, 4,
+            "the bounds of a quarantine reason in the SQL files"
+        );
+    }
+
     #[test]
     fn db_code_bijections_are_contiguous_and_exact() {
-        // QuarantineReason: 1..=23 with 8 unused (explicit schema mapping, not variant order).
-        for code in (1..=23_i16).filter(|code| *code != 8) {
-            let reason = QuarantineReason::from_db_code(code).expect("valid 1..=23 but 8");
-            assert_eq!(reason.to_db_code(), code);
+        // QuarantineReason: an explicit schema mapping, not the order of the variants.
+        for reason in QuarantineReason::ALL {
+            assert_eq!(
+                QuarantineReason::from_db_code(reason.to_db_code()),
+                Some(reason)
+            );
         }
+        let unused: Vec<i16> = (1..=highest_quarantine_reason())
+            .filter(|code| QuarantineReason::from_db_code(*code).is_none())
+            .collect();
+        assert_eq!(unused, [8]);
         assert_eq!(QuarantineReason::from_db_code(0), None);
-        assert_eq!(QuarantineReason::from_db_code(8), None);
-        assert_eq!(QuarantineReason::from_db_code(24), None);
+        assert_eq!(QuarantineReason::from_db_code(i16::MAX), None);
         assert_eq!(
             QuarantineReason::ObservedRunNotInDefinitions.to_db_code(),
             15
@@ -3840,6 +3995,8 @@ mod tests {
         assert_eq!(QuarantineReason::ReturnNotATaskResult.to_db_code(), 21);
         assert_eq!(QuarantineReason::ReturnValueNotStorable.to_db_code(), 22);
         assert_eq!(QuarantineReason::ReturnTextNotJson.to_db_code(), 23);
+        assert_eq!(QuarantineReason::ResultDoesNotReadBack.to_db_code(), 24);
+        assert_eq!(QuarantineReason::ResultRefusedByValueCodec.to_db_code(), 25);
 
         // RunEndKind: 1..=4
         for code in 1..=4_i16 {
@@ -3849,20 +4006,20 @@ mod tests {
         assert_eq!(RunEndKind::from_db_code(0), None);
         assert_eq!(RunEndKind::from_db_code(5), None);
 
-        // AttemptEndedBy: 1..=9
-        for code in 1..=9_i16 {
-            let ended_by = AttemptEndedBy::from_db_code(code).expect("valid 1..=9");
+        // AttemptEndedBy: 1..=10
+        for code in 1..=10_i16 {
+            let ended_by = AttemptEndedBy::from_db_code(code).expect("valid 1..=10");
             assert_eq!(ended_by.to_db_code(), code);
         }
         assert_eq!(AttemptEndedBy::from_db_code(0), None);
-        assert_eq!(AttemptEndedBy::from_db_code(10), None);
+        assert_eq!(AttemptEndedBy::from_db_code(11), None);
 
-        // SeatEndCode: 1..=29
+        // SeatEndCode: 1..=30
         let mut attempt_codes = Vec::new();
         let mut wake_up_codes = Vec::new();
         let mut blamed_codes = Vec::new();
-        for code in 1..=29_i16 {
-            let seat = SeatEndCode::from_db_code(code).expect("valid 1..=29");
+        for code in 1..=30_i16 {
+            let seat = SeatEndCode::from_db_code(code).expect("valid 1..=30");
             assert_eq!(seat.to_db_code(), code);
             if seat.is_attempt_code() {
                 attempt_codes.push(code);
@@ -3875,7 +4032,7 @@ mod tests {
             }
         }
         assert_eq!(SeatEndCode::from_db_code(0), None);
-        assert_eq!(SeatEndCode::from_db_code(30), None);
+        assert_eq!(SeatEndCode::from_db_code(31), None);
         assert_eq!(
             attempt_codes,
             vec![7, 8, 9, 10, 11, 12, 13, 14, 16, 19, 20, 21, 22, 23, 24, 25, 27]
@@ -3884,7 +4041,7 @@ mod tests {
             wake_up_codes,
             vec![
                 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 21, 24, 25, 26, 28,
-                29
+                29, 30
             ]
         );
         assert_eq!(blamed_codes, vec![8, 9, 13, 14]);
@@ -3895,6 +4052,11 @@ mod tests {
                 "DATABASE_STATEMENT_REFUSED",
             ),
             (SeatEndCode::RecordUnreadable, 29, "RECORD_UNREADABLE"),
+            (
+                SeatEndCode::ResultRefusedByValueCodec,
+                30,
+                "RESULT_REFUSED_BY_VALUE_CODEC",
+            ),
         ] {
             assert_eq!(code.to_db_code(), number);
             assert_eq!(SeatEndCode::from_db_code(number), Some(code));

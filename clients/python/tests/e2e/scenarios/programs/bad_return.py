@@ -1,7 +1,7 @@
 """Scenario VER-05: a durable function whose build returns something that the run cannot end with.
 
 The function `ver05_quote` runs the step `ver05_price` one time and returns the price. The build that the variable
-`HORSIES_E2E_BAD_RETURN` names returns NaN, a text, or no result; a worker with no variable is the corrected build.
+`HORSIES_E2E_BAD_RETURN` names returns NaN, a text, no result, or a value whose class changes it when it is made; a worker with no variable is the corrected build.
 """
 
 from __future__ import annotations
@@ -40,6 +40,7 @@ class BadReturn(enum.StrEnum):
     NOT_FINITE = 'not_finite'
     ANOTHER_TYPE = 'another_type'
     NO_RESULT = 'no_result'
+    CHANGED_WHEN_MADE = 'changed_when_made'
 
 
 @dataclass(frozen=True)
@@ -48,9 +49,18 @@ class Item:
 
 
 @dataclass(frozen=True)
+class Quote:
+    price: float
+
+    def __post_init__(self) -> None:
+        if environment.optional_variable(RETURN_VARIABLE) == BadReturn.CHANGED_WHEN_MADE:
+            object.__setattr__(self, 'price', self.price * 2)
+
+
+@dataclass(frozen=True)
 class Program:
     definitions: horsies.Definitions
-    quote: horsies.DurableFunction[Item, float, Any]
+    quote: horsies.DurableFunction[Item, Quote, Any]
 
 
 @functools.cache
@@ -63,7 +73,7 @@ def program(mode: Mode) -> Program:
         return horsies.Ok(PRICE)
 
     @horsies.durable_function('ver05_quote', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
-    async def quote(ctx: horsies.AsyncWorkflowContext, value: Item) -> horsies.WorkflowResult[float]:
+    async def quote(ctx: horsies.AsyncWorkflowContext, value: Item) -> horsies.WorkflowResult[Quote]:
         match await ctx.run_step(price, value):
             case horsies.Completed(found):
                 pass
@@ -71,15 +81,15 @@ def program(mode: Mode) -> Program:
                 return failure
         match environment.optional_variable(RETURN_VARIABLE):
             case BadReturn.NOT_FINITE:
-                return horsies.Ok(float('nan'))
+                return horsies.Ok(Quote(float('nan')))
             case BadReturn.ANOTHER_TYPE:
                 # SAFETY: the build has the wrong type on purpose: the scenario checks how the run is held.
-                return horsies.Ok(cast('float', 'twelve'))
+                return horsies.Ok(cast('Quote', 'twelve'))
             case BadReturn.NO_RESULT:
                 # SAFETY: the build returns no result on purpose: the scenario checks how the run is held.
-                return cast('horsies.WorkflowResult[float]', found)
+                return cast('horsies.WorkflowResult[Quote]', found)
             case _:
-                return horsies.Ok(found)
+                return horsies.Ok(Quote(found))
 
     return Program(definitions=horsies.Definitions(tasks=(price,), workflows=(quote,)), quote=quote)
 

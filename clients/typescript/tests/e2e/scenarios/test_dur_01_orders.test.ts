@@ -493,7 +493,7 @@ describe("DUR-01 orders pay, cool off and ship through a kill with compensation"
             const parentRun = runs.get(orderId);
 
             assert.ok(parentRun !== undefined, `missing run of ${orderId}`);
-            await invariants.checkOrigin(app, taskRun, { kind: "SENT_BY_RUN", run: parentRun.id, step: number });
+            await invariants.checkOrigin(app, taskRun, { kind: "SENT_BY_RUN", runId: parentRun.id, step: number });
           }
 
           await invariants.checkNoStuckRun(app);

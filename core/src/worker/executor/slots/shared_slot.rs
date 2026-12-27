@@ -90,9 +90,10 @@ use super::idle_deaths::{ChildLife, IdleDeaths};
 use super::pool::{Answer, SlotHeldChild};
 use super::replacement::{reason_of_loss, tell_replaced, ChildLeave, GenerationChild};
 use super::seat_runs::{
-    check_due_backstop, deadline_state, shared_recycle, Backstop, CancelSend, ChildService,
-    CloseCulprit, CloseReason, DueCheck, FirstRearm, FrameOutOfTurn, RunResult, RunStopReport,
-    RunStopSent, RunWork, SeatRun, SeatRuns, SharedChildKind, StopReportFrame, StopStep,
+    check_due_backstop, deadline_state, shared_recycle, Backstop, BodyClock, CancelSend,
+    ChildService, CloseCulprit, CloseReason, DueCheck, FirstRearm, FrameOutOfTurn, RunResult,
+    RunStopReport, RunStopSent, RunWork, SeatRun, SeatRuns, SharedChildKind, StopReportFrame,
+    StopStep,
 };
 use super::shared::{
     Accepting, QueuedSeatOccupant, QueuedSeatRun, QueuedSeatWakeUp, SeatOccupants,
@@ -111,7 +112,7 @@ use crate::worker::cancel_router::{
 };
 use crate::worker::executor::protocol::{
     AttemptOccupant, CancelRunCause, CancelTarget, ChildAfterFrame, ChildFrame, EndProgressFrame,
-    FailureDetail, ParentFrame, ProcessId, RssReading, RunRef, SharedResultFrame,
+    FailureDetail, HostSeatFrame, ParentFrame, ProcessId, RssReading, RunRef, SharedResultFrame,
     STOOD_STILL_AFTER,
 };
 #[cfg(test)]
@@ -120,7 +121,7 @@ use crate::worker::executor::supervisor::{
     admit_run, log_core_stopped_child, ChildChannel, ChildLost, EndWithoutTask, FrameWait,
     LossCause, MailboxBound, RunFenceFacts, SendFailure,
 };
-use crate::worker::probation::{BlockedLoopCulprit, ChildExitTrigger};
+use crate::worker::probation::{AttemptStuck, BlockedLoopCulprit, ChildExitTrigger};
 
 mod drain;
 pub(super) mod in_process;
@@ -1054,7 +1055,7 @@ async fn send_run(pool: &SharedPoolShared, generation: &mut Generation, queued: 
     generation.runs.add(SeatRun {
         run,
         work,
-        sent_at,
+        clock: BodyClock::From(sent_at),
         report: RunStopReport::NotReported,
         attached: RunHold {
             answer,
@@ -1641,6 +1642,7 @@ async fn on_frame(
             on_stop_report(generation, &StopReportFrame::LeftoverStuck(stuck))
         }
         ChildFrame::EndProgress(progress) => on_end_progress(generation, &progress),
+        ChildFrame::HostSeat(seat) => on_host_seat(generation, &seat),
         ChildFrame::LoopBlocked(report) => {
             let blocked = generation
                 .runs
@@ -1816,6 +1818,21 @@ fn on_end_progress(
         work = progress.work.get(),
         "the end path of a task reported its work",
     );
+    Ok(())
+}
+
+/// Record how the start of the seat of a run stands, and move its first
+/// backstop.
+fn on_host_seat(generation: &mut Generation, seat: &HostSeatFrame) -> Result<(), BadFrame> {
+    let AttemptOccupant::Shared { dispatch, task_id } = seat.occupant else {
+        return Err(BadFrame::WrongKind("host_seat of an isolated run"));
+    };
+    let run = RunRef { dispatch, task_id };
+    let rearm = generation
+        .runs
+        .note_host_seat(run, seat.report, Instant::now())
+        .map_err(BadFrame::OutOfTurn)?;
+    rearm_first_backstop(generation, run, rearm);
     Ok(())
 }
 
@@ -2315,9 +2332,35 @@ fn slot_occupant<P>(seat: &SeatRun<P>, loss: &SharedLoss) -> SlotOccupant {
     };
     SlotOccupant {
         task_run_id: seat.run.task_id,
-        is_stuck: seat.report.out_of_time(loss.kind) || loss.backstop() == Some(seat.run),
+        stuck: stuck_at_loss(seat, loss),
         is_stop_requested,
         own_timeout_passed,
+    }
+}
+
+/// Whether the run `seat` was stuck when its child was lost by `loss`: it was
+/// out of time, or its backstop killed the frozen child. A run whose end path
+/// the child had reported was stuck after the return of its body. Pure.
+fn stuck_at_loss<P>(seat: &SeatRun<P>, loss: &SharedLoss) -> AttemptStuck {
+    if seat.report.out_of_time(loss.kind) {
+        return AttemptStuck::InBody;
+    }
+    if loss.backstop() != Some(seat.run) {
+        return AttemptStuck::NotStuck;
+    }
+    match &seat.report {
+        RunStopReport::EndPathReported { .. } => AttemptStuck::AfterReturn,
+        RunStopReport::NotReported
+        | RunStopReport::DeadlineReported
+        | RunStopReport::SecondCancelReported
+        | RunStopReport::StuckReported
+        | RunStopReport::LeftoverCancelReported { .. }
+        | RunStopReport::LeftoverStuckReported { .. }
+        | RunStopReport::CancelRequested { .. }
+        | RunStopReport::CancelReported { .. }
+        | RunStopReport::CancelSecondReported { .. }
+        | RunStopReport::CancelStuckReported { .. }
+        | RunStopReport::CancelDeadlineReported { .. } => AttemptStuck::InBody,
     }
 }
 

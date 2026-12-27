@@ -76,7 +76,7 @@ function endedRun(found: unknown, subject: string): H.TaskRunId {
     throw new Error(`${subject}: step has no run`);
   }
 
-  return facts.run.run as H.TaskRunId;
+  return facts.run.runId as H.TaskRunId;
 }
 
 /** Start a greedy run and wait until it is quarantined SEGMENT_FULL, with its fifth recorded value as its last step. */
@@ -227,7 +227,7 @@ describe("DUR-05 a meter rolls into a new segment on version 2 through a kill an
           const beforeRoll = await invariants.history(app, run);
 
           assert.ok(
-            beforeRoll.length > 0 && beforeRoll.every((entry) => invariants.isSameId(entry.event.run, runIdBeforeRoll)),
+            beforeRoll.length > 0 && beforeRoll.every((entry) => invariants.isSameId(entry.event.runId, runIdBeforeRoll)),
             JSON.stringify(beforeRoll),
           );
           assert.equal(
@@ -276,7 +276,7 @@ describe("DUR-05 a meter rolls into a new segment on version 2 through a kill an
           const events = await invariants.history(app, run);
 
           assert.ok(
-            events.length > 0 && events.every((entry) => invariants.isSameId(entry.event.run, run.id)),
+            events.length > 0 && events.every((entry) => invariants.isSameId(entry.event.runId, run.id)),
             JSON.stringify(events),
           );
           assert.equal(invariants.eventsOf(events, "WORKFLOW_RUN_STARTED_EVENT").length, 1, JSON.stringify(events));

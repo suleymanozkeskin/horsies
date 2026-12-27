@@ -340,8 +340,8 @@ function runMadeBy(step: H.StepFacts): H.TaskRunId | H.WorkflowRunId | undefined
     case "READY":
     case "STARTED":
     case "ENDED":
-      return step.run.kind === "RUN" ? step.run.run : undefined;
-    case "RELEASED":
+      return step.run.kind === "RUN" ? step.run.runId : undefined;
+    case "KEPT_RUNNING":
       return step.child;
     case "SKIPPED":
       return undefined;

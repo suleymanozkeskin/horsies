@@ -21,8 +21,8 @@ use super::scripted::{
     timeout_micros, until, Shown, TestDir, SPAWNER_STOP_WAIT, STATE_WAIT,
 };
 use super::seat_runs::{
-    CancelSend, ChildService, CloseCulprit, CloseReason, LossSight, RunStopReport, RunStopSent,
-    RunWork, SeatRun, SeatRuns, SharedChildKind,
+    BodyClock, CancelSend, ChildService, CloseCulprit, CloseReason, LossSight, RunStopReport,
+    RunStopSent, RunWork, SeatRun, SeatRuns, SharedChildKind,
 };
 use super::*;
 use crate::events::{AttemptStart, LostClaimEnd};
@@ -239,7 +239,7 @@ fn seat(work: RunWork, report: RunStopReport) -> SeatRun<()> {
     SeatRun {
         run: run_ref(&task(1, ExecutionMode::SharedAsync), 1),
         work,
-        sent_at: tokio::time::Instant::now(),
+        clock: BodyClock::From(tokio::time::Instant::now()),
         report,
         attached: (),
     }

@@ -84,7 +84,8 @@ class Database:
 
 @final
 class RelayWake:
-    """How a worker learns that an app database's outbox has new rows. Required; there is no fallback.
+    """How a worker learns that an app database's outbox has new rows. Required.
+    A relay that listens polls until its LISTEN works, when the database does not answer.
     `listen_on_database_url()`: LISTEN through the app database `url` (a worker refuses to start when `url` goes through a
     transaction pooler, where LISTEN does not work). `listen_on_session_url(url)`: LISTEN through a session-mode URL of the
     same database (never logged). `poll(every)`: no LISTEN; read the outbox every `every` (at least 100 ms, which keeps a
@@ -417,6 +418,7 @@ class CheckProblemCode(StrEnum):
     GRAPH_BUILDER_REMOVED_WITH_UNBUILT_RUNS = "GRAPH_BUILDER_REMOVED_WITH_UNBUILT_RUNS"
     APP_DATABASE_IS_HORSIES_DATABASE = "APP_DATABASE_IS_HORSIES_DATABASE"
     APP_DATABASE_UNREADABLE = "APP_DATABASE_UNREADABLE"
+    APP_DATABASE_RELAY_WITHOUT_LISTEN = "APP_DATABASE_RELAY_WITHOUT_LISTEN"
     SERVER_CONNECTION_LIMIT_UNREADABLE = "SERVER_CONNECTION_LIMIT_UNREADABLE"
     BODY_SOURCE_NOT_AVAILABLE = "BODY_SOURCE_NOT_AVAILABLE"
     BODY_SCAN_BOUND_REACHED = "BODY_SCAN_BOUND_REACHED"
@@ -594,6 +596,13 @@ class StatementRefusalCode(StrEnum):
     TRANSACTION_ABORTED = "TRANSACTION_ABORTED"
     """An earlier statement of the transaction failed, or an earlier call in it was refused, so the transaction can only
     roll back. The statement did not run."""
+    STEP_TIMEOUT_PASSED = "STEP_TIMEOUT_PASSED"
+    """The `timeout` of the step passed before the statement. It did not run, and the attempt ends with `TASK_TIMEOUT`."""
+    WAKE_UP_STOPPED = "WAKE_UP_STOPPED"
+    """The wake-up that runs the step passed its time limit, or its worker stopped it. The statement did not run. The next
+    wake-up runs the body again, and this uses no attempt."""
+    WORKFLOW_RUN_ENDING = "WORKFLOW_RUN_ENDING"
+    """The run ends with its running steps (a cancel, a fail or its deadline). The statement did not run."""
     ANSWER_TOO_LARGE = "ANSWER_TOO_LARGE"
     """The statement ran and answered more than 10,000 rows."""
     COLUMN_TYPE_NOT_SUPPORTED = "COLUMN_TYPE_NOT_SUPPORTED"
@@ -614,7 +623,7 @@ class StatementRefusedByDatabase:
 
 @final
 class StatementConnectionLost:
-    """The connection of the step was lost, or the statement was not sent on it. Nothing of the transaction of the step
+    """The connection of the step was lost. Nothing of the transaction of the step
     commits, whatever the body does next. The step is not recorded and uses no attempt of its retry policy: the next
     wake-up runs its body again."""
     __match_args__ = ()

@@ -507,7 +507,7 @@ async fn scenario(mode: Mode) {
             &app,
             order_run,
             &Origin::SentByRun {
-                run: RunId::Workflow(root.id().clone()),
+                run_id: RunId::Workflow(root.id().clone()),
                 step: Some(step_number),
             },
         )
@@ -516,7 +516,7 @@ async fn scenario(mode: Mode) {
             &app,
             &child_graphs[&order.order_id],
             &Origin::SentByRun {
-                run: RunId::Workflow(order_run.id().clone()),
+                run_id: RunId::Workflow(order_run.id().clone()),
                 step: Some(2),
             },
         )

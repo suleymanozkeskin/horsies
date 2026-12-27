@@ -73,6 +73,7 @@ from horsies._reasons import (
     RetryCondition,
     RunAlreadyEnded,
     RunDroppedByRetention,
+    RunDroppedOutsideRetention,
     RunLimitFull,
     RunNotFound,
     RunNotFoundMayStillCommit,
@@ -197,6 +198,7 @@ type _NoPayloadBuilder = Callable[[ReasonSubject, str], Reason]
 _NO_PAYLOAD_CLASSES: Final[dict[str, _NoPayloadBuilder]] = {
     'RunNotFound': lambda s, d: RunNotFound(subject=s, detail=d),
     'RunDroppedByRetention': lambda s, d: RunDroppedByRetention(subject=s, detail=d),
+    'RunDroppedOutsideRetention': lambda s, d: RunDroppedOutsideRetention(subject=s, detail=d),
     'SignalRefusedWorkflowRunEnding': lambda s, d: SignalRefusedWorkflowRunEnding(subject=s, detail=d),
     'ScheduleWasRemoved': lambda s, d: ScheduleWasRemoved(subject=s, detail=d),
     'RepeatRefusedFirstCallNotCommitted': lambda s, d: RepeatRefusedFirstCallNotCommitted(subject=s, detail=d),
@@ -359,7 +361,7 @@ def _decode_payload_refusal_part2(
         case 'VersionMoveDropsBufferedSignal':
             return VersionMoveDropsBufferedSignal(signal=_req_str(payload['signal']), subject=subject, detail=detail)
         case 'FireTimeTakenByAnotherRun':
-            return FireTimeTakenByAnotherRun(run=_parse_run_id(payload['run']), subject=subject, detail=detail)
+            return FireTimeTakenByAnotherRun(run_id=_parse_run_id(payload['run']), subject=subject, detail=detail)
         case 'BatchItemRefused':
             return _parse_batch_item_refusal(_req_int(payload['item']), payload['cause'], subject, detail)
         case 'BatchItemKeyConflict':
@@ -384,7 +386,7 @@ def _decode_payload_refusal_part2(
         case 'WorkerAlreadyDeclaredDead':
             return WorkerAlreadyDeclaredDead(dead_at=_parse_micros_dt(payload['dead_at']), subject=subject, detail=detail)
         case 'KeyRunEnding':
-            return KeyRunEnding(run=_parse_wf_id(payload['run']), subject=subject, detail=detail)
+            return KeyRunEnding(run_id=_parse_wf_id(payload['run']), subject=subject, detail=detail)
         case 'KeyRunEndedInsideWindow':
             return KeyRunEndedInsideWindow(
                 ended_run=_parse_wf_id(payload['ended_run']),

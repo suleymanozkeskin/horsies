@@ -1079,3 +1079,246 @@ async fn task_runs_of(fx: &DurableFixture, run: Uuid) -> i64 {
         .expect("count the task runs")
         .get(0)
 }
+
+/// Sends a waiting `work.echo` task run, advances the database clock by 2 days,
+/// drops its earlier `horsies_task_run_ends` leaf, and runs a maintenance pass
+/// (which covers today and ahead, not the earlier window).
+async fn send_waiting_echo_with_dropped_earlier_ends_leaf(fx: &DurableFixture) -> TaskRunLocation {
+    use crate::broker::core_rows::StatementLog;
+    use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
+    use crate::broker::partition_maintenance::ensure_partition_coverage;
+    use crate::core::history::commands::CoverageOptions;
+    use crate::core::history::ddl::runtime_names::period_leaf_name;
+    use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+    use crate::core::history::periods::uuid_utc_date;
+
+    let item = TaskSendItem::new("work.echo", fx.task_rc_id, b"{}".to_vec());
+    let prepared = prepare_task_send(&item, &PrepareSendConfig::default()).expect("prepared");
+    let task_run_id = match send_task(
+        &fx.pool,
+        StatementLog::Off,
+        NoticeDrain::LeaveInOutbox,
+        &prepared,
+        SendMode::Fresh,
+    )
+    .await
+    .expect("sent")
+    .item
+    {
+        SendItemOutcome::Sent { task_run_id, .. } => task_run_id,
+        other => panic!("expected Sent, got {other:?}"),
+    };
+    let lower_id: Uuid = fx
+        .db
+        .client()
+        .query_one(
+            "SELECT lower_id FROM horsies.horsies_partition_ranges \
+             WHERE retention_class_id = $1 AND lower_id <= $2 AND upper_id > $2",
+            &[&fx.task_rc_id, &task_run_id],
+        )
+        .await
+        .expect("find covering range")
+        .get(0);
+    let lower_date = uuid_utc_date(lower_id).expect("range lower date");
+    let ends_leaf =
+        period_leaf_name("horsies_task_run_ends", fx.task_rc_id, lower_date).expect("leaf name");
+
+    fx.db
+        .client()
+        .execute(
+            "SELECT horsies.horsies_test_clock_advance(interval '2 days')",
+            &[],
+        )
+        .await
+        .expect("advance test clock");
+    fx.db
+        .client()
+        .batch_execute(&format!("DROP TABLE horsies.{};", ends_leaf.as_str()))
+        .await
+        .expect("drop earlier end leaf");
+    let _report =
+        ensure_partition_coverage(&fx.pool, StatementLog::Off, &CoverageOptions::default())
+            .await
+            .expect("maintenance covers today and ahead");
+    TaskRunLocation {
+        task_run_id,
+        retention_class_id: fx.task_rc_id,
+    }
+}
+
+/// Cancelling a waiting task run whose `horsies_task_run_ends` leaf is lost in
+/// an earlier open window quarantines the calling durable workflow run with
+/// `STEP_START_DEPLOYMENT_PROBLEM` (`DATABASE_PARTITION_MISSING`) instead of
+/// deferring forever.
+#[tokio::test]
+async fn a_durable_cancel_of_a_task_run_with_an_uncovered_lost_end_leaf_quarantines_the_run() {
+    use crate::catalog::{DeployCode, WorkflowRunState};
+
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+    let target = send_waiting_echo_with_dropped_earlier_ends_leaf(&fx).await;
+
+    let body = move |ctx: DurableContextHandle| -> DurableBodyFuture {
+        Box::pin(async move {
+            let _cancelled = ctx
+                .cancel_task_run(
+                    target,
+                    CancelScope::StopIfRunning,
+                    "earlier-leaf-lost".to_owned(),
+                )
+                .await?;
+            Ok(DurableBodyResult::Completed(b"\"done\"".to_vec()))
+        })
+    };
+
+    let report = run_with(&fx, &app(), &body).await;
+    assert!(
+        matches!(
+            report.outcome,
+            DurableTurnOutcome::Quarantined {
+                reason: QuarantineReason::StepStartDeploymentProblem,
+                ..
+            }
+        ),
+        "{:?} with {}",
+        report.outcome,
+        fx.quarantine_text(run).await
+    );
+    assert_eq!(
+        fx.read_run_state_and_quarantine(run).await,
+        (
+            WorkflowRunState::Quarantined.to_db_code(),
+            Some(QuarantineReason::StepStartDeploymentProblem.to_db_code()),
+        )
+    );
+    let detail = fx.quarantine_text(run).await;
+    let stored: serde_json::Value = serde_json::from_str(&detail).expect("detail is JSON");
+    assert_eq!(
+        stored["reason"], "STEP_START_DEPLOYMENT_PROBLEM",
+        "{detail}"
+    );
+    assert_eq!(stored["step_seq"], 1, "{detail}");
+    assert_eq!(stored["call"], "CANCEL_TASK_RUN", "{detail}");
+    assert_eq!(
+        stored["deploy_code"],
+        DeployCode::DatabasePartitionMissing.as_str(),
+        "{detail}"
+    );
+}
+
+/// Sends a waiting `work.echo` task run in today's open window and drops its
+/// `horsies_task_run_ends` leaf while maintenance still covers that window.
+async fn send_waiting_echo_with_dropped_todays_ends_leaf(fx: &DurableFixture) -> TaskRunLocation {
+    use crate::broker::core_rows::StatementLog;
+    use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
+    use crate::core::history::ddl::runtime_names::period_leaf_name;
+    use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+    use crate::core::history::periods::uuid_utc_date;
+
+    let item = TaskSendItem::new("work.echo", fx.task_rc_id, b"{}".to_vec());
+    let prepared = prepare_task_send(&item, &PrepareSendConfig::default()).expect("prepared");
+    let task_run_id = match send_task(
+        &fx.pool,
+        StatementLog::Off,
+        NoticeDrain::LeaveInOutbox,
+        &prepared,
+        SendMode::Fresh,
+    )
+    .await
+    .expect("sent")
+    .item
+    {
+        SendItemOutcome::Sent { task_run_id, .. } => task_run_id,
+        other => panic!("expected Sent, got {other:?}"),
+    };
+    let lower_id: Uuid = fx
+        .db
+        .client()
+        .query_one(
+            "SELECT lower_id FROM horsies.horsies_partition_ranges \
+             WHERE retention_class_id = $1 AND lower_id <= $2 AND upper_id > $2",
+            &[&fx.task_rc_id, &task_run_id],
+        )
+        .await
+        .expect("find covering range")
+        .get(0);
+    let lower_date = uuid_utc_date(lower_id).expect("range lower date");
+    let ends_leaf =
+        period_leaf_name("horsies_task_run_ends", fx.task_rc_id, lower_date).expect("leaf name");
+    fx.db
+        .client()
+        .batch_execute(&format!("DROP TABLE horsies.{};", ends_leaf.as_str()))
+        .await
+        .expect("drop today end leaf");
+    TaskRunLocation {
+        task_run_id,
+        retention_class_id: fx.task_rc_id,
+    }
+}
+
+/// Cancelling a waiting task run whose `horsies_task_run_ends` leaf is missing
+/// in today's maintenance-covered window defers via
+/// `DeferredCallCause::TaskRunEndLeafMissing` (suspending with a due time, no
+/// quarantine) and succeeds once maintenance recreates the leaf.
+#[tokio::test]
+async fn a_durable_cancel_of_a_task_run_with_a_covered_missing_end_leaf_defers_and_succeeds_after_maintenance(
+) {
+    use crate::broker::core_rows::StatementLog;
+    use crate::broker::partition_maintenance::ensure_partition_coverage;
+    use crate::core::history::commands::CoverageOptions;
+    use crate::workflow_engine::durable::recorded_calls::RecordedTaskRunCancel;
+
+    let fx = DurableFixture::new().await;
+    let _run = fx.start_parent(b"{}").await;
+    let target = send_waiting_echo_with_dropped_todays_ends_leaf(&fx).await;
+
+    let body = move |ctx: DurableContextHandle| -> DurableBodyFuture {
+        Box::pin(async move {
+            let cancelled = ctx
+                .cancel_task_run(
+                    target,
+                    CancelScope::StopIfRunning,
+                    "covered-leaf-missing".to_owned(),
+                )
+                .await?;
+            assert!(
+                matches!(cancelled, RecordedTaskRunCancel::Applied { .. }),
+                "expected Applied after maintenance, got {cancelled:?}"
+            );
+            Ok(DurableBodyResult::Completed(b"\"done\"".to_vec()))
+        })
+    };
+
+    let deferred = run_with(&fx, &app(), &body).await;
+    assert!(
+        matches!(
+            deferred.outcome,
+            DurableTurnOutcome::Suspend {
+                steps_recorded: 0,
+                next_due_at: Some(_),
+            }
+        ),
+        "covered missing end leaf must defer with due time: {:?}",
+        deferred.outcome
+    );
+
+    let _report =
+        ensure_partition_coverage(&fx.pool, StatementLog::Off, &CoverageOptions::default())
+            .await
+            .expect("maintenance recreates today end leaf");
+    fx.db
+        .client()
+        .execute(
+            "SELECT horsies.horsies_test_clock_advance(interval '60 seconds')",
+            &[],
+        )
+        .await
+        .expect("advance clock past defer delay");
+
+    let completed = run_with(&fx, &app(), &body).await;
+    assert!(
+        matches!(completed.outcome, DurableTurnOutcome::Completed { .. }),
+        "expected Completed after maintenance, got {:?}",
+        completed.outcome
+    );
+}

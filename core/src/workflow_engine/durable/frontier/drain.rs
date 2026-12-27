@@ -32,7 +32,7 @@
     clippy::unused_result_ok
 )]
 
-use super::deferred_call::yield_at_once;
+use super::deferred_call::{suspend_to_call_again, yield_at_once};
 use super::task_stops::{
     BegunAttempts, StartedTaskStep, StopBound, StopRest, TaskStop, TaskStopper,
 };
@@ -74,6 +74,9 @@ enum DrainRest {
     Nothing,
     /// Open steps that it had no room for.
     Steps,
+    /// A task run's end leaf is not made yet: maintenance creates it and the
+    /// run tries again after a delay.
+    WaitForLeaf,
 }
 
 /// A run after one drain transaction, as its locked row shows it.
@@ -163,8 +166,12 @@ async fn leave_drained_run(
     steps_recorded: i32,
     notice_pump: Option<&Arc<OpenPools>>,
 ) -> Result<DurableTurnOutcome, BrokerError> {
-    if drained.rest == DrainRest::Steps {
-        return yield_at_once(pool, log, begun, steps_recorded).await;
+    match drained.rest {
+        DrainRest::Steps => return yield_at_once(pool, log, begun, steps_recorded).await,
+        DrainRest::WaitForLeaf => {
+            return suspend_to_call_again(pool, log, begun, steps_recorded).await;
+        }
+        DrainRest::Nothing => {}
     }
     if drained.open_steps <= 0 {
         // The run went through its ending, whose event names the cause: the
@@ -233,7 +240,7 @@ async fn drain_in(
     let _locked = query_in(tx, log, &lock, deadline).await?;
     let (at, _limit) = read_clock_and_stored_value_limit_in(tx, log, deadline).await?;
     let drain = drain_locked_run_in(tx, wake_up, run, at, steps);
-    Ok(DrainLock::Drained(Box::pin(drain).await?))
+    Box::pin(drain).await
 }
 
 /// Ends the open steps of `run`, which the caller locked and read in its ending `at`, as
@@ -246,7 +253,7 @@ async fn drain_locked_run_in(
     mut run: DurableRunRow,
     at: DateTime<Utc>,
     steps: &[RecordedStepRow],
-) -> Result<DrainedRun, BrokerError> {
+) -> Result<DrainLock, BrokerError> {
     let (log, deadline) = (wake_up.log, wake_up.deadline);
     let location = wake_up.run();
     let steps_leaf = &wake_up.leaves.steps_leaf;
@@ -279,7 +286,10 @@ async fn drain_locked_run_in(
         room: &mut room,
         hooks: &hooks,
     };
-    let stopped = Box::pin(stop.stop_in(tx, &open.tasks, &hook_keys, bound)).await?;
+    let stopped = match Box::pin(stop.stop_in(tx, &open.tasks, &hook_keys, bound)).await? {
+        LeafAnswer::Answered(stopped) => stopped,
+        LeafAnswer::LeafGone => return Ok(DrainLock::RunAbsent),
+    };
     let parent = wake_up.leaves.parent_run(wake_up.begun);
     let going_on: Vec<Uuid> = open
         .released_children
@@ -297,14 +307,14 @@ async fn drain_locked_run_in(
     write_drained_counters_in(tx, wake_up, &run).await?;
     let start_hooks = hooks.start_for_ended_in(tx, log, &ended, at, deadline);
     let _hook_reports = Box::pin(start_hooks).await?;
-    Ok(DrainedRun {
+    Ok(DrainLock::Drained(DrainedRun {
         rest,
         open_steps: run.open_steps,
         ending,
         result_or_error: run.result_or_error,
         cascades: open.commands_of_children(rest, ending.task_policy(), &held),
         owes_notices: stopped.owes_notices || !open.between_attempts.is_empty(),
-    })
+    }))
 }
 
 /// The open steps of a run in its ending, by what the drain does with them; each
@@ -402,7 +412,7 @@ impl OpenSteps {
             cascades.send(*child, ChildCommand::Resume);
         }
         match rest {
-            DrainRest::Steps => {}
+            DrainRest::Steps | DrainRest::WaitForLeaf => {}
             DrainRest::Nothing => {
                 for child in &self.cancelled_children {
                     cascades.send(*child, ChildCommand::Cancel(policy));
@@ -412,7 +422,7 @@ impl OpenSteps {
         cascades
     }
 
-    /// Keeps the released children and then the steps between two attempts that the slice
+    /// Keeps the kept children and then the steps between two attempts that the slice
     /// has `room` for, and answers whether the drain leaves a step. It keeps none of them
     /// when steps before them stay (`before`: the stop of the task steps left some, or a
     /// child waits for its resume): the steps get their end places in one order, however
@@ -423,7 +433,7 @@ impl OpenSteps {
         room: &mut PhaseRoom,
         hooks: &StepHookPlan,
     ) -> DrainRest {
-        // A released child has the event of its step and the one that names the child.
+        // A kept child has the event of its step and the one that names the child.
         let children = self.released_children.iter().map(|(step_seq, _child)| {
             SlicePiece::in_set_statements(2 + hooks.hook_count_of(*step_seq))
         });
@@ -432,7 +442,7 @@ impl OpenSteps {
             .iter()
             .map(|step| SlicePiece::with_statements(hooks.hook_count_of(step.step_seq)));
         let kept = match before {
-            StopRest::Steps => 0,
+            StopRest::Steps | StopRest::LeafNotMade { .. } => 0,
             StopRest::Nothing => children
                 .chain(steps)
                 .take_while(|piece| room.take(*piece))
@@ -445,6 +455,7 @@ impl OpenSteps {
         match (before, kept == children + steps) {
             (StopRest::Nothing, true) => DrainRest::Nothing,
             (StopRest::Steps, _) | (StopRest::Nothing, false) => DrainRest::Steps,
+            (StopRest::LeafNotMade { .. }, _) => DrainRest::WaitForLeaf,
         }
     }
 }
@@ -485,7 +496,7 @@ async fn end_steps_in(
             step_seq: *step_seq,
             kind: DurableStepKind::ChildWorkflow,
             task_run_id: None,
-            state: DurableStepState::Released,
+            state: DurableStepState::KeptRunning,
             ended_rank: run.count_step_end(),
         });
     }

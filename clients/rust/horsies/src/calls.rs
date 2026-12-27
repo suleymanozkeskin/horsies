@@ -1177,7 +1177,7 @@ pub(crate) fn signal_result<W: WorkflowRef, R: Send + 'static, K: SignalRepair, 
         Ok(answer) => SignalFacts::Signaled(signaled_of(answer)),
         Err(Split::Reason(reason)) => SignalFacts::NotSignaled(reason),
         Err(Split::Lost { reply, .. }) => SignalFacts::Lost {
-            run: run.id().clone(),
+            run_id: run.id().clone(),
             reply,
         },
         Err(Split::LostSameCall) => {
@@ -1196,9 +1196,7 @@ pub(crate) fn signal_or_start_result<S: StartCall, R, K: SignalRepair, N>(
         Ok(answer) => signal_or_start_of(|id| call.run_of(id), answer),
         Err(split) => match split {
             Split::Reason(reason) => SignalOrStartOutcome::NotSignaledOrStarted(reason),
-            Split::KeyConflict(existing) => SignalOrStartOutcome::KeyConflict(KeyConflict {
-                run: call.run_of(workflow_id_of("signal_or_start", &existing)),
-            }),
+            Split::KeyConflict(_) => unexpected_split("signal_or_start", "a key conflict"),
             Split::Lost { reply, run_ids } => {
                 SignalOrStartOutcome::MaybeSignaledOrStarted(MaybeSignaledOrStarted {
                     run: call.run_of(workflow_id_of(
@@ -1471,7 +1469,7 @@ pub(crate) async fn repeat_signaled<R: Send + 'static, N: FromAnyRefusal>(
         Err(refusal) => match repeat_refusal::<N>("repeat", refusal) {
             Ok(reason) => SignalOutcome::NotSignaled(reason),
             Err(reason) => SignalOutcome::MaybeSignaled(MaybeSignaled {
-                run: maybe.run,
+                run_id: maybe.run_id,
                 reason,
                 reply: std::marker::PhantomData,
             }),
@@ -1506,9 +1504,7 @@ async fn repeat_signaled_or_started<W: WorkflowRef, R: Send + 'static, N: FromAn
         Err(refusal) => refusal,
     };
     match any_refusal(refusal).form() {
-        RefusalForm::KeyConflict { existing } => SignalOrStartOutcome::KeyConflict(KeyConflict {
-            run: maybe.run.with_run(&existing),
-        }),
+        RefusalForm::KeyConflict { .. } => unexpected_split("repeat", "a key conflict"),
         other @ (RefusalForm::LostReplyRepeatable { .. }
         | RefusalForm::LostReplySameCall(_)
         | RefusalForm::LostReplyReadsTheState(_)
@@ -1814,7 +1810,7 @@ impl<R: Send + 'static, N: FromAnyRefusal> RepeatOps<KeyedSignalOutcome<R, N, Ma
                 }
                 Err(KeyedRepeatRefused::Maybe(reason)) => {
                     KeyedSignalOutcome::MaybeKeyedSignaled(MaybeKeyedSignaled {
-                        run: self.run,
+                        run_id: self.run_id,
                         reason,
                         reply: std::marker::PhantomData,
                     })

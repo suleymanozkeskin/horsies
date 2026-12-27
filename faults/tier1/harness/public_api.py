@@ -186,6 +186,7 @@ def _is_absent(reason: object) -> bool:
         (
             horsies.RunNotFound,
             horsies.RunDroppedByRetention,
+            horsies.RunDroppedOutsideRetention,
             horsies.RunNotFoundMayStillCommit,
         ),
     )
@@ -453,8 +454,8 @@ def _detail_from_facts(
     workflow_id: str | None = None
     workflow_node_index: int | None = None
     origin = state.origin
-    if isinstance(origin, horsies.SentByRun) and isinstance(origin.run, WorkflowRunId):
-        workflow_id = db_uuid_of(origin.run)
+    if isinstance(origin, horsies.SentByRun) and isinstance(origin.run_id, WorkflowRunId):
+        workflow_id = db_uuid_of(origin.run_id)
         if isinstance(origin.step, int) and origin.step >= 1:
             workflow_node_index = origin.step - 1
     return TaskDetail(
@@ -588,15 +589,15 @@ def _node_status_of(step: object) -> str:
             return 'EXPIRED' if end is horsies.RunEndKind.DEADLINE_PASSED else end.value
         case horsies.StepSkipped():
             return 'SKIPPED'
-        case horsies.StepReleased():
-            return 'RELEASED'
+        case horsies.StepKeptRunning():
+            return 'KEPT_RUNNING'
     raise HorsiesReadDefect(f'unknown step fact {step!r}')
 
 
 def _node_run_id_of(step: object) -> str | None:
     run = getattr(step, 'run', None)
     if isinstance(run, horsies.StepHasRun):
-        return db_uuid_of(run.run)
+        return db_uuid_of(run.run_id)
     return None
 
 
@@ -800,7 +801,7 @@ async def _task_summaries_of(app: AsyncHorsies, run_filter: horsies.RunFilter, *
                 if isinstance(item, horsies.TaskRunSummary):
                     collected.append(
                         TaskSummary(
-                            task_id=db_uuid_of(item.run),
+                            task_id=db_uuid_of(item.run_id),
                             task_name=item.name,
                             status=_task_status_text(item.state),
                         ),

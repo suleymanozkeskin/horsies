@@ -16,17 +16,18 @@ use std::time::Duration;
 
 use uuid::Uuid;
 
-use super::step_attempt_tests::{give_back, long_wake_up, turn, turn_of};
+use super::step_attempt_tests::{give_back, long_wake_up, turn, turn_of, WAKE_UP_LIMIT};
 use super::step_run_read_tests::wait_once;
 use super::tests::{flaky_retry_options, DurableFixture};
 use super::*;
 use crate::broker::task_waits::TaskWaitOutcome;
 use crate::catalog::{BuiltInCode, TaskRunStateCode};
 use crate::core::value_codec::{CodecContext, ValueCodec};
+use crate::test_support::pass_time;
 use crate::worker::executor::child_host::run_cancel_signal;
 
-/// The time limit of a wake-up that passes in the body of its step.
-const SHORT_WAKE_UP: Duration = Duration::from_millis(200);
+/// How long an inline body runs after a worker stop before returning its result.
+const AFTER_STOP_WORK: Duration = Duration::from_millis(200);
 
 /// Runs the next wake-up of the parent run, whose function runs one inline step
 /// of `config` with the body `body` and returns its end: `"done"` or the error code.
@@ -52,7 +53,7 @@ where
                     format!("\"{error_code}\"").into_bytes()
                 }
                 other @ (DurableStepOutcome::Cancelled { .. }
-                | DurableStepOutcome::Released { .. }) => panic!("the step ended {other:?}"),
+                | DurableStepOutcome::KeptRunning { .. }) => panic!("the step ended {other:?}"),
             };
             Ok(DurableBodyResult::Completed(ended))
         })
@@ -71,13 +72,14 @@ struct Attempts {
 }
 
 async fn attempts_of(fx: &DurableFixture, run: Uuid) -> Attempts {
-    let row = fx
+    let rows = fx
         .db
         .client()
-        .query_one(
+        .query(
             "SELECT e.task_run_id IS NOT NULL, c.code, e.final_attempt, \
                     (SELECT count(*) FROM horsies.horsies_task_run_superseded_attempts a \
-                     WHERE a.task_run_id = r.id) \
+                     WHERE a.task_run_id = r.id), \
+                    r.id \
              FROM horsies.horsies_task_runs r \
              LEFT JOIN horsies.horsies_task_run_ends e ON e.task_run_id = r.id \
              LEFT JOIN horsies.horsies_error_codes c ON c.error_code_id = e.error_code_id \
@@ -86,6 +88,13 @@ async fn attempts_of(fx: &DurableFixture, run: Uuid) -> Attempts {
         )
         .await
         .expect("read the attempts of the step");
+    let [row] = rows.as_slice() else {
+        let ids: Vec<Uuid> = rows.iter().map(|row| row.get(4)).collect();
+        panic!(
+            "the step of workflow run {run} has {} task runs in place of one: {ids:?}",
+            rows.len()
+        );
+    };
     let has_end: bool = row.get(0);
     Attempts {
         end: has_end.then(|| (row.get(1), row.get(2))),
@@ -119,12 +128,12 @@ async fn a_stopped_inline_step_retries_only_the_codes_of_its_policy() {
     };
     for (named, expected) in [("FLAKY", ends), (stop_code, retried)] {
         let fx = DurableFixture::new().await;
-        let options = DurableRunOptions {
-            wake_up_time_limit: SHORT_WAKE_UP,
-            ..DurableRunOptions::for_test_url(fx.db.url())
-        };
+        let options = long_wake_up(&fx);
         let run = fx.start_parent(b"{}").await;
-        let body = || std::future::pending::<Result<Vec<u8>, InlineStepBodyError>>();
+        let body = || async {
+            pass_time(WAKE_UP_LIMIT).await;
+            std::future::pending::<Result<Vec<u8>, InlineStepBodyError>>().await
+        };
         let stopped = inline_turn(&fx, &options, retries(named), body).await;
         assert!(
             matches!(stopped, DurableTurnOutcome::WakeUpTimeLimit { .. }),
@@ -199,7 +208,7 @@ async fn an_inline_body_that_goes_on_after_a_worker_stop_ends_its_step() {
         async {
             let signal = run_cancel_signal().expect("the body runs in its attempt");
             signal.cancelled().await;
-            tokio::time::sleep(SHORT_WAKE_UP).await;
+            tokio::time::sleep(AFTER_STOP_WORK).await;
             Ok(b"\"done\"".to_vec())
         }
     };

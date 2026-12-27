@@ -21,13 +21,27 @@ import {
   UTF8_ENCODER,
   workflowRunIdToUuid,
 } from "./ids.ts";
-import { IntegralFloat, MAX_STORED_JSON_DEPTH, defineKeyOrder, defineMember, keysInTextOrder, parseJsonText, parseJsonTextInPieces, writeJsonTextInPieces } from "./json_text.ts";
-import { STORED_VALUE_MAXIMUM } from "../_catalog/defaults.ts";
+import {
+  IntegralFloat,
+  MAX_STORED_INTEGER_DIGITS,
+  MAX_STORED_JSON_DEPTH,
+  defineKeyOrder,
+  defineMember,
+  isEngineKey,
+  keysInTextOrder,
+  parseJsonText,
+  parseJsonTextInPieces,
+  scalarTextWithin,
+  utf8Length,
+  writeJsonTextInPieces,
+} from "./json_text.ts";
+import { MAX_VALUE_JSON_DEPTH, STORED_VALUE_MAXIMUM } from "../_catalog/defaults.ts";
 import type { JsonParse, WireValue } from "./json_text.ts";
 import { WalkWork, atOnce } from "./pieces.ts";
 import type { Pieces } from "./pieces.ts";
 import { isAnyReasonCode } from "./reason_codes.ts";
 import { HorsiesDefect } from "./results.ts";
+import { RecordUnion, Recursion, isOptionalSchema, requireRecordMember } from "./schema_nodes.ts";
 import { hasLoneSurrogate } from "./text_utf8.ts";
 import { brand } from "./types.ts";
 import { base64Text, instantText, isDecimalText, isInstant, isPlainDate, isPlainDateTime, isPlainTime, plainDateText, plainDateTimeText, plainTimeText, readBase64, readInstant, readPlainDate, readPlainDateTime, readPlainTime, readUuid } from "./value_kinds.ts";
@@ -54,7 +68,7 @@ import type {
   CodecRoot,
   DatabaseStepTaskDefinition,
   DeadlineCause,
-  ChildStepReleased,
+  ChildStepKeptRunning,
   DeadlinePassed,
   EndJoinNotMet,
   EncodedError,
@@ -65,6 +79,7 @@ import type {
   SignalDefinition,
   RunEndHookInput,
   Schema,
+  SchemaValue,
   Signature,
   StepEndHookInput,
   TaskDefinition,
@@ -104,8 +119,15 @@ export type SchemaKind =
   | { readonly tag: "array"; readonly item: SchemaInternal<unknown> }
   | { readonly tag: "optional"; readonly inner: SchemaInternal<unknown> }
   | { readonly tag: "enum"; readonly values: readonly string[] }
-  | { readonly tag: "object"; readonly fields: Readonly<Record<string, SchemaInternal<unknown>>> }
-  | { readonly tag: "union"; readonly variants: readonly SchemaInternal<unknown>[] }
+  | {
+      readonly tag: "object";
+      readonly fields: Readonly<Record<string, SchemaInternal<unknown>>>;
+      /** `fields` as the walk of an encode writes them, in their order. */
+      readonly members: readonly ObjectMember[];
+    }
+  /** A union of records: each member is an object, or a recursive schema of one. */
+  | { readonly tag: "union"; readonly union: RecordUnion }
+  | { readonly tag: "recursive"; readonly recursion: Recursion }
   | {
       readonly tag: "nodeOutcome";
       readonly outputSchema: SchemaInternal<unknown>;
@@ -137,18 +159,9 @@ function makeSchema<T>(kind: SchemaKind): Schema<T> {
   return Object.freeze(schema);
 }
 
-/** A closed union of schemas for record shapes that no other schema kind covers: the value must fit one member. */
-export function unionSchema<T>(variants: readonly Schema<unknown>[]): Schema<T> {
-  if (variants.length === 0) {
-    throw new HorsiesDefect("unionSchema", "a union needs at least one member");
-  }
-
-  return makeSchema<T>({ tag: "union", variants: variants.map((variant) => asSchemaInternal(variant)) });
-}
-
 /** A text of the declared type of `schema` for a subject: the schema kinds and their fields. Pure. */
 export function schemaTypeText(schema: Schema<unknown>): string {
-  return schemaKindText(asSchemaInternal(schema)._kind, 0);
+  return schemaKindText(asSchemaInternal(schema)._kind, 0, new Set());
 }
 
 /** The text of a reply schema, or of an untyped reply (`EncodedValue`). Pure. */
@@ -164,7 +177,8 @@ export function replySchemaTypeText(schema: Schema<unknown> | undefined): string
  * changes only how long the text of a failure can get: no value is read or checked with it. */
 const TYPE_TEXT_DEPTH_MAXIMUM = 12;
 
-function schemaKindText(kind: SchemaKind, depth: number): string {
+/** `named`: the recursive schemas whose body the text already shows; such a schema is then written as its name. */
+function schemaKindText(kind: SchemaKind, depth: number, named: Set<Recursion>): string {
   if (depth >= TYPE_TEXT_DEPTH_MAXIMUM) {
     return "...";
   }
@@ -186,21 +200,33 @@ function schemaKindText(kind: SchemaKind, depth: number): string {
     case "none":
       return kind.tag;
     case "map":
-      return `map<${schemaKindText(kind.value._kind, depth + 1)}>`;
+      return `map<${schemaKindText(kind.value._kind, depth + 1, named)}>`;
     case "intEnum":
       return `intEnum(${kind.values.join("|")})`;
     case "enum":
       return `enum(${kind.values.join("|")})`;
     case "array":
-      return `array<${schemaKindText(kind.item._kind, depth + 1)}>`;
+      return `array<${schemaKindText(kind.item._kind, depth + 1, named)}>`;
     case "optional":
-      return `${schemaKindText(kind.inner._kind, depth + 1)} | null`;
+      return `${schemaKindText(kind.inner._kind, depth + 1, named)} | null`;
     case "union":
-      return kind.variants.map((variant) => schemaKindText(variant._kind, depth + 1)).join(" | ");
+      return kind.union.members.map((member) => schemaKindText(member._kind, depth + 1, named)).join(" | ");
+    case "recursive": {
+      const { recursion } = kind;
+
+      if (named.has(recursion)) {
+        return recursion.name;
+      }
+
+      named.add(recursion);
+
+      return `${recursion.name} = ${schemaKindText(recursion.body._kind, depth + 1, named)}`;
+    }
+
     case "object":
       return `object {${Object.entries(kind.fields)
         .sort(([left], [right]) => left.localeCompare(right))
-        .map(([name, field]) => `${name}: ${schemaKindText(field._kind, depth + 1)}`)
+        .map(([name, field]) => `${name}: ${schemaKindText(field._kind, depth + 1, named)}`)
         .join(", ")}}`;
     case "nodeOutcome":
     case "runEndHookInput":
@@ -266,10 +292,6 @@ function notStorable<T = never>(path: string, expected: string): SchemaResult<T>
  * no pair. JSON can write one as an escape, but no reader takes that escape. */
 const WIRE_TEXT = "text that UTF-8 can encode (no lone surrogate)";
 
-function textToWire(value: string, path: string): SchemaResult<string> {
-  return hasLoneSurrogate(value) ? notStorable(path, WIRE_TEXT) : schemaOk(value);
-}
-
 /** The place of an entry of a mapping, or of a member that the schema does not name: its position, counted from 0 in the order
  * in which the mapping gives its entries. Its key is a part of the value, and the text of a refusal is stored: it holds no
  * part of the value, because the value codec of the app does not cover it. */
@@ -277,9 +299,9 @@ function entryPlace(path: string, position: number): string {
   return `${path}[entry ${String(position)}]`;
 }
 
-/** Refuses the member at `position` of an object, which `fields` do not name. */
-function memberNotNamed<T = never>(path: string, position: number, fields: Readonly<Record<string, unknown>>): SchemaResult<T> {
-  return doesNotFit(entryPlace(path, position), `no member: the schema names ${Object.keys(fields).join(", ") || "no members"}`);
+/** What the member of an object is expected to be, when `fields` do not name it. */
+function noMemberText(fields: Readonly<Record<string, unknown>>): string {
+  return `no member: the schema names ${Object.keys(fields).join(", ") || "no members"}`;
 }
 
 function memberMissing<T = never>(path: string, member: string): SchemaResult<T> {
@@ -315,107 +337,39 @@ function countedPart(work: WalkWork, part: unknown, name: string | undefined): S
 }
 
 /** The kinds of a schema whose value can hold others: the walk over one can pause. */
-type ContainerKind = Extract<SchemaKind, { readonly tag: "array" | "object" | "map" | "optional" | "union" | "json" }>;
+type ContainerKind = Extract<SchemaKind, { readonly tag: "array" | "object" | "map" | "optional" | "union" | "recursive" | "json" }>;
 
 function isContainer(kind: SchemaKind): kind is ContainerKind {
-  return kind.tag === "array" || kind.tag === "object" || kind.tag === "map" || kind.tag === "optional" || kind.tag === "union" || kind.tag === "json";
+  return kind.tag === "array" || kind.tag === "object" || kind.tag === "map" || kind.tag === "optional" || kind.tag === "union" || kind.tag === "recursive" || kind.tag === "json";
 }
+
+/** A written value above the depth bound of the core, which counts each object, array and map of the whole stored value as
+ * one level. The bound also ends the walk of a value with a cycle. */
+const TOO_DEEP = `a value of at most ${String(MAX_VALUE_JSON_DEPTH)} JSON levels`;
+
+/** The most levels of the data of a declared error: `ERROR_DATA_DEPTH_LIMIT` of the core (core/src/core/task/error.rs). The
+ * stored error object is one of the `MAX_VALUE_JSON_DEPTH` levels, and the core stores no deeper data. */
+const ERROR_DATA_DEPTH_LIMIT = MAX_VALUE_JSON_DEPTH - 1;
+
+/** The levels that the stored error object puts around the data of a declared error. */
+export const ERROR_DATA_LEVELS_AROUND: number =MAX_VALUE_JSON_DEPTH - ERROR_DATA_DEPTH_LIMIT;
+
+/** What an object key of a user value must not be: the engine writes these keys. */
+const NOT_AN_ENGINE_KEY = "object with no key that horsies reserves (__h_, __horsies_, __builtin_task_code__)";
+
+/** The first integer with more than `MAX_STORED_INTEGER_DIGITS` digits. */
+function firstIntegerTooLong(): bigint {
+  return 10n ** BigInt(MAX_STORED_INTEGER_DIGITS);
+}
+
+const FIRST_INTEGER_TOO_LONG: bigint = firstIntegerTooLong();
 
 /** The range of `h.int64()`: a signed 64-bit integer (the PostgreSQL `bigint`; the `i64` of the core). */
 export const INT64_MINIMUM: bigint = -(2n ** 63n);
 export const INT64_MAXIMUM: bigint = 2n ** 63n - 1n;
 
-/** What `h.json()` writes: finite numbers, texts that UTF-8 can encode, booleans, `null`, arrays and plain objects, with no
- * cycle. The walk is iterative (a deep value cannot overflow the stack); the depth bound is the core's. */
-function* checkJsonValue(root: unknown, rootPath: string, work: WalkWork): Pieces<SchemaResult<unknown>> {
-  type Step = { readonly value: unknown; readonly path: string; readonly leaving: boolean; readonly part: "ROOT" | { readonly name: string | undefined } };
-
-  const stack: Step[] = [{ value: root, path: rootPath, leaving: false, part: "ROOT" }];
-  const ancestors = new Set<object>();
-
-  for (let step = stack.pop(); step !== undefined; step = stack.pop()) {
-    const { value, path } = step;
-
-    if (step.leaving) {
-      // SAFETY: a leaving step is pushed only for an object that was added to `ancestors`.
-      ancestors.delete(value as object);
-      continue;
-    }
-
-    // The caller counts the root, as it does for a value of every other kind.
-    const above = step.part === "ROOT" ? undefined : countedPart(work, value, step.part.name);
-
-    if (above !== undefined) {
-      return above;
-    }
-
-    if (work.pausesAfterPart()) {
-      yield;
-      work.goesOn();
-    }
-
-    if (value === null || typeof value === "boolean" || typeof value === "bigint") {
-      continue;
-    }
-
-    if (typeof value === "string") {
-      if (hasLoneSurrogate(value)) {
-        return notStorable(path, WIRE_TEXT);
-      }
-
-      continue;
-    }
-
-    if (typeof value === "number") {
-      if (!Number.isFinite(value)) {
-        return notStorable(path, "finite number");
-      }
-
-      continue;
-    }
-
-    if (typeof value !== "object") {
-      return doesNotFit(path, "JSON value");
-    }
-
-    if (ancestors.has(value)) {
-      return doesNotFit(path, "JSON value without a cycle");
-    }
-
-    const prototype: unknown = Object.getPrototypeOf(value);
-
-    if (!Array.isArray(value) && prototype !== Object.prototype && prototype !== null) {
-      return doesNotFit(path, "plain object");
-    }
-
-    ancestors.add(value);
-    stack.push({ value, path, leaving: true, part: "ROOT" });
-
-    if (Array.isArray(value)) {
-      for (let idx = value.length - 1; idx >= 0; idx -= 1) {
-        stack.push({ value: value[idx], path: `${path}[${idx}]`, leaving: false, part: { name: undefined } });
-      }
-
-      continue;
-    }
-
-    // SAFETY: the checks above leave a plain object.
-    const members = value as Record<string, unknown>;
-
-    for (const [position, key] of [...keysInTextOrder(members).entries()].reverse()) {
-      if (hasLoneSurrogate(key)) {
-        return notStorable(path, `object whose keys are ${WIRE_TEXT}`);
-      }
-
-      stack.push({ value: members[key], path: entryPlace(path, position), leaving: false, part: { name: key } });
-    }
-  }
-
-  return schemaOk(root);
-}
-
 /** The value of a stored JSON value: a whole-valued float literal (`7.0`) becomes the number, and an integer above the
- * safe range stays a `bigint`. Iterative, like `checkJsonValue`. */
+ * safe range stays a `bigint`. Iterative: a deep value cannot overflow the stack. */
 function* reviveJsonValue(raw: unknown, rootPath: string, work: WalkWork): Pieces<SchemaResult<unknown>> {
   type Step = { readonly source: unknown; readonly path: string; readonly assign: (value: unknown) => void };
 
@@ -468,52 +422,6 @@ function* reviveJsonValue(raw: unknown, rootPath: string, work: WalkWork): Piece
   }
 
   return schemaOk(root);
-}
-
-function* mapToWire(valueSchema: SchemaInternal<unknown>, value: unknown, path: string, work: WalkWork): Pieces<SchemaResult<unknown>> {
-  if (!(value instanceof Map)) {
-    return doesNotFit(path, "Map");
-  }
-
-  const out: Record<string, unknown> = {};
-  const keys: string[] = [];
-
-  // SAFETY: `instanceof Map` gives a Map; the key of each entry is checked as a string below.
-  for (const [key, member] of value as Map<unknown, unknown>) {
-    if (typeof key !== "string") {
-      return doesNotFit(path, "Map with string keys");
-    }
-
-    if (hasLoneSurrogate(key)) {
-      return notStorable(path, `Map whose keys are ${WIRE_TEXT}`);
-    }
-
-    const place = entryPlace(path, keys.length);
-    const { _kind: memberKind } = valueSchema;
-    const normalized = isContainer(memberKind) ? yield* containerToWire(memberKind, member, place, work) : scalarToWire(memberKind, member, place);
-
-    if (!normalized.ok) {
-      return normalized;
-    }
-
-    const above = countedPart(work, normalized.value, key);
-
-    if (above !== undefined) {
-      return above;
-    }
-
-    if (work.pausesAfterPart()) {
-      yield;
-      work.goesOn();
-    }
-
-    defineMember(out, key, normalized.value);
-    keys.push(key);
-  }
-
-  defineKeyOrder(out, keys);
-
-  return schemaOk(out);
 }
 
 function* mapFromWire(valueSchema: SchemaInternal<unknown>, raw: unknown, path: string, work: WalkWork): Pieces<SchemaResult<unknown>> {
@@ -571,198 +479,709 @@ function decimalFromWire(raw: unknown, path: string): SchemaResult<unknown> {
     : doesNotFit(path, "decimal text");
 }
 
+// ----------------------------------------------------------------------------------------------------------------
+// The stored text of a value: one walk checks it and writes it
+// ----------------------------------------------------------------------------------------------------------------
+//
+// The walk keeps the open containers in a list of its own, so it can pause between two members and a deep value cannot
+// overflow the stack. It makes no copy of the value, and it builds a path only for a value that it refuses. A value
+// with several faults is refused for the first one in the order of its text; a member of an object that its schema does
+// not name is refused before the fields of the object.
+
+/** Why the walk refuses a value, before the value has a path. `below`: the place under the value. */
+class Unfit {
+  readonly kind: "VALUE_DOES_NOT_FIT" | "VALUE_NOT_STORABLE";
+  readonly expected: string;
+  readonly below: string;
+
+  constructor(kind: Unfit["kind"], expected: string, below: string) {
+    this.kind = kind;
+    this.expected = expected;
+    this.below = below;
+  }
+}
+
+function unfit(expected: string, below = ""): Unfit {
+  return new Unfit("VALUE_DOES_NOT_FIT", expected, below);
+}
+
+function unstorable(expected: string, below = ""): Unfit {
+  return new Unfit("VALUE_NOT_STORABLE", expected, below);
+}
+
+/** What ends a walk before its value: a refusal of the current member, or a failure that is complete. `undefined`: the
+ * walk goes on. */
+type Stop = Unfit | SchemaResult<never> | undefined;
+
+/** What `h.object` computes one time for a field, for the walk that writes it. */
+export interface ObjectMember {
+  readonly name: string;
+  readonly schema: SchemaInternal<unknown>;
+  /** The name of the member in the text, with its colon. */
+  readonly label: string;
+  /** Whether only the engine writes this name as a key. */
+  readonly reserved: boolean;
+}
+
+/** An object that horsies puts around a value of the program: the outcome of a node. */
+interface Envelope {
+  /** Whether the object counts to the limit of the text, and its member name in the container around it. */
+  readonly counted: boolean;
+  readonly name: string | undefined;
+  /** The path from the object to the value, and the text after the value. */
+  readonly under: string;
+  readonly after: string;
+}
+
+/** Where the walk writes a value. */
+interface Holder {
+  /** The objects, arrays and maps around the value. */
+  readonly depth: number;
+  /** Whether the value counts to the limit of the text when it is written whole. The members of an envelope do not; a
+   * member of a `h.json()` value is counted before it is written. */
+  readonly counted: boolean;
+  readonly envelope: Envelope | undefined;
+}
+
+/** A container that the walk is in. It holds its members. */
+class OpenContainer implements Holder {
+  readonly depth: number;
+  readonly counted: boolean;
+  readonly envelope: undefined = undefined;
+  /** The position of the current member, from 0. */
+  at = -1;
+  /** The path from the current member of the container around this one to this one. */
+  readonly under: string;
+  readonly closing: string;
+  readonly closeCounted: boolean;
+  readonly closeName: string | undefined;
+
+  constructor(holder: Holder, name: string | undefined, closing: "]" | "}", countsMembers: boolean) {
+    const { envelope } = holder;
+
+    this.depth = holder.depth + 1;
+    this.counted = countsMembers;
+    this.under = envelope?.under ?? "";
+    this.closing = envelope === undefined ? closing : closing + envelope.after;
+    this.closeCounted = envelope?.counted ?? holder.counted;
+    this.closeName = envelope === undefined ? name : envelope.name;
+  }
+}
+
+class OpenArray extends OpenContainer {
+  readonly kind = "ARRAY";
+  readonly items: readonly unknown[];
+  readonly item: SchemaInternal<unknown>;
+
+  constructor(holder: Holder, name: string | undefined, items: readonly unknown[], item: SchemaInternal<unknown>) {
+    super(holder, name, "]", holder.counted);
+    this.items = items;
+    this.item = item;
+  }
+}
+
+class OpenObject extends OpenContainer {
+  readonly kind = "OBJECT";
+  readonly record: Record<string, unknown>;
+  readonly members: readonly ObjectMember[];
+
+  constructor(holder: Holder, name: string | undefined, record: Record<string, unknown>, members: readonly ObjectMember[]) {
+    super(holder, name, "}", holder.counted);
+    this.record = record;
+    this.members = members;
+  }
+}
+
+class OpenMap extends OpenContainer {
+  readonly kind = "MAP";
+  readonly entries: Iterator<[unknown, unknown]>;
+  readonly value: SchemaInternal<unknown>;
+
+  constructor(holder: Holder, name: string | undefined, map: Map<unknown, unknown>, value: SchemaInternal<unknown>) {
+    super(holder, name, "}", holder.counted);
+    this.entries = map[Symbol.iterator]();
+    this.value = value;
+  }
+}
+
+/** A container of a `h.json()` value. `tallies`: its members count to the limit of the text, each before it is written. */
+class OpenJsonArray extends OpenContainer {
+  readonly kind = "JSON_ARRAY";
+  readonly items: readonly unknown[];
+  readonly tallies: boolean;
+
+  constructor(holder: Holder, name: string | undefined, items: readonly unknown[], tallies: boolean) {
+    super(holder, name, "]", false);
+    this.items = items;
+    this.tallies = tallies;
+  }
+}
+
+class OpenJsonObject extends OpenContainer {
+  readonly kind = "JSON_OBJECT";
+  readonly record: Record<string, unknown>;
+  readonly keys: readonly string[];
+  readonly tallies: boolean;
+
+  constructor(holder: Holder, name: string | undefined, record: Record<string, unknown>, tallies: boolean) {
+    super(holder, name, "}", false);
+    this.record = record;
+    this.keys = keysInTextOrder(record);
+    this.tallies = tallies;
+  }
+}
+
+type Open = OpenArray | OpenObject | OpenMap | OpenJsonArray | OpenJsonObject;
+
+/** One walk: the text that it has, and the containers that it is in. */
+interface TextWalk {
+  readonly work: WalkWork;
+  /** The most UTF-8 bytes of the text. */
+  readonly maximumBytes: number;
+  readonly rootPath: string;
+  readonly open: Open[];
+  /** The values of the open `h.json()` containers: a value in it again is a cycle. */
+  readonly ancestors: Set<object>;
+  text: string;
+  /** The text is above `maximumBytes`: the walk checks the rest of the value and keeps no text. */
+  tooLarge: boolean;
+}
+
+/** The text is above the maximum: the walk keeps none of it. */
+function dropText(walk: TextWalk): void {
+  walk.tooLarge = true;
+  walk.text = "";
+}
+
+/** Adds `piece` to the text. A UTF-16 unit is at least one byte, so the text of the walk never grows past the maximum. */
+function emit(walk: TextWalk, piece: string): void {
+  if (walk.tooLarge) {
+    return;
+  }
+
+  if (walk.text.length + piece.length > walk.maximumBytes) {
+    dropText(walk);
+
+    return;
+  }
+
+  walk.text += piece;
+}
+
+/** Adds the text of a scalar or of a key. */
+function emitScalar(walk: TextWalk, scalar: WireScalar): void {
+  if (walk.tooLarge) {
+    return;
+  }
+
+  const text = scalarTextWithin(scalar, walk.maximumBytes);
+
+  if (text === undefined) {
+    dropText(walk);
+
+    return;
+  }
+
+  emit(walk, text);
+}
+
+/** Ends a value that is written in one step: the text of its envelope, and its count. */
+function endValue(walk: TextWalk, part: WireScalar, name: string | undefined, holder: Holder): Stop {
+  const { envelope } = holder;
+
+  if (envelope === undefined) {
+    return holder.counted ? countedPart(walk.work, part, name) : undefined;
+  }
+
+  emit(walk, envelope.after);
+
+  return envelope.counted ? countedPart(walk.work, null, envelope.name) : undefined;
+}
+
+function writeScalar(walk: TextWalk, scalar: WireScalar, name: string | undefined, holder: Holder): Stop {
+  emitScalar(walk, scalar);
+
+  return endValue(walk, scalar, name, holder);
+}
+
+/** Writes an object that horsies built from a value of the program, in one step. */
+function writeOwnObject(walk: TextWalk, own: Readonly<Record<string, unknown>>, name: string | undefined, holder: Holder): Stop {
+  if (!walk.tooLarge) {
+    // SAFETY: each member is a text, a number, `null` or an object of them, which the writer takes.
+    const text = atOnce(writeJsonTextInPieces(own as WireValue, walk.maximumBytes, new WalkWork(undefined)));
+
+    if (text === undefined) {
+      dropText(walk);
+    } else {
+      emit(walk, text);
+    }
+  }
+
+  return endValue(walk, null, name, holder);
+}
+
+/** `unfitting` of a value that `holder` holds: its path goes through the envelope. */
+function within(holder: Holder, unfitting: Unfit): Unfit {
+  const under = holder.envelope?.under;
+
+  return under === undefined ? unfitting : new Unfit(unfitting.kind, unfitting.expected, under + unfitting.below);
+}
+
+function openContainer(walk: TextWalk, container: Open, opening: "[" | "{"): undefined {
+  walk.open.push(container);
+  emit(walk, opening);
+}
+
+/** Writes `value` under `schema`, or opens its container. `name`: its member name in the container that holds it. */
+function beginValue(walk: TextWalk, schema: SchemaInternal<unknown>, value: unknown, name: string | undefined, holder: Holder): Stop {
+  let kind = schema._kind;
+
+  // `Recursion.complete` refuses a schema that reaches itself with no container between, so the loop ends.
+  for (;;) {
+    switch (kind.tag) {
+      case "recursive":
+        kind = kind.recursion.body._kind;
+        continue;
+      case "optional":
+        if (value === undefined) {
+          return writeScalar(walk, null, name, holder);
+        }
+
+        kind = kind.inner._kind;
+        continue;
+      case "union": {
+        const record = objectOf(value);
+
+        if (record === undefined) {
+          return within(holder, unfit("object"));
+        }
+
+        const choice = kind.union.choose(record);
+
+        if (choice.kind !== "ONE") {
+          return within(holder, unfit(oneMemberText(choice.kind)));
+        }
+
+        kind = choice.member._kind;
+        continue;
+      }
+
+      case "array":
+        return beginArray(walk, kind.item, value, name, holder);
+      case "object":
+        return beginObject(walk, kind, value, name, holder);
+      case "map":
+        return beginMap(walk, kind.value, value, name, holder);
+      case "json":
+        return beginJson(walk, value, name, holder);
+      case "nodeOutcome":
+        return beginOutcome(walk, kind.outputSchema, kind.errors, value, name, holder);
+      case "bool":
+      case "bytes":
+      case "decimal":
+      case "enum":
+      case "float":
+      case "instant":
+      case "int":
+      case "int64":
+      case "intEnum":
+      case "none":
+      case "plainDate":
+      case "plainDateTime":
+      case "plainTime":
+      case "runEndHookInput":
+      case "stepEndHookInput":
+      case "string":
+      case "uuid": {
+        const scalar = scalarToWire(kind, value);
+
+        return scalar instanceof Unfit ? within(holder, scalar) : writeScalar(walk, scalar, name, holder);
+      }
+    }
+  }
+}
+
+function beginArray(walk: TextWalk, item: SchemaInternal<unknown>, value: unknown, name: string | undefined, holder: Holder): Stop {
+  if (!Array.isArray(value)) {
+    return within(holder, unfit("array"));
+  }
+
+  return holder.depth >= MAX_VALUE_JSON_DEPTH
+    ? within(holder, unstorable(TOO_DEEP))
+    : openContainer(walk, new OpenArray(holder, name, value, item), "[");
+}
+
+function beginObject(
+  walk: TextWalk,
+  kind: Extract<SchemaKind, { readonly tag: "object" }>,
+  value: unknown,
+  name: string | undefined,
+  holder: Holder,
+): Stop {
+  const record = objectOf(value);
+
+  if (record === undefined) {
+    return within(holder, unfit("object"));
+  }
+
+  if (holder.depth >= MAX_VALUE_JSON_DEPTH) {
+    return within(holder, unstorable(TOO_DEEP));
+  }
+
+  // A member that the schema does not name has no place in the stored text: it is refused before the fields are read.
+  const keys = keysInTextOrder(record);
+
+  for (let position = 0; position < keys.length; position += 1) {
+    // SAFETY: `position` is below the number of keys.
+    const key = keys[position] as string;
+
+    if (record[key] !== undefined && !Object.hasOwn(kind.fields, key)) {
+      return within(holder, unfit(noMemberText(kind.fields), entryPlace("", position)));
+    }
+  }
+
+  return openContainer(walk, new OpenObject(holder, name, record, kind.members), "{");
+}
+
+function beginMap(walk: TextWalk, valueSchema: SchemaInternal<unknown>, value: unknown, name: string | undefined, holder: Holder): Stop {
+  if (!(value instanceof Map)) {
+    return within(holder, unfit("Map"));
+  }
+
+  // SAFETY: `instanceof Map` gives a Map; the key of each entry is checked as a string when it is read.
+  const map = value as Map<unknown, unknown>;
+
+  return holder.depth >= MAX_VALUE_JSON_DEPTH
+    ? within(holder, unstorable(TOO_DEEP))
+    : openContainer(walk, new OpenMap(holder, name, map, valueSchema), "{");
+}
+
+/** Writes a value of `h.json()`: finite numbers, integers of at most `MAX_STORED_INTEGER_DIGITS` digits, texts that UTF-8
+ * can encode, booleans, `null`, arrays and plain objects, with no reserved key and no cycle. */
+function beginJson(walk: TextWalk, value: unknown, name: string | undefined, holder: Holder): Stop {
+  switch (typeof value) {
+    case "boolean":
+      return writeScalar(walk, value, name, holder);
+    case "bigint":
+      return value >= FIRST_INTEGER_TOO_LONG || value <= -FIRST_INTEGER_TOO_LONG
+        ? within(holder, unstorable(`integer of at most ${String(MAX_STORED_INTEGER_DIGITS)} digits`))
+        : writeScalar(walk, value, name, holder);
+    case "string":
+      return hasLoneSurrogate(value) ? within(holder, unstorable(WIRE_TEXT)) : writeScalar(walk, value, name, holder);
+    case "number":
+      return Number.isFinite(value) ? writeScalar(walk, value, name, holder) : within(holder, unstorable("finite number"));
+    case "object":
+      return value === null ? writeScalar(walk, value, name, holder) : beginJsonContainer(walk, value, name, holder);
+    case "undefined":
+    case "symbol":
+    case "function":
+      return within(holder, unfit("JSON value"));
+  }
+}
+
+function beginJsonContainer(walk: TextWalk, value: object, name: string | undefined, holder: Holder): Stop {
+  if (walk.ancestors.has(value)) {
+    return within(holder, unfit("JSON value without a cycle"));
+  }
+
+  const isArray = Array.isArray(value);
+  const prototype: unknown = isArray ? null : Object.getPrototypeOf(value);
+
+  if (prototype !== Object.prototype && prototype !== null) {
+    return within(holder, unfit("plain object"));
+  }
+
+  if (holder.depth >= MAX_VALUE_JSON_DEPTH) {
+    return within(holder, unstorable(TOO_DEEP));
+  }
+
+  walk.ancestors.add(value);
+
+  // The members of a `h.json()` value inside another one count as that one does.
+  const tallies = holder instanceof OpenJsonArray || holder instanceof OpenJsonObject ? holder.tallies : holder.counted;
+
+  // SAFETY: the checks above leave an array or a plain object.
+  return isArray
+    ? openContainer(walk, new OpenJsonArray(holder, name, value as readonly unknown[], tallies), "[")
+    : openContainer(walk, new OpenJsonObject(holder, name, value as Record<string, unknown>, tallies), "{");
+}
+
+/** Ends `container`, the last open one. */
+function closeContainer(walk: TextWalk, container: Open): Stop {
+  walk.open.pop();
+
+  if (container.kind === "JSON_ARRAY") {
+    walk.ancestors.delete(container.items);
+  } else if (container.kind === "JSON_OBJECT") {
+    walk.ancestors.delete(container.record);
+  }
+
+  emit(walk, container.closing);
+
+  return container.closeCounted ? countedPart(walk.work, null, container.closeName) : undefined;
+}
+
+/** A refusal of the last open container itself: its path ends at it, not at a member of it. */
+function refuseContainer(walk: TextWalk, unfitting: Unfit): SchemaResult<never> {
+  return refusalAt(containerPath(walk, walk.open.length - 1), unfitting);
+}
+
+/** Writes the next member of the last open container, or ends the container. */
+function writeNext(walk: TextWalk, container: Open): Stop {
+  switch (container.kind) {
+    case "ARRAY":
+      return writeNextItem(walk, container);
+    case "OBJECT":
+      return writeNextField(walk, container);
+    case "MAP":
+      return writeNextEntry(walk, container);
+    case "JSON_ARRAY":
+      return writeNextJsonItem(walk, container);
+    case "JSON_OBJECT":
+      return writeNextJsonMember(walk, container);
+  }
+}
+
+/** Moves to the next member, and writes the comma before it. */
+function nextMember(walk: TextWalk, container: Open): void {
+  container.at += 1;
+
+  if (container.at > 0) {
+    emit(walk, ",");
+  }
+}
+
+function writeNextItem(walk: TextWalk, container: OpenArray): Stop {
+  if (container.at + 1 >= container.items.length) {
+    return closeContainer(walk, container);
+  }
+
+  nextMember(walk, container);
+
+  return beginValue(walk, container.item, container.items[container.at], undefined, container);
+}
+
+function writeNextField(walk: TextWalk, container: OpenObject): Stop {
+  const member = container.members[container.at + 1];
+
+  if (member === undefined) {
+    return closeContainer(walk, container);
+  }
+
+  if (member.reserved) {
+    return refuseContainer(walk, unstorable(NOT_AN_ENGINE_KEY));
+  }
+
+  nextMember(walk, container);
+  emit(walk, member.label);
+
+  // A field of `h.optional` with no value is written `null`, as Python writes `None`.
+  return beginValue(walk, member.schema, memberOf(container.record, member.name), member.name, container);
+}
+
+/** A map is written in the order in which it gives its entries. */
+function writeNextEntry(walk: TextWalk, container: OpenMap): Stop {
+  const entry = container.entries.next();
+
+  if (entry.done === true) {
+    return closeContainer(walk, container);
+  }
+
+  const [key, member] = entry.value;
+
+  if (typeof key !== "string") {
+    return refuseContainer(walk, unfit("Map with string keys"));
+  }
+
+  if (hasLoneSurrogate(key)) {
+    return refuseContainer(walk, unstorable(`Map whose keys are ${WIRE_TEXT}`));
+  }
+
+  if (isEngineKey(key)) {
+    return refuseContainer(walk, unstorable(NOT_AN_ENGINE_KEY));
+  }
+
+  nextMember(walk, container);
+  emitScalar(walk, key);
+  emit(walk, ":");
+
+  return beginValue(walk, container.value, member, key, container);
+}
+
+function writeNextJsonItem(walk: TextWalk, container: OpenJsonArray): Stop {
+  if (container.at + 1 >= container.items.length) {
+    return closeContainer(walk, container);
+  }
+
+  nextMember(walk, container);
+  const item = container.items[container.at];
+  const above = container.tallies ? countedPart(walk.work, item, undefined) : undefined;
+
+  return above ?? beginJson(walk, item, undefined, container);
+}
+
+function writeNextJsonMember(walk: TextWalk, container: OpenJsonObject): Stop {
+  const key = container.keys[container.at + 1];
+
+  if (key === undefined) {
+    return closeContainer(walk, container);
+  }
+
+  nextMember(walk, container);
+  const member = container.record[key];
+  const above = container.tallies ? countedPart(walk.work, member, key) : undefined;
+
+  if (above !== undefined) {
+    return above;
+  }
+
+  if (hasLoneSurrogate(key)) {
+    return refuseContainer(walk, unstorable(`object whose keys are ${WIRE_TEXT}`));
+  }
+
+  if (isEngineKey(key)) {
+    return refuseContainer(walk, unstorable(NOT_AN_ENGINE_KEY));
+  }
+
+  emitScalar(walk, key);
+  emit(walk, ":");
+
+  return beginJson(walk, member, key, container);
+}
+
+/** The path from a container to its current member. */
+function memberSegment(container: Open): string {
+  switch (container.kind) {
+    case "ARRAY":
+    case "JSON_ARRAY":
+      return `[${String(container.at)}]`;
+    case "OBJECT":
+      // SAFETY: the current member of an open object is one of its fields.
+      return `.${(container.members[container.at] as ObjectMember).name}`;
+    case "MAP":
+    case "JSON_OBJECT":
+      return entryPlace("", container.at);
+  }
+}
+
+/** The path of the open container at `index`; past the last one, the path of the current member of the last one. */
+function containerPath(walk: TextWalk, index: number): string {
+  let path = walk.rootPath;
+
+  for (let at = 0; at < index; at += 1) {
+    // SAFETY: `index` is at most the number of open containers.
+    const container = walk.open[at] as Open;
+    path += container.under + memberSegment(container);
+  }
+
+  return path + (walk.open[index]?.under ?? "");
+}
+
+function refusalAt(path: string, unfitting: Unfit): SchemaResult<never> {
+  const place = path + unfitting.below;
+
+  return unfitting.kind === "VALUE_DOES_NOT_FIT" ? doesNotFit(place, unfitting.expected) : notStorable(place, unfitting.expected);
+}
+
+/**
+ * The stored JSON text of `value` under `schema`, or why it does not fit, in pieces. With a limit in `work` the walk
+ * stops as soon as the text is above it, and reads no more of the value. `maximumBytes`: the most UTF-8 bytes of a text
+ * that is given. `depth`: the objects and arrays that the stored form puts around the value. It does not change `value`.
+ */
+export function* schemaTextInPieces(
+  schema: Schema<unknown>,
+  value: unknown,
+  work: WalkWork,
+  maximumBytes: number,
+  rootPath = "$",
+  depth = 0,
+): Pieces<SchemaResult<string>> {
+  const walk: TextWalk = { work, maximumBytes, rootPath, open: [], ancestors: new Set(), text: "", tooLarge: false };
+  let stop = beginValue(walk, asSchemaInternal(schema), value, undefined, { depth, counted: true, envelope: undefined });
+
+  for (let container = walk.open.at(-1); stop === undefined && container !== undefined; container = walk.open.at(-1)) {
+    if (work.pausesAfterPart()) {
+      yield;
+      work.goesOn();
+    }
+
+    stop = writeNext(walk, container);
+  }
+
+  if (stop !== undefined) {
+    return stop instanceof Unfit ? refusalAt(containerPath(walk, walk.open.length), stop) : stop;
+  }
+
+  // A unit is at most three bytes, so most texts need no count of their bytes.
+  return walk.tooLarge || (walk.text.length * 3 > maximumBytes && utf8Length(walk.text) > maximumBytes)
+    ? schemaFailed({ kind: "VALUE_TOO_LARGE", message: `the encoded value is over ${maximumBytes} bytes, the largest stored value` })
+    : schemaOk(walk.text);
+}
+
 /** The member `key` of a user object, or `undefined`. What each object inherits from `Object.prototype` (`constructor`,
  * `toString`, `valueOf`) is no member of the value; a getter of the class of the object is one. */
 export function memberOf(record: Record<string, unknown>, key: string): unknown {
   return Object.hasOwn(record, key) || !(key in Object.prototype) ? record[key] : undefined;
 }
 
-/** Validate and normalize a JS value against a `Schema`, returning a JSON-serializable plain value. */
-export function toWireJsonValue(schema: Schema<unknown>, value: unknown, path = "$"): SchemaResult<unknown> {
-  return atOnce(wireInPieces(schema, value, new WalkWork(undefined), path));
+/** The text of what an object that is not exactly one member of a union is expected to be. */
+function oneMemberText(choice: "NONE" | "SEVERAL"): string {
+  return choice === "NONE" ? "one of the union members" : "exactly one of the union members";
 }
 
-/** `toWireJsonValue` in pieces. With a limit in `work` the walk stops as soon as the text is above it, and reads no more of the
- * value. */
-export function* wireInPieces(schema: Schema<unknown>, value: unknown, work: WalkWork, path = "$"): Pieces<SchemaResult<unknown>> {
-  const { _kind: kind } = asSchemaInternal(schema);
-  const normalized = isContainer(kind) ? yield* containerToWire(kind, value, path, work) : scalarToWire(kind, value, path);
-
-  return normalized.ok ? (countedPart(work, normalized.value, undefined) ?? normalized) : normalized;
-}
-
-function* containerToWire(kind: ContainerKind, value: unknown, path: string, work: WalkWork): Pieces<SchemaResult<unknown>> {
-  switch (kind.tag) {
-    case "json":
-      return yield* checkJsonValue(value, path, work);
-    case "map":
-      return yield* mapToWire(kind.value, value, path, work);
-    case "optional":
-      if (value === undefined) {
-        return schemaOk(null);
-      }
-
-      return isContainer(kind.inner._kind) ? yield* containerToWire(kind.inner._kind, value, path, work) : scalarToWire(kind.inner._kind, value, path);
-    case "array": {
-      if (!Array.isArray(value)) {
-        return doesNotFit(path, "array");
-      }
-
-      const items: unknown[] = [];
-
-      for (const [idx, item] of value.entries()) {
-        const normalized = isContainer(kind.item._kind)
-          ? yield* containerToWire(kind.item._kind, item, `${path}[${idx}]`, work)
-          : scalarToWire(kind.item._kind, item, `${path}[${idx}]`);
-
-        if (!normalized.ok) {
-          return normalized;
-        }
-
-        const above = countedPart(work, normalized.value, undefined);
-
-        if (above !== undefined) {
-          return above;
-        }
-
-        items.push(normalized.value);
-
-        if (work.pausesAfterPart()) {
-          yield;
-          work.goesOn();
-        }
-      }
-
-      return schemaOk(items);
-    }
-
-    case "object": {
-      if (value === null || typeof value !== "object" || Array.isArray(value)) {
-        return doesNotFit(path, "object");
-      }
-
-      // SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here.
-      const record = value as Record<string, unknown>;
-      const out: Record<string, unknown> = {};
-
-      for (const [key, fieldSchema] of Object.entries(kind.fields)) {
-        const fieldVal = memberOf(record, key);
-
-        if (fieldVal === undefined && fieldSchema._kind.tag === "optional") {
-          continue;
-        }
-
-        const normalized = isContainer(fieldSchema._kind)
-          ? yield* containerToWire(fieldSchema._kind, fieldVal, `${path}.${key}`, work)
-          : scalarToWire(fieldSchema._kind, fieldVal, `${path}.${key}`);
-
-        if (!normalized.ok) {
-          return normalized;
-        }
-
-        const above = countedPart(work, normalized.value, key);
-
-        if (above !== undefined) {
-          return above;
-        }
-
-        out[key] = normalized.value;
-
-        if (work.pausesAfterPart()) {
-          yield;
-          work.goesOn();
-        }
-      }
-
-      for (const [position, key] of keysInTextOrder(record).entries()) {
-        if (record[key] !== undefined && !Object.hasOwn(kind.fields, key)) {
-          return memberNotNamed(path, position, kind.fields);
-        }
-      }
-
-      return schemaOk(out);
-    }
-
-    case "union": {
-      const before = work.textAtLeast;
-
-      for (const variant of kind.variants) {
-        const normalized = isContainer(variant._kind) ? yield* containerToWire(variant._kind, value, path, work) : scalarToWire(variant._kind, value, path);
-
-        if (normalized.ok) {
-          return schemaOk(normalized.value);
-        }
-
-        // The variant took the value up to the limit, and what it went over fits it.
-        if (normalized.error.kind === "TEXT_ABOVE_LIMIT") {
-          return normalized;
-        }
-
-        work.textAtLeast = before;
-      }
-
-      return doesNotFit(path, "one of the union members");
-    }
-  }
-}
-
-/** The kinds of a schema whose value holds no value of another schema: the walk over one is one step. */
+/** The kinds of a schema whose value holds no value of another schema: the read of one is one step. */
 type ScalarKind = Exclude<SchemaKind, ContainerKind>;
 
-function scalarToWire(kind: ScalarKind, value: unknown, path: string): SchemaResult<unknown> {
+/** The kinds of a schema whose stored value is one JSON scalar. */
+type PlainKind = Exclude<ScalarKind, { readonly tag: "nodeOutcome" }>;
+
+type WireScalar = null | boolean | number | bigint | string;
+
+/** The stored scalar of `value` under `kind`, or why the value does not fit. Pure. */
+function scalarToWire(kind: PlainKind, value: unknown): WireScalar | Unfit {
   switch (kind.tag) {
     case "string":
-      return typeof value === "string" ? textToWire(value, path) : doesNotFit(path, "string");
+      if (typeof value !== "string") {
+        return unfit("string");
+      }
+
+      return hasLoneSurrogate(value) ? unstorable(WIRE_TEXT) : value;
     case "int":
       // An integer has no -0: adding 0 turns -0 into 0.
-      return typeof value === "number" && Number.isSafeInteger(value) ? schemaOk(value + 0) : doesNotFit(path, "safe integer");
+      return typeof value === "number" && Number.isSafeInteger(value) ? value + 0 : unfit("safe integer");
     case "float":
       if (typeof value !== "number") {
-        return doesNotFit(path, "finite number");
+        return unfit("finite number");
       }
 
-      return Number.isFinite(value) ? schemaOk(value) : notStorable(path, "finite number");
+      return Number.isFinite(value) ? value : unstorable("finite number");
     case "bool":
-      return typeof value === "boolean" ? schemaOk(value) : doesNotFit(path, "boolean");
+      return typeof value === "boolean" ? value : unfit("boolean");
     case "int64":
-      return typeof value === "bigint" && value >= INT64_MINIMUM && value <= INT64_MAXIMUM
-        ? schemaOk(value)
-        : doesNotFit(path, "64-bit integer (bigint)");
+      return typeof value === "bigint" && value >= INT64_MINIMUM && value <= INT64_MAXIMUM ? value : unfit("64-bit integer (bigint)");
     case "instant":
-      return isInstant(value) ? schemaOk(instantText(value)) : doesNotFit(path, "Instant");
+      return isInstant(value) ? instantText(value) : unfit("Instant");
     case "plainDate":
-      return isPlainDate(value) ? schemaOk(plainDateText(value)) : doesNotFit(path, "plain date");
+      return isPlainDate(value) ? plainDateText(value) : unfit("plain date");
     case "plainTime":
-      return isPlainTime(value) ? schemaOk(plainTimeText(value)) : doesNotFit(path, "plain time");
+      return isPlainTime(value) ? plainTimeText(value) : unfit("plain time");
     case "plainDateTime":
-      return isPlainDateTime(value) ? schemaOk(plainDateTimeText(value)) : doesNotFit(path, "plain date-time");
+      return isPlainDateTime(value) ? plainDateTimeText(value) : unfit("plain date-time");
     case "bytes":
-      return value instanceof Uint8Array ? schemaOk(base64Text(value)) : doesNotFit(path, "Uint8Array");
-    case "uuid": {
-      const canonical = typeof value === "string" ? readUuid(value) : null;
-
-      return canonical === null ? doesNotFit(path, "uuid text") : schemaOk(canonical);
-    }
-
+      return value instanceof Uint8Array ? base64Text(value) : unfit("Uint8Array");
+    case "uuid":
+      return (typeof value === "string" ? readUuid(value) : null) ?? unfit("uuid text");
     case "decimal":
-      return typeof value === "string" && isDecimalText(value) ? schemaOk(value) : doesNotFit(path, "decimal text");
+      return typeof value === "string" && isDecimalText(value) ? value : unfit("decimal text");
     case "intEnum":
-      return typeof value === "number" && kind.values.includes(value)
-        ? schemaOk(value + 0)
-        : doesNotFit(path, `one of ${kind.values.join(", ")}`);
+      return typeof value === "number" && kind.values.includes(value) ? value + 0 : unfit(`one of ${kind.values.join(", ")}`);
     case "none":
-      return value === null ? schemaOk(null) : doesNotFit(path, "null");
+      return value === null ? null : unfit("null");
     case "enum":
-      if (typeof value !== "string" || !kind.values.includes(value)) {
-        return doesNotFit(path, `one of ${kind.values.join(", ")}`);
-      }
-
-      return schemaOk(value);
-    case "nodeOutcome":
-      return nodeOutcomeToWire(kind.outputSchema, kind.errors, value, path);
+      return typeof value === "string" && kind.values.includes(value) ? value : unfit(`one of ${kind.values.join(", ")}`);
     case "runEndHookInput":
     case "stepEndHookInput":
-      return doesNotFit(path, "no value from a caller: horsies writes the input of an end hook");
+      return unfit("no value from a caller: horsies writes the input of an end hook");
   }
 }
 
@@ -771,105 +1190,155 @@ function scalarToWire(kind: ScalarKind, value: unknown, path: string): SchemaRes
 // ----------------------------------------------------------------------------------------------------------------
 
 /** The object `value`, or `undefined` for any other value. */
-function objectOf(value: unknown): Readonly<Record<string, unknown>> | undefined {
+function objectOf(value: unknown): Record<string, unknown> | undefined {
   // SAFETY: the checks leave a non-null object that is no array; each member is checked before its use.
-  return value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Readonly<Record<string, unknown>>) : undefined;
+  return value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
 }
 
 function isWorkflowRunId(value: unknown): value is WorkflowRunId {
   return objectOf(value)?.["kind"] === "WORKFLOW_RUN_ID";
 }
 
+/** Writes a value of the program inside an object of horsies: `head`, the value under `schema`, then `}`. */
+function beginEnveloped(
+  walk: TextWalk,
+  head: string,
+  under: string,
+  schema: SchemaInternal<unknown>,
+  value: unknown,
+  name: string | undefined,
+  holder: Holder,
+): Stop {
+  const around = holder.envelope;
+
+  const envelope: Envelope = {
+    counted: around?.counted ?? holder.counted,
+    name: around === undefined ? name : around.name,
+    under: (around?.under ?? "") + under,
+    after: `}${around?.after ?? ""}`,
+  };
+
+  emit(walk, head);
+
+  // The object is one level around the value.
+  return beginValue(walk, schema, value, undefined, { depth: holder.depth + 1, counted: false, envelope });
+}
+
 /** The outcome of a node in the form that the core writes (`write_plain_outcome_json`,
  * core/src/workflow_engine/args_merge.rs) and `reviveNodeOutcome` reads: a body can pass the outcome of a step on. */
-function nodeOutcomeToWire(
+function beginOutcome(
+  walk: TextWalk,
   outputSchema: SchemaInternal<unknown>,
   errors: readonly AnyErrorDefinition[],
   value: unknown,
-  path: string,
-): SchemaResult<unknown> {
+  name: string | undefined,
+  holder: Holder,
+): Stop {
   const outcome = objectOf(value);
 
-  switch (outcome?.["kind"]) {
-    case "COMPLETED": {
-      const output = toWireJsonValue(outputSchema, outcome["value"], `${path}.value`);
+  // The stored outcome is one object, so its members are one level below it.
+  if (outcome !== undefined && holder.depth >= MAX_VALUE_JSON_DEPTH) {
+    return within(holder, unstorable(TOO_DEEP));
+  }
 
-      return output.ok ? schemaOk({ kind: "ok", value: output.value }) : output;
+  switch (outcome?.["kind"]) {
+    case "COMPLETED":
+      return beginEnveloped(walk, `{"kind":"ok","value":`, ".value", outputSchema, outcome["value"], name, holder);
+    case "NODE_NOT_ENDED":
+      return writeOwnObject(walk, { kind: "not_ended", node_id: outcome["node"] }, name, holder);
+    case "NOT_COMPLETED": {
+      const reason = endReasonToWire(objectOf(outcome["reason"]), holder.depth);
+
+      return reason instanceof Unfit
+        ? within(holder, new Unfit(reason.kind, reason.expected, `.reason${reason.below}`))
+        : writeOwnObject(walk, reason, name, holder);
     }
 
-    case "NODE_NOT_ENDED":
-      return schemaOk({ kind: "not_ended", node_id: outcome["node"] });
-    case "NOT_COMPLETED":
-      return endReasonToWire(objectOf(outcome["reason"]), `${path}.reason`);
     default:
-      return declaredErrorToWire(errors, outcome, path);
+      return beginDeclaredError(walk, errors, outcome, name, holder);
   }
 }
 
 /** A declared error of the node: its code, and its data by the schema of the definition. */
-function declaredErrorToWire(
+function beginDeclaredError(
+  walk: TextWalk,
   errors: readonly AnyErrorDefinition[],
   outcome: Readonly<Record<string, unknown>> | undefined,
-  path: string,
-): SchemaResult<unknown> {
+  name: string | undefined,
+  holder: Holder,
+): Stop {
   // SAFETY: `defineError` builds each error definition with the schema of its data, when it has data.
   const definition = errors.find((error) => error.code === outcome?.["kind"]) as
     | (AnyErrorDefinition & { readonly _dataSchema?: Schema<unknown> | undefined })
     | undefined;
 
   if (outcome === undefined || definition === undefined) {
-    return doesNotFit(path, "an outcome of the node: COMPLETED, NOT_COMPLETED, NODE_NOT_ENDED or an error that its definition declares");
+    return within(holder, unfit("an outcome of the node: COMPLETED, NOT_COMPLETED, NODE_NOT_ENDED or an error that its definition declares"));
   }
 
   const { kind: code, ...fields } = outcome;
 
   if (definition._dataSchema === undefined) {
-    return schemaOk({ kind: "err", code, message: null, data: null });
+    return writeOwnObject(walk, { kind: "err", code, message: null, data: null }, name, holder);
   }
 
-  const data = toWireJsonValue(definition._dataSchema, fields, path);
+  const head = `{"kind":"err","code":${JSON.stringify(code)},"message":null,"data":`;
 
-  return data.ok ? schemaOk({ kind: "err", code, message: null, data: data.value }) : data;
+  return beginEnveloped(walk, head, "", asSchemaInternal(definition._dataSchema), fields, name, holder);
 }
 
-/** The reason of a node that ended with no output and no declared error. */
-function endReasonToWire(reason: Readonly<Record<string, unknown>> | undefined, path: string): SchemaResult<unknown> {
+/** The stored object of the reason of a node that ended with no output and no declared error. */
+function endReasonToWire(reason: Readonly<Record<string, unknown>> | undefined, depth: number): Readonly<Record<string, unknown>> | Unfit {
   const code = reason?.["code"];
   const message = reason?.["detail"] ?? null;
-  const time = reason?.["endedAt"] ?? reason?.["releasedAt"];
+  const time = reason?.["endedAt"] ?? reason?.["parentEndedAt"];
   const endedAt = isInstant(time) ? instantText(time) : undefined;
 
   if (reason?.["kind"] === "NODE_SKIPPED") {
-    return schemaOk({ kind: "skipped", code, node_id: reason["node"] });
+    return { kind: "skipped", code, node_id: reason["node"] };
   }
 
   if (reason === undefined || endedAt === undefined) {
-    return doesNotFit(path, "the reason of a node that did not complete, with its end time");
+    return unfit("the reason of a node that did not complete, with its end time");
   }
 
   switch (reason["kind"]) {
     case "CANCELLED":
-      return schemaOk({ kind: "cancelled", ended_at: endedAt, cancel_cause: code });
+      return { kind: "cancelled", ended_at: endedAt, cancel_cause: code };
     case "DEADLINE_PASSED":
-      return schemaOk({ kind: "cancelled", ended_at: endedAt, deadline_cause: code });
-    case "CHILD_STEP_RELEASED":
+      return { kind: "cancelled", ended_at: endedAt, deadline_cause: code };
+    case "CHILD_STEP_KEPT_RUNNING":
       return isWorkflowRunId(reason["child"])
-        ? schemaOk({ kind: "released", code, child_run: workflowRunIdToUuid(reason["child"]), released_at: endedAt })
-        : doesNotFit(`${path}.child`, "a workflow run id");
+        ? { kind: "kept_running", code, child_run: workflowRunIdToUuid(reason["child"]), parent_ended_at: endedAt }
+        : unfit("a workflow run id", ".child");
     case "BUILT_IN_FAILURE":
-      return schemaOk({ kind: "err", code, message, data: null, ended_at: endedAt });
+      return { kind: "err", code, message, data: null, ended_at: endedAt };
     case "END_JOIN_NOT_MET":
-      return schemaOk({
-        kind: "err",
-        code,
-        message,
-        data: { not_completed_node_ids: reason["notCompleted"], total_not_completed: reason["total"] },
-        ended_at: endedAt,
-      });
-    case "FAILED_OUTCOME_RETURNED":
-      return schemaOk({ kind: "err", code, message, data: returnedOutcomeEnvelope(reason["cause"]), ended_at: endedAt });
+      // Three levels: the outcome, its data, and the list of node ids.
+      return depth + 3 > MAX_VALUE_JSON_DEPTH
+        ? unstorable(TOO_DEEP)
+        : {
+            kind: "err",
+            code,
+            message,
+            data: { not_completed_node_ids: reason["notCompleted"], total_not_completed: reason["total"] },
+            ended_at: endedAt,
+          };
+    case "FAILED_OUTCOME_RETURNED": {
+      const envelope = returnedOutcomeEnvelope(reason["cause"]);
+
+      // The outcome is one level, and each envelope of the chain of causes is one level.
+      let levels = 1;
+
+      for (let at = objectOf(envelope); at !== undefined; at = objectOf(at["cause"])) {
+        levels += 1;
+      }
+
+      return depth + levels > MAX_VALUE_JSON_DEPTH ? unstorable(TOO_DEEP) : { kind: "err", code, message, data: envelope, ended_at: endedAt };
+    }
+
     default:
-      return doesNotFit(path, "a reason of a node that did not complete");
+      return unfit("a reason of a node that did not complete");
   }
 }
 
@@ -885,8 +1354,13 @@ export function* readInPieces<T>(schema: Schema<T>, raw: unknown, work: WalkWork
   return isContainer(kind) ? yield* containerFromWire<T>(kind, raw, path, work) : scalarFromWire<T>(kind, raw, path);
 }
 
+/** `raw` comes from stored text, which the reader bounds at `MAX_STORED_JSON_DEPTH` levels. Each recursion of a schema passes
+ * an object, an array or a map of `raw`, so that bound ends the walk. */
 function* containerFromWire<T>(kind: ContainerKind, raw: unknown, path: string, work: WalkWork): Pieces<SchemaResult<T>> {
   switch (kind.tag) {
+    case "recursive":
+      // SAFETY: the body of a recursive schema gives the value type of the schema.
+      return (yield* readInPieces(kind.recursion.body, raw, work, path)) as SchemaResult<T>;
     case "json":
       // SAFETY: the schema of this kind revives the value type of the schema.
       return (yield* reviveJsonValue(raw, path, work)) as SchemaResult<T>;
@@ -938,9 +1412,15 @@ function* containerFromWire<T>(kind: ContainerKind, raw: unknown, path: string, 
       const record = raw as Record<string, unknown>;
       const out: Record<string, unknown> = {};
 
+      for (const [position, key] of keysInTextOrder(record).entries()) {
+        if (!Object.hasOwn(kind.fields, key)) {
+          return doesNotFit(entryPlace(path, position), noMemberText(kind.fields));
+        }
+      }
+
       for (const [key, fieldSchema] of Object.entries(kind.fields)) {
         if (!Object.hasOwn(record, key) || record[key] === undefined) {
-          if (fieldSchema._kind.tag === "optional") {
+          if (isOptionalSchema(fieldSchema)) {
             continue;
           }
 
@@ -955,17 +1435,14 @@ function* containerFromWire<T>(kind: ContainerKind, raw: unknown, path: string, 
           return revived;
         }
 
-        out[key] = revived.value;
+        // An optional member with no value has no key, whether its text is `null` or has no such member.
+        if (revived.value !== undefined) {
+          out[key] = revived.value;
+        }
 
         if (work.pausesAfterPart()) {
           yield;
           work.goesOn();
-        }
-      }
-
-      for (const [position, key] of keysInTextOrder(record).entries()) {
-        if (!Object.hasOwn(kind.fields, key)) {
-          return memberNotNamed(path, position, kind.fields);
         }
       }
 
@@ -974,30 +1451,16 @@ function* containerFromWire<T>(kind: ContainerKind, raw: unknown, path: string, 
     }
 
     case "union": {
-      for (const variant of kind.variants) {
-        if (variant._kind.tag === "object") {
-          if (raw === null || typeof raw !== "object" || Array.isArray(raw) || raw instanceof IntegralFloat) {
-            continue;
-          }
+      const record = raw instanceof IntegralFloat ? undefined : objectOf(raw);
 
-          const fields = variant._kind.fields;
-          // SAFETY: the check above guarantees a plain object.
-          const record = raw as Record<string, unknown>;
-
-          if (Object.keys(record).some((key) => !Object.hasOwn(fields, key))) {
-            continue;
-          }
-        }
-
-        const revived = yield* readInPieces(variant, raw, work, path);
-
-        if (revived.ok) {
-          // SAFETY: a union is built from members of T, so a member's revived value is T.
-          return schemaOk(revived.value as T);
-        }
+      if (record === undefined) {
+        return doesNotFit(path, "object");
       }
 
-      return doesNotFit(path, "one of the union members");
+      const choice = kind.union.choose(record);
+
+      // SAFETY: a union is built from members of T, so a member's revived value is T.
+      return choice.kind === "ONE" ? ((yield* readInPieces(choice.member, raw, work, path)) as SchemaResult<T>) : doesNotFit(path, oneMemberText(choice.kind));
     }
   }
 }
@@ -1096,22 +1559,17 @@ export function encodeSchemaBytes<T>(schema: Schema<T>, value: T): SchemaResult<
   return atOnce(encodeInPieces(schema, value, new WalkWork(undefined)));
 }
 
-/** `encodeSchemaBytes` in pieces: the walk over the value, then the write of its text. A value whose text is above the limit of `work` gives `TEXT_ABOVE_LIMIT` as soon as the walk
- * knows it. The walk counts a lower bound: a text that is only a little longer is encoded, and the core refuses it by its real
- * size. */
-export function* encodeInPieces<T>(schema: Schema<T>, value: T, work: WalkWork): Pieces<SchemaResult<Uint8Array>> {
-  const normalized = yield* wireInPieces(schema, value, work);
+/** `encodeSchemaBytes` in pieces: one walk checks the value and writes its text. A value whose text is above the limit of
+ * `work` gives `TEXT_ABOVE_LIMIT` as soon as the walk knows it. The walk counts a lower bound: a text that is only a little
+ * longer is encoded, and the core refuses it by its real size. `depth`: the objects and arrays that the stored form puts
+ * around the value (`ERROR_DATA_LEVELS_AROUND`). */
+export function* encodeInPieces<T>(schema: Schema<T>, value: T, work: WalkWork, depth = 0): Pieces<SchemaResult<Uint8Array>> {
+  return storedBytes(yield* schemaTextInPieces(schema, value, work, STORED_VALUE_MAXIMUM, "$", depth));
+}
 
-  if (!normalized.ok) {
-    return normalized;
-  }
-
-  // SAFETY: `wireInPieces` gives a value that `writeJsonTextInPieces` takes: scalars, arrays and objects of them.
-  const text = yield* writeJsonTextInPieces(normalized.value as WireValue, STORED_VALUE_MAXIMUM, work);
-
-  return text === undefined
-    ? schemaFailed({ kind: "VALUE_TOO_LARGE", message: `the encoded value is over ${STORED_VALUE_MAXIMUM} bytes, the largest stored value` })
-    : schemaOk(UTF8_ENCODER.encode(text));
+/** The stored bytes of a written text. */
+function storedBytes(text: SchemaResult<string>): SchemaResult<Uint8Array> {
+  return text.ok ? schemaOk(UTF8_ENCODER.encode(text.value)) : text;
 }
 
 /** The code of the refusal of a value that did not encode: `VALUE_TOO_LARGE` for one over the stored value bound, else
@@ -1634,12 +2092,12 @@ export function reviveFailedStep(
   ledger?: OutcomeLedger,
   call: CallName = "STEP",
 ): SchemaResult<unknown> {
-  if (code === "FAILED_OUTCOME_RETURNED" || declaredErrors.some((errDef) => errDef.code === code)) {
-    return reviveDeclaredOrSystemError(code, message, rawData, declaredErrors, facts.endedAt, ledger, call);
-  }
-
   if (facts.cancelCause !== undefined || facts.deadlineCause !== undefined) {
     return schemaOk(reviveCancelledStep(site, facts, ledger, call));
+  }
+
+  if (code === "FAILED_OUTCOME_RETURNED" || declaredErrors.some((errDef) => errDef.code === code)) {
+    return reviveDeclaredOrSystemError(code, message, rawData, declaredErrors, facts.endedAt, ledger, call);
   }
 
   return reviveCoreEnd({ site, name: `a failed step (${code})`, code, message, rawData, endedAt: facts.endedAt, call }, ledger);
@@ -1832,29 +2290,29 @@ function reviveNodeOutcome(
     return schemaOk(notCompleted(joinNotMet));
   }
 
-  if (kind === "RELEASED") {
+  if (kind === "KEPT_RUNNING") {
     const childText = obj["child_run"];
-    const releasedAt = obj["released_at"];
+    const parentEndedAt = obj["parent_ended_at"];
 
-    if (typeof childText !== "string" || typeof releasedAt !== "string") {
+    if (typeof childText !== "string" || typeof parentEndedAt !== "string") {
       throw new HorsiesDefect(
         "h.nodeOutcome",
-        "core NodeOutcome JSON omits child_run / released_at on RELEASED",
+        "core NodeOutcome JSON omits child_run / parent_ended_at on KEPT_RUNNING",
       );
     }
 
-    const released: ChildStepReleased = {
-      kind: "CHILD_STEP_RELEASED",
-      code: "CHILD_STEP_RELEASED",
+    const keptRunning: ChildStepKeptRunning = {
+      kind: "CHILD_STEP_KEPT_RUNNING",
+      code: "CHILD_STEP_KEPT_RUNNING",
       retry: "NEVER",
       subject: endReasonSubject("WAIT"),
-      detail: "the parent run ended and released the child run of the step",
+      detail: "the parent run ended and the child run of this step kept running",
       child: makeWorkflowRunIdFromWire(childText),
-      releasedAt: requireInstant(releasedAt, "h.nodeOutcome", "released_at"),
+      parentEndedAt: requireInstant(parentEndedAt, "h.nodeOutcome", "parent_ended_at"),
     };
 
-    // SAFETY: a released child step is a reason of the outcome of a child workflow node.
-    return schemaOk(notCompleted(released));
+    // SAFETY: a kept child step is a reason of the outcome of a child workflow node.
+    return schemaOk(notCompleted(keptRunning));
   }
 
   if (kind === "ERR" || kind === "FAILED" || kind === "BUILT_IN_FAILURE" || kind === "DECLARED_ERROR") {
@@ -1895,7 +2353,7 @@ interface RevivedOutcome {
 }
 
 /** The end kind of a step, from its outcome: the input of a step end hook holds no end kind. Defect: a reason that no
- * step with this input has. A skipped node calls no hook, and a released child step has an input of its own. Pure. */
+ * step with this input has. A skipped node calls no hook, and a kept child step has an input of its own. Pure. */
 function endKindOfStep(end: RevivedOutcome): RunEndKind {
   if (end.kind === "COMPLETED") {
     return "COMPLETED";
@@ -1918,7 +2376,7 @@ function endKindOfStep(end: RevivedOutcome): RunEndKind {
     case "END_JOIN_NOT_MET":
       return "FAILED";
     case "NODE_SKIPPED":
-    case "CHILD_STEP_RELEASED":
+    case "CHILD_STEP_KEPT_RUNNING":
     case undefined:
       throw new HorsiesDefect("StepEndHookInput", `the core gave the end hook of a step the reason ${String(reason)}, which no ended step has`);
   }
@@ -2123,7 +2581,7 @@ function reviveStepEndHookInput(
     return runText;
   }
 
-  const run = makeWorkflowRunIdFromWire(runText.value);
+  const runId = makeWorkflowRunIdFromWire(runText.value);
 
   if (!("input" in obj)) {
     return hookMalformed("end hook input: no member input: the start of the step was refused, and no row could hold its input");
@@ -2135,7 +2593,7 @@ function reviveStepEndHookInput(
     return input;
   }
 
-  if (obj["step_state"] === "RELEASED") {
+  if (obj["step_state"] === "KEPT_RUNNING") {
     const work = obj["work"];
 
     const childId =
@@ -2144,19 +2602,19 @@ function reviveStepEndHookInput(
         : "";
 
     return schemaOk({
-      run,
+      runId,
       step,
       input: input.value,
       end: notCompleted({
-        kind: "CHILD_STEP_RELEASED",
-        code: "CHILD_STEP_RELEASED",
+        kind: "CHILD_STEP_KEPT_RUNNING",
+        code: "CHILD_STEP_KEPT_RUNNING",
         retry: "NEVER",
         subject: endReasonSubject("STEP"),
-        detail: "the parent run ended and released the child run of the step",
+        detail: "the parent run ended and the child run of this step kept running",
         child: makeWorkflowRunIdFromWire(childId),
-        releasedAt: requireInstant(obj["ended_at"], "h.stepEndHookInput", "ended_at"),
+        parentEndedAt: requireInstant(obj["ended_at"], "h.stepEndHookInput", "ended_at"),
       }),
-      endKind: "CHILD_RELEASED",
+      endKind: "CHILD_KEPT_RUNNING",
     });
   }
 
@@ -2167,7 +2625,7 @@ function reviveStepEndHookInput(
   }
 
   return schemaOk({
-    run,
+    runId,
     step,
     input: input.value,
     end: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ outcome.value as StepEndHookInput<unknown, unknown, unknown>["end"],
@@ -2346,7 +2804,28 @@ export const h: hApi = Object.freeze({
       internalFields[k] = asSchemaInternal(v);
     }
 
-    return makeSchema({ tag: "object", fields: Object.freeze(internalFields) });
+    const members = Object.entries(internalFields).map(
+      ([name, schema]): ObjectMember => ({ name, schema, label: `${JSON.stringify(name)}:`, reserved: isEngineKey(name) }),
+    );
+
+    return makeSchema({ tag: "object", fields: Object.freeze(internalFields), members: Object.freeze(members) });
+  },
+  union<M extends readonly [Schema<object>, Schema<object>, ...Schema<object>[]]>(members: M): Schema<SchemaValue<M[number]>> {
+    if (members.length < 2) {
+      throw new HorsiesDefect("h.union", `a union has two members or more, got ${String(members.length)}`);
+    }
+
+    const records = members.map((member) => asSchemaInternal<unknown>(member));
+    records.forEach(requireRecordMember);
+
+    return makeSchema<SchemaValue<M[number]>>({ tag: "union", union: new RecordUnion(records) });
+  },
+  recursive<T>(name: string, body: (self: Schema<T>) => Schema<T>): Schema<T> {
+    const recursion = new Recursion(name);
+    const self = makeSchema<T>({ tag: "recursive", recursion });
+    recursion.complete(asSchemaInternal<unknown>(body(self)));
+
+    return self;
   },
   nodeOutcome: nodeOutcomeSchema,
   runEndHookInput: runEndHookInputSchema,

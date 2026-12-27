@@ -169,7 +169,7 @@ def _code_that_fits(code: str, data: bytes | None) -> str:
 
 def _settle_step_outcome(outcome: JsonObject, values: bytes) -> bool:
     """A step that ended by its deadline has the cause as its code and no error data; another failure has the code of its data.
-    Each end has its time, and a cancelled step has one of the two causes. A child step is released when its parent run
+    Each end has its time, and a cancelled step has one of the two causes. A child step is kept running when its parent run
     ends, and no body of the parent runs after that."""
     match text_of(outcome['kind']):
         case 'failed':
@@ -183,7 +183,7 @@ def _settle_step_outcome(outcome: JsonObject, values: bytes) -> bool:
         case 'cancelled':
             causes = [outcome.get('cancel_cause'), outcome.get('deadline_cause')]
             return outcome.get('ended_at') is not None and causes.count(None) == 1
-        case 'released':
+        case 'kept_running':
             return False
         case 'succeeded':
             return True
@@ -327,6 +327,7 @@ _MEMBERS_OF_ANSWER: Final[Mapping[str, frozenset[MemberKind]]] = {
     'run_not_found': _CHANGES,
     'run_not_found_may_still_commit': _CHANGES,
     'run_dropped_by_retention': frozenset({*_CHANGES, 'REPLY'}),
+    'run_dropped_outside_retention': frozenset({*_CHANGES, 'REPLY'}),
     'wait_target_runs_inside_wake_up': frozenset({'TASK_END', 'TASK_PUBLISHED'}),
     'run_of_another_definition': _CHANGES,
     'published_value_not_declared': frozenset({'TASK_PUBLISHED', 'WORKFLOW_PUBLISHED'}),

@@ -42,7 +42,7 @@ const SHORT_NAMES: [(&str, &str); 20] = [
 /// Reasons whose `detail` is a sentence of the client, not a text of the core, by their kind or their code.
 const OWN_DETAILS: [&str; 8] = [
     "CANCELLED",
-    "CHILD_STEP_RELEASED",
+    "CHILD_STEP_KEPT_RUNNING",
     "DEADLINE_PASSED",
     "END_JOIN_NOT_MET",
     "NODE_SKIPPED",
@@ -56,9 +56,9 @@ const PUBLIC_MEMBERS: [(&str, &[&str]); 5] = [
     // The target of a subject is a method in Python.
     ("REASON_SUBJECT", &["call"]),
     ("PENDING", &[]),
-    ("SIGNAL_AWAITING_REPLY", &["run", "delivery", "buffered"]),
+    ("SIGNAL_AWAITING_REPLY", &["run_id", "delivery", "buffered"]),
     ("SIGNAL_RECEIVED", &["payload", "match_key", "sent_at"]),
-    ("SIGNAL_SENT", &["run", "delivery", "buffered"]),
+    ("SIGNAL_SENT", &["run_id", "delivery", "buffered"]),
 ];
 
 /// The outcomes of Python that hold a reason. A call with one other outcome answers a `Result` here, so its error is the
@@ -73,7 +73,7 @@ const HOLDERS_OF_A_REASON: [&str; 5] = [
 
 /// Members that only name the variant of the object in Python. Here the variant itself says it.
 const MEMBERS_OF_THE_VARIANT: [(&str, &str, &str); 3] = [
-    ("STEP_RELEASED", "state", "Released"),
+    ("STEP_KEPT_RUNNING", "state", "KeptRunning"),
     ("STEP_SKIPPED", "state", "Skipped"),
     ("TASK_RUN_SUMMARY", "form", "Task"),
 ];

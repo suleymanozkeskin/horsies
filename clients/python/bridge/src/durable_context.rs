@@ -14,7 +14,7 @@ use chrono::{DateTime, Utc};
 use horsies_core::db::CommandCount;
 use horsies_core::host::{
     DurableContextHandle, HookSubject, StepParam, StepRow, StepStatement, StepStatementFailure,
-    StepStatementOutcome, StepStatementRefusal, StepValue, WorkflowRunOrigin,
+    StepStatementOutcome, StepStatementRefusal, StepStopCause, StepValue, WorkflowRunOrigin,
 };
 use horsies_core::operations::wire::{WireCall, WireReply};
 use horsies_core::refusal::{CoreComponent, RunId};
@@ -457,6 +457,11 @@ fn step_outcome_to_py<'py>(
                 StepStatementRefusal::NoOpenStep => "NO_OPEN_STEP",
                 StepStatementRefusal::TransactionControl { .. } => "TRANSACTION_CONTROL",
                 StepStatementRefusal::TransactionAborted { .. } => "TRANSACTION_ABORTED",
+                StepStatementRefusal::StepStopped { by } => match by {
+                    StepStopCause::StepTimeout => "STEP_TIMEOUT_PASSED",
+                    StepStopCause::WakeUpStopped => "WAKE_UP_STOPPED",
+                    StepStopCause::RunEnding => "WORKFLOW_RUN_ENDING",
+                },
                 StepStatementRefusal::AnswerTooLarge { .. } => "ANSWER_TOO_LARGE",
                 StepStatementRefusal::ColumnTypeNotSupported { .. } => "COLUMN_TYPE_NOT_SUPPORTED",
             };

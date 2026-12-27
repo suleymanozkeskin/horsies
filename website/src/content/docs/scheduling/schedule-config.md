@@ -253,7 +253,7 @@ fires that made a run: True
 | Call | Returns |
 |------|---------|
 | `app.schedules.state(name)` | `Found(ScheduleState)` with `state` (`FIRING` or `PAUSED`), `owner` (`CODE` or `DATA`), `target` and `next_fire_at`. `NotRead` when no schedule has the name or the schedule was removed. |
-| `app.schedules.fires(name, page_size=..., after=None, from_at=None, to_at=None)` | `Found(Page[Fire])`. A `Fire` is `FiredRun(fire_time, run, skipped_before)` or `FireRefused(fire_time, code, skipped_before)`. The `code` is a `FireRefusalCode`, a closed list of [eight causes](/horsies/scheduling/scheduler-overview/#refused-fire-times). `page_size` is 1 to 1,000. `from_at` and `to_at` bound the list in UTC. |
+| `app.schedules.fires(name, page_size=..., after=None, from_at=None, to_at=None)` | `Found(Page[Fire])`. A `Fire` is `FiredRun(fire_time, run_id, skipped_before)` or `FireRefused(fire_time, code, skipped_before)`. The `code` is a `FireRefusalCode`, a closed list of [eight causes](/horsies/scheduling/scheduler-overview/#refused-fire-times). `page_size` is 1 to 1,000. `from_at` and `to_at` bound the list in UTC. |
 
 ## Data Schedules
 
@@ -383,7 +383,7 @@ Each call takes a `reason` of 1 to 1,024 bytes. An empty or a longer reason is r
 | Call | Outcomes |
 |------|----------|
 | `schedules.create(name, target, input, *, pattern, timezone, catch_up, reason, ...)` | `ScheduleCreated(name, first_fire_at)`, `ScheduleAlreadyCreated(name, next_fire_at)`, `ScheduleNameTaken`, `ScheduleNotCreated`, `MaybeScheduleCreated`. |
-| `schedules.change(name, target, input, *, pattern, timezone, catch_up, reason, ...)` | `Applied`, `AlreadyInTargetState`, `NotApplied` (`ScheduleOwnedByCode`, `ScheduleWasRemoved`, ...), `MaybeApplied`. |
+| `schedules.change(name, target, input, *, pattern, timezone, catch_up, reason, ...)` | `Applied`, `NotApplied` (`ScheduleOwnedByCode`, `ScheduleWasRemoved`, ...), `MaybeApplied`. |
 | `schedules.remove(name, *, reason)` | The same as `change`. |
 | `schedules.pause(name, *, reason)`, `schedules.resume(name, *, reason)` | `Applied`, `AlreadyInTargetState`, `NotApplied`, `MaybeApplied`. Both work on a code schedule. |
 | `schedules.fire(name, *, fire_time, reason)` | `Fired(run, fire_time)`, `AlreadyFired(run, fire_time)`, `NotFired`, `MaybeFired`. |

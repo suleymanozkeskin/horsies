@@ -23,9 +23,10 @@ use crate::outcomes::{
     LimitSetMaxOpenOutcome, LiveCheckAnswer, OutboxInstallOutcome, OutputWaitAnswer,
     PublishedReadAnswer, PublishedWaitAnswer, Repeatable, ReplayAnswer, ReplyWaitAnswer,
     RequestEndOutcome, RerunHeld, RerunOnCommit, RerunOutcome, RunForKeyAnswer,
-    ScheduleCreateOutcome, ScheduleFireOutcome, SendBatchHeld, SendHeld, SendOutcome, SentOnCommit,
-    SignalHeld, SignalOrStartHeld, SignalOrStartOutcome, Signaled, StartBatchHeld, StartHeld,
-    StartOutcome, StartedOnCommit, VersionMoveOutcome, WaitAnswer, WaitError, WorkerStopped,
+    ScheduleChangeOutcome, ScheduleCreateOutcome, ScheduleFireOutcome, SendBatchHeld, SendHeld,
+    SendOutcome, SentOnCommit, SignalHeld, SignalOrStartHeld, SignalOrStartOutcome, Signaled,
+    StartBatchHeld, StartHeld, StartOutcome, StartedOnCommit, VersionMoveOutcome, WaitAnswer,
+    WaitError, WorkerStopped,
 };
 use crate::reasons::*;
 use crate::runs::{
@@ -100,7 +101,8 @@ impl AppDatabase {
     }
 }
 
-/// How a worker learns that an app database's outbox has new rows. Required; there is no fallback.
+/// How a worker learns that an app database's outbox has new rows. Required.
+/// A relay that listens polls until its LISTEN works, when the database does not answer.
 #[derive(Debug, Clone)]
 pub enum RelayWake {
     /// LISTEN through the app database URL; a worker refuses to start when that URL goes through a transaction pooler.
@@ -659,6 +661,8 @@ pub enum CheckProblemCode {
     AppDatabaseIsHorsiesDatabase,
     /// Live check: an `AppDatabase` cannot be read, so its outbox cannot be checked.
     AppDatabaseUnreadable,
+    /// Live check, a finding: the relay of an `AppDatabase` on a live worker should listen and has no LISTEN now.
+    AppDatabaseRelayWithoutListen,
     /// Live check: the server's connection limit cannot be read.
     ServerConnectionLimitUnreadable,
     /// A finding of `horsies check`: a body is above the scan bound (source size or nesting depth).
@@ -1478,10 +1482,14 @@ impl Schedules {
         &self,
         schedule: Schedule,
         reason: &str,
-    ) -> CommandOutcome<ScheduleChangeReason> {
+    ) -> ScheduleChangeOutcome<ScheduleChangeReason> {
         unimplemented!("API design crate")
     }
-    pub async fn remove(&self, name: &str, reason: &str) -> CommandOutcome<ScheduleRemoveReason> {
+    pub async fn remove(
+        &self,
+        name: &str,
+        reason: &str,
+    ) -> ScheduleChangeOutcome<ScheduleRemoveReason> {
         unimplemented!("API design crate")
     }
     /// Pauses the schedule: it fires no run until `resume`.

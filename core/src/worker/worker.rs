@@ -35,6 +35,7 @@ use crate::core::value_codec::ValueCodec;
 use crate::db::{CorePool, WORST_END_AFTER_DEADLINE};
 use crate::events::SpanEndState;
 use crate::worker::cancel_router::LiveWakeUps;
+use crate::worker::children::SnapshotClock;
 use crate::worker::claim_pass::{
     begin_claimed_ahead, run_claim_and_begin_pass, run_wake_up_claim_and_begin_pass,
     AttemptConfirmation, BeginRoom, BegunForChild, ClaimPassEnd, ClaimPassOutcome, ClaimPassScope,
@@ -72,7 +73,7 @@ use crate::worker::relay::{
 };
 use crate::worker::waiting_runs::{RoundEnd, WaitingRunPasses, WaitingRuns};
 use crate::worker::worker_state::{
-    write_worker_state_snapshot, WorkerStateError, WorkerStateSnapshot,
+    write_worker_state_snapshot, AppDatabaseWithoutListen, WorkerStateError, WorkerStateSnapshot,
 };
 use crate::workflow_engine::wake_up::{
     give_back_unbegun_wake_up, reconcile_worker_claimed_wake_ups, release_unreached_wake_up,
@@ -336,12 +337,19 @@ fn exited_occupant(occupants: &[ExitedOccupant], task_run_id: Uuid) -> &ExitedOc
 
 /// The stored error message of an exited child occupant: blocked-loop kills
 /// carry the culprit's holder location and blocked duration (or the neighbour
-/// message), while every other seat end stores the child loss detail.
+/// message), an occupant that was stuck after the return of its body says so,
+/// and every other seat end stores the child loss detail.
 fn child_exit_error_message(
     seat_end: SeatEndCode,
+    code: BuiltInCode,
     loss: &str,
     blocked_loop: Option<&BlockedLoopCause>,
 ) -> String {
+    if code == BuiltInCode::TaskStuckAfterReturn {
+        return format!(
+            "the body returned, and the encode and the send of its result made no progress; {loss}"
+        );
+    }
     match seat_end {
         SeatEndCode::BlockedSharedEventLoop => match blocked_loop {
             Some(cause) if !cause.location.as_str().is_empty() => format!(
@@ -387,6 +395,7 @@ fn child_exit_error_message(
         | SeatEndCode::DatabaseCallFailed
         | SeatEndCode::DatabaseStatementRefused
         | SeatEndCode::RecordUnreadable
+        | SeatEndCode::ResultRefusedByValueCodec
         | SeatEndCode::InlineStepStoppedByDatabaseFailure => loss.to_owned(),
     }
 }
@@ -495,6 +504,7 @@ pub enum WorkerCoordinatorError {
 /// -> the one settle of a child exit -> unified 64-item end batch -> recovery.
 mod attempt_confirmations;
 mod isolated_routes;
+mod refused_wake_ups;
 mod unsettled_attempts;
 mod wake_up_ends;
 mod withdrawn_versions;
@@ -990,6 +1000,11 @@ impl WorkerCoordinator {
         for dropped in &pass.dropped_claims {
             self.note_dropped_claim(dropped);
         }
+        for (sqlstate, attempts) in &pass.refused_begins {
+            self.held_ends
+                .telemetry()
+                .begins_refused(sqlstate, *attempts);
+        }
         for reason in &pass.released {
             self.held_ends.telemetry().released(*reason);
         }
@@ -1200,7 +1215,8 @@ impl WorkerCoordinator {
             },
             next_suspect_count: Some(i16::from(verdict.routing.next_suspect_count())),
         });
-        let error_message = child_exit_error_message(verdict.seat_end, loss, blocked_loop);
+        let error_message =
+            child_exit_error_message(verdict.seat_end, verdict.built_in_code, loss, blocked_loop);
         EndTaskRunItem::worker_failed(
             fence,
             attempt.retention_class_id,
@@ -1276,6 +1292,7 @@ impl WorkerCoordinator {
         }
         self.give_back_wake_ups_behind_a_lock(&pass.behind_a_lock)
             .await;
+        self.settle_refused_wake_ups(&pass).await;
 
         Ok(WorkerWakeUpClaimTurn {
             ready_to_dispatch: pass.ready_to_dispatch,
@@ -1301,7 +1318,8 @@ impl WorkerCoordinator {
                 run: entry.workflow_run_id,
                 claim_generation: entry.claim_generation,
             };
-            let _end: GiveBackEnd = self.give_back_or_keep(claim).await;
+            let delay = self.locked_runs.delay_of(claim.run, StdInstant::now());
+            let _end: GiveBackEnd = self.give_back_or_keep(claim, delay).await;
         }
         if !claimed.is_empty() {
             self.poke_owed_notices();
@@ -1330,7 +1348,8 @@ impl WorkerCoordinator {
             let Some(claim) = self.kept_claims.first_due(due_at) else {
                 break;
             };
-            match self.give_back_or_keep(claim).await {
+            let delay = self.locked_runs.delay_of(claim.run, StdInstant::now());
+            match self.give_back_or_keep(claim, delay).await {
                 GiveBackEnd::Answered => one_answered = true,
                 GiveBackEnd::Kept => break,
             }
@@ -1346,8 +1365,9 @@ impl WorkerCoordinator {
         !self.kept_claims.is_empty()
     }
 
-    /// Gives `claim` back, whose run another session held at its begin: the
-    /// wake-up is due again after the delay of its run ([`LockedRuns`]).
+    /// Gives `claim` back, whose wake-up did not begin: another session held its
+    /// run, or the database refused a statement of it. The wake-up is due again
+    /// after `delay`, the delay of its run ([`LockedRuns`]).
     ///
     /// When the give-back fails, the entry can stay claimed by this worker, and
     /// the claim lease does not end it while the worker gives beats. So the
@@ -1357,12 +1377,11 @@ impl WorkerCoordinator {
     /// releases the entry too; the next try then finds the claim lost, and the
     /// worker forgets it. Such a try notes a delay for a run that no longer needs
     /// one: a later give-back of that run can wait one step longer.
-    async fn give_back_or_keep(&self, claim: WakeUpClaim) -> GiveBackEnd {
+    async fn give_back_or_keep(&self, claim: WakeUpClaim, delay: Duration) -> GiveBackEnd {
         let WakeUpClaim {
             run,
             claim_generation,
         } = claim;
-        let delay = self.locked_runs.delay_of(run, StdInstant::now());
         let (pool, log, worker_id) = (&self.main_pool, self.log, self.worker_id);
         let given =
             give_back_unbegun_wake_up(pool, log, run, worker_id, claim_generation, delay).await;
@@ -1373,8 +1392,9 @@ impl WorkerCoordinator {
                     workflow_run_id = %run,
                     wake_up_generation = claim_generation,
                     ?answer,
-                    "another session held workflow run {run}, so its wake-up did not begin; a \
-                     claim that was given back is due again in {delay:?}"
+                    "the claimed wake-up of workflow run {run} did not run: another session held \
+                     the run, or the database refused a statement; a claim that was given back is \
+                     due again in {delay:?}"
                 );
                 GiveBackEnd::Answered
             }
@@ -1385,9 +1405,9 @@ impl WorkerCoordinator {
                     workflow_run_id = %run,
                     wake_up_generation = claim_generation,
                     %error,
-                    "another session held workflow run {run}, and the claim of its wake-up was \
-                     not given back ({error}); the worker tries the give-back again at its first \
-                     claim step after {delay:?}"
+                    "the claimed wake-up of workflow run {run} did not run, and its claim was not \
+                     given back ({error}); the worker tries the give-back again at its first claim \
+                     step after {delay:?}"
                 );
                 GiveBackEnd::Kept
             }
@@ -1637,6 +1657,20 @@ impl WorkerCoordinator {
             .await
     }
 
+    /// The app databases whose relay should listen and has no LISTEN now, in
+    /// name order: such a relay polls.
+    pub(crate) fn app_databases_without_listen(&self) -> Vec<AppDatabaseWithoutListen> {
+        let clock = SnapshotClock::now();
+        self.app_outboxes
+            .without_listen()
+            .into_iter()
+            .map(|relay| AppDatabaseWithoutListen {
+                name: relay.database.as_str().to_owned(),
+                since: clock.wall_time_of(relay.since),
+            })
+            .collect()
+    }
+
     /// The relays of the app's separate app databases, for the tests that
     /// read the report of each pass.
     #[cfg(test)]
@@ -1691,7 +1725,8 @@ impl WorkerCoordinator {
                     | EndTaskRunItemOutcome::LostClaim { .. }
                     | EndTaskRunItemOutcome::SourceStateConflict { .. }
                     | EndTaskRunItemOutcome::TaskAbsent => attempt.hold.settled(),
-                    EndTaskRunItemOutcome::MissingLeaf { .. } => {}
+                    EndTaskRunItemOutcome::LeafNotMade { .. }
+                    | EndTaskRunItemOutcome::LeafGone { .. } => {}
                 }
             }
             HeldEndWrite::Refused { .. }
@@ -1874,7 +1909,7 @@ mod tests {
     use crate::core::value_codec::CodecRoot;
     use crate::test_support::sql;
     use crate::test_support::task_send_fixture::TaskSendFixture;
-    use crate::worker::probation::BlockedLoopCulprit;
+    use crate::worker::probation::{AttemptStuck, BlockedLoopCulprit};
     use crate::worker::retry::read_stored_options;
 
     /// A wake-up whose begin or end write failed while the worker still
@@ -2169,7 +2204,7 @@ mod tests {
                 attempt: 1,
                 max_attempts: 3,
                 current_suspect_count: 0,
-                is_stuck: false,
+                stuck: AttemptStuck::NotStuck,
                 is_stop_requested: false,
                 own_timeout_passed: false,
             },
@@ -2180,7 +2215,7 @@ mod tests {
                 attempt: 1,
                 max_attempts: 3,
                 current_suspect_count: 0,
-                is_stuck: false,
+                stuck: AttemptStuck::NotStuck,
                 is_stop_requested: false,
                 own_timeout_passed: false,
             },
@@ -2932,7 +2967,7 @@ mod tests {
             attempt: attempt.attempt,
             max_attempts,
             current_suspect_count: 0,
-            is_stuck: false,
+            stuck: AttemptStuck::NotStuck,
             is_stop_requested: false,
             own_timeout_passed: false,
         };

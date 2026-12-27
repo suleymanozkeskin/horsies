@@ -379,14 +379,14 @@ fn attempt_origin_of(origin: &horsies_core::host::AttemptOrigin) -> Origin {
             fire_time: *fire_time,
         },
         Core::SentByRun { run, step } => Origin::SentByRun {
-            run: crate::refusal_map::run_id_of(*run),
+            run_id: crate::refusal_map::run_id_of(*run),
             step: step.and_then(|number| u32::try_from(number).ok()),
         },
         Core::RerunOf { source } => Origin::RerunOf {
             source: crate::refusal_map::run_id_of(*source),
         },
         Core::EndHookOf { run, step } => Origin::EndHookOf {
-            run: match run {
+            run_id: match run {
                 horsies_core::refusal::RunId::Workflow(id) => WorkflowRunId::of_core(*id),
                 horsies_core::refusal::RunId::Task(id) => crate::link::defect(
                     "attempt origin".to_owned(),
@@ -395,17 +395,6 @@ fn attempt_origin_of(origin: &horsies_core::host::AttemptOrigin) -> Origin {
             },
             step: step.and_then(|number| u32::try_from(number).ok()),
         },
-    }
-}
-
-/// The root origin of a task attempt. A root origin that is no longer stored is a defect.
-fn root_origin_of(origin: &horsies_core::host::RootOrigin) -> Origin {
-    match origin {
-        horsies_core::host::RootOrigin::Known(known) => attempt_origin_of(known),
-        horsies_core::host::RootOrigin::NoLongerStored => crate::link::defect(
-            "attempt.root_origin".to_owned(),
-            "core fact missing: this attempt names no root origin".to_owned(),
-        ),
     }
 }
 
@@ -440,7 +429,7 @@ impl Attempt {
     pub fn app(&self) -> &NoWaitApp {
         &self.app
     }
-    pub fn run(&self) -> &TaskRunId {
+    pub fn run_id(&self) -> &TaskRunId {
         &self.facts.run
     }
     /// 1-based attempt number.
@@ -700,7 +689,7 @@ impl Attempt {
             operation_key: attempt.operation_key(),
             worker,
             origin: attempt_origin_of(attempt.origin()),
-            root_origin: root_origin_of(attempt.root_origin()),
+            root_origin: attempt_origin_of(attempt.root_origin()),
             progress_run,
         }
     }
@@ -782,7 +771,7 @@ impl Attempt {
             fencing_token: view.fencing_token().value(),
             operation_key: view.operation_key.to_string(),
             worker,
-            root_origin: root_origin_of(&view.root_origin),
+            root_origin: attempt_origin_of(&view.root_origin),
             origin: attempt_origin_of(&view.origin),
             progress_run,
         };
@@ -2186,7 +2175,7 @@ attempt_keyed_maybe_from!(
     MaybeKeyedBatchSent<R: RunRef> => MaybeKeyedBatchSent, runs: |maybe| maybe.runs.iter().map(|run| run.to_run_id()).collect(),
     MaybeKeyedStarted<R: RunRef> => MaybeKeyedStarted, runs: |maybe| vec![maybe.run.to_run_id()],
     MaybeKeyedBatchStarted<R: RunRef> => MaybeKeyedBatchStarted, runs: |maybe| maybe.runs.iter().map(|run| run.to_run_id()).collect(),
-    MaybeKeyedSignaled<R: Send> => MaybeKeyedSignaled, runs: |maybe| vec![RunId::Workflow(maybe.run.clone())],
+    MaybeKeyedSignaled<R: Send> => MaybeKeyedSignaled, runs: |maybe| vec![RunId::Workflow(maybe.run_id.clone())],
 );
 
 impl<E, W: WorkflowRef, R> From<MaybeSignaledOrStarted<W, R, LostReply<RepairBySameCall>>>
@@ -2969,10 +2958,10 @@ pub struct GraphRunEndHookInput<In, T> {
 pub enum StepEnd<T, E, N> {
     /// The step's task run or child run ended.
     Ended(Result<T, StepError<E, N>>),
-    /// The parent run ended and released the step's child run, which keeps running.
-    ChildReleased {
+    /// The parent run ended and left the step's child run, which keeps running.
+    ChildKeptRunning {
         child: WorkflowRunId,
-        released_at: Timestamp,
+        parent_ended_at: Timestamp,
     },
 }
 
@@ -2981,7 +2970,7 @@ pub enum StepEnd<T, E, N> {
 #[derive(Debug, PartialEq)]
 #[non_exhaustive]
 pub struct StepEndHookInput<In, T, E, N = StepEndReason> {
-    pub run: WorkflowRunId,
+    pub run_id: WorkflowRunId,
     pub step: u32,
     pub input: In,
     pub end: StepEnd<T, E, N>,
@@ -3059,7 +3048,7 @@ impl<In, T, E, N> StepEndHookInput<In, T, E, N> {
     /// input `input`, that ended with `end`.
     pub fn for_check(input: In, end: StepEnd<T, E, N>) -> StepEndHookInput<In, T, E, N> {
         StepEndHookInput {
-            run: run_of_a_sample(),
+            run_id: run_of_a_sample(),
             step: 1,
             input,
             end,
@@ -3068,11 +3057,11 @@ impl<In, T, E, N> StepEndHookInput<In, T, E, N> {
 }
 
 impl<In, T, E, N: crate::error_codec::EndReasonWire> StepEndHookInput<In, T, E, N> {
-    /// How the step ended. A step end hook starts after the step ended or was released, so a skipped node is a defect.
+    /// How the step ended. A step end hook starts after the step ended, or after the parent run ended and the child kept running, so a skipped node is a defect.
     pub fn end_kind(&self) -> StepEndKind {
         use crate::error_codec::EndWire;
         match &self.end {
-            StepEnd::ChildReleased { .. } => StepEndKind::ChildReleased,
+            StepEnd::ChildKeptRunning { .. } => StepEndKind::ChildKeptRunning,
             StepEnd::Ended(Ok(_)) => StepEndKind::Completed,
             StepEnd::Ended(Err(StepError::Failed(_))) => StepEndKind::Failed,
             StepEnd::Ended(Err(StepError::NotCompleted(not_completed))) => {
@@ -3082,7 +3071,7 @@ impl<In, T, E, N: crate::error_codec::EndReasonWire> StepEndHookInput<In, T, E, 
                     | EndWire::EndJoinNotMet { .. } => StepEndKind::Failed,
                     EndWire::Cancelled { .. } => StepEndKind::Cancelled,
                     EndWire::DeadlinePassed { .. } => StepEndKind::DeadlinePassed,
-                    EndWire::ChildStepReleased { .. } => StepEndKind::ChildReleased,
+                    EndWire::ChildStepKeptRunning { .. } => StepEndKind::ChildKeptRunning,
                     EndWire::NodeSkipped { node } => crate::link::defect(
                         "StepEndHookInput::end_kind".to_owned(),
                         format!(
@@ -3175,7 +3164,7 @@ impl<
 {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         crate::error_codec::serialize_step_end_hook(
-            &self.run,
+            &self.run_id,
             self.step,
             &self.input,
             &self.end,
@@ -3195,7 +3184,7 @@ impl<
         let (run, step, input, end) =
             crate::error_codec::deserialize_step_end_hook::<In, T, E, N, D>(deserializer)?;
         Ok(StepEndHookInput {
-            run,
+            run_id: run,
             step,
             input,
             end,
@@ -3333,7 +3322,7 @@ mod end_kind_tests {
 
     fn step_end(end: StepEnd<u32, NoError, StepEndReason>) -> StepEndKind {
         StepEndHookInput {
-            run: run_id(),
+            run_id: run_id(),
             step: 1,
             input: (),
             end,
@@ -3355,11 +3344,11 @@ mod end_kind_tests {
             })))),
             StepEndKind::Cancelled
         );
-        let released = StepEnd::ChildReleased {
+        let kept = StepEnd::ChildKeptRunning {
             child: run_id(),
-            released_at: at(),
+            parent_ended_at: at(),
         };
-        assert_eq!(step_end(released), StepEndKind::ChildReleased);
+        assert_eq!(step_end(kept), StepEndKind::ChildKeptRunning);
     }
 
     #[test]
@@ -3367,7 +3356,7 @@ mod end_kind_tests {
         #[derive(Debug)]
         struct Declined;
         let input = StepEndHookInput::<(), u32, Declined, StepEndReason> {
-            run: run_id(),
+            run_id: run_id(),
             step: 1,
             input: (),
             end: StepEnd::Ended(Err(StepError::Failed(Declined))),
@@ -3493,17 +3482,5 @@ mod first_of_tests {
             .downcast::<crate::HorsiesDefect>()
             .expect("a HorsiesDefect");
         assert_eq!(defect.subject, "wait_first_list");
-    }
-
-    #[test]
-    fn a_root_origin_that_is_no_longer_stored_is_a_defect() {
-        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            root_origin_of(&horsies_core::host::RootOrigin::NoLongerStored)
-        }));
-        let defect = caught
-            .expect_err("a defect")
-            .downcast::<crate::HorsiesDefect>()
-            .expect("a HorsiesDefect");
-        assert_eq!(defect.subject, "attempt.root_origin");
     }
 }

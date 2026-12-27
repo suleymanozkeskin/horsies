@@ -75,8 +75,8 @@ async def test_a_cancel_of_an_open_task_run_that_belongs_to_a_graph_is_refused_a
             found = await rt.app.step(run, 'first', ok_task)
             facts = found.value.facts if isinstance(found, horsies.Found) else None
             if isinstance(facts, horsies.StepOpen) and isinstance(facts.run, horsies.StepHasRun):
-                assert isinstance(facts.run.run, horsies.TaskRunId), facts
-                step_run = horsies.TaskRunRef.of_id(facts.run.run)
+                assert isinstance(facts.run.run_id, horsies.TaskRunId), facts
+                step_run = horsies.TaskRunRef.of_id(facts.run.run_id)
                 break
             assert isinstance(await rt.run_next(), horsies.Ok)
         assert step_run is not None, 'the first node never had an open task run'

@@ -67,7 +67,7 @@ from ._reasons import (
     KeyRunEndedKeyKeptForever, KeyRunEnding, LostReply, LostReplyCallAgain, LostReplyOnlyAsRepeat,
     LostReplyReadsTheState, MaybeReason, NodeSkipped, NotQuarantined, OutcomeUnknowable, QuarantineNotCurrent,
     Reason, RepeatRefusedFirstCallNotCommitted, RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded,
-    RerunSourceIsChild, RunAlreadyEnded, RunDroppedByRetention, RunEndReason, RunLimitFull, RunNotFound,
+    RerunSourceIsChild, RunAlreadyEnded, RunDroppedByRetention, RunDroppedOutsideRetention, RunEndReason, RunLimitFull, RunNotFound,
     RunNotFoundMayStillCommit, RunOfAnotherDefinition, ScheduleOwnedByCode, ScheduleWasRemoved, SignalBufferFull,
     SignalDedupKeyConflict, SignalRefusedWorkflowRunEnding, StepNotInGraph, StepNotRecordedYet,
     TaskRunIsStepOfWorkflowRun, TokenOfAnotherRun, TransientError, ValueErased, VersionMoveChangesRunLimit,
@@ -1092,21 +1092,21 @@ class NoStopRequest:
 # --- The exact set of each call. `_ReadTarget` and `_CommandTarget` are the reasons of a run that a ref names.
 
 type _ReadTarget = (
-    NotRead[RunNotFound] | NotRead[RunDroppedByRetention] | NotRead[RunNotFoundMayStillCommit]
+    NotRead[RunNotFound] | NotRead[RunDroppedByRetention] | NotRead[RunDroppedOutsideRetention] | NotRead[RunNotFoundMayStillCommit]
     | NotRead[RunOfAnotherDefinition]
 )
 type _CommandTarget = (
-    NotApplied[RunAlreadyEnded] | NotApplied[RunNotFound] | NotApplied[RunDroppedByRetention]
+    NotApplied[RunAlreadyEnded] | NotApplied[RunNotFound] | NotApplied[RunDroppedByRetention] | NotApplied[RunDroppedOutsideRetention]
     | NotApplied[RunNotFoundMayStillCommit] | NotApplied[RunOfAnotherDefinition]
 )
 type _SignalTarget = (
-    NotSignaled[RunNotFound] | NotSignaled[RunDroppedByRetention] | NotSignaled[RunNotFoundMayStillCommit]
+    NotSignaled[RunNotFound] | NotSignaled[RunDroppedByRetention] | NotSignaled[RunDroppedOutsideRetention] | NotSignaled[RunNotFoundMayStillCommit]
     | NotSignaled[RunOfAnotherDefinition] | NotSignaled[RunAlreadyEnded] | NotSignaled[SignalRefusedWorkflowRunEnding]
     | NotSignaled[SignalBufferFull] | NotSignaled[SignalDedupKeyConflict]
 )
 type _RerunSource = (
     NotRerun[RerunRefusedSourceCompleted] | NotRerun[RerunRefusedSourceNotEnded] | NotRerun[RunNotFound]
-    | NotRerun[RunDroppedByRetention] | NotRerun[RunNotFoundMayStillCommit] | NotRerun[RunOfAnotherDefinition]
+    | NotRerun[RunDroppedByRetention] | NotRerun[RunDroppedOutsideRetention] | NotRerun[RunNotFoundMayStillCommit] | NotRerun[RunOfAnotherDefinition]
 )
 
 # send, send_keyed, send_batch, send_batch_keyed
@@ -1169,7 +1169,7 @@ type DedupSignalOutcome[S] = (
     | NotSignaled[TransientError[SignalTransient]] | MaybeKeyedSignaled[S, LostReplyCallAgain]
 )
 type SignalOrStartOutcome[R, S] = (
-    SignaledOpenRun[R, S] | StartedWithSignal[R, S] | KeyConflict[R] | NotSignaledOrStarted[KeyRunEnding]
+    SignaledOpenRun[R, S] | StartedWithSignal[R, S] | NotSignaledOrStarted[KeyRunEnding]
     | NotSignaledOrStarted[KeyRunEndedInsideWindow] | NotSignaledOrStarted[KeyRunEndedKeyKeptForever]
     | NotSignaledOrStarted[RunLimitFull] | NotSignaledOrStarted[SignalBufferFull]
     | NotSignaledOrStarted[SignalDedupKeyConflict] | NotSignaledOrStarted[InvalidCall[SignalOrStartInvalid]]
@@ -1178,7 +1178,7 @@ type SignalOrStartOutcome[R, S] = (
     | MaybeSignaledOrStarted[R, S, LostReplyOnlyAsRepeat]
 )
 type DedupSignalOrStartOutcome[R, S] = (
-    SignaledOpenRun[R, S] | StartedWithSignal[R, S] | KeyConflict[R] | NotSignaledOrStarted[KeyRunEnding]
+    SignaledOpenRun[R, S] | StartedWithSignal[R, S] | NotSignaledOrStarted[KeyRunEnding]
     | NotSignaledOrStarted[KeyRunEndedInsideWindow] | NotSignaledOrStarted[KeyRunEndedKeyKeptForever]
     | NotSignaledOrStarted[RunLimitFull] | NotSignaledOrStarted[SignalBufferFull]
     | NotSignaledOrStarted[SignalDedupKeyConflict] | NotSignaledOrStarted[InvalidCall[SignalOrStartInvalid]]
@@ -1263,7 +1263,7 @@ type RepeatSignalOutcome[S] = (
     | MaybeSignaled[S, LostReplyOnlyAsRepeat] | MaybeSignaled[S, OutcomeUnknowable]
 )
 type RepeatSignalOrStartOutcome[R, S] = (
-    SignaledOpenRun[R, S] | StartedWithSignal[R, S] | KeyConflict[R]
+    SignaledOpenRun[R, S] | StartedWithSignal[R, S]
     | NotSignaledOrStarted[RepeatRefusedFirstCallNotCommitted] | NotSignaledOrStarted[KeyRunEnding]
     | NotSignaledOrStarted[KeyRunEndedInsideWindow] | NotSignaledOrStarted[KeyRunEndedKeyKeptForever]
     | NotSignaledOrStarted[RunLimitFull] | NotSignaledOrStarted[SignalBufferFull]
@@ -1353,7 +1353,7 @@ type StateReadOutcome[S] = (
     | NotRead[TransientError[StateReadTransient]]
 )
 type WorkflowRunReadOutcome = (
-    Found[EncodedWorkflowRunRef] | NotRead[RunNotFound] | NotRead[RunDroppedByRetention]
+    Found[EncodedWorkflowRunRef] | NotRead[RunNotFound] | NotRead[RunDroppedByRetention] | NotRead[RunDroppedOutsideRetention]
     | NotRead[RunNotFoundMayStillCommit] | NotRead[DeployError[ReadByIdDeploy]] | NotRead[TransientError[ReadByIdTransient]]
 )
 """`app.workflow_run(id)`: the ref of the form that the run has."""
@@ -1434,7 +1434,7 @@ type TokenChangeWaitOutcome = (
     | NotRead[TransientError[TokenChangeWaitTransient]]
 )
 type ReplyWaitOutcome[V] = (
-    Replied[V] | ReplyNotComing | StillOpen[WorkflowRunStateCode] | NotRead[RunDroppedByRetention] | NotRead[ValueErased]
+    Replied[V] | ReplyNotComing | StillOpen[WorkflowRunStateCode] | NotRead[RunDroppedByRetention] | NotRead[RunDroppedOutsideRetention] | NotRead[ValueErased]
     | NotRead[InvalidCall[ReplyWaitInvalid]] | NotRead[DeployError[ReplyWaitDeploy]]
     | NotRead[TransientError[ReplyWaitTransient]]
 )
@@ -1517,12 +1517,12 @@ type ScheduleCreateOutcome = (
     | ScheduleNotCreated[DeployError[ScheduleCreateDeploy]] | ScheduleNotCreated[TransientError[ScheduleCreateTransient]] | MaybeScheduleCreated
 )
 type ScheduleChangeOutcome = (
-    Applied | AlreadyInTargetState | NotApplied[ScheduleOwnedByCode]
+    Applied | NotApplied[ScheduleOwnedByCode]
     | NotApplied[ScheduleWasRemoved] | NotApplied[InvalidCall[ScheduleChangeInvalid]]
     | NotApplied[DeployError[ScheduleChangeDeploy]] | NotApplied[TransientError[ScheduleChangeTransient]] | MaybeApplied
 )
 type ScheduleRemoveOutcome = (
-    Applied | AlreadyInTargetState | NotApplied[ScheduleOwnedByCode]
+    Applied | NotApplied[ScheduleOwnedByCode]
     | NotApplied[ScheduleWasRemoved] | NotApplied[InvalidCall[SchedulePauseInvalid]]
     | NotApplied[DeployError[SchedulePauseDeploy]] | NotApplied[TransientError[SchedulePauseTransient]] | MaybeApplied
 )
@@ -1640,7 +1640,7 @@ type RecordedKeyedStartOutcome[R] = (
 )
 type RecordedSignalOutcome[S] = Signaled[S] | _SignalTarget | NotSignaled[InvalidCall[RecordedSignalInvalid]]
 type RecordedSignalOrStartOutcome[R, S] = (
-    SignaledOpenRun[R, S] | StartedWithSignal[R, S] | KeyConflict[R] | NotSignaledOrStarted[KeyRunEnding]
+    SignaledOpenRun[R, S] | StartedWithSignal[R, S] | NotSignaledOrStarted[KeyRunEnding]
     | NotSignaledOrStarted[KeyRunEndedInsideWindow] | NotSignaledOrStarted[KeyRunEndedKeyKeptForever]
     | NotSignaledOrStarted[RunLimitFull] | NotSignaledOrStarted[SignalBufferFull]
     | NotSignaledOrStarted[SignalDedupKeyConflict] | NotSignaledOrStarted[InvalidCall[RecordedSignalOrStartInvalid]]
@@ -1670,7 +1670,7 @@ type PublishedChange[V] = (
     Seen[V] | NotRead[TokenOfAnotherRun] | NotRead[WaitTargetRunsInsideWakeUp] | NotRead[ValueErased] | _ReadTarget
     | NotRead[InvalidCall[RecordedPublishedReadInvalid]]
 )
-type ReplyChange[V] = Replied[V] | ReplyNotComing | NotRead[RunDroppedByRetention] | NotRead[ValueErased]
+type ReplyChange[V] = Replied[V] | ReplyNotComing | NotRead[RunDroppedByRetention] | NotRead[RunDroppedOutsideRetention] | NotRead[ValueErased]
 
 # --- What a body returns
 

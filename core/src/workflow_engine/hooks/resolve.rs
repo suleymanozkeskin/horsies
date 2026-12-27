@@ -201,7 +201,7 @@ pub enum ResolvedStepState {
     Failed,
     Cancelled,
     /// A child step whose child run was left running at the parent's end.
-    Released,
+    KeptRunning,
 }
 
 /// The end of a step, as a step hook receives it.
@@ -847,7 +847,7 @@ fn decode_task_run_end(task_run: Uuid, row: &Row) -> Result<Option<TaskRunEndFac
 }
 
 /// Why the ended step `step_state` ended: its task run end, or the ending
-/// event of its child run (read here), or its release.
+/// event of its child run (read here), or its state "kept running".
 ///
 /// Errors (outer): a failed statement; a broken end of the work. The inner one
 /// says why the reference does not resolve.
@@ -861,7 +861,7 @@ async fn step_end_cause_in(
     deadline: WorkDeadline,
 ) -> Result<Result<ResolvedStepEndCause, &'static str>, BrokerError> {
     let released = match step_state {
-        ResolvedStepState::Released => true,
+        ResolvedStepState::KeptRunning => true,
         ResolvedStepState::Succeeded | ResolvedStepState::Failed | ResolvedStepState::Cancelled => {
             false
         }
@@ -869,7 +869,7 @@ async fn step_end_cause_in(
     match work {
         StepWorkRow::TaskRun { id, .. } if released => Err(ContractBreach::impossible(
             format!("task run {id} of workflow run {}", run.workflow_run_id),
-            "its step is released, which only the step of a child run can be",
+            "its step is a kept running child, which only the step of a child run can be",
         )
         .into()),
         StepWorkRow::TaskRun { id, end, .. } => {
@@ -880,7 +880,7 @@ async fn step_end_cause_in(
             let cause = task_run_end_cause(*id, facts.outcome, facts.ended_by, error_code)?;
             Ok(Ok(ResolvedStepEndCause::WorkEnded(cause)))
         }
-        StepWorkRow::ChildRun { .. } if released => Ok(Ok(ResolvedStepEndCause::ChildReleased)),
+        StepWorkRow::ChildRun { .. } if released => Ok(Ok(ResolvedStepEndCause::ChildKeptRunning)),
         StepWorkRow::ChildRun { end: None, .. } => {
             Ok(Err("the child run of an ended child step has not ended"))
         }
@@ -905,7 +905,7 @@ fn decode_step_state(step: String, stored: i16) -> Result<ResolvedStepState, Con
         4 => Ok(ResolvedStepState::Succeeded),
         5 => Ok(ResolvedStepState::Failed),
         7 => Ok(ResolvedStepState::Cancelled),
-        8 => Ok(ResolvedStepState::Released),
+        8 => Ok(ResolvedStepState::KeptRunning),
         other => Err(ContractBreach::outside_its_set(step, "ended state", other)),
     }
 }

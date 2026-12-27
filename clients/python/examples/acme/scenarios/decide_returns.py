@@ -50,7 +50,7 @@ def _open_runs[In, T, E: Error](
         match app.ops.list_runs(only_active, page_size=_PAGE_SIZE, after=cursor):
             case Found(page):
                 runs.extend(
-                    row.run for row in page.items if isinstance(row, WorkflowRunSummary)
+                    row.run_id for row in page.items if isinstance(row, WorkflowRunSummary)
                 )
                 cursor = page.next_page
             case NotRead(reason):

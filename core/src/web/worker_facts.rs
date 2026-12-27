@@ -408,6 +408,12 @@ mod tests {
                 },
             }],
             child_process_count: 4,
+            app_databases_without_listen: ["billing", "crm"]
+                .map(|name| stored::AppDatabaseWithoutListen {
+                    name: name.to_owned(),
+                    since: at(0),
+                })
+                .to_vec(),
         }
     }
 

@@ -406,6 +406,7 @@ pub(super) const REPEAT_REFUSALS: &[RefusalCode] = crate::refusal_set![
         RefusalCode::BatchItemRunLimitFull,
         RefusalCode::RunNotFound,
         RefusalCode::RunDroppedByRetention,
+        RefusalCode::RunDroppedOutsideRetention,
         RefusalCode::RunNotFoundMayStillCommit,
         RefusalCode::RunOfAnotherDefinition,
         RefusalCode::SignalRefusedWorkflowRunEnding,

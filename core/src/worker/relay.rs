@@ -93,14 +93,13 @@ use crate::broker::outbox::{
     DecodedCallerCommand, HeldCallOrigin, HeldSignalKind, HeldWorkflowKind, OutboxError,
     TaskRerunCommandPayload,
 };
+use crate::broker::range_absence::{absence_in, range_absence_columns, RangeSeen};
 #[cfg(test)]
 use crate::core::defaults::RELAY_BATCH;
 use crate::core::history::errors::HistoryError;
 use crate::core::history::partitions::call_ranges::RunOfCall;
 use crate::core::history::partitions::range_of_id::range_of_id;
-use crate::core::history::reads::{
-    classify_covering_ranges, RangeAbsenceObservation, TaskAbsenceReason,
-};
+use crate::core::history::reads::TaskAbsenceReason;
 use crate::core::value_codec::{ValueCodec, ValueCodecError};
 #[cfg(test)]
 use crate::db::IsolationLevel;
@@ -153,6 +152,7 @@ pub(crate) use pass::{relay_held_commands, relay_outbox, PassLimits, RelayInputs
 pub use pass::{
     CallOfNewerVersion, CallWithoutRange, RelayFailedStep, RelayFailure, WaitingSignal,
 };
+pub(crate) use wake::APP_DATABASE_START_WAIT;
 pub use wake::{AppOutboxRelayRefusal, RELAY_LISTEN_SAFETY_PASS_EVERY};
 pub use walk::NextRelayPass;
 #[cfg(test)]
@@ -324,7 +324,9 @@ static RELAY_LOAD_FAMILY_CLASSES: TypedStatement = TypedStatement::new(
 static RELAY_PROBE_COVERING_RANGES: TypedStatement = TypedStatement::new(
     "relay_probe_covering_ranges",
     concat!(
-        "SELECT p.retention_class_id, p.state, p.purged_at \
+        "SELECT ",
+        range_absence_columns!(),
+        " \
      FROM horsies.horsies_retention_classes rc JOIN ",
         range_of_id!("rc.retention_class_id", "$3"),
         " \
@@ -602,7 +604,6 @@ const fn apply_path_of(kind: CallerCommandKind) -> ApplyPath {
 
 async fn apply_outbox_names_command(
     tx: &mut Transaction<'_>,
-    pool: &CorePool,
     log: StatementLog,
     codec: Option<&dyn ValueCodec>,
     start_queues: start_of_run::StartQueues<'_>,
@@ -611,10 +612,8 @@ async fn apply_outbox_names_command(
     payload: &[u8],
     deadline: WorkDeadline,
 ) -> Result<InnerTxApplyResult, RelayError> {
-    let resolved = match outbox_names::resolve_outbox_call(
-        tx, pool, log, codec, command_id, kind, payload, deadline,
-    )
-    .await
+    let resolved = match outbox_names::resolve_outbox_call(tx, log, codec, kind, payload, deadline)
+        .await
     {
         Ok(resolved) => resolved,
         Err(outbox_names::ResolveError::Refused(refusal)) => {
@@ -759,7 +758,6 @@ const fn payload_form_of(payload: &[u8]) -> PayloadForm {
 
 async fn apply_command_inside_locked_tx(
     tx: &mut Transaction<'_>,
-    pool: &CorePool,
     log: StatementLog,
     codec: Option<&dyn ValueCodec>,
     start_queues: start_of_run::StartQueues<'_>,
@@ -793,7 +791,6 @@ async fn apply_command_inside_locked_tx(
     if form == KnownPayload::Names {
         return apply_outbox_names_command(
             tx,
-            pool,
             log,
             codec,
             start_queues,
@@ -1146,25 +1143,24 @@ async fn verify_rerun_source_in_tx(
     .await
     .map_err(BrokerError::from)?;
 
-    let mut observations = Vec::with_capacity(range_rows.len());
+    let mut ranges = Vec::with_capacity(range_rows.len());
     for row in &range_rows {
-        let cid: i16 = column(row, &RELAY_PROBE_COVERING_RANGES, "retention_class_id")
-            .map_err(BrokerError::from)?;
-        let state: i16 =
-            column(row, &RELAY_PROBE_COVERING_RANGES, "state").map_err(BrokerError::from)?;
-        let purged_at: Option<DateTime<Utc>> =
-            column(row, &RELAY_PROBE_COVERING_RANGES, "purged_at").map_err(BrokerError::from)?;
-        observations.push(RangeAbsenceObservation {
-            retention_class_id: cid,
-            state,
-            purged_at,
-            leaf_missing_42p01: missing_leaf_classes.contains(&cid),
-        });
+        ranges.push(RangeSeen::of_row(
+            row,
+            &RELAY_PROBE_COVERING_RANGES,
+            source_id,
+            |class_id| missing_leaf_classes.contains(&class_id),
+        )?);
     }
 
-    match classify_covering_ranges(&observations) {
+    match absence_in(tx, log, &ranges, deadline).await? {
         TaskAbsenceReason::RunDroppedByRetention => {
             Ok(Some(CallRefusedAtApply::RunDroppedByRetention {
+                target_id: source_id,
+            }))
+        }
+        TaskAbsenceReason::RunDroppedOutsideRetention => {
+            Ok(Some(CallRefusedAtApply::RunDroppedOutsideRetention {
                 target_id: source_id,
             }))
         }

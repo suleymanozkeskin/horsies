@@ -32,7 +32,7 @@ These are compile errors:
 - a code that is not `A-Z` first, then `A-Z`, `0-9` or `_`, or a code longer than 64 bytes;
 - two variants with one code.
 
-A code that is a built-in code, `WORKFLOW_STOPPED`, an outcome kind, or a reason name or code is refused by `horsies check` with `ERROR_CODE_RESERVED`.
+A code that is a built-in code, `WORKFLOW_STOPPED`, another end code of a run (such as `CANCELLED_BY_RUN`), an outcome kind, or a reason name or code is refused by `horsies check` with `ERROR_CODE_RESERVED`.
 
 For a task with no codes of its own, use `NoError`: `Result<T, NoError>` is always `Ok`. A hand-written `HorsiesError` impl keeps the same contract: `CODES` lists every code in variant order and `code()` returns the code text of the value.
 
