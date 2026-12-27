@@ -5,8 +5,9 @@ use std::time::Instant;
 
 use horsies::{
     AttemptEnd, AttemptFacts, CancelCause, CancelScope, Client, CommandOutcome, EndHooksReadAnswer,
-    NoError, Origin, RunEndKind, RunId, SendOutcome, StartOutcome, TaskCancelReason,
-    TaskRunEndCancel, TaskRunEndReason, TaskRunOpenCode, TaskRunState, WaitAnswer, WaitError,
+    NoError, Origin, RunEndKind, RunId, SendOutcome, StartOutcome, TaskRunOpenCode, TaskRunState,
+    WaitAnswer, WaitError,
+    sets::{TaskCancelReason, TaskRunEndCancel, TaskRunEndReason},
 };
 use horsies_e2e::harness::{Scenario, producer, wait_for_workers, wait_until, when_range_open};
 use horsies_e2e::helpers::wait_for_end;

@@ -18,7 +18,7 @@ pub mod t01 {
         match app.send_keyed(Charge::call(order), key).await {
             KeyedSendOutcome::Sent(_) | KeyedSendOutcome::AlreadySent(_) => 202,
             KeyedSendOutcome::NotSent(_reason) => 503,
-            KeyedSendOutcome::MaybeSent(_maybe) => 202,
+            KeyedSendOutcome::MaybeKeyedSent(_maybe) => 202,
         }
     }
 }
@@ -36,7 +36,7 @@ pub mod t02 {
             KeyedSendOutcome::KeyConflict(either) | KeyedSendOutcome::NotSent(either) => {
                 format!("{either:?}")
             }
-            KeyedSendOutcome::MaybeSent(_maybe) => "not confirmed yet".to_string(),
+            KeyedSendOutcome::MaybeKeyedSent(_maybe) => "not confirmed yet".to_string(),
         }
     }
 }
@@ -128,7 +128,7 @@ pub mod t08 {
 #[cfg(feature = "t09_maybe_where_not_required")]
 pub mod t09 {
     use crate::fixtures::*;
-    use horsies::{Client, Reason, SendOutcome, SendReason, Task};
+    use horsies::{Client, Reason, SendOutcome, Task, sets::SendReason};
     fn count_not_sent(reason: SendReason) -> String {
         format!("not sent: {}", reason.code())
     }
@@ -237,7 +237,7 @@ pub mod t16 {
 #[cfg(feature = "t17_wait_answer_still_open_in_err")]
 pub mod t17 {
     use crate::fixtures::*;
-    use horsies::{TaskRunEndReason, WaitError};
+    use horsies::{WaitError, sets::TaskRunEndReason};
     /// `StillOpen` is an answer of `wait`, on the `Ok` side: `WaitError` has no `StillOpen` (E0599).
     pub fn case(error: WaitError<ChargeError, TaskRunEndReason>) {
         if let WaitError::StillOpen(_) = error {}
@@ -269,22 +269,17 @@ pub mod t20 {
     }
 }
 
-#[cfg(feature = "t21_repeat_of_a_keyed_maybe")]
+#[cfg(feature = "t21_repeat_of_a_held_keyed_maybe")]
 pub mod t21 {
     use crate::fixtures::*;
-    use horsies::{Client, KeyedSendOutcome, Once, Task};
-    use std::time::Duration;
-    /// A keyed write is repaired by the same call again; its maybe is not `Repeatable` (E0277).
-    pub async fn case(app: &Client, order: Order) {
-        let key = Once::keep("k", Duration::from_secs(60));
-        match app.send_keyed(Charge::call(order), key).await {
-            KeyedSendOutcome::Sent(_)
-            | KeyedSendOutcome::AlreadySent(_)
-            | KeyedSendOutcome::KeyConflict(_)
-            | KeyedSendOutcome::NotSent(_) => {}
-            KeyedSendOutcome::MaybeSent(maybe) => {
-                let _ = app.repeat(maybe).await;
-            }
+    use horsies::{Client, HeldAnswer, HeldKeyedSend, KeyedSendOutcome, TaskRunRef};
+    /// The maybe of a held call has `OutcomeUnknowable`: the record that could tell is gone, so it is not `Repeatable`
+    /// (E0277).
+    pub async fn case(app: &Client, call: HeldKeyedSend<TaskRunRef<Order, Receipt, ChargeError>>) {
+        if let Ok(HeldAnswer::Resolved(KeyedSendOutcome::MaybeKeyedSent(maybe))) =
+            app.held_answer(&call).await
+        {
+            let _ = app.repeat(maybe).await;
         }
     }
 }
@@ -349,11 +344,11 @@ pub mod t26 {
     }
 }
 
-#[cfg(feature = "t27_repeat_of_a_dedup_keyed_signal")]
+#[cfg(feature = "t27_unkeyed_outcome_of_a_dedup_keyed_signal")]
 pub mod t27 {
     use crate::fixtures::*;
     use horsies::{Client, DurableRunRef, SignalOutcome};
-    /// A signal with a dedup key is repaired by the same call again: its `MaybeSignaled` is not `Repeatable` (E0277).
+    /// A signal with a dedup key gives `KeyedSignalOutcome`, whose maybe is `MaybeKeyedSignaled` (E0308).
     pub async fn case(
         app: &Client,
         run: &DurableRunRef<Order, Receipt, OrderError>,
@@ -371,7 +366,10 @@ pub mod t27 {
 #[cfg(feature = "t28_code_outside_the_exact_set")]
 pub mod t28 {
     use crate::fixtures::*;
-    use horsies::{Client, SendOutcome, SendReason, SendTransient, Task};
+    use horsies::{
+        Client, SendOutcome, Task,
+        sets::{SendReason, SendTransient},
+    };
     /// A coded reason carries the exact codes of its call: `send` never gives `DatabaseStatementCompletionUnknown` (a
     /// read code), so its `SendTransient` has no such variant (E0599).
     pub async fn case(app: &Client, order: Order) -> bool {
@@ -810,7 +808,7 @@ pub mod task_call_as_wait_member {
 #[cfg(feature = "task_wait_match_forgets_not_read")]
 pub mod task_wait_match_forgets_not_read {
     use crate::fixtures::*;
-    use horsies::{TaskRunEndReason, WaitError};
+    use horsies::{WaitError, sets::TaskRunEndReason};
     /// A match on a wait names every failed fact (E0004).
     pub fn case(error: WaitError<ChargeError, TaskRunEndReason>) {
         match error {
@@ -917,7 +915,7 @@ pub mod call_not_committed_as_failure {
 
 #[cfg(feature = "not_published_as_failure")]
 pub mod not_published_as_failure {
-    use horsies::PublishedReadReason;
+    use horsies::sets::PublishedReadReason;
     /// "Not published yet" is an answer (`PublishedReadAnswer::NotPublishedYet`), not a reason (E0599).
     pub fn case(reason: PublishedReadReason) {
         if let PublishedReadReason::NotPublishedYet = reason {}
@@ -927,7 +925,7 @@ pub mod not_published_as_failure {
 #[cfg(feature = "end_join_on_task_wait")]
 pub mod end_join_on_task_wait {
     use crate::fixtures::*;
-    use horsies::{TaskRunEndReason, WaitError};
+    use horsies::{WaitError, sets::TaskRunEndReason};
     /// Only a graph run ends `EndJoinNotMet`: the reasons of a task run end have none (E0599).
     pub fn case(error: WaitError<ChargeError, TaskRunEndReason>) {
         if let WaitError::NotCompleted(failure) = error {
@@ -948,7 +946,7 @@ pub mod task_spec_without_timeout {
 
 #[cfg(feature = "defect_in_reason_set")]
 pub mod defect_in_reason_set {
-    use horsies::SendReason;
+    use horsies::sets::SendReason;
     /// A programmer defect is a panic, never a reason (E0599).
     pub fn case(reason: SendReason) {
         if let SendReason::AppCallInsideWorkerChildProcess(_) = reason {}
@@ -1197,7 +1195,7 @@ pub mod unblock_with_text {
 
 #[cfg(feature = "command_match_forgets_command_reason")]
 pub mod command_match_forgets_command_reason {
-    use horsies::WorkflowCommandReason as N;
+    use horsies::sets::WorkflowCommandReason as N;
     /// A match on a command's reasons names its own reason `CommandNotAllowedInState` (E0004).
     pub fn case(reason: N) -> &'static str {
         match reason {
@@ -1214,7 +1212,7 @@ pub mod command_match_forgets_command_reason {
 
 #[cfg(feature = "recorded_command_lost_reply")]
 pub mod recorded_command_lost_reply {
-    use horsies::RecordedWorkflowCommandReason;
+    use horsies::sets::RecordedWorkflowCommandReason;
     /// A recorded command has no lost reply: a replay gives the recorded answer (E0599).
     pub fn case(reason: RecordedWorkflowCommandReason) {
         if let RecordedWorkflowCommandReason::LostReply(_) = reason {}
@@ -1223,7 +1221,7 @@ pub mod recorded_command_lost_reply {
 
 #[cfg(feature = "client_command_on_own_run")]
 pub mod client_command_on_own_run {
-    use horsies::WorkflowCommandReason;
+    use horsies::sets::WorkflowCommandReason;
     /// A command of the client is never on its own run (E0599).
     pub fn case(reason: WorkflowCommandReason) {
         if let WorkflowCommandReason::CommandOnOwnRun(_) = reason {}
@@ -1243,7 +1241,7 @@ pub mod graph_child_node_reasons {
 
 #[cfg(feature = "node_outcome_end_join")]
 pub mod node_outcome_end_join {
-    use horsies::NodeEndReason;
+    use horsies::sets::NodeEndReason;
     /// A task node never ends `EndJoinNotMet` (E0599).
     pub fn case(reason: NodeEndReason) {
         if let NodeEndReason::EndJoinNotMet(_) = reason {}
@@ -1284,7 +1282,7 @@ pub mod change_of_reply_without_reply {
 #[cfg(feature = "key_read_of_another_kind")]
 pub mod key_read_of_another_kind {
     use crate::fixtures::*;
-    use horsies::{Client, DurableRunRef, RunForKeyAnswer, RunForKeyReason, Task};
+    use horsies::{Client, DurableRunRef, RunForKeyAnswer, Task, sets::RunForKeyReason};
     /// A key read answers a ref of its definition's run kind (E0308).
     pub async fn case(
         app: &Client,
@@ -1428,14 +1426,14 @@ pub mod own_run_ref {
         type StateCode = ();
         type Facts = ();
         type CancelHow = ();
-        type CancelReason = horsies::TaskCancelReason;
-        type NoWaitCancelReason = horsies::NoWaitTaskCancelReason;
-        type RecordedCancelReason = horsies::RecordedTaskCancelReason;
-        type RerunReason = horsies::TaskRerunReason;
-        type KeyedRerunReason = horsies::KeyedTaskRerunReason;
-        type RepeatRerunReason = horsies::RepeatTaskRerunReason;
+        type CancelReason = horsies::sets::TaskCancelReason;
+        type NoWaitCancelReason = horsies::sets::NoWaitTaskCancelReason;
+        type RecordedCancelReason = horsies::sets::RecordedTaskCancelReason;
+        type RerunReason = horsies::sets::TaskRerunReason;
+        type KeyedRerunReason = horsies::sets::KeyedTaskRerunReason;
+        type RepeatRerunReason = horsies::sets::RepeatTaskRerunReason;
         type TransactionRerunReason = horsies::sets::TxTaskRerunReason;
-        type ChangeOfEndReason = horsies::ChangeOfTaskEndReason;
+        type ChangeOfEndReason = horsies::sets::ChangeOfTaskEndReason;
         type StepOutcome = ();
         fn id(&self) -> &String {
             unimplemented!("negative case")
@@ -1670,7 +1668,7 @@ pub mod settings_unreadable_is_not_an_invalid_call_code {
 
 #[cfg(feature = "signal_or_start_reason_misses_key_kept_forever")]
 pub mod signal_or_start_reason_misses_key_kept_forever {
-    use horsies::SignalOrStartReason as N;
+    use horsies::sets::SignalOrStartReason as N;
     /// A match on the reasons of `signal_or_start` names `KeyRunEndedKeyKeptForever` too (E0004).
     pub fn case(reason: N) -> &'static str {
         match reason {
@@ -1714,7 +1712,7 @@ pub mod key_kept_forever_has_no_window_end {
 
 #[cfg(feature = "step_end_hooks_never_answers_value_erased")]
 pub mod step_end_hooks_never_answers_value_erased {
-    use horsies::DurableStepEndHooksReadReason;
+    use horsies::sets::DurableStepEndHooksReadReason;
     /// `step_end_hooks` reads no value, so its reasons have no `ValueErased` (E0599).
     pub fn case(reason: DurableStepEndHooksReadReason) {
         if let DurableStepEndHooksReadReason::ValueErased(_) = reason {}
@@ -1723,7 +1721,7 @@ pub mod step_end_hooks_never_answers_value_erased {
 
 #[cfg(feature = "change_wait_never_answers_token_of_another_run")]
 pub mod change_wait_never_answers_token_of_another_run {
-    use horsies::ChangeWaitReason;
+    use horsies::sets::ChangeWaitReason;
     /// `wait_change` with no token never answers `TokenOfAnotherRun` (E0599).
     pub fn case(reason: ChangeWaitReason) {
         if let ChangeWaitReason::TokenOfAnotherRun(_) = reason {}

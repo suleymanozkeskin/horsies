@@ -5,8 +5,8 @@ from horsies import (
     AsyncHorsies,
     Err,
     KeyConflict,
-    MaybeSignaled,
-    MaybeStarted,
+    MaybeKeyedSignaled,
+    MaybeKeyedStarted,
     NotSignaled,
     NotStarted,
     Ok,
@@ -53,7 +53,7 @@ async def submit_expense(app: AsyncHorsies, sub: ExpenseSubmission) -> SubmitRes
                 return SubmitAccepted(run_id=existing.id.to_text(), replayed=True)
             case NotStarted(reason):
                 return SubmitRefused(reason=f"{reason.code}: {reason.detail}")
-            case MaybeStarted():
+            case MaybeKeyedStarted():
                 continue  # the key makes the same call again safe
     return SubmitRefused(reason="the reply of the start was lost twice; try again later")
 
@@ -109,6 +109,6 @@ async def submit_manager_decision(
                 return _interpret_signal_sent(sent)
             case NotSignaled(reason):
                 return _refusal_for_signal(reason)
-            case MaybeSignaled():
+            case MaybeKeyedSignaled():
                 continue  # the dedup key makes the same call again safe
     return DecisionRefused(reason="the reply of the decision was lost twice; try again later")

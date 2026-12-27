@@ -199,7 +199,8 @@ A graph takes only signals with no reply.
 |----------------|---------|
 | `SIGNALED` | The signal committed. `sent.delivery` is `DELIVERED` (a wait took it), `BUFFERED` (stored until a wait takes it), or `DUPLICATE` (an earlier signal has the same dedup key and payload; nothing was written). |
 | `NOT_SIGNALED` | Nothing was written. `reason.code` is `RUN_ALREADY_ENDED`, `SIGNAL_REFUSED_WORKFLOW_RUN_ENDING`, `SIGNAL_BUFFER_FULL` (retry after the target changes), `SIGNAL_DEDUP_KEY_CONFLICT` (the key names another signal, match key or payload), or a reason of every call. A payload that does not fit the schema of the signal gives `INVALID_CALL` with `PAYLOAD_REFUSED`. |
-| `MAYBE_SIGNALED` | The reply was lost. With a `dedupKey`, `reason.retry` is `SAME_CALL_AGAIN`. Without one, it is `ONLY_AS_REPEAT`: call `app.repeat(maybe)`. |
+| `MAYBE_SIGNALED` | The reply of a signal with no `dedupKey` was lost. `reason.retry` is `ONLY_AS_REPEAT`: call `app.repeat(maybe)`. |
+| `MAYBE_KEYED_SIGNALED` | The reply of a signal with a `dedupKey` was lost. `reason.retry` is `SAME_CALL_AGAIN`: make the same call again, or call `app.repeat(maybe)`. |
 
 A signal with a reply type goes only to a durable function. `SIGNALED` then carries a `sent` that `app.waitReply` takes.
 
@@ -237,9 +238,9 @@ The sender reads the answer with `app.waitReply(sent, { maxWait })`:
 | `REPLIED` | The run replied. `value` is the reply. |
 | `REPLY_NOT_COMING` | The run ended and will not reply. `cause` is `SIGNAL_NOT_CONSUMED` (no wait took the signal) or `CONSUMED_WITH_NO_REPLY` (a wait took it and the run ended without a reply). |
 | `STILL_OPEN` | `maxWait` passed. |
-| `NOT_READ` | The wait could not read. |
+| `NOT_READ` | The wait could not read. A receiving run that is not in the database gives the reasons of every read of an absent run: `RUN_NOT_FOUND`, `RUN_NOT_FOUND_MAY_STILL_COMMIT`, `RUN_DROPPED_BY_RETENTION` or `RUN_DROPPED_OUTSIDE_RETENTION`. |
 
-A durable body can wait for the reply of a signal that it sent with `ChangeOf.reply(sent)` as the member of `wait`, or as a member of `waitFirst` or `waitAll`. List the receiving durable function in `otherTargets`: `horsies check` refuses the body when the list is empty (`WAIT_TARGETS_NOT_DECLARED`). A run that waits on a run whose definition is not listed is quarantined with `OBSERVED_RUN_NOT_IN_DEFINITIONS`.
+A durable body can wait for the reply of a signal that it sent with `ChangeOf.reply(sent)` as the member of `wait`, or as a member of `waitFirst` or `waitAll`. An absent receiving run gives the same four reasons there. List the receiving durable function in `otherTargets`: `horsies check` refuses the body when the list is empty (`WAIT_TARGETS_NOT_DECLARED`). A run that waits on a run whose definition is not listed is quarantined with `OBSERVED_RUN_NOT_IN_DEFINITIONS`.
 
 ## Start or Signal
 

@@ -7,7 +7,8 @@ import { OutcomeLedger } from "../../horsies/src/api/outcomes.ts";
 import { failedCommand, failedWrite, isMaybeWrittenKind, maybeWrittenRuns, notWrittenKindOf } from "../../horsies/src/api/write_outcomes.ts";
 import type { FailedWriteSpec, MaybeWrittenKind, NotWrittenKind } from "../../horsies/src/api/write_outcomes.ts";
 import { REPLY_LOST, makeLostReply } from "../../horsies/src/engine/results.ts";
-import type { MaybeSent, SendOutcome, TaskRunId } from "../../horsies/src/index.ts";
+import type { MaybeSent, TaskRunId } from "../../horsies/src/index.ts";
+import type { SendOutcome } from "../../horsies/src/sets.ts";
 import type { HeldSendAnswer } from "../../horsies/src/sets.ts";
 import type { WireRefusal } from "../../horsies/src/engine/results.ts";
 import { appOver } from "../support/wire_answer_calls.ts";
@@ -113,6 +114,12 @@ describe("the kinds of a write that may have happened", () => {
     MAYBE_SIGNALED: ["NOT_SIGNALED", {}],
     MAYBE_SIGNALED_OR_STARTED: ["NOT_SIGNALED_OR_STARTED", { run: RUN }],
     MAYBE_RERUN: ["NOT_RERUN", { run: RUN }],
+    MAYBE_KEYED_SENT: ["NOT_SENT", { run: RUN }],
+    MAYBE_KEYED_BATCH_SENT: ["NOT_SENT", { runs: [RUN] }],
+    MAYBE_KEYED_STARTED: ["NOT_STARTED", { run: RUN }],
+    MAYBE_KEYED_BATCH_STARTED: ["NOT_STARTED", { runs: [RUN] }],
+    MAYBE_KEYED_SIGNALED: ["NOT_SIGNALED", {}],
+    MAYBE_KEYED_RERUN: ["NOT_RERUN", { run: RUN }],
   };
 
   for (const [maybe, [not, runs]] of Object.entries(KINDS)) {

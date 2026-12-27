@@ -12,8 +12,8 @@ use horsies::{
     AttemptStop, BoundedWaitAnswer, ChildAtParentEnd, Definitions, DurableFunction,
     DurableFunctionSpec, Execution, KeyedSendOutcome, NoError, Once, PublishedReadAnswer,
     PublishedValue, ReplyWaitAnswer, RunDeadline, RunStop, SendOutcome, Signal, SignalOutcome,
-    StartOutcome, Task, TaskSpec, TestRuntime, TestRuntimeReason, TestSettings, WaitAnswer,
-    WorkflowContext,
+    StartOutcome, Task, TaskSpec, TestRuntime, TestSettings, WaitAnswer, WorkflowContext,
+    sets::TestRuntimeReason,
 };
 use horsies_test_support::database::TestDatabase;
 use serde::{Deserialize, Serialize};

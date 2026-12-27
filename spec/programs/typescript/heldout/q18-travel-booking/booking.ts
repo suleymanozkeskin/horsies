@@ -18,19 +18,8 @@ import {
   implement,
   ok,
 } from "horsies";
-import type {
-  Attempt,
-  KeyedStartOutcome,
-  Once as OnceKey,
-  Pending,
-  Reason,
-  StepEndReason,
-  StepOutcome,
-  TaskResult,
-  WorkflowResult,
-  WorkflowRunEndReason,
-  RunRefOf,
-} from "horsies";
+import type { Attempt, Once as OnceKey, Pending, Reason, TaskResult, WorkflowResult, RunRefOf } from "horsies";
+import type { KeyedStartOutcome, StepEndReason, StepOutcome, WorkflowRunEndReason } from "horsies/sets";
 import type { AirlineClient, HotelClient } from "./clients.js";
 import {
   AIRLINES,
@@ -597,7 +586,7 @@ async function startBookingUntilKnown(
   key: OnceKey,
 ): Promise<KeyedStartOutcome<BookingRun>> {
   let outcome = await app.startKeyed(bookTravel, request, { key });
-  for (let attempt = 1; attempt < SAME_CALL_ATTEMPTS && outcome.kind === "MAYBE_STARTED"; attempt += 1) {
+  for (let attempt = 1; attempt < SAME_CALL_ATTEMPTS && outcome.kind === "MAYBE_KEYED_STARTED"; attempt += 1) {
     outcome = await app.startKeyed(bookTravel, request, { key });
   }
   return outcome;
@@ -623,7 +612,7 @@ export async function bookTravelAndWait(
         reason: `KEY_CONFLICT: the key names run ${started.run.id.toText()}, made from another request`,
       };
     case "NOT_STARTED":
-    case "MAYBE_STARTED":
+    case "MAYBE_KEYED_STARTED":
       return { kind: "FAILED", runId: "", reason: formatReason(started.reason) };
     default:
       return assertNever(started);

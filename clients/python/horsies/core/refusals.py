@@ -9,14 +9,15 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Final, Literal, cast
 
-from horsies._catalog.wire_common import (
-    RefusalRecord,
-    WireDecodeError,
-    decode_refusal_record,
-)
+from horsies._catalog.wire_common import RefusalRecord, WireDecodeError, decode_refusal_record
 from horsies._outcomes import (
+    AlreadyRerun,
+    AlreadySent,
+    AlreadyStarted,
     BatchSent,
     BatchStarted,
+    KeyedBatchSent,
+    KeyedBatchStarted,
     Ok,
     Rerun,
     Sent,
@@ -61,6 +62,7 @@ from horsies._reasons import (
     Reason,
     ReasonCode,
     ReasonSubject,
+    RepeatRefusalCode,
     RepeatRefusedFirstCallNotCommitted,
     RepeatRefusedFirstMayArrive,
     RepeatRefusedFirstStillRuns,
@@ -167,7 +169,19 @@ class UnmappedReasonWire:
 
 
 type RepairedWrite = (
-    Sent | BatchSent | Started | BatchStarted | Signaled | SignaledOpenRun | StartedWithSignal | Rerun
+    Sent
+    | AlreadySent
+    | BatchSent
+    | KeyedBatchSent
+    | Started
+    | AlreadyStarted
+    | BatchStarted
+    | KeyedBatchStarted
+    | Signaled
+    | SignaledOpenRun
+    | StartedWithSignal
+    | Rerun
+    | AlreadyRerun
 )
 type LostDecoder = Callable[[object], RepairedWrite]
 """Reads the repaired answer of a repeat into the outcome of the lost write."""
@@ -515,8 +529,10 @@ def _lost_call_retry(
             raise WireDecodeError(f'lost_call.keying must be KEYED or UNKEYED, got {raw!r}')
 
 
-def _refusal_code(text: str) -> ReasonCode | TransientCode | DeployCode | InvalidCallCode:
-    """The code of a refusal, of the catalog that holds it. No text is in two of them."""
+def _refusal_code(text: str) -> RepeatRefusalCode:
+    """The code of a refusal of a repeat: a code of a closed reason catalog, or `'KEY_CONFLICT'`."""
+    if text == 'KEY_CONFLICT':
+        return 'KEY_CONFLICT'
     for catalog in (ReasonCode, TransientCode, DeployCode, InvalidCallCode):
         for code in catalog:
             if code.value == text:

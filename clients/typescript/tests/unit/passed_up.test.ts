@@ -6,7 +6,8 @@ import { describe, it } from "node:test";
 import { makeDeclaredError, makeOutcome, OutcomeLedger } from "../../horsies/src/api/outcomes.ts";
 import { judgeBodyEnd } from "../../horsies/src/engine/body_end.ts";
 import { ok, passedUp } from "../../horsies/src/index.ts";
-import type { Completed, DeclaredError, StepEndReason, StepOutcome, WorkflowResult } from "../../horsies/src/index.ts";
+import type { Completed, DeclaredError, WorkflowResult } from "../../horsies/src/index.ts";
+import type { StepEndReason, StepOutcome } from "../../horsies/src/sets.ts";
 
 type OutOfStock = DeclaredError<"OUT_OF_STOCK", { sku: string }>;
 

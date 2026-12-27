@@ -140,14 +140,23 @@ async def run_first_program(url: str) -> None:
 |---|---|
 | `Sent`, `Started`, `Signaled`, `Rerun`, `Applied`, `Found` | The call worked. |
 | `NotSent`, `NotStarted`, `NotSignaled`, `NotRerun`, `NotApplied`, `NotRead` | The call did not work. `reason` says why. |
-| `MaybeSent`, `MaybeStarted`, `MaybeSignaled`, `MaybeRerun`, `MaybeApplied` | The call may have worked. `reason.retry` says the repair. `app.repeat` does not take `MaybeApplied`: make the same command again. |
+| `MaybeSent`, `MaybeStarted`, `MaybeSignaled`, `MaybeRerun`, `MaybeKeyed...` (with a key), `MaybeApplied` | The call may have worked. `reason.retry` says the repair. `app.repeat` does not take `MaybeApplied`: make the same command again. |
 | `Completed(value)` | A run or step ended with a value. |
 | a declared error (`CardDeclined(...)`) | A run or step ended with that error. It comes as itself. |
 | `NotCompleted(reason)` | A run or step ended with no value and no declared error. The reason is `BuiltInFailure`, `FailedOutcomeReturned`, `Cancelled`, `DeadlinePassed`, `EndJoinNotMet`, `NodeSkipped` or `ChildStepKeptRunning`. |
 | `StillOpen(state)` | `max_wait` passed, the run is open. |
+| `AlreadySent(run)`, `AlreadyStarted(run)`, `AlreadyRerun(run)` | A keyed call named the run of an earlier, equal call. This call wrote nothing. |
 | `KeyConflict(run)` | A keyed call named a run of another request. |
 
 Reasons are `InvalidCall` (change the call), `DeployError` (change the deployment), `TransientError` (try later) and the named reasons of one call (`RunLimitFull`, `RunAlreadyEnded`, ...).
+
+The types of one call have names by one rule: `[place][Keyed][Batch][target]Verb`, and then `Outcome`, `Reason` or `Answer`. `SendOutcome` is what `app.send` gives, `KeyedBatchSendOutcome` what `app.send_batch_keyed` gives. The place says where the call is made: `Tx` (in your transaction), `Outbox`, `Held`, `NoWait`, `Recorded` (in a durable body) or `Repeat`; no place is the app. So `TxKeyedSendOutcome` is what `tx.after_commit.send_keyed` gives. The codes of one reason have the same name with `Transient`, `Deploy` or `Invalid` (`SendDeploy`). These exact sets are in `horsies.sets` and not in the root. Import one only to type a value that you pass on; the classes that you match (`Sent`, `NotSent`) are in `horsies`.
+
+A body returns `horsies.Ok(value)`, `horsies.Err(error)` with an error that this run declares, or a failed-call or control outcome of `ctx` or `attempt` (`NotCompleted`, `NotSent`, `EndRunCancelled`, `NewSegment`, `StopRequested`, ...) unwrapped, as it came. A call returns `Ok` or `Err` only when it has exactly two outcomes. A call that can lose a reply, or that runs a step, has its own variants (`Sent`, `NotSent` and `MaybeSent`; `Completed`, `NotCompleted` and the declared error itself). A declared error of a step is not the error of the run until the body wraps it in `Err`.
+
+Pass the decorated function to a call (`app.send(greet, ...)`), and list the same function in `Definitions`: it is the definition and the body in one. The sender and the worker use the same `Definitions`. The type annotations of the function are the schemas of its stored values.
+
+`async def` code uses the `Async...` classes (`AsyncHorsies`, `AsyncAttempt`, `AsyncWorkflowContext`). Plain `def` code uses the class of the same name without `Async` (`Horsies`, `Attempt`, `WorkflowContext`). The blocking classes are generated from the async ones, so both have the same calls and the same outcomes, with one exception: only `AsyncAttempt` has `wait_stop_request()`. A `def` body reads `attempt.stop_request()` in its loop. A process may use both, each in its own kind of code: a blocking call on a thread that runs an event loop is a defect.
 
 ## Rules for code that you write
 

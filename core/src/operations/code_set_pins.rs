@@ -119,12 +119,24 @@ const CALLS_OF_OPERATION: &[(&str, &[&str])] = &[
             "app.repeat.signal_or_start",
             "app.repeat.rerun_task",
             "app.repeat.rerun_workflow",
+            "app.repeat.keyed_send",
+            "app.repeat.keyed_send_batch",
+            "app.repeat.keyed_start",
+            "app.repeat.keyed_start_batch",
+            "app.repeat.keyed_signal",
+            "app.repeat.keyed_rerun_task",
+            "app.repeat.keyed_rerun_workflow",
             "no_wait_app.repeat.send",
             "no_wait_app.repeat.send_batch",
             "no_wait_app.repeat.start",
             "no_wait_app.repeat.start_batch",
             "no_wait_app.repeat.signal",
             "no_wait_app.repeat.signal_or_start",
+            "no_wait_app.repeat.keyed_send",
+            "no_wait_app.repeat.keyed_send_batch",
+            "no_wait_app.repeat.keyed_start",
+            "no_wait_app.repeat.keyed_start_batch",
+            "no_wait_app.repeat.keyed_signal",
         ],
     ),
     (
@@ -662,9 +674,9 @@ fn every_operation_names_its_calls_and_every_call_of_the_model_has_its_place() {
     }
 }
 
-/// The core can repeat more than the model offers: a call with a key and a
-/// signal or start. A client repairs those by the same call again, so the list
-/// of `repeat` is longer than the reasons of its calls.
+/// The core can repeat more than the model offers: a signal or start with a
+/// dedup key. A client repairs it by the same call again, so the list of
+/// `repeat` can be longer than the reasons of its calls.
 #[test]
 fn the_refusal_list_of_every_operation_names_the_reasons_of_its_calls() {
     for schema in OPERATION_SCHEMAS {
@@ -767,6 +779,27 @@ fn a_repeat_lists_the_reasons_of_the_call_that_it_repeats() {
         (
             "no_wait_app.repeat.signal_or_start",
             "no_wait_app.signal_or_start",
+        ),
+        ("app.repeat.keyed_send", "app.send_keyed"),
+        ("app.repeat.keyed_send_batch", "app.send_batch_keyed"),
+        ("app.repeat.keyed_start", "app.start_keyed"),
+        ("app.repeat.keyed_start_batch", "app.start_batch_keyed"),
+        ("app.repeat.keyed_signal", "app.signal"),
+        ("no_wait_app.repeat.keyed_send", "no_wait_app.send_keyed"),
+        (
+            "no_wait_app.repeat.keyed_send_batch",
+            "no_wait_app.send_batch_keyed",
+        ),
+        ("no_wait_app.repeat.keyed_start", "no_wait_app.start_keyed"),
+        (
+            "no_wait_app.repeat.keyed_start_batch",
+            "no_wait_app.start_batch_keyed",
+        ),
+        ("no_wait_app.repeat.keyed_signal", "no_wait_app.signal"),
+        ("app.repeat.keyed_rerun_task", "app.rerun_keyed.task"),
+        (
+            "app.repeat.keyed_rerun_workflow",
+            "app.rerun_keyed.workflow",
         ),
     ];
     for (repeat, call) in repeated {

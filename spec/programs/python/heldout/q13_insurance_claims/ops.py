@@ -10,7 +10,7 @@ from horsies import (
     Found,
     KeyConflict,
     MaybeApplied,
-    MaybeRerun,
+    MaybeKeyedRerun,
     NotApplied,
     NotRead,
     NotRerun,
@@ -21,8 +21,6 @@ from horsies import (
     RerunOf,
     RunEnded,
     RunningSteps,
-    UnblockOutcome,
-    WorkflowCommandOutcome,
     WorkflowRunId,
     WorkflowRunOpen,
     WorkflowRunPaused,
@@ -30,6 +28,7 @@ from horsies import (
     WorkflowRunQuarantinedWhilePaused,
     WorkflowRunState,
 )
+from horsies.sets import UnblockOutcome, WorkflowCommandOutcome
 
 from .claim_graph import process_insurance_claim
 from .domain import (
@@ -100,7 +99,7 @@ async def rerun_failed_claim(
                 )
             case NotRerun(refused):
                 return OperatorActionFailed(code=refused.code, detail=refused.detail)
-            case MaybeRerun():
+            case MaybeKeyedRerun():
                 continue  # the key makes the same call again safe
     return OperatorActionFailed(
         code="RERUN_MAYBE_DONE",

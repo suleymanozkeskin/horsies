@@ -6,10 +6,13 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use horsies::{
-    AttemptFacts, ChildStepEndReason, Client, DefinitionRef, DurableRunEndReason,
-    GraphChildStepEndReason, GraphRunEndReason, NodeEndReason, Origin, RunEndKind, RunId,
-    SignalDelivery, SignalOutcome, StartOutcome, StepError, StepFacts, WaitAnswer, WaitError,
-    WorkflowRef, WorkflowRunId, WorkflowRunState,
+    AttemptFacts, Client, DefinitionRef, Origin, RunEndKind, RunId, SignalDelivery, SignalOutcome,
+    StartOutcome, StepError, StepFacts, WaitAnswer, WaitError, WorkflowRef, WorkflowRunId,
+    WorkflowRunState,
+    sets::{
+        ChildStepEndReason, DurableRunEndReason, GraphChildStepEndReason, GraphRunEndReason,
+        NodeEndReason,
+    },
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
 use horsies_e2e::helpers::{

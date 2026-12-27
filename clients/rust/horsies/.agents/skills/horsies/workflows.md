@@ -382,11 +382,12 @@ impl DatabaseStepTask for CountSku {
   `Signal<P, Infallible>` takes no reply. The buffer limit is 1 to 10,000. List the signal in `.signal(APPROVAL)` of each workflow that waits for it.
 - Send: `app.signal(&run, APPROVAL.with(payload)).await`. `.dedup_key("d")` makes a repeat of the same signal write nothing (`SignalDelivery::Duplicate`). The same key with another payload gives `NotSignaled` with `SIGNAL_DEDUP_KEY_CONFLICT`.
   A buffered signal waits until a wait takes it. A signal to an ended run gives `NotSignaled` with `RunAlreadyEnded`. A payload that serde cannot encode gives an `InvalidCall` with `PAYLOAD_REFUSED`.
-- A signal with a dedup key is a keyed write: its `MaybeSignaled` is repaired by the same call again. Without a dedup key, call `app.repeat(maybe)`.
+- A signal with a dedup key is a keyed write: it gives `KeyedSignalOutcome`, and its `MaybeKeyedSignaled` is repaired by the same call again or by `app.repeat(maybe)`. Without a dedup key, `MaybeSignaled` is repaired by `app.repeat(maybe)`.
 - `app.signal_or_start(call, Once::keep(..), SIGNAL.with(payload))` signals the open run of the key, or starts it with the signal.
   After a lost reply (`MaybeSignaledOrStarted`) call `app.repeat(maybe)`. With the optional `.dedup_key(text)`, make the same call again instead: after an applied first call it answers `SignaledOpenRun` with delivery `SignalDelivery::Duplicate`.
 - A reply: the body calls `ctx.reply(&received, value)` once. A second reply is a defect. The sender calls `app.wait_reply(&signaled, max_wait)`.
   A signal with a reply goes only to a durable function.
+  The answer is `Ok` with `ReplyWaitAnswer::Replied(value)`, `ReplyNotComing(..)` (the run ended and will not reply) or `StillOpen(..)`, or `Err(reason)`. A receiving run that is not in the database gives the reason `RunNotFound`, `RunNotFoundMayStillCommit`, `RunDroppedByRetention` or `RunDroppedOutsideRetention`.
 - A match key routes a signal to the wait with the same key. Declare it: `const PAID: Signal<Paid, Infallible, MatchKeyRequired> = Signal::new("paid", 5).match_key_required()`. Each send and each wait then gives the key: `PAID.with_match_key(payload, "order-1")`, `PAID.arrival_matching("order-1")`. A signal with no such declaration has `with` and `arrival()` only. A call of the other form does not compile.
 - A body that accepts the end request (`EndRequest::arrival()` as a member) returns `Err(requested.end_run_cancelled())`: the run ends cancelled.
 
@@ -538,7 +539,7 @@ pub async fn start_and_approve(app: &Client) -> Result<i64, String> {
 ```
 
 - `app.start(call)`, `start_keyed(call, key)`, `start_batch(calls)`, `start_batch_keyed(items)`: the same outcomes as `send`
-  (`Started`, `NotStarted`, `MaybeStarted`; a keyed start also `AlreadyStarted` and `KeyConflict`; `start_batch_keyed` gives `KeyedBatchStarted`). Options are builder calls on the call: `.deadline(RunDeadline::After(..))`, `.delay(..)`, `.priority(n)`, `.retention(..)`.
+  (`Started`, `NotStarted`, `MaybeStarted`; a keyed start also `AlreadyStarted` and `KeyConflict`, and `MaybeKeyedStarted` for a lost reply; `start_batch_keyed` gives `KeyedBatchStarted`). Options are builder calls on the call: `.deadline(RunDeadline::After(..))`, `.delay(..)`, `.priority(n)`, `.retention(..)`.
 - `app.wait(&run, max_wait)` gives `Ok(WaitAnswer::Completed(value))`, `Ok(WaitAnswer::StillOpen(..))`, `Err(WaitError::Failed(error))`, `Err(WaitError::NotCompleted(..))` or `Err(WaitError::NotRead(..))`.
   A graph run adds `EndJoinNotMet` to the `NotCompleted` reasons.
 - Commands: `app.pause(&run, reason)`, `app.resume`, `app.cancel(&run, RunningSteps::StopRunningSteps, reason)`,

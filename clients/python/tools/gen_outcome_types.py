@@ -1,4 +1,4 @@
-"""Writes horsies/_outcomes.py, horsies/_codes.py and the two modules of the caller transaction sets from the spec stubs.
+"""Writes horsies/_outcomes.py, horsies/_codes.py and horsies/_transaction_outcomes.py from the spec stubs.
 
 The stubs name every outcome class as properties plus `__match_args__`. This tool turns each of them into a frozen
 dataclass with the same fields, gives the dataclasses of the stubs slots, and copies the type aliases and enums unchanged. The methods that carry behaviour
@@ -23,7 +23,8 @@ RUNTIME_IMPORTS_OUTCOMES = """\
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Callable, Never, Self, cast, final
+from datetime import datetime
+from typing import TYPE_CHECKING, Any, Callable, LiteralString, Never, Self, cast, final
 
 from horsies._outcome_support import FailedOutcomeKind, MaybeOutcomeKind, discard_outcome
 from horsies._reasons import HorsiesDefect
@@ -42,9 +43,16 @@ def collect_failure_names(tree: ast.Module) -> None:
                     FAILURE_NAMES.add(part.id)
     FAILURE_NAMES.discard('EndRunCancelled')
     FAILURE_NAMES.discard('NewSegment')
-    # `MaybeApplied` is made by a body call (it is not in the return aliases: a body may not return it), and a
-    # forgotten one still ends `UNHANDLED_MAYBE_OUTCOME`.
-    FAILURE_NAMES.add('MaybeApplied')
+    # `MaybeApplied` and the unkeyed `Maybe...` outcomes are made by body calls (they are not in the return aliases: a
+    # body may not return them), and a forgotten one still ends `UNHANDLED_MAYBE_OUTCOME`.
+    FAILURE_NAMES.update((
+        'MaybeApplied',
+        'MaybeSent',
+        'MaybeBatchSent',
+        'MaybeStarted',
+        'MaybeBatchStarted',
+        'MaybeSignaled',
+    ))
 
 
 def quote_docstring(doc: str) -> str:
@@ -368,8 +376,6 @@ def main(argv: list[str]) -> int:
     outcomes = render_module(stubs / '_outcomes.pyi', header, RUNTIME_IMPORTS_OUTCOMES)
     codes_imports = 'from __future__ import annotations\n\nfrom enum import StrEnum\nfrom typing import TYPE_CHECKING, Literal\n'
     codes = render_module(stubs / '_codes.pyi', header, codes_imports)
-    alias_imports = 'from __future__ import annotations\n\nfrom typing import TYPE_CHECKING, Literal\n'
-    transaction_codes = render_module(stubs / '_transaction_codes.pyi', header, alias_imports)
     # The stub has the same line: `_SignalTarget` and `_RerunSource` are parts of the outcomes that no module exports.
     private_parts = header + '# pyright: reportPrivateUsage=false\n'
     transaction_outcomes = render_module(stubs / '_transaction_outcomes.pyi', private_parts, 'from __future__ import annotations\n\nfrom typing import TYPE_CHECKING\n')
@@ -382,11 +388,10 @@ def main(argv: list[str]) -> int:
     (package / '_reasons.py').write_text(reasons)
     (package / '_outcomes.py').write_text(outcomes + runtime_names_of_aliases(outcomes, ('_reasons', '_codes'), ('_app', '_context', '_errors', '_runs')))
     (package / '_codes.py').write_text(codes + runtime_names_of_aliases(codes, ('_reasons',)))
-    (package / '_transaction_codes.py').write_text(transaction_codes + runtime_names_of_aliases(transaction_codes, ('_reasons',)))
     (package / '_transaction_outcomes.py').write_text(
-        transaction_outcomes + runtime_names_of_aliases(transaction_outcomes, ('_reasons', '_transaction_codes', '_outcomes'))
+        transaction_outcomes + runtime_names_of_aliases(transaction_outcomes, ('_reasons', '_codes', '_outcomes'))
     )
-    for name in ('_reasons.py', '_outcomes.py', '_codes.py', '_transaction_codes.py', '_transaction_outcomes.py'):
+    for name in ('_reasons.py', '_outcomes.py', '_codes.py', '_transaction_outcomes.py'):
         doc_texts.apply_texts(package / name, stubs)
     return 0
 

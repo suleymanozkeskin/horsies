@@ -9,9 +9,9 @@ use horsies::{
     BuiltInCode, CallerTransaction, DatabaseStepCall, DatabaseStepSpec, DatabaseStepStop,
     DatabaseStepTask, DefinitionRef, Definitions, DurableChildCall, DurableFunction,
     DurableFunctionCall, DurableFunctionSpec, Execution, Graph, GraphBuilder, GraphCall,
-    GraphChildCall, GraphEnd, GraphSpec, InlineStepCall, NewSegment, NewSegmentReason, NodeCall,
-    Retry, RunDeadline, RunLimit, RunStop, StepCall, StepEndHookInput, Task, TaskCall, TaskRunRef,
-    TaskSpec, WhenFull, WorkflowContext,
+    GraphChildCall, GraphEnd, GraphSpec, InlineStepCall, NewSegment, NodeCall, Retry, RunDeadline,
+    RunLimit, RunStop, StepCall, StepEndHookInput, Task, TaskCall, TaskRunRef, TaskSpec, WhenFull,
+    WorkflowContext, sets::NewSegmentReason,
 };
 
 use crate::generated::case_model::{Mode, Run as CaseRun, canonical_run};

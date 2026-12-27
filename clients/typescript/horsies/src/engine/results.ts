@@ -7,6 +7,7 @@ import { decodeRefusalRecord } from "../_catalog/wire_common.ts";
 import type { DomainRefusalRecord, RefusalRecord, WireJson, WireJsonObject } from "../_catalog/wire_common.ts";
 import { makeErr, makeOk } from "../api/outcomes.ts";
 import { runEndKindOf } from "./end_kind.ts";
+import { isAnyReasonCode } from "./reason_codes.ts";
 import type { SchemaFailure } from "./schema.ts";
 import type {
   RetryableBuiltInCode,
@@ -23,7 +24,7 @@ import type {
   NamedTarget,
   Ok,
   ReplyLost,
-  AnyReasonCode,
+  RepeatRefusalCode,
   LostReply,
   WhyUnknown,
   LostReplyRetry,
@@ -307,8 +308,16 @@ export function requireKeyOfReplay(isKeyed: boolean, subject: string): void {
 /** A stored lost call text, read for its operation: the subtag of the core (`TASK_SEND`, `WORKFLOW_START`, ...). */
 export interface ParsedLostCall {
   readonly subtag: string;
-  readonly reason: LostReply<"ONLY_AS_REPEAT">;
+  /** Whether the call had a key (a signal: a dedup key). */
+  readonly keyed: boolean;
+  readonly reason: LostReply<"ONLY_AS_REPEAT"> | LostReply<"SAME_CALL_AGAIN">;
   readonly named: LostRunsFacts;
+}
+
+/** The lost call that a typed parse reads: its operation, and whether the call had a key. */
+export interface ExpectedLostCall {
+  readonly subtag: string;
+  readonly keyed: boolean;
 }
 
 /** The runs that a lost call text names and what they are runs of, as the core reads them from the text. A signal
@@ -324,10 +333,10 @@ export type LostRunsFacts =
     }
   | { readonly kind: "SIGNAL_TARGET"; readonly runs: readonly WorkflowRunId[] };
 
-let parseLostCallFn: ((text: string, expectedSubtag?: string) => Ok<ParsedLostCall> | Err<InvalidCall<ParseLostInvalid>>) | null = null;
+let parseLostCallFn: ((text: string, expected?: ExpectedLostCall) => Ok<ParsedLostCall> | Err<InvalidCall<ParseLostInvalid>>) | null = null;
 
 export function registerLostCallParser(
-  fn: (text: string, expectedSubtag?: string) => Ok<ParsedLostCall> | Err<InvalidCall<ParseLostInvalid>>,
+  fn: (text: string, expected?: ExpectedLostCall) => Ok<ParsedLostCall> | Err<InvalidCall<ParseLostInvalid>>,
 ): void {
   parseLostCallFn = fn;
 }
@@ -335,13 +344,13 @@ export function registerLostCallParser(
 /** Reads the text form of a lost call. Registered by `ids.ts`. */
 export function parseLostCallTextForm(
   text: string,
-  expectedSubtag?: string,
+  expected?: ExpectedLostCall,
 ): Ok<ParsedLostCall> | Err<InvalidCall<ParseLostInvalid>> {
   if (parseLostCallFn === null) {
     throw new HorsiesDefect("parseLostCall", "parser not initialized");
   }
 
-  return parseLostCallFn(text, expectedSubtag);
+  return parseLostCallFn(text, expected);
 }
 
 // Lazily registered ID constructors so `refusalFromWireMeta` returns branded IDs.
@@ -436,9 +445,18 @@ function whyUnknownOf(why: WireJsonObject): WhyUnknown {
   }
 }
 
-function refusedRepeatCode(why: WireJsonObject): AnyReasonCode {
-  // SAFETY: the core writes the code of a refusal of its own closed catalog here.
-  return recordText(why, "refusal") as AnyReasonCode;
+function refusedRepeatCode(why: WireJsonObject): RepeatRefusalCode {
+  const code = recordText(why, "refusal");
+
+  if (code === "KEY_CONFLICT") {
+    return code;
+  }
+
+  if (isAnyReasonCode(code)) {
+    return code;
+  }
+
+  throw new HorsiesDefect(REFUSAL_SUBJECT, `core fact unknown: ${code} is no refusal code of a repeat`);
 }
 
 /** The instant at `key`, or `undefined` when the record has no such key (the spec names a run end whose time is not known). */

@@ -214,7 +214,7 @@ export const sweepOverdueInvoicesBody = implement(
         case "KEY_CONFLICT":
           break; // an earlier sweep sent today's reminder
         case "NOT_SENT":
-        case "MAYBE_SENT":
+        case "MAYBE_KEYED_SENT":
           notConfirmed += 1; // the next hourly sweep tries again with the same key
           break;
         default:

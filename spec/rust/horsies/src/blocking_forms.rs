@@ -547,7 +547,12 @@ impl Client {
     pub fn close(self) {
         unimplemented!("API design crate")
     }
-    /// The same client with another `give_up_after` bound for its calls (zero is one try). It shares the connections.
+    /// The same client with another `give_up_after`: how long its calls repeat a lost or failed database call (zero is
+    /// one try). It shares the connections.
+    ///
+    /// It does not limit the whole call. A try that has started is not cut, and each of its steps can take 30 seconds,
+    /// or `acquire_timeout` when that is longer, for its wait for a connection and its statements together, and then 10
+    /// seconds for the cancel of a statement.
     // The Rust form of the per-call `give_up_after` of the model (Rust has no keyword arguments).
     /// A bound with a part below a microsecond, or above `u64::MAX` microseconds, is a defect (a panic with
     /// `HorsiesDefect`): the core holds the bound in whole microseconds, and the call has no refusal for it.
@@ -622,7 +627,7 @@ impl Client {
         &self,
         run: &W,
         signal: SignalCall<P, R, K>,
-    ) -> SignalOutcome<R, SignalReason, LostReply<K>> {
+    ) -> K::Outcome<R, SignalReason> {
         unimplemented!("API design crate")
     }
     /// Signals the key's open run, or starts a run with the key and the signal, in one transaction. After a lost reply,
@@ -647,8 +652,9 @@ impl Client {
     ) -> KeyedRerunOutcome<R, R::KeyedRerunReason> {
         unimplemented!("API design crate")
     }
-    /// Repairs a lost write that had no key, with the same run id: it answers the first call if it committed, else it
-    /// makes the same request now.
+    /// Repairs a lost write, with the same run id: it answers the first call if it committed, else it makes the same
+    /// request now. The same call again repairs a lost write with a key too, and its repeat can name the run of another
+    /// call.
     pub fn repeat<M: Repeatable>(&self, maybe: M) -> M::Outcome {
         unimplemented!("API design crate")
     }
@@ -947,7 +953,7 @@ impl NoWaitApp {
         &self,
         run: &W,
         signal: SignalCall<P, R, K>,
-    ) -> SignalOutcome<R, NoWaitSignalReason, LostReply<K>> {
+    ) -> K::Outcome<R, NoWaitSignalReason> {
         unimplemented!("API design crate")
     }
     /// Signals the key's open run, or starts a run with the key and the signal, in one transaction. After a lost reply,

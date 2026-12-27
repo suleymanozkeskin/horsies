@@ -220,7 +220,7 @@ limit: second run refused by one_at_a_time, max_open 1
 | Call | Writes | Notes |
 |------|--------|-------|
 | `app.send(task, input, ...)` | one run | No key. A lost reply gives `MaybeSent` with `retry` `ONLY_AS_REPEAT`. |
-| `app.send_keyed(task, input, key=Once(...), ...)` | one run, or names an existing run | A lost reply gives `MaybeSent` with `retry` `SAME_CALL_AGAIN`. |
+| `app.send_keyed(task, input, key=Once(...), ...)` | one run, or names an existing run | A lost reply gives `MaybeKeyedSent` with `retry` `SAME_CALL_AGAIN`. |
 | `app.send_batch(task, items)` | 1 to 1,000 runs in one transaction | Items are `SendItem`. No key. |
 | `app.send_batch_keyed(task, items)` | 1 to 1,000 runs in one transaction | Items are `KeyedSendItem`. `KeyedBatchSent(answers)` has one `Sent` or `AlreadySent` per item. |
 
@@ -244,7 +244,12 @@ A batch commits every item or none. These reasons of a refused batch name the it
 
 A client whose clock is more than 5 minutes off the database clock is refused with `CLIENT_CLOCK_SKEW_TOO_LARGE`.
 
-The app's `give_up_after` setting (5 seconds by default) is the bound: a call repeats a lost or failed database call, always with the same run id, before it gives `NotSent` or `MaybeSent`.
+The app's `give_up_after` setting (5 seconds by default) limits the repeats, not the whole call. Within it, a call repeats a lost or failed database call, always with the same run id. After it, the call starts no other try and gives `NotSent` or `MaybeSent`. A try that has started is not cut, because a write that is cut can still commit. So a call can take longer than `give_up_after`, by the time of its last try. These limits hold for one try:
+
+- **Connection:** the wait for a connection takes at most `acquire_timeout` (30 seconds by default). When the pool must open a connection, the connect is a part of this wait. Each host of the URL then has `connect_timeout` (10 seconds by default) for its TCP connection. See [Several Hosts in One URL](/horsies/configuration/remote-postgres/#several-hosts-in-one-url).
+- **Statement:** it has a limit too. The wait for the connection and the statements after it have 30 seconds together, or `acquire_timeout` when that is longer. Then the library cancels the statement, which takes at most 10 seconds more.
+
+With the defaults, a send whose last try has one such step takes at most 45 seconds: 5 for the repeats, 30 for the step and 10 for the cancel. Some tries have more steps, one after the other, each with these limits: the call reads the registration of the task or the version of the schema first, or the write needs a second way. The first call of a process also connects the app.
 
 ## Keys
 
@@ -260,13 +265,13 @@ A task that names a `run_limit` takes a place when its run is sent. A delayed ru
 
 ## When the Reply Is Lost
 
-A database call can lose its reply: the write may have committed. The call then gives `MaybeSent`, and the repair depends on the key.
+A database call can lose its reply: the write may have committed. The call then gives `MaybeSent`, or `MaybeKeyedSent` when it had a key. The repair depends on the key.
 
-- With a key, `MaybeSent.reason.retry` is `SAME_CALL_AGAIN`. Make the same call again. The key makes it safe.
+- With a key, `MaybeKeyedSent.reason.retry` is `SAME_CALL_AGAIN`. Make the same call again, or call `app.repeat(maybe)`. The key makes both safe. The answer can also be `AlreadySent` or `KeyConflict`: the key can name the run of another call.
 - Without a key, `retry` is `ONLY_AS_REPEAT`. Call `app.repeat(maybe)`. It uses the same run id as the first call, so it never writes a second run.
-- `maybe.to_text()` stores the outcome, and `task.parse_lost_send(text)` reads back the text of a send with no key. The text of a keyed send is refused with `TEXT_OF_ANOTHER_KIND`. The text holds the input: treat it as private data.
-- While the database does not answer, `app.repeat` gives `MaybeSent` again: the first call may still have written the run. Call `app.repeat` again later.
-- `app.repeat` can give `MaybeSent` with `OUTCOME_UNKNOWABLE` when retention removed the record of the first call. Then reconcile by run ids.
+- `maybe.to_text()` stores the outcome, and `task.parse_lost_send(text)` reads back the text of a send with no key. `task.parse_lost_keyed_send(text)` reads back the text of a keyed send. Each refuses the text of the other with `TEXT_OF_ANOTHER_KIND`. The text holds the input: treat it as private data.
+- While the database does not answer, `app.repeat` gives the same `Maybe` outcome again: the first call may still have written the run. Call `app.repeat` again later.
+- `app.repeat` can give a `Maybe` outcome with `OUTCOME_UNKNOWABLE` when retention removed the record of the first call. Then reconcile by run ids.
 
 Never answer `MaybeSent` by sending again with no key. That can write the run twice.
 

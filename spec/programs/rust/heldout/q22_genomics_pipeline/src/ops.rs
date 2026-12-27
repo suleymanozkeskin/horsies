@@ -3,8 +3,8 @@ use std::time::Duration;
 use horsies::{
     Client, CommandOutcome, Graph, GraphRunRef, KeyedStartOutcome, LimitKey, LimitRole, Once,
     PageRequest, Quarantine, QuarantineReason, Reason, RunEndKind, RunFilter, RunSummary,
-    RunningSteps, TaskRunState, WorkflowCommandReason, WorkflowRunId, WorkflowRunOpenCode,
-    WorkflowRunQuarantinedCode, WorkflowRunState,
+    RunningSteps, TaskRunState, WorkflowRunId, WorkflowRunOpenCode, WorkflowRunQuarantinedCode,
+    WorkflowRunState, sets::WorkflowCommandReason,
 };
 
 use crate::domain::{
@@ -117,7 +117,7 @@ pub async fn start_cohort_pipeline(
         )
         .await;
     let outcome = match first {
-        KeyedStartOutcome::MaybeStarted(_) => {
+        KeyedStartOutcome::MaybeKeyedStarted(_) => {
             app.start_keyed(
                 GenomicsPipeline::call(validated),
                 Once::keep(key, COHORT_KEY_KEPT),
@@ -142,7 +142,7 @@ pub async fn start_cohort_pipeline(
             })
         }
         KeyedStartOutcome::NotStarted(reason) => Err(to_ops_error(&reason)),
-        KeyedStartOutcome::MaybeStarted(maybe) => Err(to_ops_error(&maybe.reason)),
+        KeyedStartOutcome::MaybeKeyedStarted(maybe) => Err(to_ops_error(&maybe.reason)),
     }
 }
 

@@ -24,6 +24,8 @@ from datetime import timedelta
 from typing import Any, Final, Never
 
 import horsies
+
+import horsies.sets
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.programs.common import BODY_TIMEOUT, Mode, facts_of, mixed_worker, worker_app
 
@@ -61,9 +63,9 @@ class WorkDone:
 class TallyIn:
     audit_id: str
     graph_names: tuple[str, ...]
-    graph_outcomes: tuple[horsies.GraphChildNodeOutcome[WorkDone], ...]
+    graph_outcomes: tuple[horsies.sets.GraphChildNodeOutcome[WorkDone], ...]
     durable_names: tuple[str, ...]
-    durable_outcomes: tuple[horsies.NodeOutcome[WorkDone, Never], ...]
+    durable_outcomes: tuple[horsies.sets.NodeOutcome[WorkDone, Never], ...]
 
 
 @dataclass(frozen=True)

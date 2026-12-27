@@ -14,13 +14,15 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use horsies::{
-    BatchStartOutcome, BatchStartReason, BatchStartTransient, Client, Config, Database,
-    Definitions, InvalidConfig, KeyedBatchSendOutcome, KeyedBatchSendReason,
-    KeyedBatchSendTransient, KeyedBatchStartOutcome, KeyedBatchStartReason,
-    KeyedBatchStartTransient, KeyedSendOutcome, KeyedSendReason, KeyedSendTransient,
-    KeyedStartOutcome, KeyedStartReason, KeyedStartTransient, SendOutcome, SendReason,
-    SendTransient, SignalOrStartOutcome, SignalOrStartReason, SignalOrStartTransient, StartOutcome,
-    StartReason, StartTransient, WorkerEntry, WorkerId, WorkerStateCode,
+    BatchStartOutcome, Client, Config, Database, Definitions, InvalidConfig, KeyedBatchSendOutcome,
+    KeyedBatchStartOutcome, KeyedSendOutcome, KeyedStartOutcome, SendOutcome, SignalOrStartOutcome,
+    StartOutcome, WorkerEntry, WorkerId, WorkerStateCode,
+    sets::{
+        BatchStartReason, BatchStartTransient, KeyedBatchSendReason, KeyedBatchSendTransient,
+        KeyedBatchStartReason, KeyedBatchStartTransient, KeyedSendReason, KeyedSendTransient,
+        KeyedStartReason, KeyedStartTransient, SendReason, SendTransient, SignalOrStartReason,
+        SignalOrStartTransient, StartReason, StartTransient,
+    },
 };
 use horsies_program_test_support::database::ScratchDatabase;
 use horsies_program_test_support::error::SupportError;
@@ -851,7 +853,7 @@ impl<R> RangeOutcome for KeyedSendOutcome<R> {
             | KeyedSendOutcome::Sent(_)
             | KeyedSendOutcome::AlreadySent(_)
             | KeyedSendOutcome::KeyConflict(_)
-            | KeyedSendOutcome::MaybeSent(_) => false,
+            | KeyedSendOutcome::MaybeKeyedSent(_) => false,
         }
     }
 }
@@ -866,7 +868,7 @@ impl<R> RangeOutcome for KeyedStartOutcome<R> {
             | KeyedStartOutcome::Started(_)
             | KeyedStartOutcome::AlreadyStarted(_)
             | KeyedStartOutcome::KeyConflict(_)
-            | KeyedStartOutcome::MaybeStarted(_) => false,
+            | KeyedStartOutcome::MaybeKeyedStarted(_) => false,
         }
     }
 }
@@ -893,7 +895,7 @@ impl<R> RangeOutcome for KeyedBatchSendOutcome<R> {
             }
             KeyedBatchSendOutcome::NotSent(_)
             | KeyedBatchSendOutcome::KeyedBatchSent(_)
-            | KeyedBatchSendOutcome::MaybeBatchSent(_) => false,
+            | KeyedBatchSendOutcome::MaybeKeyedBatchSent(_) => false,
         }
     }
 }
@@ -919,7 +921,7 @@ impl<R> RangeOutcome for KeyedBatchStartOutcome<R> {
             }
             KeyedBatchStartOutcome::NotStarted(_)
             | KeyedBatchStartOutcome::KeyedBatchStarted(_)
-            | KeyedBatchStartOutcome::MaybeBatchStarted(_) => false,
+            | KeyedBatchStartOutcome::MaybeKeyedBatchStarted(_) => false,
         }
     }
 }

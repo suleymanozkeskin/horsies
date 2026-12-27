@@ -133,7 +133,7 @@ pub async fn read_typed_start_answer(
         Ok(HeldAnswer::Resolved(KeyedStartOutcome::NotStarted(reason))) => {
             Err(to_ops_error(&reason))
         }
-        Ok(HeldAnswer::Resolved(KeyedStartOutcome::MaybeStarted(maybe))) => {
+        Ok(HeldAnswer::Resolved(KeyedStartOutcome::MaybeKeyedStarted(maybe))) => {
             Err(to_ops_error(&maybe.reason))
         }
         Err(reason) => Err(to_ops_error(&reason)),
@@ -190,7 +190,7 @@ pub async fn reconcile_order_from_saved_row(
         Ok(HeldAnswer::Resolved(KeyedStartOutcome::NotStarted(reason))) => {
             Err(to_ops_error(&reason))
         }
-        Ok(HeldAnswer::Resolved(KeyedStartOutcome::MaybeStarted(maybe))) => {
+        Ok(HeldAnswer::Resolved(KeyedStartOutcome::MaybeKeyedStarted(maybe))) => {
             Err(to_ops_error(&maybe.reason))
         }
         Err(reason) => Err(to_ops_error(&reason)),

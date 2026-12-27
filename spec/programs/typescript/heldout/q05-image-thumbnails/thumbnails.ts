@@ -19,7 +19,8 @@ import {
   ok,
   outcomesOf,
 } from "horsies";
-import type { NodeEndReason, NodeSkipped, Reason, TaskResult } from "horsies";
+import type { NodeSkipped, Reason, TaskResult } from "horsies";
+import type { NodeEndReason } from "horsies/sets";
 import type { ImageProcessor, ManifestStore } from "./clients.js";
 import {
   THUMBNAIL_SIZES,
@@ -329,7 +330,7 @@ export async function processUploadAndWait(
     case "ALREADY_STARTED":
       runRef = started.run;
       break;
-    case "MAYBE_STARTED": {
+    case "MAYBE_KEYED_STARTED": {
       // A keyed start is repaired by the same call again.
       const again = await app.startKeyed(generateThumbnails, upload, { key });
       switch (again.kind) {
@@ -340,7 +341,7 @@ export async function processUploadAndWait(
         case "KEY_CONFLICT":
           return { kind: "FAILED", runId: "", reason: keyConflictReason(again.run.id.toText()) };
         case "NOT_STARTED":
-        case "MAYBE_STARTED":
+        case "MAYBE_KEYED_STARTED":
           return { kind: "FAILED", runId: "", reason: formatReason(again.reason) };
         default:
           return assertNever(again);

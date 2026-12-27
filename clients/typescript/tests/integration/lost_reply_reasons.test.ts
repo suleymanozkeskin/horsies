@@ -263,7 +263,7 @@ describe("lost reply retry reasons", () => {
 
         const sigKeyed = await rt.app.signal(started.run, Ping, { value: 2 }, { dedupKey: "lr-ts-dedup" });
 
-        assert.equal(sigKeyed.kind, "MAYBE_SIGNALED");
+        assert.equal(sigKeyed.kind, "MAYBE_KEYED_SIGNALED");
         assert.equal(sigKeyed.reason.retry, "SAME_CALL_AGAIN");
 
         rt.loseReplyUntilGiveUp("SIGNAL_OR_START");
@@ -305,7 +305,7 @@ describe("lost reply retry reasons", () => {
         ]) {
           rt.loseReplyUntilGiveUp("RERUN");
 
-          const lost = assertKind(await rerunKeyed(lostUntilGiveUp), "MAYBE_RERUN");
+          const lost = assertKind(await rerunKeyed(lostUntilGiveUp), "MAYBE_KEYED_RERUN");
 
           assert.equal(lost.reason.retry, "SAME_CALL_AGAIN");
 

@@ -153,7 +153,7 @@ type NotWrittenReason =
   | AttemptLostClaim;
 
 type RecordedWriteOutcome =
-  | { readonly kind: "SENT" | "ALREADY_SENT" | "STARTED" | "ALREADY_STARTED" | "BATCH_SENT" | "KEYED_BATCH_SENT" | "BATCH_STARTED" | "KEYED_BATCH_STARTED" | "KEY_CONFLICT" | "MAYBE_SENT" | "MAYBE_STARTED" | "MAYBE_BATCH_SENT" | "MAYBE_BATCH_STARTED" }
+  | { readonly kind: "SENT" | "ALREADY_SENT" | "STARTED" | "ALREADY_STARTED" | "BATCH_SENT" | "KEYED_BATCH_SENT" | "BATCH_STARTED" | "KEYED_BATCH_STARTED" | "KEY_CONFLICT" | "MAYBE_SENT" | "MAYBE_KEYED_SENT" | "MAYBE_STARTED" | "MAYBE_KEYED_STARTED" | "MAYBE_BATCH_SENT" | "MAYBE_KEYED_BATCH_SENT" | "MAYBE_BATCH_STARTED" | "MAYBE_KEYED_BATCH_STARTED" }
   | { readonly kind: "NOT_SENT" | "NOT_STARTED"; readonly reason: { readonly kind: NotWrittenReason["kind"] } };
 
 /** The send or start outcome as data: its kind is read without marking it as looked at, so the metric of a call never
@@ -184,9 +184,13 @@ function resultLabel(outcome: RecordedWriteOutcome): CallResultValue {
     case "KEY_CONFLICT":
       return "KEY_CONFLICT";
     case "MAYBE_SENT":
+    case "MAYBE_KEYED_SENT":
     case "MAYBE_STARTED":
+    case "MAYBE_KEYED_STARTED":
     case "MAYBE_BATCH_SENT":
+    case "MAYBE_KEYED_BATCH_SENT":
     case "MAYBE_BATCH_STARTED":
+    case "MAYBE_KEYED_BATCH_STARTED":
       return "LOST_REPLY";
     case "NOT_SENT":
     case "NOT_STARTED": {

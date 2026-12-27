@@ -21,7 +21,9 @@ use crate::operations::reads::context::{
     apply_as_outside_wait, codec_of, listener_of, read_contract_broken, read_failure, until_closed,
     ReadContext,
 };
-use crate::operations::reads::refusals::{join_codes, refusal_set, DEPLOY_CODES, TRANSIENT_CODES};
+use crate::operations::reads::refusals::{
+    join_codes, refusal_set, ABSENT_RUN_CODES, DEPLOY_CODES, TRANSIENT_CODES,
+};
 use crate::operations::wire::families::reads::MaxWait;
 use crate::operations::{
     sealed, CallMode, CallName, CoreOperation, LostReplyRepair, OperationFuture,
@@ -36,18 +38,13 @@ pub struct WaitReply {
     pub max_wait: MaxWait,
 }
 
-/// The refusals of `wait_reply`: the receiver was dropped by retention, the
-/// reply value is erased, `max_wait` is out of range, or the database could not serve
+/// The refusals of `wait_reply`: the receiver is absent, the reply value is erased, `max_wait` is out of range, or the database could not serve
 /// the call.
 const WAIT_REPLY_REFUSALS: &[RefusalCode] = refusal_set![
     TRANSIENT_CODES,
     DEPLOY_CODES,
-    [
-        RefusalCode::RunDroppedByRetention,
-        RefusalCode::RunDroppedOutsideRetention,
-        RefusalCode::ValueErased,
-        RefusalCode::DurationOutOfRange,
-    ]
+    ABSENT_RUN_CODES,
+    [RefusalCode::ValueErased, RefusalCode::DurationOutOfRange]
 ];
 
 async fn wait_reply(

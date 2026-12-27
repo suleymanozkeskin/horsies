@@ -24,9 +24,20 @@ from datetime import timedelta
 
 import horsies
 from horsies import (
-    AllOf, AsyncAttempt, Completed, Err, Execution, GraphBuilder, GraphEnd, NodeNotEnded, NodeOutcome, NotCompleted, Ok,
-    TaskResult, outcomes_of,
+    AllOf,
+    AsyncAttempt,
+    Completed,
+    Err,
+    Execution,
+    GraphBuilder,
+    GraphEnd,
+    NodeNotEnded,
+    NotCompleted,
+    Ok,
+    TaskResult,
+    outcomes_of,
 )
+from horsies.sets import NodeOutcome
 
 
 @dataclass(frozen=True)
@@ -242,6 +253,7 @@ async def record_sale(tx: AsyncCallerTransaction, input: Item) -> DatabaseStepRe
 - `app.signal_or_start(workflow, input, payload, key=Once(...))` signals the open run of the key, or starts it with the signal.
   After a lost reply (`MaybeSignaledOrStarted`) call `app.repeat(maybe)`. With the optional `dedup_key=text`, make the same call again instead.
 - A reply: the body calls `ctx.reply(received, value)` once. The sender calls `app.wait_reply(signaled.sent, max_wait=...)`. A signal with a reply goes only to a durable function.
+  The answer is `Replied(value)`, `ReplyNotComing(cause)` (the run ended and will not reply), `StillOpen` or `NotRead(reason)`. A receiving run that is not in the database gives `NotRead` with `RunNotFound`, `RunNotFoundMayStillCommit`, `RunDroppedByRetention` or `RunDroppedOutsideRetention`.
 - A match key routes a signal to the wait with the same key. Declare it: `@horsies.signal('paid', buffer_limit=5, match_key=horsies.MatchKey.REQUIRED)`. Each send and each wait then gives the key: `app.signal(run, Paid(...), match_key='order-1')`, `Paid.arrival(match_key='order-1')`. A signal with `MatchKey.NOT_TAKEN` (the default) takes none. A send of the other form gives `InvalidCall` (`SIGNAL_MATCH_KEY_MISSING`, `SIGNAL_MATCH_KEY_NOT_TAKEN`). A wait of the other form quarantines the run; in a graph, `horsies check` reports it.
 
 ### Published values
@@ -305,7 +317,7 @@ async def start_and_approve(app: AsyncHorsies) -> int:
     return done.value
 ```
 
-- `app.start(workflow, input, deadline=, delay=, priority=, retention=)`, `start_keyed`, `start_batch`, `start_batch_keyed`: the same outcomes as `send` (`Started`, `NotStarted`, `MaybeStarted`; a keyed start also `AlreadyStarted` and `KeyConflict`; `start_batch_keyed` gives `KeyedBatchStarted`).
+- `app.start(workflow, input, deadline=, delay=, priority=, retention=)`, `start_keyed`, `start_batch`, `start_batch_keyed`: the same outcomes as `send` (`Started`, `NotStarted`, `MaybeStarted`; a keyed start also `AlreadyStarted` and `KeyConflict`, and `MaybeKeyedStarted` for a lost reply; `start_batch_keyed` gives `KeyedBatchStarted`).
 - `app.wait(run, max_wait=...)` gives `Completed`, a declared error, `NotCompleted(...)` or `StillOpen`. A graph adds `NotCompleted(EndJoinNotMet)`.
 - Commands: `app.pause(run, reason=)`, `app.resume`, `app.cancel(run, running_steps=RunningSteps.STOP_RUNNING_STEPS, reason=)`,
   `app.fail(run, running_steps=, reason=)`, `app.request_end(run, window=, reason=)`, `app.unblock(run, quarantine=, reason=)`, `app.move_to_version`.

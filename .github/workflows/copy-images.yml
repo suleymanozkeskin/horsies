@@ -1,0 +1,39 @@
+name: Copy Images
+
+# Copies the images of .github/image-copies.json to ghcr.io. Docker Hub can
+# refuse the pull of a GitHub runner, and the publishers of these images have
+# them there only. The weekly run puts back a copy that is lost; it pulls
+# nothing while every copy is there. GitHub starts both events only when this
+# file is on the default branch.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 4 * * 1"
+
+permissions: {}
+
+concurrency:
+  group: copy-images
+  cancel-in-progress: false
+
+jobs:
+  copy:
+    # A fork has no right to push to these packages.
+    if: github.repository == 'suleymanozkeskin/horsies'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Log in to ghcr.io
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: skopeo login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<<"$GITHUB_TOKEN"
+
+      - name: Copy the images that are not there
+        run: .github/scripts/copy-images.sh

@@ -148,14 +148,21 @@ export async function runFirstProgram(url: string): Promise<void> {
 |---|---|
 | `SENT`, `STARTED`, `SIGNALED`, `RERUN`, `APPLIED`, `FOUND` | The call worked. |
 | `NOT_SENT`, `NOT_STARTED`, `NOT_SIGNALED`, `NOT_RERUN`, `NOT_APPLIED`, `NOT_READ` | The call did not work. `reason` says why. |
-| `MAYBE_SENT`, `MAYBE_STARTED`, `MAYBE_SIGNALED`, `MAYBE_RERUN`, `MAYBE_APPLIED` | The call may have worked. `reason.retry` says the repair. `app.repeat` does not take `MAYBE_APPLIED`: make the same command again. |
+| `MAYBE_SENT`, `MAYBE_STARTED`, `MAYBE_SIGNALED`, `MAYBE_RERUN`, `MAYBE_KEYED_...` (with a key), `MAYBE_APPLIED` | The call may have worked. `reason.retry` says the repair. `app.repeat` does not take `MAYBE_APPLIED`: make the same command again. |
 | `COMPLETED` (`value`) | A run or step ended with a value. |
 | a declared error (its code is its `kind`, for example `CARD_DECLINED`) | A run or step ended with that error. It comes as itself. |
 | `NOT_COMPLETED` (`reason`) | A run or step ended with no value and no declared error. `reason.kind` is `BUILT_IN_FAILURE`, `FAILED_OUTCOME_RETURNED` (the body returned a failed outcome, and `reason.cause` holds it), `CANCELLED`, `DEADLINE_PASSED`, `NODE_SKIPPED`, `END_JOIN_NOT_MET` or `CHILD_STEP_KEPT_RUNNING`. |
 | `STILL_OPEN` (`state`) | `maxWait` passed, the run is open. |
+| `ALREADY_SENT`, `ALREADY_STARTED`, `ALREADY_RERUN` (`run`) | A keyed call named the run of an earlier, equal call. This call wrote nothing. |
 | `KEY_CONFLICT` (`run`) | A keyed call named a run of another request. |
 
 Reasons are `INVALID_CALL` (change the call), `DEPLOY_ERROR` (change the deployment), `TRANSIENT_ERROR` (try later) and the named reasons of one call (`RUN_LIMIT_FULL`, `RUN_ALREADY_ENDED`, ...).
+
+The types of one call have names by one rule: `[place][Keyed][Batch][target]Verb`, and then `Outcome`, `Reason` or `Answer`. `SendOutcome` is what `app.send` gives, `KeyedBatchSendOutcome` what `app.sendBatchKeyed` gives. The place says where the call is made: `Tx` (in your transaction), `Outbox`, `Held`, `NoWait`, `Recorded` (in a durable body) or `Repeat`; no place is the app. So `TxKeyedSendOutcome` is what `tx.afterCommit.sendKeyed` gives. The codes of one reason have the same name with `Transient`, `Deploy` or `Invalid` (`SendDeploy`). These exact sets are in `horsies/sets` and not in the root. Import one only to type a value that you pass on; a `switch` on `kind` needs no import.
+
+A body returns `ok(value)`, `err(error)` with an error that this run declares, or a failed-call or control outcome of `ctx` or `attempt` (`NotCompleted`, `NotSent`, `EndRunCancelled`, `NewSegment`, `StopRequested`, ...) unwrapped, as it came. A call returns `ok` or `err` only when it has exactly two outcomes. A call that can lose a reply, or that runs a step, has its own variants (`Sent`, `NotSent` and `MaybeSent`; `Completed`, `NotCompleted` and the declared error itself). A declared error of a step is not the error of the run until the body wraps it in `err`.
+
+Pass a definition to a call (`app.send(greet, ...)`), and its implementation (`implement(greet, body)`) to `Definitions`. The sender and the worker use the same `Definitions`. Write the schemas of the stored values with `h.*`.
 
 ## Rules for code that you write
 

@@ -208,7 +208,7 @@ async def test_every_lost_reply_outcome_reports_the_retry_the_core_sends(db_url:
 
         rt.lose_reply_until_give_up(horsies.CallName.SIGNAL)
         sig_keyed = await rt.app.signal(started.run, _Ping(value=2), dedup_key='lr-dedup-1')
-        assert isinstance(sig_keyed, horsies.MaybeSignaled), sig_keyed
+        assert isinstance(sig_keyed, horsies.MaybeKeyedSignaled), sig_keyed
         assert sig_keyed.reason.retry is RetryCondition.SAME_CALL_AGAIN, sig_keyed
 
         rt.lose_reply_until_give_up(horsies.CallName.SIGNAL_OR_START)
@@ -250,7 +250,7 @@ async def test_a_lost_keyed_rerun_names_its_run_and_the_same_call_again_answers_
             key = horsies.Once('lr-until-give-up', keep=timedelta(days=1))
             rt.lose_reply_until_give_up(horsies.CallName.RERUN)
             lost = await rt.app.rerun_keyed(source, reason='again', key=key)
-            assert isinstance(lost, horsies.MaybeRerun), lost
+            assert isinstance(lost, horsies.MaybeKeyedRerun), lost
             assert lost.reason.retry is RetryCondition.SAME_CALL_AGAIN, lost
             again = await rt.app.rerun_keyed(source, reason='again', key=key)
             assert isinstance(again, horsies.AlreadyRerun), again

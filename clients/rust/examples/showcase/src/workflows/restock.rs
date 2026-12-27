@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use horsies::Task;
 use horsies::{
-    AllOf, Execution, Graph, GraphBuilder, GraphEnd, GraphSpec, QuorumOf, RunDeadline, outcomes_of,
+    outcomes_of, AllOf, Execution, Graph, GraphBuilder, GraphEnd, GraphSpec, QuorumOf, RunDeadline,
 };
 
 use crate::domain::StockUpdate;

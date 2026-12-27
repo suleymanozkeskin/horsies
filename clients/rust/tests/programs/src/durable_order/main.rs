@@ -3,8 +3,8 @@
 use std::time::Duration;
 
 use horsies::{
-    Client, DurableFunction, KeyedStartOutcome, Once, ReplyWaitAnswer, SignalDelivery,
-    SignalOutcome, WaitAnswer, WaitError,
+    Client, DurableFunction, KeyedSignalOutcome, KeyedStartOutcome, Once, ReplyWaitAnswer,
+    SignalDelivery, WaitAnswer, WaitError,
 };
 
 use crate::durable_order::app::{build_app, exit_with};
@@ -42,7 +42,7 @@ pub async fn submit_and_pay_order(
         KeyedStartOutcome::NotStarted(reason) => {
             return Err(format!("order not started: {reason}"));
         }
-        KeyedStartOutcome::MaybeStarted(maybe) => {
+        KeyedStartOutcome::MaybeKeyedStarted(maybe) => {
             return Err(format!(
                 "order run {} not confirmed yet ({}); start again",
                 maybe.run.id(),
@@ -57,11 +57,11 @@ pub async fn submit_and_pay_order(
         .with(PaymentConfirmation { payment_id })
         .dedup_key(dedup);
     let signaled = match app.signal(&run, signal).await {
-        SignalOutcome::Signaled(signaled) => signaled,
-        SignalOutcome::NotSignaled(reason) => {
+        KeyedSignalOutcome::Signaled(signaled) => signaled,
+        KeyedSignalOutcome::NotSignaled(reason) => {
             return Err(format!("payment signal not written: {reason}"));
         }
-        SignalOutcome::MaybeSignaled(maybe) => {
+        KeyedSignalOutcome::MaybeKeyedSignaled(maybe) => {
             return Err(format!(
                 "payment signal not confirmed yet ({}); signal again",
                 maybe.reason

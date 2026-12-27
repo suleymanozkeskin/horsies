@@ -117,9 +117,10 @@ check passed: 1 definitions, 0 builders
 [DEFAULT] retention (task greet): 7 days
 [DEFAULT] cancel_grace (task greet): 5 s
 [DEFAULT] output_limit (task greet): 1 GiB
+[WORKER] a lost worker is declared dead after 185 s (self_stop_after 120 s + beat_interval 30 s + kill of the children 5 s + liveness_margin 30 s); its running work is recovered within 310 s (+ beat_interval 30 s + kill of the children 5 s + 3 recovery turns of 30 s)
 ```
 
-`horsies check` validates the definitions without a database connection. The exit code is 0 for no finding, 7 for findings only, and 8 for a problem. `horsies check app:app --live` also reads the database and its server settings. A database with no schema gives the exit code 2 until a worker has installed the schema.
+`horsies check` validates the definitions without a database connection. It prints one `[DEFAULT]` line for each option that a definition does not set, and one `[WORKER]` line with the recovery times of the worker. The exit code is 0 for no finding, 7 for findings only, and 8 for a problem. `horsies check app:app --live` also reads the database and its server settings. A database with no schema gives the exit code 3 until a worker has installed the schema.
 
 ## 4. Run the Worker
 
@@ -181,9 +182,9 @@ Each call returns an outcome. It does not raise for an expected failure. The pro
 |------|---------|---------|
 | `app.send` | `Sent(run)` | The send committed. `run` names the task run. |
 | `app.send` | `NotSent(reason)` | Nothing was sent, and nothing will be. |
-| `app.send` | `MaybeSent` | The send may have committed. `reason.retry` says the repair: the same call again when the send has a key, `app.repeat(maybe)` when it has none. |
+| `app.send` | `MaybeSent` | The send may have committed. Call `app.repeat(maybe)`. (`app.send_keyed` gives `MaybeKeyedSent`: make the same call again.) |
 | `app.wait` | `Completed(value)` | The task returned `Ok(value)`. |
-| `app.wait` | `NotCompleted(reason)` | The run ended with no value and with no declared error: a system failure, a returned failed outcome (`FAILED_OUTCOME_RETURNED`), a cancel or a deadline. |
+| `app.wait` | `NotCompleted(reason)` | The run ended with no value and with no declared error: a failure with a code of horsies (`BuiltInFailure`), a returned failed outcome (`FAILED_OUTCOME_RETURNED`), a cancel or a deadline. |
 | `app.wait` | `StillOpen(state)` | `max_wait` passed and the run is still open. |
 | `app.wait` | `NotRead(reason)` | The wait could not read. |
 

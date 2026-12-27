@@ -149,7 +149,8 @@ of a send or of a wait) that has no `case` for a member is an error, also when t
 Write a `case` for each member, and a `never` check in `default`, so that a new member fails the type check:
 
 ```ts
-import type { SendOutcome, TaskRunRef } from "horsies";
+import type { TaskRunRef } from "horsies";
+import type { SendOutcome } from "horsies/sets";
 
 function textOf(sent: SendOutcome<TaskRunRef<{ readonly n: number }, string, never>>): string {
   switch (sent.kind) {

@@ -131,7 +131,7 @@ pub async fn start_checkout(app: &Client, order: Order) -> String {
         KeyedStartOutcome::AlreadyStarted(already) => already.run.id().to_string(),
         KeyedStartOutcome::KeyConflict(conflict) => format!("key names another start: {}", conflict.run.id()),
         KeyedStartOutcome::NotStarted(reason) => format!("not started: {}", reason.code()),
-        KeyedStartOutcome::MaybeStarted(maybe) => format!("call start_keyed again with the same call: {}", maybe.reason),
+        KeyedStartOutcome::MaybeKeyedStarted(maybe) => format!("call start_keyed again with the same call: {}", maybe.reason),
     }
 }
 ```

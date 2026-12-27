@@ -4,9 +4,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use horsies::{
-    AttemptEnd, AttemptFacts, BuiltInCode, Client, GraphRunEndReason, NodeEndReason, Origin,
-    PageRequest, RunEndKind, RunFilter, RunId, RunSummary, StartOutcome, StepError, StepKind,
-    TaskRunOpenCode, TaskRunState, WaitAnswer, WaitError,
+    AttemptEnd, AttemptFacts, BuiltInCode, Client, Origin, PageRequest, RunEndKind, RunFilter,
+    RunId, RunSummary, StartOutcome, StepError, StepKind, TaskRunOpenCode, TaskRunState,
+    WaitAnswer, WaitError,
+    sets::{GraphRunEndReason, NodeEndReason},
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
 use horsies_e2e::helpers::{child_run, wait_body_keys, wait_effect_keys, wait_for_end};

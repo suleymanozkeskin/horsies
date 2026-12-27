@@ -464,7 +464,7 @@ def _repeat_word(answer: object) -> DeliveryOutcome:  # SAFETY: the answer of an
             return 'replayed'
         case horsies.KeyConflict():
             return 'key_conflict'
-        case horsies.MaybeStarted():
+        case horsies.MaybeKeyedStarted():
             return 'maybe_started'
         case _:
             return 'not_sent'
@@ -472,7 +472,7 @@ def _repeat_word(answer: object) -> DeliveryOutcome:  # SAFETY: the answer of an
 
 async def repeat_start(app: horsies.AsyncHorsies, pal: Palette, case: Case, index: int, event: Event) -> EventReport:
     """The same keyed start of the root again, with the input of the case or with another input (the text of the case and one
-    more space), and the model's word for the answer. `not_sent` for any answer that is neither a replay, a key conflict nor a `MaybeStarted` (the
+    more space), and the model's word for the answer. `not_sent` for any answer that is neither a replay, a key conflict nor a `MaybeKeyedStarted` (the
     checker then names the difference)."""
     kind = event.kind
     assert isinstance(kind, RepeatStart), f'event {index} is not a repeat of the root start'
@@ -527,7 +527,7 @@ async def start_root_send(
         case horsies.Sent(run=run) | horsies.AlreadySent(run=run):
             pal.send_log.append(SendRecord('caller', root.work.path, root.work.palette_task, run))
             return 'replayed' if isinstance(answer, horsies.AlreadySent) else 'sent'
-        case horsies.MaybeSent():
+        case horsies.MaybeKeyedSent():
             return 'maybe_started'
         case _:
             return EngineFailure('app.send_keyed', repr(answer))
@@ -548,7 +548,7 @@ async def drive(case: Case, pal: Palette, runtime: horsies.TestRuntime) -> Drive
             started_how: StartedHow = 'started'
         case horsies.AlreadyStarted():
             started_how = 'replayed'
-        case horsies.MaybeStarted():
+        case horsies.MaybeStarted() | horsies.MaybeKeyedStarted():
             started_how = 'maybe_started'
         case _:
             return EngineFailure('app.start', repr(started))

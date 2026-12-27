@@ -4,8 +4,8 @@
 use std::convert::Infallible;
 
 use horsies::{
-    Client, DurableFunction, PageRequest, PublishedReadAnswer, Reason, RunFilter, RunSummary,
-    Signal, SignalOutcome, Value, WorkflowRunId,
+    Client, DurableFunction, KeyedSignalOutcome, PageRequest, PublishedReadAnswer, Reason,
+    RunFilter, RunSummary, Signal, Value, WorkflowRunId,
 };
 
 use crate::settings::resolve_database_settings;
@@ -98,9 +98,9 @@ async fn decide_run<D: DurableFunction, P: Value + Copy>(
     }
     let call = signal.with(decision).dedup_key(&dedup_key);
     Ok(match app.signal(&run, call).await {
-        SignalOutcome::Signaled(signaled) => format!("decision sent: {:?}", signaled.delivery),
-        SignalOutcome::NotSignaled(reason) => format!("decision refused: {}", reason.code()),
-        SignalOutcome::MaybeSignaled(maybe) => {
+        KeyedSignalOutcome::Signaled(signaled) => format!("decision sent: {:?}", signaled.delivery),
+        KeyedSignalOutcome::NotSignaled(reason) => format!("decision refused: {}", reason.code()),
+        KeyedSignalOutcome::MaybeKeyedSignaled(maybe) => {
             format!("reply lost, run this again: {}", maybe.reason)
         }
     })

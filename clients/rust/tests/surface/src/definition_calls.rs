@@ -8,11 +8,11 @@ use chrono_tz::Tz;
 use horsies::{
     AnyHeldCall, BlockingDatabaseStepTask, BlockingDurableFunction, BlockingTask, Cap, ChangeToken,
     CheckPassed, DatabaseStepTask, Definitions, DurableFunction, DurableRunRef, EndRequest,
-    FeedPosition, FireTimesInvalid, Graph, GraphRunRef, HorsiesError, InvalidCall, InvalidConfig,
-    LostCall, Once, PageCursor, ParseHeldCallInvalid, ParseInvalid, ProblemLocation, QuarantineId,
-    ReasonCode, RefFact, Retention, RetryCondition, RunDeadline, RunId, RunRef,
-    SUPPORTED_EXECUTION_KINDS, Schedule, SchedulePattern, ScheduleSet, StartBy, Task, TaskRunId,
-    TaskRunRef, TraceLink, Weekday, WorkerId, WorkflowRunId, check,
+    FeedPosition, Graph, GraphRunRef, HorsiesError, InvalidCall, InvalidConfig, LostCall, Once,
+    PageCursor, ProblemLocation, QuarantineId, ReasonCode, RefFact, Retention, RetryCondition,
+    RunDeadline, RunId, RunRef, SUPPORTED_EXECUTION_KINDS, Schedule, SchedulePattern, ScheduleSet,
+    StartBy, Task, TaskRunId, TaskRunRef, TraceLink, Weekday, WorkerId, WorkflowRunId, check,
+    sets::{FireTimesInvalid, ParseHeldCallInvalid, ParseInvalid},
 };
 
 use crate::blocking_calls::Reconcile;
@@ -206,6 +206,16 @@ fn lost_call_text(lost: &LostCall) -> String {
         LostCall::RerunTask(lost) => lost.to_text(),
         LostCall::RerunDurable(lost) => lost.to_text(),
         LostCall::RerunGraph(lost) => lost.to_text(),
+        LostCall::KeyedSend(lost) => lost.to_text(),
+        LostCall::KeyedSendBatch(lost) => lost.to_text(),
+        LostCall::KeyedStartDurable(lost) => lost.to_text(),
+        LostCall::KeyedStartGraph(lost) => lost.to_text(),
+        LostCall::KeyedStartBatchDurable(lost) => lost.to_text(),
+        LostCall::KeyedStartBatchGraph(lost) => lost.to_text(),
+        LostCall::KeyedSignal(lost) => lost.to_text(),
+        LostCall::KeyedRerunTask(lost) => lost.to_text(),
+        LostCall::KeyedRerunDurable(lost) => lost.to_text(),
+        LostCall::KeyedRerunGraph(lost) => lost.to_text(),
     }
 }
 

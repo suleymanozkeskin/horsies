@@ -32,7 +32,6 @@ from horsies import (
     GraphBuilder,
     GraphEnd,
     NodeNotEnded,
-    NodeOutcome,
     NotCompleted,
     Ok,
     QuorumOf,
@@ -41,6 +40,7 @@ from horsies import (
     outcomes_of,
     values_of,
 )
+from horsies.sets import NodeOutcome
 
 
 @dataclass(frozen=True)

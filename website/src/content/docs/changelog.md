@@ -49,7 +49,9 @@ before you upgrade a 0.8 deployment.
   lost (`MaybeSent`). In 0.8.2 both were `ENQUEUE_FAILED`. A `Maybe...`
   outcome is repaired, never repeated blind. A reason has a closed code and a `retry` value that says what must
   change before a second try can work. A keyed call that lost its reply is
-  safe to make again (`SAME_CALL_AGAIN`). An unkeyed send, start, signal or
+  safe to make again (`SAME_CALL_AGAIN`), and `app.repeat(maybe)` is safe
+  too. Its outcome has a name of its own (`MaybeKeyedSent`,
+  `MaybeKeyedStarted`, `MaybeKeyedRerun`). An unkeyed send, start, signal or
   rerun is repaired only by `app.repeat(maybe)`, which keeps the run id
   (`ONLY_AS_REPEAT`). A command, a schedule write and a schedule fire set a
   state: the same call again is safe, and its answer shows whether the first
@@ -125,6 +127,15 @@ before you upgrade a 0.8 deployment.
   place of the exception classes of the core. Migration: match the outcomes.
   The TypeScript lint rule `horsies/no-dropped-result` flags a dropped
   outcome. In Python, set pyright `reportUnusedCallResult = "error"`.
+- **A keyed send is a call of its own.** `app.send_keyed(task, input,
+  key=Once(key, keep=))` replaces `with_options(idempotency_key=)`. `keep`
+  says how long the key holds after the end of the run; 0.8.2 had one window
+  of 24 hours by default. The same call again gives `AlreadySent(run)` and
+  writes nothing: 0.8.2 gave the same answer as for the first send. Another
+  input or option under the key gives `KeyConflict(run)`. Keyed starts and
+  reruns give `AlreadyStarted` and `AlreadyRerun`. A lost reply gives
+  `MaybeKeyedSent`. Migration: match `AlreadySent` beside `Sent`, and
+  `MaybeKeyedSent` in place of `MaybeSent`.
 - **A wait goes on while a workflow run is paused.** `app.wait(run)` gives
   `StillOpen` with the state `PAUSED` only when `max_wait` has passed. In
   0.8.2 `handle.get()` on a paused workflow answered at once, with
@@ -200,6 +211,7 @@ before you upgrade a 0.8 deployment.
   a length from the due time of the run. TypeScript has `startBy`, Rust
   `.start_by(StartBy::EveryAttempt(t))`. A schedule and an end hook task take
   a length, `start_within`. `deadline` is the latest end of a workflow run.
+  A time after the year 2255 is refused with `DUE_TIME_OVER_MAXIMUM`.
   Migration: write `start_by=EveryAttempt(t)` for `good_until=t`.
 - **A stop comes as a request first.** At a cancel, at a drain, and at its
   timeout, a body gets a stop request and runs on. When `cancel_grace` (5 s
@@ -483,6 +495,13 @@ before you upgrade a 0.8 deployment.
   remove the old names from `Cargo.toml`.
 
 ### Added
+- **A module for the exact sets.** The types that name every outcome, reason
+  or answer of one call, and the codes of one reason, are in a module of
+  their own: `horsies.sets` (Python), `horsies/sets` (TypeScript) and
+  `horsies::sets` (Rust). `SendOutcome`, `SendReason` and `SendDeploy` are
+  examples. A program needs one only to give a type to a value that it passes
+  on. The outcomes that a program matches, such as `Sent` and `NotSent`, are
+  in the root. In Rust, the outcome and answer enums are in the root as well.
 - **TypeScript senders.** `Definitions` takes definitions too. A process that
   runs no body (an app with no `worker`) imports no code of the worker.
 - **ESLint rule `horsies/implement-return-type`.** It asks for the return type
@@ -511,7 +530,9 @@ before you upgrade a 0.8 deployment.
   `app.signal_or_start` signals the open run of a key or starts it. Its dedup
   key is optional: with one, the same call again repairs a lost reply, and
   without one `app.repeat` does. A signal to an ended run is refused with
-  `RUN_ALREADY_ENDED`.
+  `RUN_ALREADY_ENDED`. `app.wait_reply` reads the reply, or says why none
+  comes. For a run that is not in the database it answers like every other
+  read, for example with `RUN_NOT_FOUND`.
 - **Published values and live output.** A body publishes named values and
   writes output chunks of 1 to 65,536 bytes while it runs. `app.published`,
   `app.wait_published` and `app.wait_output` read them. These writes give no
@@ -598,7 +619,8 @@ before you upgrade a 0.8 deployment.
   the same run id, for 5 s by default. It replaces
   `resend_on_transient_error`. `app.with_give_up_after(bound)` (TypeScript
   `app.withGiveUpAfter(bound)`) gives the same app with another bound for its
-  calls.
+  calls. The bound ends the repeats. A try that has started goes on, so a call
+  can take longer than the bound.
 - **The report of `horsies check`.** Each problem is three lines: the code
   with its subject and detail, the place in the code (`--> file:line:column`,
   or `--> no source:` with the cause), and a suggested fix. `ConfigProblem`
@@ -690,6 +712,12 @@ before you upgrade a 0.8 deployment.
   `RESULT_REFUSED_BY_VALUE_CODEC`, and its steps stay.
 
 ### Changed
+- **TypeScript: a thread of a `SHARED_THREAD` child starts with the first run
+  that needs it.** 0.8.2 started every thread with the child. So the code of
+  your entry file runs in that thread later, and the first run waits for it.
+  The start does not count against the timeout of the task. A thread that does
+  not start in 30 seconds ends the attempt with
+  `ATTEMPT_LOST_SEAT_START_TIMED_OUT`, which is in `PROCESS_LOSS_CODES`.
 - **TypeScript logs.** A worker process writes INFO and above, as its children
   do. `configureLogging` sets other thresholds. `record.time` of a sink is an
   `Instant` (it was a `Temporal.Instant`).
@@ -700,6 +728,9 @@ before you upgrade a 0.8 deployment.
   refusal of the fault that comes first in its text, in all three clients.
 
 ### Fixed
+- **A database URL with several hosts.** When the first host is lost without a
+  word, workers reach the next host. Before, no heartbeat of a worker reached
+  it, so every worker stopped.
 - **Python and TypeScript: log records at the end of a process.** A record that
   was logged while the log forwarder ended could be lost. It is written to
   stderr or to your sink.

@@ -28,7 +28,6 @@ from horsies import (
     GraphEnd,
     Err,
     InvalidConfig,
-    NodeOutcome,
     Ok,
     PublishedValue,
     Queue,
@@ -43,6 +42,7 @@ from horsies import (
     outcomes_of,
     values_of,
 )
+from horsies.sets import NodeOutcome
 from horsies._catalog.defaults import GRAPH_BLUEPRINT_DATA_VERSION
 from horsies.core.bridge_dict import BridgeDict
 from horsies.core.graph import GraphBuildState

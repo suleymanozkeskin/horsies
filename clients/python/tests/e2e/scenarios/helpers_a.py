@@ -15,6 +15,8 @@ from datetime import datetime, timedelta
 from typing import Any, Final, overload
 
 import horsies
+
+import horsies.sets
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.harness import POLL, WORKER_BOOT_BOUND, open_app, wait_until
@@ -179,24 +181,24 @@ async def check_fresh_app_reads(definitions: horsies.Definitions, url: str, outc
 @overload
 async def wait_for_end[In, T, E](
     app: horsies.AsyncHorsies, run: horsies.TaskRunRef[In, T, E], *, bound: timedelta
-) -> horsies.TaskWaitOutcome[T, E]: ...
+) -> horsies.sets.TaskWaitOutcome[T, E]: ...
 
 
 @overload
 async def wait_for_end[In, T, E](
     app: horsies.AsyncHorsies, run: horsies.DurableRunRef[In, T, E], *, bound: timedelta
-) -> horsies.DurableWaitOutcome[T, E]: ...
+) -> horsies.sets.DurableWaitOutcome[T, E]: ...
 
 
 @overload
 async def wait_for_end[In, T](
     app: horsies.AsyncHorsies, run: horsies.GraphRunRef[In, T], *, bound: timedelta
-) -> horsies.GraphWaitOutcome[T]: ...
+) -> horsies.sets.GraphWaitOutcome[T]: ...
 
 
 async def wait_for_end(
     app: horsies.AsyncHorsies, run: horsies.AnyRunRef, *, bound: timedelta
-) -> horsies.TaskWaitOutcome[object, object] | horsies.DurableWaitOutcome[object, object] | horsies.GraphWaitOutcome[object]:
+) -> horsies.sets.TaskWaitOutcome[object, object] | horsies.sets.DurableWaitOutcome[object, object] | horsies.sets.GraphWaitOutcome[object]:
     """`app.wait` of a run that must end within `bound`; a run that stays open fails with its state, its quarantine
     (reason and detail) and the kinds of its history events, so a failed scenario names its cause."""
     outcome = await app.wait(run, max_wait=bound)

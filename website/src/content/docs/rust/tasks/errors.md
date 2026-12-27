@@ -55,7 +55,7 @@ A cancel, a fail or a passed deadline of the run is no error of a `ctx` call. Th
 
 `reason.code()` returns the closed code of a reason; `reason.retry()` returns a `RetryCondition` that says what must change before a second try works; `reason.subject()` and `reason.detail()` give the subject and optional detail. Import the `Reason` trait to call them.
 
-- `RetryCondition::SameCallAgain`: the call had a key or a dedup key; call it again.
+- `RetryCondition::SameCallAgain`: the call had a key or a dedup key; call it again. `app.repeat(maybe)` is safe too, for a `MaybeKeyed...` outcome.
 - `RetryCondition::OnlyAsRepeat`: the call had no key; call `app.repeat(maybe)`.
 - `RetryCondition::SameCallReadsTheState`: a command, a schedule write or a schedule fire; make the same call again. It finds the state that the first call set, or sets it now, and its answer says which state it found. See [The Same Call Again](/horsies/tasks/errors/#the-same-call-again).
 - `RetryCondition::Later`: nothing was written; the same call later can work with no other change.
@@ -94,9 +94,11 @@ Two codes of `DeployError` say that a login failed before the server answered:
 
 `final_from` is five minutes after the first call made its id.
 
-The `refusal` of a repeat can be `ReasonCode::OptionsOfDefinitionDiffer` (`OPTIONS_OF_DEFINITION_DIFFER`): the call left an option out, and the definition has another value for it now than when the call was made. The repeat wrote nothing. A send, a send batch and the start of one workflow run can give it. After the time in `final_from`, a repeat of the same lost call answers `REPEAT_REFUSED_FIRST_CALL_NOT_COMMITTED`: nothing was written, and the repeat can never send it. Make the call again; it takes the options that the definition has now.
+The `refusal` of a repeat can be `RepeatRefusalCode::Reason(ReasonCode::OptionsOfDefinitionDiffer)` (`OPTIONS_OF_DEFINITION_DIFFER`): the call left an option out, and the definition has another value for it now than when the call was made. The repeat wrote nothing. A send, a send batch and the start of one workflow run can give it. After the time in `final_from`, a repeat of the same lost call answers `REPEAT_REFUSED_FIRST_CALL_NOT_COMMITTED`: nothing was written, and the repeat can never send it. Make the call again; it takes the options that the definition has now.
 
-A send with a key is not repeated with `app.repeat(maybe)`: make the same call again. That call has a run id of its own, so its refusal says nothing about the first call. To see whether the first call wrote its run, read `app.state(&maybe.run)`. It answers `RunNotFoundMayStillCommit` while the first call can still commit.
+A send with a key has two repairs. `app.repeat(maybe)` keeps the run id of the first call, and its answer can also be `AlreadySent` or `KeyConflict`. While the first call can still arrive, a key that belongs to another request is no final answer: the `refusal` of the repeat is then `RepeatRefusalCode::KeyConflict`, and a repeat at `final_from` or later gives the final one.
+
+The other repair is the same call again. That call has a run id of its own, so its refusal says nothing about the first call. To see whether the first call wrote its run, read `app.state(&maybe.run)`. It answers `RunNotFoundMayStillCommit` while the first call can still commit.
 
 ## Programmer Defects
 

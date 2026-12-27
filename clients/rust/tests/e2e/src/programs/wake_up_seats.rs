@@ -14,8 +14,8 @@ use horsies::blocking;
 use horsies::{
     AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec, BlockingTask,
     BlockingTaskSpec, Definitions, DurableFunction, DurableFunctionCall, DurableFunctionSpec,
-    Execution, InvalidCall, IsolatedProcesses, NoError, RecordedValueInvalid, RunStop,
-    SharedAsyncProcesses, SharedThreadProcesses, Worker, WorkflowContext, WorkflowPolicy,
+    Execution, InvalidCall, IsolatedProcesses, NoError, RunStop, SharedAsyncProcesses,
+    SharedThreadProcesses, Worker, WorkflowContext, WorkflowPolicy, sets::RecordedValueInvalid,
 };
 use serde::{Deserialize, Serialize};
 

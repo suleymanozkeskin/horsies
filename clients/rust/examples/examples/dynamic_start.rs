@@ -16,7 +16,7 @@ use horsies::{
     GraphSpec, HorsiesError, NoError, NodeValue, RunDeadline, SendOutcome, StartOutcome, Task,
     TaskSpec, WaitAnswer, WorkflowRunId,
 };
-use horsies_examples::{DemoFuture, config_with, isolated_worker, main_of};
+use horsies_examples::{config_with, isolated_worker, main_of, DemoFuture};
 use serde::{Deserialize, Serialize};
 
 /// The codes of `start_report`'s own errors.

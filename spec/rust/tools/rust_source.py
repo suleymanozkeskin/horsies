@@ -32,7 +32,7 @@ class Ty:
 
     head: str
     args: tuple[Ty, ...] = ()
-    assoc: str = ""  # for head "::": the associated type name; args[0] is the base
+    assoc: str = ""  # for head "::": the associated type name; args[0] is the base, args[1:] the arguments of the type
 
     def text(self) -> str:
         match self.head:
@@ -107,12 +107,12 @@ def parse_type(text: str) -> Ty:
     segments = [s for s in path.split("::") if s] + [name]
     args = tuple(parse_type(p) for p in split_top(inner)) if inner else ()
     tail_names = re.findall(r"::(\w+)", tail or "")
-    if path and segments[0][:1].isupper() and len(segments) >= 2 and not args:
-        # R::EndReason, W::StepsReadReason: an associated type of a type parameter
+    if path and segments[0][:1].isupper() and len(segments) >= 2:
+        # R::EndReason, K::Outcome<R, N>: an associated type of a type parameter, with its own arguments
         base = Ty(segments[0])
-        for assoc in segments[1:]:
+        for assoc in segments[1:-1]:
             base = Ty("::", (base,), assoc)
-        return base
+        return Ty("::", (base, *args), segments[-1])
     result = Ty(name, args)
     for assoc in tail_names:
         result = Ty("::", (result,), assoc)
@@ -170,6 +170,7 @@ class Impl:
     self_ty: Ty
     methods: dict[str, Function]
     assoc: dict[str, Ty]
+    assoc_params: dict[str, tuple[str, ...]]  # the own type parameters of an associated type
     module: str
 
 
@@ -328,15 +329,16 @@ def parse_function(header: str, public: bool) -> Function:
     return Function(name, generics, params, returns, where, public)
 
 
-def parse_body_items(body: str, trait_body: bool) -> tuple[dict[str, Function], dict[str, Ty]]:
-    """The methods and associated types of an impl or a trait body."""
+def parse_body_items(body: str, trait_body: bool) -> tuple[dict[str, Function], dict[str, Ty], dict[str, tuple[str, ...]]]:
+    """The methods and the associated types of an impl or a trait body, and the own type parameters of each type."""
     methods: dict[str, Function] = {}
     assoc: dict[str, Ty] = {}
+    params: dict[str, tuple[str, ...]] = {}
     index = 0
     while index < len(body):
         rest = body[index:]
         fn_match = re.match(r"\s*(#\[[^\]]*\]\s*)*(pub(\([^)]*\))?\s+)?((const|async|unsafe)\s+)*fn\s+\w+", rest)
-        type_match = re.match(r"\s*type\s+(\w+)(\s*:[^=;]*)?\s*(=\s*([^;]*))?;", rest)
+        type_match = re.match(r"\s*type\s+(\w+)(<[^>]*>)?(\s*:[^=;]*)?\s*(=\s*([^;]*))?;", rest)
         if fn_match:
             end = header_end(body, index + fn_match.end())
             header = body[index:end]
@@ -351,8 +353,9 @@ def parse_body_items(body: str, trait_body: bool) -> tuple[dict[str, Function], 
             methods[function.name] = function
             continue
         if type_match:
-            if type_match.group(4) is not None:
-                assoc[type_match.group(1)] = parse_type(type_match.group(4))
+            params[type_match.group(1)] = tuple(re.findall(r"\w+", type_match.group(2) or ""))
+            if type_match.group(5) is not None:
+                assoc[type_match.group(1)] = parse_type(type_match.group(5))
             else:
                 assoc.setdefault(type_match.group(1), Ty("?"))
             index += type_match.end()
@@ -362,7 +365,7 @@ def parse_body_items(body: str, trait_body: bool) -> tuple[dict[str, Function], 
             index = match_close(body, next_break)
         else:
             index = next_break + 1
-    return methods, assoc
+    return methods, assoc, params
 
 
 def parse_variants(body: str) -> list[Variant]:
@@ -578,7 +581,7 @@ def add_item(crate: Crate, kind: str, header: str, body: str, public: bool, pref
             elif kind == "enum":
                 item.variants = parse_variants(body)
             else:
-                item.methods, item.assoc = parse_body_items(body, trait_body=True)
+                item.methods, item.assoc, _ = parse_body_items(body, trait_body=True)
             if public:
                 crate.types.setdefault(name, []).append(item)
         case "type":
@@ -616,8 +619,8 @@ def add_impl(crate: Crate, header: str, body: str, prefix: str) -> None:
         self_ty = parse_type(parts[1])
     else:
         self_ty = parse_type(rest)
-    methods, assoc = parse_body_items(body, trait_body=bool(trait))
-    crate.impls.append(Impl(generics, trait, trait_args, self_ty, methods, assoc, prefix))
+    methods, assoc, params = parse_body_items(body, trait_body=bool(trait))
+    crate.impls.append(Impl(generics, trait, trait_args, self_ty, methods, assoc, params, prefix))
 
 
 def expand_name_macros(crate: Crate) -> None:

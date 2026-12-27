@@ -766,7 +766,7 @@ export interface ChangeOfNamespace {
   /** Waits for the reply to a signal sent with a reply type. */
   reply<R>(
     sent: SignalAwaitingReply<R>,
-  ): WaitMember<Ok<R> | ReplyNotComing | RunDroppedByRetention | RunDroppedOutsideRetention | ValueErased, "ChangeOf">;
+  ): WaitMember<Ok<R> | ReplyNotComing | RunNotFound | RunDroppedByRetention | RunDroppedOutsideRetention | RunNotFoundMayStillCommit | ValueErased, "ChangeOf">;
 }
 
 /** `ops.checkLive` found problems of this build against the live database. An answer. */

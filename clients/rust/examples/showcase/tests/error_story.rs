@@ -11,7 +11,8 @@ use acme_showcase::tasks::promotions::{
 };
 use acme_showcase::{simulate, tuning};
 use horsies::{
-    HorsiesError, SendOutcome, Task, TaskRunEndReason, TaskRunStateCode, WaitAnswer, WaitError,
+    sets::TaskRunEndReason, HorsiesError, SendOutcome, Task, TaskRunStateCode, WaitAnswer,
+    WaitError,
 };
 use serial_test::serial;
 

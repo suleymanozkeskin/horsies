@@ -11,6 +11,7 @@
 use std::fmt;
 
 use crate::code_sets::*;
+use crate::outcomes::{KeyedSignalOutcome, SignalOutcome};
 use crate::runs::{
     EncodedValue, FeedPosition, QuarantineId, RunEndKind, RunStateCode, TaskRunId, Timestamp,
     WorkflowRunId,
@@ -1019,6 +1020,30 @@ impl<C: CodeSet> CallerTransactionFailed<C> {
     }
 }
 
+/// What refused a repeat while the first copy could still commit: a reason code, or a key conflict.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RepeatRefusalCode {
+    /// The repeat was refused with a reason of this code.
+    Reason(ReasonCode),
+    /// Another run holds the key of the call with another request; a repeat after `final_from` gives a final answer.
+    KeyConflict,
+}
+
+impl fmt::Display for RepeatRefusalCode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Reason(code) => fmt::Display::fmt(code, f),
+            Self::KeyConflict => f.write_str("KEY_CONFLICT"),
+        }
+    }
+}
+
+impl From<ReasonCode> for RepeatRefusalCode {
+    fn from(code: ReasonCode) -> Self {
+        Self::Reason(code)
+    }
+}
+
 /// Why the outcome of a write is unknown.
 #[derive(Debug, Clone, PartialEq)]
 pub enum WhyUnknown {
@@ -1027,11 +1052,11 @@ pub enum WhyUnknown {
     /// The repeat was refused with the code `refusal` and wrote nothing. The first call did not run then, and it can
     /// still arrive and write. A repeat at `final_from` or later gives a final answer.
     RepeatRefusedFirstMayArrive {
-        refusal: ReasonCode,
+        refusal: RepeatRefusalCode,
         final_from: Timestamp,
     },
     /// The repeat was refused with the code `refusal` and wrote nothing, while the first call ran. Repeat it again.
-    RepeatRefusedFirstStillRuns { refusal: ReasonCode },
+    RepeatRefusedFirstStillRuns { refusal: RepeatRefusalCode },
 }
 
 /// The reply of a write was lost after the commit may have happened, and `give_up_after` ran out. Its `retry()`
@@ -1041,8 +1066,8 @@ pub enum WhyUnknown {
 ///
 /// `K` marks the retry value by type: [`RepairByRepeat`] (`OnlyAsRepeat`: a write with no key),
 /// [`RepairByReadingTheState`] (`SameCallReadsTheState`: a command, a schedule create, a schedule fire) or [`RepairBySameCall`]
-/// (`SameCallAgain`: a keyed write, a signal with a dedup key, a feed write). Only a maybe with
-/// `LostReply<RepairByRepeat>` can be [`Repeatable`](crate::Repeatable); each maybe type states its repair.
+/// (`SameCallAgain`: a keyed write, a signal with a dedup key, a feed write). Each maybe type states its repair, and
+/// whether it is [`Repeatable`](crate::Repeatable).
 // The marker `K`.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
@@ -1097,7 +1122,7 @@ impl<K> LostReply<K> {
         self.lost_text.as_deref()
     }
 
-    /// The lost reply of a keyed call: the same call again repairs it, and the stored text of the core is dropped.
+    /// The lost reply of a keyed call: the same call again or `repeat` repairs it.
     /// The core records the keying with the lost call; a lost reply with another keying is a defect here.
     pub(crate) fn into_same_call(self) -> LostReply<RepairBySameCall> {
         if self.retry != RetryCondition::SameCallAgain {
@@ -1114,7 +1139,7 @@ impl<K> LostReply<K> {
             detail: self.detail,
             retry: RetryCondition::SameCallAgain,
             why: self.why,
-            lost_text: None,
+            lost_text: self.lost_text,
             repair: std::marker::PhantomData,
         }
     }
@@ -1175,9 +1200,25 @@ impl LostReplyRepair for RepairBySameCall {
 }
 
 /// The two repairs of a lost signal: [`RepairByRepeat`] with no dedup key, [`RepairBySameCall`] with one. Sealed.
-pub trait SignalRepair: LostReplyRepair {}
-impl SignalRepair for RepairByRepeat {}
-impl SignalRepair for RepairBySameCall {}
+pub trait SignalRepair: LostReplyRepair {
+    /// The outcome of a signal with this repair, with the reasons `N`: a dedup key gives a keyed outcome.
+    type Outcome<R, N>;
+    /// The outcome of the facts of a signal.
+    #[doc(hidden)]
+    fn outcome_of<R, N>(facts: crate::run_ops::SignalFacts<R, N>) -> Self::Outcome<R, N>;
+}
+impl SignalRepair for RepairByRepeat {
+    type Outcome<R, N> = SignalOutcome<R, N>;
+    fn outcome_of<R, N>(facts: crate::run_ops::SignalFacts<R, N>) -> SignalOutcome<R, N> {
+        facts.unkeyed()
+    }
+}
+impl SignalRepair for RepairBySameCall {
+    type Outcome<R, N> = KeyedSignalOutcome<R, N>;
+    fn outcome_of<R, N>(facts: crate::run_ops::SignalFacts<R, N>) -> KeyedSignalOutcome<R, N> {
+        facts.keyed()
+    }
+}
 
 impl<K: fmt::Debug> Reason for LostReply<K> {
     fn code(&self) -> ReasonCode {

@@ -11,6 +11,7 @@ const TS_ROOT = path.resolve(HERE, "../..");
 const TSC_BIN = path.join(TS_ROOT, "tests/node_modules/.bin/tsc");
 const HORSIES_TSCONFIG = path.join(TS_ROOT, "horsies/tsconfig.json");
 const HORSIES_ENTRY = path.join(TS_ROOT, "horsies/src/index.ts");
+const HORSIES_SETS = path.join(TS_ROOT, "horsies/src/sets.ts");
 const NODE_TYPES_ROOT = path.join(TS_ROOT, "node_modules/@types");
 const SPEC_ROOT = path.resolve(TS_ROOT, "../../spec");
 const PG_DECLARATIONS = path.join(SPEC_ROOT, "typescript/pg.d.ts");
@@ -49,7 +50,7 @@ function runTsc(label: string, targetDirs: readonly string[]): { readonly status
         module: "ESNext",
         moduleResolution: "bundler",
         allowImportingTsExtensions: true,
-        paths: { horsies: [HORSIES_ENTRY], pg: [PG_DECLARATIONS] },
+        paths: { horsies: [HORSIES_ENTRY], "horsies/sets": [HORSIES_SETS], pg: [PG_DECLARATIONS] },
         strict: true,
         noEmit: true,
         exactOptionalPropertyTypes: true,
@@ -105,7 +106,7 @@ export const returnsUnkeyedMaybeBody = implement(notify, async (attempt, input):
 
 export const returnsKeyedMaybeBody = implement(notify, async (attempt, input): Promise<TaskResult<null>> => {
   const sent = await attempt.app.sendKeyed(notify, input, { key: Once("k", { keep: Duration.days(1) }) });
-  if (sent.kind === "SENT" || sent.kind === "KEY_CONFLICT") return ok(null);
+  if (sent.kind === "SENT" || sent.kind === "ALREADY_SENT" || sent.kind === "KEY_CONFLICT") return ok(null);
   return sent;
 });
 

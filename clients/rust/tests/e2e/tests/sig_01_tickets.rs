@@ -5,9 +5,9 @@ use std::collections::BTreeMap;
 use std::convert::Infallible;
 
 use horsies::{
-    AttemptEnd, AttemptFacts, Client, DurableFunction, Origin, RunEndKind, SignalDelivery,
-    SignalOutcome, SignalReason, StartOutcome, StepKind, WaitError, WakeUpEndCode,
-    WorkflowRunEvent,
+    AttemptEnd, AttemptFacts, Client, DurableFunction, KeyedSignalOutcome, Origin, RunEndKind,
+    SignalDelivery, SignalOutcome, StartOutcome, StepKind, WaitError, WakeUpEndCode,
+    WorkflowRunEvent, sets::SignalReason,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
 use horsies_e2e::helpers::{AttemptsOfBody, check_attempts_match_ledger, wait_for_end};
@@ -177,7 +177,7 @@ async fn send_dedup_reply(
         )
         .await;
     match sent {
-        SignalOutcome::Signaled(signaled) => {
+        KeyedSignalOutcome::Signaled(signaled) => {
             // guarantee: R15p
             assert_eq!(
                 signaled.delivery, delivery,
@@ -297,7 +297,7 @@ async fn scenario(mode: Mode) {
     assert!(
         matches!(
             &conflict,
-            SignalOutcome::NotSignaled(SignalReason::SignalDedupKeyConflict(_))
+            KeyedSignalOutcome::NotSignaled(SignalReason::SignalDedupKeyConflict(_))
         ),
         "another payload for the key of a run that waits: {conflict:?}"
     );
@@ -411,7 +411,7 @@ async fn scenario(mode: Mode) {
 
     let mut ends: BTreeMap<
         &str,
-        Result<Transcript, WaitError<program::TicketError, horsies::DurableRunEndReason>>,
+        Result<Transcript, WaitError<program::TicketError, horsies::sets::DurableRunEndReason>>,
     > = BTreeMap::new();
     for (ticket_id, run) in &runs {
         let end = wait_for_end(&app, run, RECOVERY_BOUND).await;
@@ -463,7 +463,7 @@ async fn scenario(mode: Mode) {
     assert!(
         matches!(
             &conflict,
-            SignalOutcome::NotSignaled(SignalReason::SignalDedupKeyConflict(_))
+            KeyedSignalOutcome::NotSignaled(SignalReason::SignalDedupKeyConflict(_))
         ),
         "another payload for the key of an ended run: {conflict:?}"
     );
@@ -474,7 +474,7 @@ async fn scenario(mode: Mode) {
     assert!(
         matches!(
             &late,
-            SignalOutcome::NotSignaled(SignalReason::RunAlreadyEnded(_))
+            KeyedSignalOutcome::NotSignaled(SignalReason::RunAlreadyEnded(_))
         ),
         "a new key for an ended run: {late:?}"
     );

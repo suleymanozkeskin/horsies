@@ -86,9 +86,13 @@ NAMES: dict[str, str] = {
     "no_wait_app.signal:NotSignaled": "NoWaitSignalReason",
     "no_wait_app.signal_or_start:NotSignaledOrStarted": "NoWaitSignalOrStartReason",
     "no_wait_app.repeat.send:NotSent": "NoWaitRepeatSendReason",
+    "no_wait_app.repeat.keyed_send:NotSent": "NoWaitRepeatKeyedSendReason",
     "no_wait_app.repeat.send_batch:NotSent": "NoWaitRepeatBatchSendReason",
+    "no_wait_app.repeat.keyed_send_batch:NotSent": "NoWaitRepeatKeyedBatchSendReason",
     "no_wait_app.repeat.start:NotStarted": "NoWaitRepeatStartReason",
+    "no_wait_app.repeat.keyed_start:NotStarted": "NoWaitRepeatKeyedStartReason",
     "no_wait_app.repeat.start_batch:NotStarted": "NoWaitRepeatBatchStartReason",
+    "no_wait_app.repeat.keyed_start_batch:NotStarted": "NoWaitRepeatKeyedBatchStartReason",
     "no_wait_app.repeat.signal:NotSignaled": "NoWaitRepeatSignalReason",
     "no_wait_app.repeat.signal_or_start:NotSignaledOrStarted": "NoWaitRepeatSignalOrStartReason",
     "app.rerun.task:NotRerun": "TaskRerunReason",
@@ -96,14 +100,21 @@ NAMES: dict[str, str] = {
     "app.rerun_keyed.task:NotRerun": "KeyedTaskRerunReason",
     "app.rerun_keyed.workflow:NotRerun": "KeyedWorkflowRerunReason",
     "app.repeat.send:NotSent": "RepeatSendReason",
+    "app.repeat.keyed_send:NotSent": "RepeatKeyedSendReason",
     "app.repeat.send:MaybeSent": "MaybeReason",
+    "app.repeat.keyed_send:MaybeKeyedSent": "MaybeKeyedReason",
     "app.repeat.send_batch:NotSent": "RepeatBatchSendReason",
+    "app.repeat.keyed_send_batch:NotSent": "RepeatKeyedBatchSendReason",
     "app.repeat.start:NotStarted": "RepeatStartReason",
+    "app.repeat.keyed_start:NotStarted": "RepeatKeyedStartReason",
     "app.repeat.start_batch:NotStarted": "RepeatBatchStartReason",
+    "app.repeat.keyed_start_batch:NotStarted": "RepeatKeyedBatchStartReason",
     "app.repeat.signal:NotSignaled": "RepeatSignalReason",
     "app.repeat.signal_or_start:NotSignaledOrStarted": "RepeatSignalOrStartReason",
     "app.repeat.rerun_task:NotRerun": "RepeatTaskRerunReason",
     "app.repeat.rerun_workflow:NotRerun": "RepeatWorkflowRerunReason",
+    "app.repeat.keyed_rerun_task:NotRerun": "RepeatKeyedTaskRerunReason",
+    "app.repeat.keyed_rerun_workflow:NotRerun": "RepeatKeyedWorkflowRerunReason",
     "app.run_for_key:NotRead": "RunForKeyReason",
     "calls_now.send:NotSent": "TxSendReason",
     "calls_after_commit.send_keyed:NotSent": "TxKeyedSendReason",
@@ -353,6 +364,8 @@ def collect(model: model_module.Model) -> tuple[dict[str, CodeSet], list[ReasonS
                 continue
             coded = {r: code_set_of(model, r, profile_of(call.id, r, profiles[call.id], model), code_sets)
                      for r in use.reasons if r in CODED}
+            if "LostReply" in use.reasons and call.lost_reply is not None and call.lost_reply.fixed == "SAME_CALL_AGAIN":
+                coded["LostReply"] = "RepairBySameCall"
             if len(use.reasons) == 1:
                 continue
             key = f"{call.id}:{use.name}"
@@ -411,16 +424,15 @@ def render_flat(name: str, doc: str, codes: list[str]) -> list[str]:
 
 
 def render_exports(code_sets: dict[str, CodeSet], reason_sets: list[ReasonSet]) -> list[str]:
-    """The two public parts of the module: what the root exports, and what `horsies::sets` exports (the sets of the
-    caller transactions, `[sets_module]` in model/set-names.toml)."""
+    """The two public parts of the module: what the root exports (the flat catalogs), and what `horsies::sets` exports
+    (the exact sets, `[sets_module]` in model/set-names.toml)."""
     table = set_names.load()
-    in_sets = sorted([name for name, code_set in code_sets.items() if code_set.profile in table.sets_profiles]
-                     + [group.name for group in reason_sets if set_names.is_in_sets_module(table, group.name)])
     names = {*code_sets, *(group.name for group in reason_sets), *FLAT_ENUMS}
+    in_sets = sorted(name for name in names if set_names.is_in_sets_module(table, name))
     lines: list[str] = []
     for module, doc, members in (
         ("in_root", "What the root of the crate exports.", sorted(names - set(in_sets))),
-        ("in_sets", "What `horsies::sets` exports: the sets of the calls of a caller transaction.", in_sets),
+        ("in_sets", "What `horsies::sets` exports: the exact codes and reasons of each call.", in_sets),
     ):
         lines += ["", f"/// {doc}", f"pub mod {module} {{", "    pub use super::{", *wrap(members, "        "), "    };", "}"]
     return lines

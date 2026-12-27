@@ -12,6 +12,8 @@ import pytest
 
 import horsies
 
+import horsies.sets
+
 _Q = horsies.Queue('cn_main', priority=1)
 _Q_WF = horsies.Queue('cn_wf', priority=2)
 
@@ -47,7 +49,7 @@ async def _ignores(ctx: horsies.AsyncWorkflowContext, x: int) -> horsies.Workflo
     return horsies.Ok(x)
 
 
-async def _returned_step_outcome(ctx: horsies.AsyncWorkflowContext, x: int) -> horsies.StepOutcome[int, Never]:
+async def _returned_step_outcome(ctx: horsies.AsyncWorkflowContext, x: int) -> horsies.sets.StepOutcome[int, Never]:
     return await ctx.run_step(_boom, x)
 
 
@@ -62,7 +64,7 @@ _returns = _durable('cn_returns')(
 _DEFS = horsies.Definitions(tasks=(_boom,), workflows=(_ignores, _returns))
 
 
-async def _end_of(db_url: str, workflow: horsies.DurableFunction[int, int, Never]) -> horsies.DurableWaitOutcome[int, Never]:
+async def _end_of(db_url: str, workflow: horsies.DurableFunction[int, int, Never]) -> horsies.sets.DurableWaitOutcome[int, Never]:
     created = await horsies.TestRuntime.create(_DEFS, url=db_url)
     assert isinstance(created, horsies.Ok), created
     async with created.value as rt:

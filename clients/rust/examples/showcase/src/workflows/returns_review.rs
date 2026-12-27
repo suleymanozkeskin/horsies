@@ -11,7 +11,7 @@ use horsies::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{REVIEW_STAGE, ReviewStage};
+use super::{ReviewStage, REVIEW_STAGE};
 use crate::domain::{AcmeCode, RestockDecision};
 use crate::tasks::returns::{
     InspectItem, InspectItemInput, ReceiveReturn, ReceiveReturnInput, RestockOrWriteoff,

@@ -10,16 +10,28 @@ from __future__ import annotations
 import typing
 import uuid
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, assert_never, cast
 
 import horsies._core as _core
 from horsies._catalog import wire_ops as wo
 from horsies._outcomes import (
+    AlreadyRerun,
+    AlreadySent,
+    AlreadyStarted,
     BatchSent,
     BatchStarted,
     Err,
+    KeyedBatchSent,
+    KeyedBatchStarted,
     MaybeBatchSent,
     MaybeBatchStarted,
+    MaybeKeyedBatchSent,
+    MaybeKeyedBatchStarted,
+    MaybeKeyedRerun,
+    MaybeKeyedSent,
+    MaybeKeyedSignaled,
+    MaybeKeyedStarted,
     MaybeRerun,
     MaybeSent,
     MaybeSignaled,
@@ -59,6 +71,9 @@ from horsies.core.wire_sends import (
     decode_repeat_sos,
     decode_repeat_task_send,
     decode_repeat_workflow_start,
+    keyed_rerun,
+    keyed_sent,
+    keyed_started,
     repaired_of_other_call,
     rerun_replayed,
     send_replayed,
@@ -85,27 +100,46 @@ def _another_definition(detail: str) -> InvalidCall[Literal[InvalidCallCode.TEXT
     return refused_stored_text(InvalidCallCode.TEXT_OF_ANOTHER_DEFINITION, detail)
 
 
-def _lost_reply(call: CallName) -> LostReply[Any]:
+def _lost_reply(call: CallName, *, keyed: bool) -> LostReply[Any]:
     return LostReply(
-        retry=RetryCondition.ONLY_AS_REPEAT,
+        retry=RetryCondition.SAME_CALL_AGAIN if keyed else RetryCondition.ONLY_AS_REPEAT,
         why=ReplyLost(),
         subject=ReasonSubject(call=call, target=None),
         detail='the reply of the call was lost; its stored text was read back',
     )
 
 
-def _read_text(text: str) -> tuple[_core.LostCallName, _LostRuns] | InvalidCall[ParseInvalid]:
-    """The call that a lost-call text names and the runs of that call, or the refusal of the text. The text of a call
-    with a key is refused: `app.repeat` takes a call with no key."""
+@dataclass(frozen=True, slots=True)
+class _LostCallFacts:
+    """What the text of a lost call says: its call, whether that call had a key, and the runs that it names."""
+
+    subtag: _core.LostCallName
+    keyed: bool
+    runs: _LostRuns
+
+
+def _read_text(text: str) -> _LostCallFacts | InvalidCall[ParseInvalid]:
+    """The facts of the lost call of `text`, or the refusal of the text."""
     try:
         subtag = _core.lost_call_subtag(text)
         key = _core.lost_call_key(text)
         runs = _core.lost_call_runs(text)
     except ValueError as err:
         return stored_text_refusal(err)
-    if key == 'KEYED':
-        return _another_kind(f'the text is of a {subtag} call with a key: the same call again repairs it')
-    return subtag, runs
+    return _LostCallFacts(subtag, key == 'KEYED', runs)
+
+
+def _read_text_of(text: str, wanted: _core.LostCallName, *, keyed: bool) -> _LostCallFacts | InvalidCall[ParseInvalid]:
+    """The facts of the lost call of `text`, which is a `wanted` call with a key (`keyed`) or with none."""
+    read = _read_text(text)
+    if isinstance(read, InvalidCall):
+        return read
+    if read.subtag != wanted:
+        return _another_kind(f'expected {wanted} lost call, got {read.subtag}')
+    if read.keyed != keyed:
+        found = 'a key: a parse_lost_keyed_... call reads it' if read.keyed else 'no key: a parse_lost_... call reads it'
+        return _another_kind(f'the text is of a {wanted} call with {found}')
+    return read
 
 
 def _task_ref(run: uuid.UUID, task_name: str) -> TaskRunRef[Any, Any, Any]:
@@ -148,22 +182,31 @@ def _signaled_run(runs: _LostRuns) -> uuid.UUID:
     return runs['runs'][0]
 
 
-def encoded_send_decoder(task_name: str) -> Callable[[object], Sent[AnyTaskRunRef]]:
+def encoded_send_decoder(
+    task_name: str, *, keyed: bool = False
+) -> Callable[[object], Sent[AnyTaskRunRef] | AlreadySent[AnyTaskRunRef]]:
     # SAFETY: `raw` is the `repaired` answer of the core for a repeat, of any class of its catalog; the `isinstance` check refuses every class but the answer of the lost call.
-    def decode(raw: object) -> Sent[AnyTaskRunRef]:
+    def decode(raw: object) -> Sent[AnyTaskRunRef] | AlreadySent[AnyTaskRunRef]:
         if not isinstance(raw, wo.RepeatAnsRepairedSendTask):
             raise repaired_of_other_call('send', raw)
         item = raw.answer.item
-        return unkeyed_sent(_task_ref(item.run, task_name), replayed=send_replayed(item))
+        run, replayed = _task_ref(item.run, task_name), send_replayed(item)
+        return keyed_sent(run, replayed=replayed) if keyed else unkeyed_sent(run, replayed=replayed)
 
     return decode
 
 
-def encoded_send_batch_decoder(task_name: str) -> Callable[[object], BatchSent[AnyTaskRunRef]]:
+def encoded_send_batch_decoder(
+    task_name: str, *, keyed: bool = False
+) -> Callable[[object], BatchSent[AnyTaskRunRef] | KeyedBatchSent[AnyTaskRunRef]]:
     # SAFETY: `raw` is the `repaired` answer of the core for a repeat, of any class of its catalog; the `isinstance` check refuses every class but the answer of the lost call.
-    def decode(raw: object) -> BatchSent[AnyTaskRunRef]:
+    def decode(raw: object) -> BatchSent[AnyTaskRunRef] | KeyedBatchSent[AnyTaskRunRef]:
         if not isinstance(raw, wo.RepeatAnsRepairedSendTaskBatch):
             raise repaired_of_other_call('send_batch', raw)
+        if keyed:
+            return KeyedBatchSent(
+                tuple(keyed_sent(_task_ref(item.run, task_name), replayed=send_replayed(item)) for item in raw.answer.items)
+            )
         return BatchSent(
             tuple(unkeyed_sent(_task_ref(item.run, task_name), replayed=send_replayed(item)) for item in raw.answer.items)
         )
@@ -171,32 +214,47 @@ def encoded_send_batch_decoder(task_name: str) -> Callable[[object], BatchSent[A
     return decode
 
 
-def encoded_task_rerun_decoder(task_name: str) -> Callable[[object], Rerun[AnyTaskRunRef]]:
+def encoded_task_rerun_decoder(
+    task_name: str, *, keyed: bool = False
+) -> Callable[[object], Rerun[AnyTaskRunRef] | AlreadyRerun[AnyTaskRunRef]]:
     # SAFETY: `raw` is the `repaired` answer of the core for a repeat, of any class of its catalog; the `isinstance` check refuses every class but the answer of the lost call.
-    def decode(raw: object) -> Rerun[AnyTaskRunRef]:
+    def decode(raw: object) -> Rerun[AnyTaskRunRef] | AlreadyRerun[AnyTaskRunRef]:
         if not isinstance(raw, wo.RepeatAnsRepairedRerunTaskRun):
             raise repaired_of_other_call('rerun of a task run', raw)
-        return unkeyed_rerun(_task_ref(raw.answer.run, task_name), replayed=rerun_replayed(raw.answer))
+        run, replayed = _task_ref(raw.answer.run, task_name), rerun_replayed(raw.answer)
+        return keyed_rerun(run, replayed=replayed) if keyed else unkeyed_rerun(run, replayed=replayed)
 
     return decode
 
 
-def encoded_start_decoder(runs: _core.LostWorkflowRuns) -> Callable[[object], Started[AnyWorkflowRunRef]]:
+def encoded_start_decoder(
+    runs: _core.LostWorkflowRuns, *, keyed: bool = False
+) -> Callable[[object], Started[AnyWorkflowRunRef] | AlreadyStarted[AnyWorkflowRunRef]]:
     # SAFETY: `raw` is the `repaired` answer of the core for a repeat, of any class of its catalog; the `isinstance` check refuses every class but the answer of the lost call.
-    def decode(raw: object) -> Started[AnyWorkflowRunRef]:
+    def decode(raw: object) -> Started[AnyWorkflowRunRef] | AlreadyStarted[AnyWorkflowRunRef]:
         if not isinstance(raw, wo.RepeatAnsRepairedStartWorkflow):
             raise repaired_of_other_call('start', raw)
         item = raw.answer.answer.item
-        return unkeyed_started(_workflow_ref(item.run, runs), replayed=start_replayed(item))
+        run, replayed = _workflow_ref(item.run, runs), start_replayed(item)
+        return keyed_started(run, replayed=replayed) if keyed else unkeyed_started(run, replayed=replayed)
 
     return decode
 
 
-def encoded_start_batch_decoder(runs: _core.LostWorkflowRuns) -> Callable[[object], BatchStarted[AnyWorkflowRunRef]]:
+def encoded_start_batch_decoder(
+    runs: _core.LostWorkflowRuns, *, keyed: bool = False
+) -> Callable[[object], BatchStarted[AnyWorkflowRunRef] | KeyedBatchStarted[AnyWorkflowRunRef]]:
     # SAFETY: `raw` is the `repaired` answer of the core for a repeat, of any class of its catalog; the `isinstance` check refuses every class but the answer of the lost call.
-    def decode(raw: object) -> BatchStarted[AnyWorkflowRunRef]:
+    def decode(raw: object) -> BatchStarted[AnyWorkflowRunRef] | KeyedBatchStarted[AnyWorkflowRunRef]:
         if not isinstance(raw, wo.RepeatAnsRepairedStartWorkflowBatch):
             raise repaired_of_other_call('start_batch', raw)
+        if keyed:
+            return KeyedBatchStarted(
+                tuple(
+                    keyed_started(_workflow_ref(item.run, runs), replayed=start_replayed(item))
+                    for item in raw.answer.answer.items
+                )
+            )
         return BatchStarted(
             tuple(
                 unkeyed_started(_workflow_ref(item.run, runs), replayed=start_replayed(item))
@@ -207,14 +265,16 @@ def encoded_start_batch_decoder(runs: _core.LostWorkflowRuns) -> Callable[[objec
     return decode
 
 
-def encoded_workflow_rerun_decoder(runs: _core.LostWorkflowRuns) -> Callable[[object], Rerun[AnyWorkflowRunRef]]:
+def encoded_workflow_rerun_decoder(
+    runs: _core.LostWorkflowRuns, *, keyed: bool = False
+) -> Callable[[object], Rerun[AnyWorkflowRunRef] | AlreadyRerun[AnyWorkflowRunRef]]:
     # SAFETY: `raw` is the `repaired` answer of the core for a repeat, of any class of its catalog; the `isinstance` check refuses every class but the answer of the lost call.
-    def decode(raw: object) -> Rerun[AnyWorkflowRunRef]:
+    def decode(raw: object) -> Rerun[AnyWorkflowRunRef] | AlreadyRerun[AnyWorkflowRunRef]:
         if not isinstance(raw, wo.RepeatAnsRepairedRerunWorkflowRun):
             raise repaired_of_other_call('rerun of a workflow run', raw)
-        return unkeyed_rerun(
-            _workflow_ref(raw.answer.answer.run, runs), replayed=rerun_replayed(raw.answer.answer)
-        )
+        answer = raw.answer.answer
+        run, replayed = _workflow_ref(answer.run, runs), rerun_replayed(answer)
+        return keyed_rerun(run, replayed=replayed) if keyed else unkeyed_rerun(run, replayed=replayed)
 
     return decode
 
@@ -232,32 +292,46 @@ def _maybe_of_signal_or_start_text(text: str, runs: _core.LostWorkflowRuns) -> L
     def decode(raw: object) -> SignaledOpenRun | StartedWithSignal:
         return decode_repeat_sos(raw, lambda run: _workflow_ref(run._uuid, runs), typing.Never)
 
-    return MaybeSignaledOrStarted(_lost_reply(CallName.SIGNAL_OR_START), _workflow_ref(runs['runs'][0], runs), text, decode)
+    return MaybeSignaledOrStarted(
+        _lost_reply(CallName.SIGNAL_OR_START, keyed=False), _workflow_ref(runs['runs'][0], runs), text, decode
+    )
 
 
-def _maybe_of_task_text(text: str, subtag: _core.LostTaskCallName, runs: _core.LostTaskRuns) -> LostWrite:
+def _maybe_of_task_text(text: str, subtag: _core.LostTaskCallName, runs: _core.LostTaskRuns, *, keyed: bool) -> LostWrite:
     name = runs['task_name']
     refs = tuple(_task_ref(run, name) for run in runs['runs'])
     match subtag:
         case 'TASK_SEND':
-            return MaybeSent(_lost_reply(CallName.SEND), refs[0], text, encoded_send_decoder(name))
+            return (MaybeKeyedSent if keyed else MaybeSent)(
+                _lost_reply(CallName.SEND, keyed=keyed), refs[0], text, encoded_send_decoder(name, keyed=keyed)
+            )
         case 'TASK_SEND_BATCH':
-            return MaybeBatchSent(_lost_reply(CallName.SEND_BATCH), refs, text, encoded_send_batch_decoder(name))
+            return (MaybeKeyedBatchSent if keyed else MaybeBatchSent)(
+                _lost_reply(CallName.SEND_BATCH, keyed=keyed), refs, text, encoded_send_batch_decoder(name, keyed=keyed)
+            )
         case 'TASK_RERUN':
-            return MaybeRerun(_lost_reply(CallName.RERUN), refs[0], text, encoded_task_rerun_decoder(name))
+            return (MaybeKeyedRerun if keyed else MaybeRerun)(
+                _lost_reply(CallName.RERUN, keyed=keyed), refs[0], text, encoded_task_rerun_decoder(name, keyed=keyed)
+            )
         case _:
             assert_never(subtag)
 
 
-def _maybe_of_workflow_text(text: str, subtag: _core.LostWorkflowCallName, runs: _core.LostWorkflowRuns) -> LostWrite:
+def _maybe_of_workflow_text(text: str, subtag: _core.LostWorkflowCallName, runs: _core.LostWorkflowRuns, *, keyed: bool) -> LostWrite:
     refs = tuple(_workflow_ref(run, runs) for run in runs['runs'])
     match subtag:
         case 'WORKFLOW_START':
-            return MaybeStarted(_lost_reply(CallName.START), refs[0], text, encoded_start_decoder(runs))
+            return (MaybeKeyedStarted if keyed else MaybeStarted)(
+                _lost_reply(CallName.START, keyed=keyed), refs[0], text, encoded_start_decoder(runs, keyed=keyed)
+            )
         case 'WORKFLOW_START_BATCH':
-            return MaybeBatchStarted(_lost_reply(CallName.START_BATCH), refs, text, encoded_start_batch_decoder(runs))
+            return (MaybeKeyedBatchStarted if keyed else MaybeBatchStarted)(
+                _lost_reply(CallName.START_BATCH, keyed=keyed), refs, text, encoded_start_batch_decoder(runs, keyed=keyed)
+            )
         case 'WORKFLOW_RERUN':
-            return MaybeRerun(_lost_reply(CallName.RERUN), refs[0], text, encoded_workflow_rerun_decoder(runs))
+            return (MaybeKeyedRerun if keyed else MaybeRerun)(
+                _lost_reply(CallName.RERUN, keyed=keyed), refs[0], text, encoded_workflow_rerun_decoder(runs, keyed=keyed)
+            )
         case _:
             assert_never(subtag)
 
@@ -267,60 +341,64 @@ def parse_lost_call_text(text: str) -> Ok[Any] | Err[InvalidCall[ParseInvalid]]:
     read = _read_text(text)
     if isinstance(read, InvalidCall):
         return Err(read)
-    subtag, runs = read
+    subtag, keyed, runs = read.subtag, read.keyed, read.runs
     match subtag:
         case 'TASK_SEND' | 'TASK_SEND_BATCH' | 'TASK_RERUN':
-            return Ok(_maybe_of_task_text(text, subtag, _task_runs(runs, subtag)))
+            return Ok(_maybe_of_task_text(text, subtag, _task_runs(runs, subtag), keyed=keyed))
         case 'WORKFLOW_START' | 'WORKFLOW_START_BATCH' | 'WORKFLOW_RERUN':
-            return Ok(_maybe_of_workflow_text(text, subtag, _workflow_runs(runs, subtag)))
+            return Ok(_maybe_of_workflow_text(text, subtag, _workflow_runs(runs, subtag), keyed=keyed))
         case 'SIGNAL':
-            return Ok(MaybeSignaled(_lost_reply(CallName.SIGNAL), text, _signal_decoder(_signaled_run(runs))))
+            return Ok((MaybeKeyedSignaled if keyed else MaybeSignaled)(_lost_reply(CallName.SIGNAL, keyed=keyed), text, _signal_decoder(_signaled_run(runs))))
         case 'SIGNAL_OR_START':
+            if keyed:
+                return Err(
+                    _another_kind(
+                        'the text is of a SIGNAL_OR_START call with a dedup key: the same call again repairs it'
+                    )
+                )
             return Ok(_maybe_of_signal_or_start_text(text, _workflow_runs(runs, subtag)))
         case _:
             assert_never(subtag)
 
 
-def parse_lost_send_text(task: AnyTask, text: str) -> Ok[Any] | Err[InvalidCall[ParseLostInvalid]]:
-    """`task.parse_lost_send`: the `MaybeSent` of a send of `task` with no key."""
+def parse_lost_send_text(task: AnyTask, text: str, *, keyed: bool) -> Ok[Any] | Err[InvalidCall[ParseLostInvalid]]:
+    """`task.parse_lost_send`: the `MaybeSent` of a send of `task` with no key. `keyed`: `task.parse_lost_keyed_send`, the
+    `MaybeKeyedSent` of a send with a key."""
     from horsies._definitions import Task as TaskDefinition
 
     if not isinstance(task, TaskDefinition):
         raise HorsiesDefect('parse_lost_send', f'expected a task definition, got {type(task).__name__}')
     # SAFETY: the isinstance above proves a `Task` definition; its type arguments are unknown here and this function reads none.
     task = cast('Task[Any, Any, Any]', task)
-    read = _read_text(text)
+    read = _read_text_of(text, 'TASK_SEND', keyed=keyed)
     if isinstance(read, InvalidCall):
         return Err(read)
-    subtag, runs = read
-    if subtag != 'TASK_SEND':
-        return Err(_another_kind(f'expected TASK_SEND lost call, got {subtag}'))
-    sent = _task_runs(runs, subtag)
+    sent = _task_runs(read.runs, 'TASK_SEND')
     if sent['task_name'] != task.name:
         return Err(_another_definition(f'expected a send of task {task.name!r}, the text is of task {sent["task_name"]!r}'))
     # SAFETY: `raw` is the `repaired` answer of the core for a repeat; `decode_repeat_task_send` refuses every class but the repaired answer of a lost send.
-    def decode(raw: object) -> Sent[Any]:
-        return decode_repeat_task_send(raw, task)
+    def decode(raw: object) -> Sent[Any] | AlreadySent[Any]:
+        return decode_repeat_task_send(raw, task, keyed=keyed)
 
     run = task.ref(TaskRunId._from_uuid(sent['runs'][0]))
-    return Ok(MaybeSent(_lost_reply(CallName.SEND), run, text, decode))
+    return Ok((MaybeKeyedSent if keyed else MaybeSent)(_lost_reply(CallName.SEND, keyed=keyed), run, text, decode))
 
 
-def parse_lost_start_text(workflow: AnyWorkflow, text: str) -> Ok[Any] | Err[InvalidCall[ParseLostInvalid]]:
-    """`workflow.parse_lost_start`: the `MaybeStarted` of a start of `workflow` with no key."""
+def parse_lost_start_text(
+    workflow: AnyWorkflow, text: str, *, keyed: bool
+) -> Ok[Any] | Err[InvalidCall[ParseLostInvalid]]:
+    """`workflow.parse_lost_start`: the `MaybeStarted` of a start of `workflow` with no key. `keyed`:
+    `workflow.parse_lost_keyed_start`, the `MaybeKeyedStarted` of a start with a key."""
     from horsies._definitions import DurableFunction, Graph
 
     if not isinstance(workflow, DurableFunction | Graph):
         raise HorsiesDefect('parse_lost_start', f'expected a workflow definition, got {type(workflow).__name__}')
     # SAFETY: the isinstance above proves a `DurableFunction` or a `Graph`; `WorkflowDefinition` is that union.
     workflow = cast('WorkflowDefinition', workflow)
-    read = _read_text(text)
+    read = _read_text_of(text, 'WORKFLOW_START', keyed=keyed)
     if isinstance(read, InvalidCall):
         return Err(read)
-    subtag, runs = read
-    if subtag != 'WORKFLOW_START':
-        return Err(_another_kind(f'expected WORKFLOW_START lost call, got {subtag}'))
-    started = _workflow_runs(runs, subtag)
+    started = _workflow_runs(read.runs, 'WORKFLOW_START')
     form = 'GRAPH' if isinstance(workflow, Graph) else 'DURABLE_FUNCTION'
     if (started['workflow_name'], started['version'], started['form']) != (workflow.name, workflow.version, form):
         return Err(
@@ -330,8 +408,8 @@ def parse_lost_start_text(workflow: AnyWorkflow, text: str) -> Ok[Any] | Err[Inv
             )
         )
     # SAFETY: `raw` is the `repaired` answer of the core for a repeat; `decode_repeat_workflow_start` refuses every class but the repaired answer of a lost start.
-    def decode(raw: object) -> Started[Any]:
-        return decode_repeat_workflow_start(raw, workflow)
+    def decode(raw: object) -> Started[Any] | AlreadyStarted[Any]:
+        return decode_repeat_workflow_start(raw, workflow, keyed=keyed)
 
     run: Any = workflow.ref(WorkflowRunId._from_uuid(started['runs'][0]))
-    return Ok(MaybeStarted(_lost_reply(CallName.START), run, text, decode))
+    return Ok((MaybeKeyedStarted if keyed else MaybeStarted)(_lost_reply(CallName.START, keyed=keyed), run, text, decode))

@@ -2,9 +2,9 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use horsies::{
-    Attempt, AttemptStop, BuiltInCode, Execution, HorsiesError, KeyedSendOutcome, NoWaitApp,
-    NoWaitKeyedSendReason, Once, Origin, PROCESS_LOSS_CODES, Queue, Retention, Retry, Task,
-    TaskRunRef, TaskSpec,
+    Attempt, AttemptStop, BuiltInCode, Execution, HorsiesError, KeyedSendOutcome, NoWaitApp, Once,
+    Origin, PROCESS_LOSS_CODES, Queue, Retention, Retry, Task, TaskRunRef, TaskSpec,
+    sets::NoWaitKeyedSendReason,
 };
 use serde::{Deserialize, Serialize};
 
@@ -75,7 +75,7 @@ async fn send_driver_payout(
         .send_keyed(PayDriver::call(input.clone()), key.clone())
         .await;
     match first {
-        KeyedSendOutcome::MaybeSent(_) => {
+        KeyedSendOutcome::MaybeKeyedSent(_) => {
             app.send_keyed(PayDriver::call(input.clone()), key.clone())
                 .await
         }
@@ -112,7 +112,7 @@ async fn dispatch_driver(
         // `FailedOutcomeReturned` and the retry policy runs the body again. A send with no key could not return its
         // Maybe: the compiler refuses it.
         KeyedSendOutcome::NotSent(reason) => Err(reason.into()),
-        KeyedSendOutcome::MaybeSent(maybe) => Err(maybe.into()),
+        KeyedSendOutcome::MaybeKeyedSent(maybe) => Err(maybe.into()),
     }
 }
 

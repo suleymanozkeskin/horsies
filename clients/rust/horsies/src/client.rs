@@ -30,9 +30,9 @@ use crate::outcomes::{
     OutputWaitAnswer, PublishedReadAnswer, PublishedWaitAnswer, Repeatable, ReplayAnswer,
     ReplyWaitAnswer, RequestEndOutcome, RerunHeld, RerunOnCommit, RerunOutcome, RunForKeyAnswer,
     ScheduleChangeOutcome, ScheduleCreateOutcome, ScheduleFireOutcome, SendBatchHeld, SendHeld,
-    SendOutcome, SentOnCommit, SignalHeld, SignalOrStartHeld, SignalOrStartOutcome, SignalOutcome,
-    Signaled, StartBatchHeld, StartHeld, StartOutcome, StartedOnCommit, VersionMoveOutcome,
-    WaitAnswer, WaitError, WorkerStopped,
+    SendOutcome, SentOnCommit, SignalHeld, SignalOrStartHeld, SignalOrStartOutcome, Signaled,
+    StartBatchHeld, StartHeld, StartOutcome, StartedOnCommit, VersionMoveOutcome, WaitAnswer,
+    WaitError, WorkerStopped,
 };
 use crate::reasons::*;
 use crate::run_filters::RunFilter;
@@ -2318,7 +2318,12 @@ impl Client {
     pub async fn close(self) {
         let _ = crate::link::with_defects(self.shared.link.core().close()).await;
     }
-    /// The same client with another `give_up_after` bound for its calls (zero is one try). It shares the connections.
+    /// The same client with another `give_up_after`: how long its calls repeat a lost or failed database call (zero is
+    /// one try). It shares the connections.
+    ///
+    /// It does not limit the whole call. A try that has started is not cut, and each of its steps can take 30 seconds,
+    /// or `acquire_timeout` when that is longer, for its wait for a connection and its statements together, and then 10
+    /// seconds for the cancel of a statement.
     // The Rust form of the per-call `give_up_after` of the model (Rust has no keyword arguments).
     ///
     /// A bound with a part below a microsecond, or above `u64::MAX` microseconds, is a defect (a panic with
@@ -2407,7 +2412,7 @@ impl Client {
         &self,
         run: &W,
         signal: SignalCall<P, R, K>,
-    ) -> SignalOutcome<R, SignalReason, LostReply<K>> {
+    ) -> K::Outcome<R, SignalReason> {
         crate::calls::signal(&self.runner(), run, signal).await
     }
     /// Signals the key's open run, or starts a run with the key and the signal, in one transaction. After a lost reply,
@@ -2436,8 +2441,9 @@ impl Client {
     ) -> KeyedRerunOutcome<R, R::KeyedRerunReason> {
         crate::calls::rerun_keyed(self, source, key, reason).await
     }
-    /// Repairs a lost write that had no key, with the same run id: it answers the first call if it committed, else it
-    /// makes the same request now.
+    /// Repairs a lost write, with the same run id: it answers the first call if it committed, else it makes the same
+    /// request now. The same call again repairs a lost write with a key too, and its repeat can name the run of another
+    /// call.
     pub async fn repeat<M: Repeatable>(&self, maybe: M) -> M::Outcome {
         crate::run_ops::RepeatOps::<M::Outcome>::repeat_with(maybe, &self.runner()).await
     }

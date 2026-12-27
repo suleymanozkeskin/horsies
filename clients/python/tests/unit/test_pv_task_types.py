@@ -17,6 +17,8 @@ import pydantic
 import pytest
 
 import horsies
+
+import horsies.sets
 from tests.flow_support import FlowError, Num
 
 SECONDS = timedelta(seconds=1)
@@ -184,7 +186,7 @@ def test_a_task_that_returns_a_result_of_a_model_and_of_a_list_is_accepted() -> 
 
 
 def test_a_task_whose_input_is_the_outcome_of_an_upstream_node_is_accepted() -> None:
-    assert isinstance(_created(_input_task(horsies.NodeOutcome[Model, FlowError])), horsies.Ok)
+    assert isinstance(_created(_input_task(horsies.sets.NodeOutcome[Model, FlowError])), horsies.Ok)
 
 
 # --- the bounds of a retry policy ----------------------------------------------------------------------------------

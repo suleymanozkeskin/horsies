@@ -8,7 +8,8 @@ use billing::app::definitions;
 use billing::shared::ReconcileInput;
 use billing::workflows::nightly_reconcile::NightlyReconcile;
 use horsies::{
-    Graph, StartOutcome, StartReason, StartTransient, TestRuntime, TestSettings, WaitAnswer,
+    Graph, StartOutcome, TestRuntime, TestSettings, WaitAnswer,
+    sets::{StartReason, StartTransient},
 };
 use horsies_program_test_support::database::ScratchDatabase;
 

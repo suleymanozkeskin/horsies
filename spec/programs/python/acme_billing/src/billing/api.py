@@ -20,8 +20,9 @@ from horsies import (
     KeyConflict,
     MaybeApplied,
     MaybeScheduleCreated,
+    MaybeKeyedSent,
     MaybeSent,
-    MaybeSignaled,
+    MaybeKeyedSignaled,
     MaybeStarted,
     NotApplied,
     NotCompleted,
@@ -200,7 +201,7 @@ async def charge_one_off(charge: ChargeInput) -> Reply:
             return Reply(409, {"error": "this invoice has a charge with another input", "run_id": other.id.to_text()})
         case NotSent(reason):
             return reply_for(reason)
-        case MaybeSent() as maybe:
+        case MaybeKeyedSent() as maybe:
             answer = reply_for(maybe.reason)
             return Reply(answer.status, answer.body | {"run_id": maybe.run.id.to_text()})
 
@@ -231,7 +232,7 @@ async def approve_invoice(run_id: str, invoice_id: str, approval: FinanceApprova
     match await app.signal(parsed.value, approval, match_key=invoice_id, dedup_key=dedup_key):
         case Signaled(sent):
             return await decision_reply(sent)
-        case NotSignaled(reason) | MaybeSignaled(reason):
+        case NotSignaled(reason) | MaybeKeyedSignaled(reason):
             return reply_for(reason)
 
 

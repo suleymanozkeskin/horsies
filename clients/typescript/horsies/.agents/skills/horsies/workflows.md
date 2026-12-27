@@ -312,6 +312,7 @@ const recordSaleBody = implement(recordSale, async (tx, input): Promise<Database
 - `app.signalOrStart(workflow, input, signal, payload, { key: Once(...) })` signals the open run of the key, or starts it with the signal.
   After a lost reply (`MAYBE_SIGNALED_OR_STARTED`) call `app.repeat(maybe)`. With the optional `dedupKey`, make the same call again instead.
 - A reply: the body calls `ctx.reply(received, value)` once. The sender calls `app.waitReply(signaled.sent, { maxWait })`. A signal with a reply goes only to a durable function: the type refuses a graph run.
+  The answer is `REPLIED` (`value`), `REPLY_NOT_COMING` (`cause`: the run ended and will not reply), `STILL_OPEN` or `NOT_READ` (`reason`). A receiving run that is not in the database gives `NOT_READ` with `RUN_NOT_FOUND`, `RUN_NOT_FOUND_MAY_STILL_COMMIT`, `RUN_DROPPED_BY_RETENTION` or `RUN_DROPPED_OUTSIDE_RETENTION`.
 - A match key routes a signal to the wait with the same key. Declare it: `defineSignal({ ..., matchKey: "REQUIRED" })`. Each send and each wait then gives the key: `app.signal(run, Paid, payload, { matchKey: "order-1" })`, `Paid.arrival({ matchKey: "order-1" })`. A signal with `matchKey: "NOT_TAKEN"` (the default) takes none. The type refuses a call of the other form; in plain JavaScript a send gives `INVALID_CALL` (`SIGNAL_MATCH_KEY_MISSING`, `SIGNAL_MATCH_KEY_NOT_TAKEN`).
 
 ### Published values
@@ -426,7 +427,7 @@ async function startAndApprove(app: Horsies): Promise<number> {
 }
 ```
 
-- `app.start(workflow, input, { deadline, delay, priority, retention })` (`deadline` is a `Duration` above 0; a send takes `startBy`), `startKeyed`, `startBatch`, `startBatchKeyed`: the same outcomes as `send` (`STARTED`, `NOT_STARTED`, `MAYBE_STARTED`; a keyed start also `ALREADY_STARTED` and `KEY_CONFLICT`; `startBatchKeyed` gives `KEYED_BATCH_STARTED`).
+- `app.start(workflow, input, { deadline, delay, priority, retention })` (`deadline` is a `Duration` above 0; a send takes `startBy`), `startKeyed`, `startBatch`, `startBatchKeyed`: the same outcomes as `send` (`STARTED`, `NOT_STARTED`, `MAYBE_STARTED`; a keyed start also `ALREADY_STARTED` and `KEY_CONFLICT`, and `MAYBE_KEYED_STARTED` for a lost reply; `startBatchKeyed` gives `KEYED_BATCH_STARTED`).
 - `app.wait(run, { maxWait })` gives `COMPLETED`, a declared error (by its code), `NOT_COMPLETED`, `STILL_OPEN` or `NOT_READ`. A graph adds `END_JOIN_NOT_MET` to the reasons of `NOT_COMPLETED`.
 - Commands: `app.pause(run, { reason })`, `app.resume`, `app.cancel(run, { runningSteps: "STOP_RUNNING_STEPS", reason })`,
   `app.fail(run, { runningSteps, reason })`, `app.requestEnd(run, { window, reason })`, `app.unblock(run, { quarantine, reason })`, `app.moveToVersion`.

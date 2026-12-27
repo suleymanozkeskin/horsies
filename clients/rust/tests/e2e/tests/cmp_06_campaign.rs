@@ -6,10 +6,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use horsies::{
-    AttemptEnd, AttemptFacts, ChildStepEndReason, Client, DurableRunEndReason, FeedEvent,
-    GraphChildStepEndReason, Origin, RunEndKind, RunId, StartOutcome, StepError, StepFacts,
-    StepStateCode, TaskRunId, WaitAnswer, WaitError, WorkflowRunEndCancel, WorkflowRunEvent,
+    AttemptEnd, AttemptFacts, Client, FeedEvent, Origin, RunEndKind, RunId, StartOutcome,
+    StepError, StepFacts, StepStateCode, TaskRunId, WaitAnswer, WaitError, WorkflowRunEvent,
     WorkflowRunId, WorkflowRunState,
+    sets::{
+        ChildStepEndReason, DurableRunEndReason, GraphChildStepEndReason, WorkflowRunEndCancel,
+    },
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
 use horsies_e2e::helpers::{child_run, wait_body_keys, wait_effect_keys, wait_for_end};
@@ -344,7 +346,7 @@ async fn scenario(mode: Mode) {
                 let waited = app.wait(run, Duration::ZERO).await;
                 match waited {
                     Err(WaitError::NotCompleted(not_completed)) => match not_completed.reason {
-                        horsies::GraphRunEndReason::Cancelled(cancelled) => {
+                        horsies::sets::GraphRunEndReason::Cancelled(cancelled) => {
                             // guarantee: R28p
                             assert_eq!(
                                 cancelled.code,
@@ -366,7 +368,7 @@ async fn scenario(mode: Mode) {
                             Err(WaitError::NotCompleted(not_completed))
                                 if matches!(
                                     not_completed.reason,
-                                    horsies::GraphRunEndReason::Cancelled(_)
+                                    horsies::sets::GraphRunEndReason::Cancelled(_)
                                 )
                         )
                     },
@@ -396,8 +398,11 @@ async fn scenario(mode: Mode) {
     let mut released: Vec<(u32, String)> = Vec::new();
     let mut releasing: BTreeSet<String> = BTreeSet::new();
     for event in feed_since(&app, "cmp06", &feed_start).await {
-        if let FeedEvent::WorkflowRun(WorkflowRunEvent::ChildStepKeptRunning { run_id: run, step, child }) =
-            event
+        if let FeedEvent::WorkflowRun(WorkflowRunEvent::ChildStepKeptRunning {
+            run_id: run,
+            step,
+            child,
+        }) = event
         {
             released.push((step, child.to_string()));
             let _new = releasing.insert(run.to_string());

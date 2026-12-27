@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use horsies::{BlockingTask, Task, TaskRunEndFailure};
+use horsies::{BlockingTask, Task, sets::TaskRunEndFailure};
 use horsies_test_support::poll;
 use horsies_test_worker::harness::{Must, Suite, failed, succeeded, system_failure, wait_running};
 use horsies_test_worker::instance::{Instance, Profile};

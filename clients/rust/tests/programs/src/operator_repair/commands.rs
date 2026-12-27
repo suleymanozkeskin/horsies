@@ -2,8 +2,8 @@
 //! make again, so the tool makes it again once.
 
 use horsies::{
-    Client, CommandOutcome, DurableRunRef, QuarantineId, UnblockReason, VersionMoveOutcome,
-    VersionMoveReason, WorkflowRunId,
+    Client, CommandOutcome, DurableRunRef, QuarantineId, VersionMoveOutcome, WorkflowRunId,
+    sets::{UnblockReason, VersionMoveReason},
 };
 
 use crate::operator_repair::domain::RepairAction;

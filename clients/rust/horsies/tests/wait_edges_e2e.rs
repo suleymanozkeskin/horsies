@@ -3,7 +3,7 @@
 //!
 //! Each test makes its own database (`horsies_test_support::database::TestDatabase`) and drops it at the end.
 
-use horsies::{CheckProblemCode, Definitions, TestRuntime, TestRuntimeReason, TestSettings};
+use horsies::{CheckProblemCode, Definitions, TestRuntime, TestSettings, sets::TestRuntimeReason};
 use horsies_test_support::database::TestDatabase;
 
 // The module is shared with the unit tests of the crate, which use programs that this test does not.

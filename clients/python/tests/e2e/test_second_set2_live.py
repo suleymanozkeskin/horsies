@@ -12,6 +12,8 @@ from typing import Never
 import pytest
 
 import horsies
+
+import horsies.sets
 from tests.e2e import second_set2_apps as apps
 from tests.e2e.test_cluster_live import _sent
 from tests.e2e.test_six_programs_live_worker import _producer, _running_worker, _wait_for_live_worker
@@ -303,7 +305,7 @@ ENDS_WITHIN_GRACE, STARTS_MORE_IN_GRACE, ALIVE_AFTER_GRACE, SWALLOWS_EVERY_CANCE
 
 async def _left_run(
     db_url: str, kind: apps.LeftKind, which: int, path: pathlib.Path, label: str, *, wait_seconds: float = 30
-) -> tuple[horsies.TaskWaitOutcome[str, Never], list[list[str]], list[list[str]]]:
+) -> tuple[horsies.sets.TaskWaitOutcome[str, Never], list[list[str]], list[list[str]]]:
     async with _running_worker(_locator('s2_three_thread_seats_app'), db_url):
         async with _producer(apps.S2_DEFS, db_url) as app:
             await _wait_for_live_worker(app)

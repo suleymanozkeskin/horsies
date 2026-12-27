@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 use horsies::{
     Client, HealthCheckName, HealthCheckStatus, KeyedSendOutcome, KeyedStartOutcome, Once,
     PageRequest, Retention, RunEndKind, RunFilter, RunSummary, SendOutcome, SignalOutcome,
-    StartOutcome, TestRuntime, TestRuntimeReason, TestSettings, WaitAnswer, WorkflowRunId,
-    WorkflowRunState,
+    StartOutcome, TestRuntime, TestSettings, WaitAnswer, WorkflowRunId, WorkflowRunState,
+    sets::TestRuntimeReason,
 };
 use horsies_core::text_forms::{TaskRunIdText, WorkflowRunIdText};
 use horsies_e2e::harness::{Scenario, WorkerExit, live_worker_id, wait_until, when_range_open};

@@ -550,7 +550,7 @@ export async function startHireOnboarding(
       return { kind: "STARTED", runId: started.run.id.toText(), replayed: false };
     case "ALREADY_STARTED":
       return { kind: "STARTED", runId: started.run.id.toText(), replayed: true };
-    case "MAYBE_STARTED": {
+    case "MAYBE_KEYED_STARTED": {
       // A keyed start is repaired by the same call again.
       const again = await app.startKeyed(onboardHire, input, { key });
       switch (again.kind) {
@@ -561,7 +561,7 @@ export async function startHireOnboarding(
         case "KEY_CONFLICT":
           return { kind: "REFUSED", reason: keyConflictReason(again.run.id.toText()) };
         case "NOT_STARTED":
-        case "MAYBE_STARTED":
+        case "MAYBE_KEYED_STARTED":
           return { kind: "REFUSED", reason: formatReason(again.reason) };
         default:
           return assertNever(again);

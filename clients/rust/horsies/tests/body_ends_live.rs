@@ -32,12 +32,12 @@ use horsies::{
     BlockingDurableFunctionSpec, BlockingTask, BlockingTaskSpec, BuiltInCode, CallerTransaction,
     CancelScope, Client, CommandOutcome, Config, Database, DatabaseStepSpec, DatabaseStepStop,
     DatabaseStepTask, Definitions, DurableFunction, DurableFunctionCall, DurableFunctionSpec,
-    DurableRunEndReason, DurableRunRef, Execution, IsolatedProcesses, NoError, NotCompleted,
-    PROCESS_LOSS_CODES, PageRequest, Retry, RunDeadline, RunId, RunStop, RunningSteps, SendOutcome,
+    DurableRunRef, Execution, IsolatedProcesses, NoError, NotCompleted, PROCESS_LOSS_CODES,
+    PageRequest, Retry, RunDeadline, RunId, RunStop, RunningSteps, SendOutcome,
     SharedAsyncProcesses, SharedProcessSpec, SharedThreadProcesses, StartOutcome, StepFacts,
     StepRun, StopRequestAnswer, StopRequested, Task, TaskCall, TaskRunId, TaskRunRef, TaskSpec,
     Timestamp, WaitAnswer, WaitError, WakeUpEndCode, Worker, WorkflowContext, WorkflowPolicy,
-    WorkflowRunEvent, blocking,
+    WorkflowRunEvent, blocking, sets::DurableRunEndReason,
 };
 use horsies_test_support::checks::Checks;
 use horsies_test_support::database::TestDatabase;

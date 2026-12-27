@@ -981,7 +981,12 @@ impl Client {
     pub fn close(self) {
         self.runtime.run("Client::close", self.inner.close());
     }
-    /// The same client with another `give_up_after` bound for its calls (zero is one try). It shares the connections.
+    /// The same client with another `give_up_after`: how long its calls repeat a lost or failed database call (zero is
+    /// one try). It shares the connections.
+    ///
+    /// It does not limit the whole call. A try that has started is not cut, and each of its steps can take 30 seconds,
+    /// or `acquire_timeout` when that is longer, for its wait for a connection and its statements together, and then 10
+    /// seconds for the cancel of a statement.
     // The Rust form of the per-call `give_up_after` of the model (Rust has no keyword arguments).
     ///
     /// A bound with a part below a microsecond, or above `u64::MAX` microseconds, is a defect (a panic with
@@ -1067,7 +1072,7 @@ impl Client {
         &self,
         run: &W,
         signal: SignalCall<P, R, K>,
-    ) -> SignalOutcome<R, SignalReason, LostReply<K>> {
+    ) -> K::Outcome<R, SignalReason> {
         self.runtime
             .run("Client::signal", self.inner.signal(run, signal))
     }
@@ -1100,8 +1105,9 @@ impl Client {
             self.inner.rerun_keyed(source, key, reason),
         )
     }
-    /// Repairs a lost write that had no key, with the same run id: it answers the first call if it committed, else it
-    /// makes the same request now.
+    /// Repairs a lost write, with the same run id: it answers the first call if it committed, else it makes the same
+    /// request now. The same call again repairs a lost write with a key too, and its repeat can name the run of another
+    /// call.
     pub fn repeat<M: Repeatable>(&self, maybe: M) -> M::Outcome {
         self.runtime.run("Client::repeat", self.inner.repeat(maybe))
     }
@@ -1464,7 +1470,7 @@ impl NoWaitApp {
         &self,
         run: &W,
         signal: SignalCall<P, R, K>,
-    ) -> SignalOutcome<R, NoWaitSignalReason, LostReply<K>> {
+    ) -> K::Outcome<R, NoWaitSignalReason> {
         self.runtime
             .run("NoWaitApp::signal", self.inner.signal(run, signal))
     }

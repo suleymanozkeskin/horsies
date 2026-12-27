@@ -18,6 +18,8 @@ import pytest
 import uvloop
 
 import horsies
+
+import horsies.sets
 from tests.extension.test_extension_bridge_invariants import _EXT_DEFS, _ext_echo, _ext_flow, _run_py
 from tests.give_up_bounds import CLOSED_PORT_GIVE_UP
 
@@ -96,7 +98,7 @@ async def test_a_thousand_concurrent_awaits_add_no_os_thread_and_every_outcome_i
 ) -> None:
     async with await _installed_database(db_url):
 
-        async def body() -> tuple[int, int, list[horsies.DatabaseTimeOutcome]]:
+        async def body() -> tuple[int, int, list[horsies.sets.DatabaseTimeOutcome]]:
             created = horsies.AsyncHorsies.create(_EXT_DEFS, database=horsies.Database(url=db_url))
             assert isinstance(created, horsies.Ok), created
             async with created.value as app:

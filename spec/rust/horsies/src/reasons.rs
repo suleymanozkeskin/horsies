@@ -11,6 +11,7 @@
 use std::fmt;
 
 use crate::code_sets::*;
+use crate::outcomes::{KeyedSignalOutcome, SignalOutcome};
 use crate::runs::{
     EncodedValue, FeedPosition, QuarantineId, RunEndKind, RunStateCode, TaskRunId, Timestamp,
     WorkflowRunId,
@@ -771,6 +772,30 @@ impl<C: CodeSet> fmt::Display for CallerTransactionFailed<C> {
 
 impl<C: CodeSet> std::error::Error for CallerTransactionFailed<C> {}
 
+/// What refused a repeat while the first copy could still commit: a reason code, or a key conflict.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RepeatRefusalCode {
+    /// The repeat was refused with a reason of this code.
+    Reason(ReasonCode),
+    /// Another run holds the key of the call with another request; a repeat after `final_from` gives a final answer.
+    KeyConflict,
+}
+
+impl fmt::Display for RepeatRefusalCode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Reason(code) => fmt::Display::fmt(code, f),
+            Self::KeyConflict => f.write_str("KEY_CONFLICT"),
+        }
+    }
+}
+
+impl From<ReasonCode> for RepeatRefusalCode {
+    fn from(code: ReasonCode) -> Self {
+        Self::Reason(code)
+    }
+}
+
 /// Why the outcome of a write is unknown.
 #[derive(Debug, Clone, PartialEq)]
 pub enum WhyUnknown {
@@ -779,11 +804,11 @@ pub enum WhyUnknown {
     /// The repeat was refused with the code `refusal` and wrote nothing. The first call did not run then, and it can
     /// still arrive and write. A repeat at `final_from` or later gives a final answer.
     RepeatRefusedFirstMayArrive {
-        refusal: ReasonCode,
+        refusal: RepeatRefusalCode,
         final_from: Timestamp,
     },
     /// The repeat was refused with the code `refusal` and wrote nothing, while the first call ran. Repeat it again.
-    RepeatRefusedFirstStillRuns { refusal: ReasonCode },
+    RepeatRefusedFirstStillRuns { refusal: RepeatRefusalCode },
 }
 
 /// The reply of a write was lost after the commit may have happened, and `give_up_after` ran out. Its `retry()`
@@ -793,9 +818,9 @@ pub enum WhyUnknown {
 ///
 /// `K` marks the retry value by type: [`RepairByRepeat`] (`OnlyAsRepeat`: a write with no key),
 /// [`RepairByReadingTheState`] (`SameCallReadsTheState`: a command, a schedule create, a schedule fire) or [`RepairBySameCall`]
-/// (`SameCallAgain`: a keyed write, a signal with a dedup key, a feed write). Only a maybe with
-/// `LostReply<RepairByRepeat>` can be [`Repeatable`](crate::Repeatable); each maybe type states its repair.
-// The marker `K` types repeat per maybe kind; a keyed maybe has no repeat.
+/// (`SameCallAgain`: a keyed write, a signal with a dedup key, a feed write). Each maybe type states its repair, and
+/// whether it is [`Repeatable`](crate::Repeatable).
+// The marker `K`.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct LostReply<K = RepairByRepeat> {
@@ -839,9 +864,16 @@ impl LostReplyRepair for RepairByReadingTheState {}
 impl LostReplyRepair for RepairBySameCall {}
 
 /// The two repairs of a lost signal: [`RepairByRepeat`] with no dedup key, [`RepairBySameCall`] with one. Sealed.
-pub trait SignalRepair: LostReplyRepair {}
-impl SignalRepair for RepairByRepeat {}
-impl SignalRepair for RepairBySameCall {}
+pub trait SignalRepair: LostReplyRepair {
+    /// The outcome of a signal with this repair, with the reasons `N`: a dedup key gives a keyed outcome.
+    type Outcome<R, N>;
+}
+impl SignalRepair for RepairByRepeat {
+    type Outcome<R, N> = SignalOutcome<R, N>;
+}
+impl SignalRepair for RepairBySameCall {
+    type Outcome<R, N> = KeyedSignalOutcome<R, N>;
+}
 
 impl<K: fmt::Debug> Reason for LostReply<K> {
     fn code(&self) -> ReasonCode {

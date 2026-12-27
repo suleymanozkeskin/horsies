@@ -1,4 +1,4 @@
-"""The rule of scripts/run_scenarios.py that a file which passed no test is red."""
+"""The rules of scripts/run_scenarios.py: a file that passed no test is red, and the parts run each file once."""
 
 from __future__ import annotations
 
@@ -27,7 +27,12 @@ spec.loader.exec_module(run_scenarios)
         ('tests/a.py ....  [100%]\n\n============ 4 passed in 27.42s ============\n', 4),
         ('=========== 1 skipped, 2 passed, 3 warnings in 2.51s ===========\n', 2),
         ('============ 3 skipped in 0.51s ============\n', 0),
+        ('....                                                                     [100%]\n4 passed in 26.93s\n', 4),
+        ('6 passed in 85.99s (0:01:25)\n', 6),
+        ('1 skipped, 2 passed, 3 warnings in 2.51s\n', 2),
+        ('3 skipped in 0.51s\n', 0),
         ('a worker says: 5 passed the gate\n', 0),
+        ('5 passed the gate\n', 0),
         ('', 0),
     ],
 )
@@ -48,3 +53,13 @@ def test_a_file_that_passed_no_test_is_red(tmp_path: Path, program: str, exit_co
     ended = run_scenarios.run_file(file, 0, 'horsies_probe', tmp_path)
     assert ended.exit_code == exit_code
     assert ('passed no test' in ended.log.read_text()) == (exit_code == run_scenarios.NO_TEST_PASSED)
+
+
+def test_the_parts_of_the_rust_scenarios_build_each_test_file_once() -> None:
+    names = run_scenarios.rust_names()
+    parts = [run_scenarios.Part(number, 3).of(names) for number in (1, 2, 3)]
+    assert sorted(name for part in parts for name in part) == names
+    files = (SCRIPT.parents[1] / 'clients/rust/tests/e2e/tests').glob('*.rs')
+    assert names == sorted(file.stem for file in files)
+    command = run_scenarios.rust_build(parts[0])
+    assert [command[at + 1] for at, argument in enumerate(command) if argument == '--test'] == parts[0]

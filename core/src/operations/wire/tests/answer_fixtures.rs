@@ -333,6 +333,22 @@ fn repeat_refused_for_options() -> RefusalKind {
     }
 }
 
+/// An unknown outcome whose keyed repeat met a key conflict while the first call can still arrive.
+fn repeat_refused_for_key_conflict() -> RefusalKind {
+    RefusalKind::OutcomeUnknown {
+        why: WhyUnknown::RepeatRefusedFirstMayArrive {
+            refusal: RefusalCode::KeyConflict,
+            final_from: at(),
+        },
+        lost_call: LostCallRecord::new(
+            CallName::Send,
+            BoundedRunIds::new(vec![task_run()]).expect("a short list of ids"),
+            LostCallText::new("text".to_owned()).expect("a short text"),
+            LostCallKeying::Keyed,
+        ),
+    }
+}
+
 /// The forms of a payload that `one_of_each_domain_class` does not give: the other run kind, each state, each end, each
 /// kind of name and each cause.
 fn other_payload_forms() -> Vec<RefusalKind> {
@@ -375,6 +391,7 @@ fn other_payload_forms() -> Vec<RefusalKind> {
     ];
     kinds.extend(unsure_forms());
     kinds.push(repeat_refused_for_options());
+    kinds.push(repeat_refused_for_key_conflict());
     kinds.extend(RunEndKind::ALL.map(|end| RefusalKind::RunAlreadyEnded {
         end,
         ended_at: at(),

@@ -10,8 +10,8 @@ use billing::shared::{FinanceApproval, InvoiceEmailInput, InvoiceInput};
 use billing::tasks::payments::SendInvoiceEmail;
 use billing::workflows::invoice_lifecycle::InvoiceLifecycle;
 use horsies::{
-    Client, DurableFunction, SendOutcome, SendReason, SendTransient, StartOutcome, StartReason,
-    StartTransient, Task,
+    Client, DurableFunction, SendOutcome, StartOutcome, Task,
+    sets::{SendReason, SendTransient, StartReason, StartTransient},
 };
 use tokio_postgres::NoTls;
 

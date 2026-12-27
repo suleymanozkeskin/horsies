@@ -369,14 +369,14 @@ describe("FLT-08 lost replies", () => {
 
         assert.ok(invariants.isSameId(again.run.id, lostSend.run.id), JSON.stringify(again));
 
-        // A keyed send: the same call again is the repair.
+        // A keyed send: the same call again repairs it, and so does `repeat`.
         rt.crashAt(point);
         const key = H.Once.forever("flt08-m-keyed");
         const lostKeyed = await app.sendKeyed(prog.echo, { label: "m-keyed" }, { key });
 
-        assert.equal(lostKeyed.kind, "MAYBE_SENT", JSON.stringify(lostKeyed));
+        assert.equal(lostKeyed.kind, "MAYBE_KEYED_SENT", JSON.stringify(lostKeyed));
 
-        if (lostKeyed.kind !== "MAYBE_SENT") {
+        if (lostKeyed.kind !== "MAYBE_KEYED_SENT") {
           throw new Error(JSON.stringify(lostKeyed));
         }
 
@@ -390,6 +390,14 @@ describe("FLT-08 lost replies", () => {
         }
 
         assert.ok(invariants.isSameId(keyedAgain.run.id, lostKeyed.run.id), JSON.stringify(keyedAgain));
+
+        const repeatedKeyed = await app.repeat(lostKeyed);
+
+        if (repeatedKeyed.kind !== "SENT" && repeatedKeyed.kind !== "ALREADY_SENT") {
+          throw new Error(JSON.stringify(repeatedKeyed));
+        }
+
+        assert.ok(invariants.isSameId(repeatedKeyed.run.id, lostKeyed.run.id), JSON.stringify(repeatedKeyed));
 
         // An unkeyed start of a durable function and of a graph: `repeat`, twice.
         rt.crashAt(point);
@@ -449,14 +457,14 @@ describe("FLT-08 lost replies", () => {
 
         assert.ok(invariants.isSameId(graphAgain.run.id, lostGraph.run.id), JSON.stringify(graphAgain));
 
-        // A keyed start: the same call again.
+        // A keyed start: the same call again, and `repeat`.
         rt.crashAt(point);
         const startKey = H.Once.forever("flt08-m-start-keyed");
         const lostKeyedStart = await app.startKeyed(prog.quick, { label: "m-quick-keyed" }, { key: startKey });
 
-        assert.equal(lostKeyedStart.kind, "MAYBE_STARTED", JSON.stringify(lostKeyedStart));
+        assert.equal(lostKeyedStart.kind, "MAYBE_KEYED_STARTED", JSON.stringify(lostKeyedStart));
 
-        if (lostKeyedStart.kind !== "MAYBE_STARTED") {
+        if (lostKeyedStart.kind !== "MAYBE_KEYED_STARTED") {
           throw new Error(JSON.stringify(lostKeyedStart));
         }
 
@@ -468,6 +476,17 @@ describe("FLT-08 lost replies", () => {
         }
 
         assert.ok(invariants.isSameId(keyedStartAgain.run.id, lostKeyedStart.run.id), JSON.stringify(keyedStartAgain));
+
+        const repeatedKeyedStart = await app.repeat(lostKeyedStart);
+
+        if (repeatedKeyedStart.kind !== "STARTED" && repeatedKeyedStart.kind !== "ALREADY_STARTED") {
+          throw new Error(JSON.stringify(repeatedKeyedStart));
+        }
+
+        assert.ok(
+          invariants.isSameId(repeatedKeyedStart.run.id, lostKeyedStart.run.id),
+          JSON.stringify(repeatedKeyedStart),
+        );
 
         // No call made a second run: the existing runs are exactly the runs of the Maybe outcomes.
         const workflowRuns: invariants.AnyWorkflowRunRef[] = [lostStart.run, lostGraph.run, lostKeyedStart.run];

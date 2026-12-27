@@ -9,6 +9,8 @@ from datetime import timedelta
 import pytest
 
 import horsies
+
+import horsies.sets
 from tests.flow_support import Num, ok_task
 
 _DEFS = horsies.Definitions(tasks=(ok_task,))
@@ -26,7 +28,7 @@ async def _waiting_task(rt: horsies.TestRuntime) -> horsies.AnyTaskRunRef:
     return sent.run
 
 
-async def _end_of(rt: horsies.TestRuntime, run: horsies.AnyTaskRunRef) -> horsies.TaskWaitOutcome[object, object]:
+async def _end_of(rt: horsies.TestRuntime, run: horsies.AnyTaskRunRef) -> horsies.sets.TaskWaitOutcome[object, object]:
     return await rt.app.wait(run, max_wait=timedelta(seconds=5))
 
 

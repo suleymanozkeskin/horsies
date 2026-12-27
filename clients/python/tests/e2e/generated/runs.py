@@ -13,6 +13,8 @@ from dataclasses import dataclass
 from typing import Final, Literal, cast
 
 import horsies
+
+import horsies.sets
 from tests.e2e.generated.bounds import MAX_RUNS
 from tests.e2e.generated.palette import Palette
 from tests.e2e.generated.palette_types import RunIn
@@ -217,7 +219,7 @@ async def _read_end_hooks(
     app: horsies.AsyncHorsies,
     ref: horsies.DurableRunRef[object, object, object] | horsies.GraphRunRef[object, object],
     probe: int | str,
-) -> horsies.DurableStepEndHooksReadOutcome | horsies.GraphStepEndHooksReadOutcome | _HookReadRefused:
+) -> horsies.sets.DurableStepEndHooksReadOutcome | horsies.sets.GraphStepEndHooksReadOutcome | _HookReadRefused:
     try:
         if isinstance(ref, horsies.DurableRunRef) and isinstance(probe, int):
             return await app.end_hooks(ref, step=probe)

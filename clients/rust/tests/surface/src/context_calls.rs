@@ -5,6 +5,8 @@ use std::time::Duration;
 
 use horsies::*;
 
+use horsies::sets::*;
+
 use crate::app_calls::origin_text;
 use crate::fixtures::*;
 use crate::{read, read_reason};
@@ -84,7 +86,7 @@ pub async fn no_wait_new_runs(attempt: &Attempt, order: Order) -> Result<(), Att
         KeyedSendOutcome::NotSent(reason) => {
             reasons!(reason, NoWaitKeyedSendReason::{InvalidCall, RunLimitFull, AttemptLostClaim, DeployError, TransientError})
         }
-        KeyedSendOutcome::MaybeSent(maybe) => return Err(maybe.into()),
+        KeyedSendOutcome::MaybeKeyedSent(maybe) => return Err(maybe.into()),
     }
     match app.send_batch(vec![Charge::call(order.clone())]).await {
         BatchSendOutcome::BatchSent(sent) => read(sent.answers),
@@ -532,7 +534,7 @@ pub async fn change_waits(
             Ok(ReplyAnswer::Replied(ack)) => read(ack.accepted),
             Ok(ReplyAnswer::ReplyNotComing(not_coming)) => read(not_coming.receiver_end),
             Err(reason) => {
-                reasons!(reason, ChangeOfReplyReason::{RunDroppedByRetention, RunDroppedOutsideRetention, ValueErased})
+                reasons!(reason, ChangeOfReplyReason::{RunNotFound, RunDroppedByRetention, RunDroppedOutsideRetention, RunNotFoundMayStillCommit, ValueErased})
             }
         }
     }
@@ -632,7 +634,10 @@ pub fn end_hook_inputs(order: Order, receipt: Receipt) -> (RunEndKind, RunEndKin
     let kinds = (durable.end_kind(), graph.end_kind(), step.end_kind());
     match step.end {
         StepEnd::Ended(outcome) => step_ended(outcome),
-        StepEnd::ChildKeptRunning { child, parent_ended_at } => read((child, parent_ended_at)),
+        StepEnd::ChildKeptRunning {
+            child,
+            parent_ended_at,
+        } => read((child, parent_ended_at)),
     }
     kinds
 }

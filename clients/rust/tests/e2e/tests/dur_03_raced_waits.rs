@@ -6,9 +6,9 @@ use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
 
 use horsies::{
-    AttemptEnd, AttemptEnded, AttemptFacts, CancelCause, Client, NodeEndCancel, NodeEndReason,
-    RunEndKind, SignalOutcome, StepError, StepFacts, StepKind, TaskRunEndCancel, TaskRunEndReason,
-    TaskRunState, WaitAnswer, WaitError,
+    AttemptEnd, AttemptEnded, AttemptFacts, CancelCause, Client, RunEndKind, SignalOutcome,
+    StepError, StepFacts, StepKind, TaskRunState, WaitAnswer, WaitError,
+    sets::{NodeEndCancel, NodeEndReason, TaskRunEndCancel, TaskRunEndReason},
 };
 use horsies_e2e::flt_helpers::{RECOVERED_WORK_BOUND, check_fresh_read, start_run};
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until};

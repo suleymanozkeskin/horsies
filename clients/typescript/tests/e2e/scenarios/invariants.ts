@@ -9,6 +9,7 @@ import { performance } from "node:perf_hooks";
 
 import { WakeUpEndCode as WakeUpEndCodeValues } from "../../../horsies/src/_catalog/catalog.ts";
 import * as H from "../../../horsies/src/index.ts";
+import type * as horsiesSets from "../../../horsies/src/sets.ts";
 
 import * as ledger from "./ledger.ts";
 import { microsOf, microsText } from "./time.ts";
@@ -594,7 +595,7 @@ export function checkAttemptStarts(
 /** What a read of one or more run lists gives. */
 export type ListedRuns =
   | { readonly kind: "FOUND"; readonly value: { readonly items: readonly H.RunSummary[] } }
-  | H.NotRead<H.ListRunsReason>;
+  | H.NotRead<horsiesSets.ListRunsReason>;
 
 /** Every run of `workflow`, each run once. The ended runs are read last: a run that ends between the lists is in two of
  * them, and its ended row counts. */

@@ -1,8 +1,8 @@
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 use horsies::{
-    Client, Fire, FireRefusalCode, PageRequest, Reason, Schedule,
-    ScheduleChangeOutcome, ScheduleCreateOutcome, ScheduleOwner, SchedulePattern, ScheduleStateCode, Task,
+    Client, Fire, FireRefusalCode, PageRequest, Reason, Schedule, ScheduleChangeOutcome,
+    ScheduleCreateOutcome, ScheduleOwner, SchedulePattern, ScheduleStateCode, Task,
 };
 
 use super::domain::{
