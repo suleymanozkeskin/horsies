@@ -1259,3 +1259,109 @@ fn a_match_key_rule_keeps_its_stored_code_and_another_code_is_no_rule() {
     let refused = MatchKeyRule::of_stored_code(3).expect_err("3 is no rule");
     assert!(refused.contains("the match key rule 3"), "{refused}");
 }
+
+/// A `signal_or_start` hitting an open run holds leaves once and reads run
+/// facts once inside its transaction (was 3 hold-leaf and 2 run-fact reads).
+#[tokio::test]
+async fn signal_or_start_hitting_open_run_reuses_leaves_and_run_facts() {
+    let h = fixture().await;
+    let call = || {
+        let mut item = crate::workflow_engine::start::WorkflowStartItem::new(
+            "dur.sig",
+            Some(1),
+            h.workflow_class_id,
+            b"{}".to_vec(),
+        );
+        item.once = Some(
+            crate::core::task::send_types::SendOnce::new("customer-open-key", 3600).expect("once"),
+        );
+        let start =
+            crate::workflow_engine::start::prepare_workflow_start(&item, &Default::default())
+                .expect("start");
+        prepare_signal_or_start(
+            SignalOrStartRequest {
+                start,
+                signal_name: "approval".to_owned(),
+                payload: b"1".to_vec(),
+                match_key: SignalMatchKey::NoKey,
+                dedup: SignalDedup::ByRequestId,
+            },
+            SignalSender::Caller,
+        )
+        .expect("prepared")
+    };
+    let first = signal_or_start(&h.pool, StatementLog::Off, None, None, &call())
+        .await
+        .expect("started");
+    assert!(matches!(
+        first,
+        SignalOrStartAnswer::StartedWithSignal { .. }
+    ));
+
+    let capture = crate::test_support::LogCapture::new();
+    let _installed = capture.set_default();
+    let second = signal_or_start(&h.pool, StatementLog::Info, None, None, &call())
+        .await
+        .expect("signaled open run");
+    assert!(matches!(
+        second,
+        SignalOrStartAnswer::SignaledOpenRun { .. }
+    ));
+
+    let count_stmt = |name: &str| {
+        capture
+            .events()
+            .iter()
+            .filter(|event| event.target == "horsies.sql")
+            .filter(|event| event.field("statement") == Some(name))
+            .count()
+    };
+    // First call's class is the single workflow class in the fixture, so
+    // locate_run_with_leaves_in_tx holds leaves once and passes them + facts
+    // straight into apply_signal_with_target_in_tx.
+    assert_eq!(
+        count_stmt("workflow_reads_hold_leaf"),
+        1,
+        "signal_or_start on open run must hold leaves once (was 3)"
+    );
+    assert_eq!(
+        count_stmt("signals_read_run_facts"),
+        1,
+        "signal_or_start on open run must read run facts once (was 2)"
+    );
+}
+
+/// `request_end` holds leaves once and reuses its locked run facts when
+/// writing the end-request signal (was 2 hold-leaf and 3 run-fact reads).
+#[tokio::test]
+async fn request_end_reuses_leaves_and_locked_run_facts() {
+    let h = fixture().await;
+    let run = h.start_graph("dur.sig", 1, b"{}").await;
+    let command = end_command(&h, run, Duration::from_secs(600));
+
+    let capture = crate::test_support::LogCapture::new();
+    let _installed = capture.set_default();
+    let answer = request_end(&h.pool, StatementLog::Info, None, None, &command)
+        .await
+        .expect("request_end succeeds");
+    assert!(matches!(answer, EndRequestAnswer::Recorded { .. }));
+
+    let count_stmt = |name: &str| {
+        capture
+            .events()
+            .iter()
+            .filter(|event| event.target == "horsies.sql")
+            .filter(|event| event.field("statement") == Some(name))
+            .count()
+    };
+    assert_eq!(
+        count_stmt("workflow_reads_hold_leaf"),
+        1,
+        "request_end must hold leaves once (was 2)"
+    );
+    assert_eq!(
+        count_stmt("signals_read_run_facts"),
+        2,
+        "request_end must read run facts twice (unlocked check + FOR UPDATE), not 3 times"
+    );
+}
