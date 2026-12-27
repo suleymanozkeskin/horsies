@@ -351,19 +351,6 @@ static LOAD_ERROR_CODES_BY_NAME: TypedStatement = TypedStatement::new(
     &[ParameterType::TextArray],
 );
 
-static CALL_RUN_LIMIT_ARRIVE_LOCKED: TypedStatement = TypedStatement::new(
-    "graph_steps_call_run_limit_arrive_locked",
-    "SELECT status, due_at, wait_seq \
-     FROM horsies.horsies_run_limit_arrive_locked($1, $2, $3, $4, $5)",
-    &[
-        ParameterType::Int4,
-        ParameterType::Uuid,
-        ParameterType::Uuid,
-        ParameterType::Int2,
-        ParameterType::Int2,
-    ],
-);
-
 static OWE_RUN_CHANGE: TypedStatement = TypedStatement::new(
     "graph_steps_owe_run_change",
     "SELECT horsies.horsies_owe_run_change($1)",
@@ -2010,6 +1997,9 @@ fn graph_step_hook_lists(
 
 enum DispatchStepResult {
     Started,
+    /// A limited root is validated and queued for the pass's batched run-limit
+    /// arrival statement.
+    PendingArrival,
     FailedImmediately,
     /// The step stays ready: its start learned a limit key that this slice did
     /// not lock. The next slice locks the key first and starts the step.

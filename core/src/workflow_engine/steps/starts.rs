@@ -27,7 +27,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::due_waits::{start_signal_wait_in, start_sleep_in};
 use super::limit_prelock::limit_key_of_node;
-use super::root_dispatch::{prepare_child_root_in, prepare_task_root_in, write_root_starts_in};
+use super::root_dispatch::{
+    arrive_pending_roots_in, prepare_child_root_in, prepare_task_root_in, write_root_starts_in,
+};
 use super::run_steps::{CHILD_STEP, STEP_SUCCEEDED, TASK_STEP};
 use super::slice::{SliceContext, SliceState, RUN_ACTIVE};
 use super::{DispatchStepResult, StaticInput, StepRow};
@@ -48,6 +50,8 @@ const READ_STATIC_INPUTS: &str = "graph_steps_read_static_inputs";
 pub(super) enum NodeStart {
     /// The task run or the child run of the node starts with the pass.
     Started,
+    /// A limited root is validated and waits for the pass's batched arrival.
+    PendingArrival,
     /// The sleep or the signal wait of the node is open.
     Waits,
     /// The step ended at its start.
@@ -136,6 +140,7 @@ impl StartPhase {
                 self.started += 1;
                 self.room.count(SlicePiece::in_set_statements(0));
             }
+            NodeStart::PendingArrival => {}
             NodeStart::Waits => {
                 self.started += 1;
                 self.room.count(SlicePiece::with_statements(0));
@@ -180,6 +185,24 @@ pub(super) async fn start_ready_nodes_in(
             break;
         }
         match Box::pin(start_node_in(tx, ctx, state, step_seq)).await? {
+            LeafAnswer::Answered(start) => phase.note(step_seq, start),
+            LeafAnswer::LeafGone => return Ok(LeafAnswer::LeafGone),
+        }
+    }
+    let arrived = Box::pin(arrive_pending_roots_in(
+        tx,
+        &ctx.start,
+        &mut state.steps.run,
+        &mut state.steps.rows,
+        &mut state.outcomes,
+        &mut state.starts,
+    ))
+    .await?;
+    let LeafAnswer::Answered(outcomes) = arrived else {
+        return Ok(LeafAnswer::LeafGone);
+    };
+    for (step_seq, prepared) in outcomes {
+        match note_prepared_root(state, step_seq, prepared) {
             LeafAnswer::Answered(start) => phase.note(step_seq, start),
             LeafAnswer::LeafGone => return Ok(LeafAnswer::LeafGone),
         }
@@ -349,6 +372,7 @@ fn note_prepared_root(
             state.emitted_notices = true;
             NodeStart::Started
         }
+        DispatchStepResult::PendingArrival => NodeStart::PendingArrival,
         DispatchStepResult::FailedImmediately => {
             let _was_ready = steps.ready.remove(&step_seq);
             steps.recorded += 1;
