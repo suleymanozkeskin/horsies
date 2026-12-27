@@ -34,15 +34,16 @@ use crate::broker::repeat::{
     repeat_task_send_batch, repeat_workflow_start_batch, RepeatOutcome, RepeatSendError,
     RepeatStartError, RepeatWrite,
 };
-use crate::broker::workflow_reads::WorkflowAbsenceReason;
+use crate::broker::workflow_reads::{WorkflowAbsenceReason, WorkflowRunLocation};
 use crate::core::history::ddl::classes::class_partition_name;
 use crate::core::history::enqueue::{
     prepare_task_send_batch, DeclaredRunLimitBinding, PrepareSendConfig, PreparedTaskSendBatch,
     TaskSendBatch, TaskSendItem,
 };
-use crate::core::history::identity::uuid7::{mint_task_id, mint_workflow_id};
+use crate::core::history::identity::uuid7::{mint_task_id, mint_task_id_at, mint_workflow_id};
+use crate::core::history::reads::TaskAbsenceReason;
 use crate::core::history::rerun::{
-    rerun_task, rerun_workflow_run, RerunKey, TaskRerunAnswer, TaskRerunRequest,
+    rerun_task, rerun_workflow_run, RerunKey, TaskRerunAnswer, TaskRerunRefusal, TaskRerunRequest,
     WorkflowRerunAnswer, WorkflowRerunError, WorkflowRerunRefusal, WorkflowRerunRequest,
 };
 use crate::core::SendOnce;
@@ -360,30 +361,56 @@ async fn a_repeated_start_batch_that_reads_one_leaf_before_the_commit_of_its_fir
 
 /// Runs `first` and `repeat`, the two copies of one rerun, on the database at
 /// `url`. The first copy writes its run and waits at its operator command.
-/// Then the repeat runs, and waits for the first copy, which goes on and
+/// `before_repeat` then runs on an observer connection, the repeat runs and
+/// waits for `repeat_wait` on the first copy, and the first copy goes on and
 /// commits.
+async fn both_copies_with_change<A, B, F, Fut>(
+    url: &str,
+    repeat_wait: LockWait,
+    first: impl Future<Output = A>,
+    before_repeat: F,
+    repeat: impl Future<Output = B>,
+) -> (A, B)
+where
+    F: FnOnce(Client) -> Fut,
+    Fut: Future<Output = ()>,
+{
+    let observer = crate::test_support::connect(url).await;
+    let changer = crate::test_support::connect(url).await;
+    let gate = Holder::connect(url).await;
+    gate.begin().await;
+    gate.batch("LOCK TABLE horsies.horsies_operator_commands IN SHARE MODE")
+        .await;
+    let (changed_tx, changed_rx) = tokio::sync::oneshot::channel();
+    let (first, repeat, ()) = tokio::join!(
+        first,
+        async {
+            wait_until_lock_waiters(&observer, LockWait::Relation, 1).await;
+            before_repeat(changer).await;
+            let _ = changed_tx.send(());
+            repeat.await
+        },
+        async {
+            changed_rx.await.expect("before_repeat finished");
+            let needed = match repeat_wait {
+                LockWait::AnyLock => 2,
+                LockWait::Advisory | LockWait::Row | LockWait::Relation => 1,
+            };
+            wait_until_lock_waiters(&observer, repeat_wait, needed).await;
+            gate.commit().await;
+        }
+    );
+    (first, repeat)
+}
+
+/// Runs `first` and `repeat`, the two copies of one rerun, with no change
+/// between them.
 async fn both_copies<A, B>(
     url: &str,
     first: impl Future<Output = A>,
     repeat: impl Future<Output = B>,
 ) -> (A, B) {
-    let observer = crate::test_support::connect(url).await;
-    let gate = Holder::connect(url).await;
-    gate.begin().await;
-    gate.batch("LOCK TABLE horsies.horsies_operator_commands IN SHARE MODE")
-        .await;
-    let (first, repeat, ()) = tokio::join!(
-        first,
-        async {
-            wait_until_lock_waiters(&observer, LockWait::Relation, 1).await;
-            repeat.await
-        },
-        async {
-            wait_until_lock_waiters(&observer, LockWait::AnyLock, 2).await;
-            gate.commit().await;
-        }
-    );
-    (first, repeat)
+    both_copies_with_change(url, LockWait::AnyLock, first, |_| async {}, repeat).await
 }
 
 /// The two copies of the rerun `request`, as [`both_copies`] runs them.
@@ -561,6 +588,244 @@ async fn a_workflow_rerun_whose_source_leaf_drops_while_it_is_read_answers_that_
         rerun_beside_the_drop_of_its_source(DroppedBy::Retention).await,
         WorkflowAbsenceReason::RunDroppedByRetention
     );
+}
+
+/// Marks the range of `run_id` in `class` as detaching and drops its leaf in
+/// `parent_table`, so a subsequent read reports `RunDroppedByRetention`.
+async fn drop_run_leaf_as_retention(client: &Client, parent_table: &str, class: i16, run_id: Uuid) {
+    let leaf: String = client
+        .query_one(
+            &format!("SELECT tableoid::regclass::text FROM horsies.{parent_table} WHERE id = $1"),
+            &[&run_id],
+        )
+        .await
+        .expect("the leaf of the source")
+        .get(0);
+    let changed = client
+        .execute(
+            "UPDATE horsies.horsies_partition_ranges SET state = 3, closed_at = now() \
+             WHERE retention_class_id = $1 AND lower_id <= $2 AND upper_id > $2",
+            &[&class, &run_id],
+        )
+        .await
+        .expect("retention records that it takes the range");
+    assert_eq!(changed, 1);
+    client
+        .batch_execute(&format!("DROP TABLE {leaf}"))
+        .await
+        .expect("drop source leaf");
+}
+
+/// Retention drops the source of a task rerun after the first copy read it and
+/// while the first copy commits: the repeat waits on the call lock of the
+/// first copy and answers `AlreadyApplied` instead of a final `SourceAbsent`.
+#[tokio::test]
+async fn a_repeated_task_rerun_whose_source_is_dropped_while_its_first_copy_commits_answers_its_command(
+) {
+    let fx = TaskSendFixture::new().await;
+    let plain = TaskSendItem::new("plain_task", fx.period_14d_class, b"{}".to_vec());
+    let source = failed_run_of(&fx, &plain).await;
+    let id = mint_task_id().expect("an id");
+    let mut request = TaskRerunRequest::new(source, fx.period_30d_class, "again");
+    request.command_id = Some(id);
+    request.new_task_run_id = Some(id);
+    let config = PrepareSendConfig::default();
+    let copy = |mode| rerun_task(&fx.core, StatementLog::Off, None, &request, &config, mode);
+    let source_class = fx.period_14d_class;
+    let (first, repeat) = both_copies_with_change(
+        fx.pool.url(),
+        LockWait::Advisory,
+        copy(SendMode::Fresh),
+        move |client| async move {
+            drop_run_leaf_as_retention(&client, "horsies_task_runs", source_class, source).await;
+        },
+        copy(SendMode::Repeat),
+    )
+    .await;
+    assert!(
+        matches!(
+            &first,
+            Ok(TaskRerunAnswer::Enqueued { new_task_run_id, .. }) if *new_task_run_id == id
+        ),
+        "the first copy commits: {first:?}"
+    );
+    assert!(
+        matches!(
+            &repeat,
+            Ok(TaskRerunAnswer::AlreadyApplied { new_task_run_id, .. }) if *new_task_run_id == id
+        ),
+        "the repeat finds the command of the first copy: {repeat:?}"
+    );
+    let fresh = TaskRerunRequest::new(source, fx.period_30d_class, "after drop");
+    let after = rerun_task(
+        &fx.core,
+        StatementLog::Off,
+        None,
+        &fresh,
+        &config,
+        SendMode::Fresh,
+    )
+    .await
+    .expect("fresh rerun after drop");
+    assert!(
+        matches!(
+            after,
+            TaskRerunAnswer::Refused(TaskRerunRefusal::SourceAbsent {
+                reason: TaskAbsenceReason::RunDroppedByRetention,
+                ..
+            })
+        ),
+        "the source was dropped by retention: {after:?}"
+    );
+}
+
+/// A failed run of [`WAITS`] in `class` with `input`.
+async fn failed_waiting_run_in(h: &GraphTestHarness, class: i16, input: Vec<u8>) -> Uuid {
+    let mut item = WorkflowStartItem::new(WAITS, Some(1), class, input);
+    item.declared_run_limit = Some(DeclaredRunLimitBinding::whole(WAITING));
+    let batch = starts_of(vec![item]);
+    let _started = start_workflow_batch(
+        &h.pool,
+        StatementLog::Off,
+        NoticeDrain::LeaveInOutbox,
+        &batch,
+        StartMode::Fresh,
+    )
+    .await
+    .expect("the source starts");
+    let report = h
+        .durable_turn_of(WAITS, |_ctx| {
+            Box::pin(async {
+                Ok(DurableBodyResult::Failed {
+                    error_code: "USER_ERR".to_owned(),
+                    error_message: None,
+                    error_data: None,
+                })
+            })
+        })
+        .await;
+    assert!(
+        matches!(report.outcome, DurableTurnOutcome::Failed { .. }),
+        "got {:?}",
+        report.outcome
+    );
+    batch.items[0].workflow_run_id
+}
+
+async fn assert_workflow_rerun_repeat_after_source_drop(
+    h: &GraphTestHarness,
+    below: i16,
+    db_now: chrono::DateTime<chrono::Utc>,
+    source: Uuid,
+) {
+    let request = WorkflowRerunRequest {
+        command_id: mint_task_id_at(db_now.timestamp_millis()).expect("an id at db_now"),
+        source: WorkflowRunLocation {
+            workflow_run_id: source,
+            retention_class_id: below,
+        },
+        operator_reason: "again".to_owned(),
+        key: RerunKey::Unkeyed,
+        trace: None,
+    };
+    let copy = |mode| rerun_workflow_run(&h.pool, StatementLog::Off, None, None, &request, mode);
+    let (first, repeat) = both_copies_with_change(
+        h.db.url(),
+        LockWait::Advisory,
+        copy(StartMode::Fresh),
+        move |client| async move {
+            drop_run_leaf_as_retention(&client, "horsies_workflow_runs", below, source).await;
+        },
+        copy(StartMode::Repeat),
+    )
+    .await;
+    assert!(
+        matches!(
+            &first,
+            Ok(WorkflowRerunAnswer::Started { workflow_run_id, .. })
+                if *workflow_run_id == request.command_id
+        ),
+        "first copy commits: {first:?}"
+    );
+    assert_eq!(
+        repeat.expect("repeat after drop"),
+        WorkflowRerunAnswer::AlreadyApplied {
+            workflow_run_id: request.command_id,
+            replayed: false,
+        }
+    );
+}
+
+async fn assert_workflow_rerun_repeat_after_limit_drop(
+    h: &GraphTestHarness,
+    db_now: chrono::DateTime<chrono::Utc>,
+    source: Uuid,
+) {
+    let request = WorkflowRerunRequest {
+        command_id: mint_task_id_at(db_now.timestamp_millis()).expect("an id at db_now"),
+        source: at(h, source),
+        operator_reason: "again".to_owned(),
+        key: RerunKey::Unkeyed,
+        trace: None,
+    };
+    let copy = |mode| rerun_workflow_run(&h.pool, StatementLog::Off, None, None, &request, mode);
+    let (first, repeat) = both_copies_with_change(
+        h.db.url(),
+        LockWait::Advisory,
+        copy(StartMode::Fresh),
+        |client| async move {
+            client
+                .execute(
+                    "UPDATE horsies.horsies_cluster_settings SET stored_value_limit = 1024",
+                    &[],
+                )
+                .await
+                .expect("lower stored_value_limit");
+        },
+        copy(StartMode::Repeat),
+    )
+    .await;
+    assert!(
+        matches!(
+            &first,
+            Ok(WorkflowRerunAnswer::Started { workflow_run_id, .. })
+                if *workflow_run_id == request.command_id
+        ),
+        "first copy commits: {first:?}"
+    );
+    assert_eq!(
+        repeat.expect("repeat after limit change"),
+        WorkflowRerunAnswer::AlreadyApplied {
+            workflow_run_id: request.command_id,
+            replayed: false,
+        }
+    );
+}
+
+/// Retention drops the source leaf (or the registered value limit lowers)
+/// while the first copy of a workflow rerun commits: the repeat waits on the
+/// root start lock of the first copy and answers `AlreadyApplied`.
+#[tokio::test]
+async fn a_repeated_workflow_rerun_refused_before_its_lock_while_its_first_copy_commits_answers_its_command(
+) {
+    let h = workflows().await;
+    let below = h.ids.retention_classes[&RetentionClassDeclaration {
+        family: RetentionFamily::Workflow,
+        kind: CLASS_BELOW,
+    }];
+    let source = failed_waiting_run_in(&h, below, b"{}".to_vec()).await;
+    let big_input = format!("\"{}\"", "a".repeat(2_048)).into_bytes();
+    let source2 = failed_waiting_run_in(&h, h.workflow_class_id, big_input).await;
+    h.advance_clock(86_400).await;
+    let observer = crate::test_support::connect(h.db.url()).await;
+    let db_now: chrono::DateTime<chrono::Utc> = observer
+        .query_one("SELECT horsies.horsies_clock_timestamp()", &[])
+        .await
+        .expect("clock")
+        .get(0);
+    assert_workflow_rerun_repeat_after_source_drop(&h, below, db_now, source).await;
+    assert_workflow_rerun_repeat_after_limit_drop(&h, db_now, source2).await;
+    h.teardown().await;
 }
 
 /// A drop with no state on the id range is not one of retention.

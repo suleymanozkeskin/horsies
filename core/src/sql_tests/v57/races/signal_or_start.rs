@@ -47,6 +47,7 @@ use crate::workflow_engine::signals::{
     SignalOrStartRefusal, SignalOrStartRequest, SignalOrStartTry, SignalSendAnswer, SignalSender,
 };
 use crate::workflow_engine::start::{prepare_workflow_start, WorkflowStartItem};
+use crate::workflow_engine::start_statement::StartWorkflowError;
 
 /// The durable function that makes recorded calls.
 const CALLER: &str = "dur.caller";
@@ -403,13 +404,16 @@ async fn a_call_that_waits_for_the_limit_key_lock_of_its_start_holds_no_key_row(
 // A repeat beside its first copy that still commits
 // ---------------------------------------------------------------------------
 
-/// What happens to the key row before the first copy commits.
+/// What happens before the repeat runs while the first copy is open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum KeyRowAtCommit {
     /// It names the run that the first copy started.
     NamesTheNewRun,
     /// It is gone, as after the run ended and the sweep deleted its key row.
     Deleted,
+    /// The workflow of the call is renamed in the registry so the repeat's
+    /// start check is refused before its root start lock.
+    WorkflowUnregistered,
 }
 
 /// Runs the first copy of `call` in a transaction of the test, which commits
@@ -447,6 +451,17 @@ async fn repeat_beside_its_first_copy(
                 .await
                 .expect("delete the key row");
             assert_eq!(deleted, 1, "the key row of the first copy");
+        }
+        KeyRowAtCommit::WorkflowUnregistered => {
+            let rename = format!(
+                "SET session_replication_role = replica; \
+                 UPDATE horsies.horsies_workflows SET name = 'dur.peer.gone' WHERE name = '{PEER}'; \
+                 RESET session_replication_role"
+            );
+            observer
+                .batch_execute(&rename)
+                .await
+                .expect("rename the workflow in the registry");
         }
     }
     let (repeat, ()) = tokio::join!(
@@ -502,6 +517,31 @@ async fn a_repeat_that_meets_the_new_run_of_its_first_copy_and_no_key_row_answer
     let call = app_call(&h, "in-flight-swept", 0);
     let repeat = repeat_beside_its_first_copy(&h, &call, KeyRowAtCommit::Deleted).await;
     assert_first_copy_found(&h, &call, &repeat).await;
+    h.teardown().await;
+}
+
+/// The workflow is unregistered while the first copy of a signal-or-start
+/// commits: the repeat's start check fails before its lock, waits on the root
+/// start lock of the first copy, and answers that copy instead of a final
+/// `WorkflowVersionNotRegistered`.
+#[tokio::test]
+async fn a_repeat_whose_workflow_is_unregistered_while_its_first_copy_commits_answers_that_copy() {
+    let h = fixture().await;
+    let call = app_call(&h, "in-flight-unregistered", 0);
+    let repeat =
+        repeat_beside_its_first_copy(&h, &call, KeyRowAtCommit::WorkflowUnregistered).await;
+    assert_first_copy_found(&h, &call, &repeat).await;
+    let other = app_call(&h, "after-unregister", 0);
+    let refused = repeat_signal_or_start(&h.pool, StatementLog::Off, None, None, &other).await;
+    assert!(
+        matches!(
+            refused,
+            Err(SignalOrStartError::Start(
+                StartWorkflowError::WorkflowVersionNotRegistered { .. }
+            ))
+        ),
+        "a call with no first copy still gets WorkflowVersionNotRegistered: {refused:?}"
+    );
     h.teardown().await;
 }
 

@@ -10,16 +10,19 @@ use crate::broker::core_rows::{
     checkout_batch, column, execute_in, first_row, query_in, query_on, roll_back, StatementLog,
 };
 use crate::broker::enqueue_task::{
-    apply_rerun_item_on_tx, ReplayedRunEnd, RerunLineage, SendItemOutcome, SendLimitDisposition,
-    SendMode, SendTaskError,
+    apply_rerun_item_on_tx, CallLock, ReplayedRunEnd, RerunLineage, SendItemOutcome,
+    SendLimitDisposition, SendMode, SendTaskError,
 };
 use crate::broker::error::BrokerError;
-use crate::broker::history_reads::{read_task_run_detail_in, read_task_run_input_in, TaskRunRead};
+use crate::broker::history_reads::{
+    read_task_run_detail_in, read_task_run_input_in, TaskReadError, TaskRunRead,
+};
+use crate::broker::outbox::HeldCallOrigin;
 use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
 use crate::broker::repeat::{
-    end_of_send, probe_operator_command_repeat, BinaryReader, EndOfRepeat,
-    OperatorCommandRepeatProbe, TextFormKind,
+    end_of_send, probe_operator_command_repeat, wait_and_probe_operator_command_repeat,
+    BinaryReader, EndOfRepeat, OperatorCommandLock, OperatorCommandRepeatProbe, TextFormKind,
 };
 use crate::broker::run_limits::RunLimitError;
 use crate::catalog::RunEndKind;
@@ -303,8 +306,10 @@ fn class_of_registered_task(rows: Vec<Row>, task_name: &str) -> Result<i16, Task
 /// and `horsies_attempt_queue` rows.
 ///
 /// A marked repeat first looks for the recorded command of its first copy. A
-/// first copy that still commits then is met by the write
-/// ([`after_ended_rerun`]): both answer `AlreadyApplied`.
+/// first copy that still commits holds the call lock of `command_id` until its
+/// commit ends: a refusal before the write, or at the write
+/// ([`after_ended_rerun`]), waits for that lock and looks again, so both
+/// answer `AlreadyApplied`.
 pub(crate) async fn rerun_task(
     pool: &CorePool,
     log: StatementLog,
@@ -314,17 +319,41 @@ pub(crate) async fn rerun_task(
     mode: SendMode,
 ) -> Result<TaskRerunAnswer, TaskRerunError> {
     validate_operator_reason(&request.operator_reason)?;
-    if let (SendMode::Repeat, Some(command_id)) = (mode, request.command_id) {
-        let recorded = recorded_rerun(pool, log, command_id, request.source_task_run_id).await?;
-        if let Some(answer) = recorded {
-            return Ok(answer);
+    let repeat_command_id = match (mode, request.command_id) {
+        (SendMode::Repeat, Some(command_id)) => {
+            if let Some(answer) =
+                recorded_rerun(pool, log, command_id, request.source_task_run_id).await?
+            {
+                return Ok(answer);
+            }
+            Some(command_id)
         }
-    }
+        (SendMode::Repeat, None) | (SendMode::Fresh, _) => None,
+    };
 
-    let source = read_rerun_source_on_pool(pool, log, request, config).await?;
-    let prepared = match prepare_task_rerun_from_source(request, source, config)? {
-        PrepareTaskRerunOutcome::Ready(prepared) => prepared,
-        PrepareTaskRerunOutcome::Refused(refusal) => return Ok(TaskRerunAnswer::Refused(refusal)),
+    let prepared = match prepare_rerun_on_pool(pool, log, request, config).await {
+        Ok(PrepareTaskRerunOutcome::Ready(prepared)) => prepared,
+        Ok(PrepareTaskRerunOutcome::Refused(refusal)) => {
+            return after_pre_commit_refusal(
+                pool,
+                log,
+                repeat_command_id,
+                request.source_task_run_id,
+                Ok(TaskRerunAnswer::Refused(refusal)),
+            )
+            .await;
+        }
+        Err(error) if is_final_pre_commit_error(&error) => {
+            return after_pre_commit_refusal(
+                pool,
+                log,
+                repeat_command_id,
+                request.source_task_run_id,
+                Err(error),
+            )
+            .await;
+        }
+        Err(error) => return Err(error),
     };
     match commit_rerun(pool, log, &prepared, mode).await {
         Ok(written) => {
@@ -335,6 +364,60 @@ pub(crate) async fn rerun_task(
         }
         Err(ended) => after_ended_rerun(pool, log, &prepared, mode, ended).await,
     }
+}
+
+async fn prepare_rerun_on_pool(
+    pool: &CorePool,
+    log: StatementLog,
+    request: &TaskRerunRequest,
+    config: &PrepareSendConfig<'_>,
+) -> Result<PrepareTaskRerunOutcome, TaskRerunError> {
+    let source = read_rerun_source_on_pool(pool, log, request, config).await?;
+    prepare_task_rerun_from_source(request, source, config)
+}
+
+/// Whether `error`, returned before `commit_rerun`, is a final refusal rather
+/// than a fault of the database: a repeat must wait for any open first copy
+/// before it answers with such a refusal. Pure.
+fn is_final_pre_commit_error(error: &TaskRerunError) -> bool {
+    match error {
+        TaskRerunError::Send(send) => end_of_send(send) != EndOfRepeat::SaysNothing,
+        TaskRerunError::Read(read) => match read {
+            TaskReadError::Broker(_) => false,
+            TaskReadError::Page(_)
+            | TaskReadError::InvalidTaskName { .. }
+            | TaskReadError::InvalidKey { .. }
+            | TaskReadError::Codec(_)
+            | TaskReadError::OutputChunk(_)
+            | TaskReadError::PublishedValue(_) => true,
+        },
+        TaskRerunError::Validation(_) => true,
+        TaskRerunError::InvalidOperatorReason { .. }
+        | TaskRerunError::InvalidCommandId { .. }
+        | TaskRerunError::Outbox(_)
+        | TaskRerunError::Broker(_)
+        | TaskRerunError::OutcomeUnknown { .. }
+        | TaskRerunError::CorruptCommandRecord { .. } => false,
+    }
+}
+
+/// When `repeat_command_id` is `Some`, waits for any open copy of that command
+/// and probes its operator command row before returning `refusal`.
+async fn after_pre_commit_refusal(
+    pool: &CorePool,
+    log: StatementLog,
+    repeat_command_id: Option<Uuid>,
+    source_task_run_id: Uuid,
+    refusal: Result<TaskRerunAnswer, TaskRerunError>,
+) -> Result<TaskRerunAnswer, TaskRerunError> {
+    if let Some(command_id) = repeat_command_id {
+        if let Some(answer) =
+            recorded_rerun_after_wait(pool, log, command_id, source_task_run_id).await?
+        {
+            return Ok(answer);
+        }
+    }
+    refusal
 }
 
 /// The answer of the recorded operator command `command_id` for a rerun of
@@ -353,6 +436,31 @@ async fn recorded_rerun(
     let probe = probe_operator_command_repeat(pool, log, command_id)
         .await
         .map_err(probe_failure)?;
+    decode_probe_result(probe, source_task_run_id)
+}
+
+/// Waits until no copy of `command_id` holds its call lock, then reads the
+/// recorded operator command for a rerun of `source_task_run_id`.
+async fn recorded_rerun_after_wait(
+    pool: &CorePool,
+    log: StatementLog,
+    command_id: Uuid,
+    source_task_run_id: Uuid,
+) -> Result<Option<TaskRerunAnswer>, TaskRerunError> {
+    if !is_client_uuid7(command_id) {
+        return Err(TaskRerunError::InvalidCommandId { command_id });
+    }
+    let probe =
+        wait_and_probe_operator_command_repeat(pool, log, command_id, OperatorCommandLock::Call)
+            .await
+            .map_err(probe_failure)?;
+    decode_probe_result(probe, source_task_run_id)
+}
+
+fn decode_probe_result(
+    probe: OperatorCommandRepeatProbe,
+    source_task_run_id: Uuid,
+) -> Result<Option<TaskRerunAnswer>, TaskRerunError> {
     match probe {
         OperatorCommandRepeatProbe::NotCommitted => Ok(None),
         OperatorCommandRepeatProbe::AlreadyApplied {
@@ -440,9 +548,9 @@ async fn write_rerun_in_tx(
         tx,
         log,
         &prepared.send,
-        prepared.lineage,
-        crate::broker::outbox::HeldCallOrigin::Caller,
+        HeldCallOrigin::Caller.rerun_send_lineage(prepared.lineage),
         mode,
+        CallLock::Asked(prepared.command_id),
         deadline,
     )
     .await
@@ -541,7 +649,9 @@ async fn after_ended_rerun(
     };
     if looks_for_a_copy {
         let source = prepared.lineage.rerun_of_task_run_id;
-        if let Some(answer) = recorded_rerun(pool, log, prepared.command_id, source).await? {
+        if let Some(answer) =
+            recorded_rerun_after_wait(pool, log, prepared.command_id, source).await?
+        {
             return Ok(answer);
         }
     }

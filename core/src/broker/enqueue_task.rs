@@ -1392,19 +1392,19 @@ pub(crate) async fn apply_rerun_item_on_tx(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     item: &PreparedTaskSend,
-    lineage: RerunLineage,
-    origin: crate::broker::outbox::HeldCallOrigin,
+    lineage: SendTaskLineage,
     mode: SendMode,
+    call_lock: CallLock,
     deadline: WorkDeadline,
 ) -> Result<AppliedSendBatch, SendTaskError> {
-    let lineages = [Some(origin.rerun_send_lineage(lineage))];
+    let lineages = [Some(lineage)];
     apply_send_items_with_lineage_on_tx(
         tx,
         log,
         std::slice::from_ref(item),
         Some(&lineages),
         mode,
-        CallLock::NotAsked,
+        call_lock,
         deadline,
     )
     .await

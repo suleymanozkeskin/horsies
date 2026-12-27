@@ -38,7 +38,7 @@ use crate::broker::workflow_start::{
 use crate::broker::workflow_waits::{ChangeToken, ChangeTokenRefused};
 use crate::catalog::InvalidCallCode;
 use crate::core::defaults::{
-    BATCH_ITEM_MAXIMUM, LOCK_NS_ROOT_START_ID, MAX_CLIENT_CLOCK_SKEW_SECS,
+    BATCH_ITEM_MAXIMUM, LOCK_NS_CALL, LOCK_NS_ROOT_START_ID, MAX_CLIENT_CLOCK_SKEW_SECS,
     TEXT_FORM_MAX_CHANGE_TOKEN, TEXT_FORM_MAX_CHILD_PROCESS_INCIDENT_ID,
     TEXT_FORM_MAX_DEFERRED_CALL, TEXT_FORM_MAX_FEED_POSITION, TEXT_FORM_MAX_OUTCOME_UNKNOWN,
     TEXT_FORM_MAX_PAGE_CURSOR, TEXT_FORM_MAX_QUARANTINE_ID, TEXT_FORM_MAX_TASK_RUN_ID,
@@ -1985,6 +1985,15 @@ static WAIT_FOR_OPEN_STARTS: TypedStatement = TypedStatement::new(
     &[ParameterType::Int4, ParameterType::UuidArray],
 );
 
+/// Waits until no transaction holds the call lock of `$2` ([`LOCK_NS_CALL`]):
+/// a direct task rerun holds that lock until its transaction ends. The lock
+/// ends with the statement.
+static WAIT_FOR_OPEN_CALL: TypedStatement = TypedStatement::new(
+    "repeat_wait_for_open_call",
+    "SELECT pg_advisory_xact_lock_shared($1::integer, hashtext($2::uuid::text))",
+    &[ParameterType::Int4, ParameterType::Uuid],
+);
+
 static PROBE_OPERATOR_COMMAND_REPEAT: TypedStatement = TypedStatement::new(
     "repeat_probe_operator_command",
     "SELECT \
@@ -2546,6 +2555,35 @@ async fn confirm_replication(
     Ok(())
 }
 
+/// Which lock an open first copy of an operator command holds until its commit
+/// ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OperatorCommandLock {
+    /// Direct task rerun: `(LOCK_NS_CALL, hashtext(command_id::text))`.
+    Call,
+    /// Direct workflow rerun: `(LOCK_NS_ROOT_START_ID, horsies_workflow_run_lock_key(command_id))`.
+    RootStart,
+}
+
+/// Waits on `conn` until no transaction holds the root start id lock of
+/// `workflow_run_id`. The shared lock ends with the statement, so the next
+/// statement on `conn` reads a snapshot after that transaction ended.
+pub(crate) async fn wait_for_open_start_on(
+    conn: &mut PooledConnection,
+    log: StatementLog,
+    workflow_run_id: Uuid,
+    deadline: WorkDeadline,
+) -> Result<(), BrokerError> {
+    let run_ids = vec![workflow_run_id];
+    let wait = WAIT_FOR_OPEN_STARTS
+        .bind()
+        .value(&LOCK_NS_ROOT_START_ID)
+        .value(&run_ids)
+        .finish();
+    let _waited = query_on(conn, log, &wait, deadline).await?;
+    Ok(())
+}
+
 /// Probes `horsies_operator_commands` and `horsies_sweep_marks (record_kind = 2)`
 /// for a repeated operator command.
 pub async fn probe_operator_command_repeat(
@@ -2559,8 +2597,50 @@ pub async fn probe_operator_command_repeat(
 
     let deadline = pool.caller_work_deadline();
     let mut conn = checkout_batch(pool, &PROBE_OPERATOR_COMMAND_REPEAT, deadline).await?;
+    probe_operator_command_repeat_on(&mut conn, log, command_id, deadline).await
+}
+
+/// Waits until no copy of `command_id` holds `lock`, then probes
+/// `horsies_operator_commands` and `horsies_sweep_marks (record_kind = 2)` in
+/// a fresh snapshot on the same connection.
+pub(crate) async fn wait_and_probe_operator_command_repeat(
+    pool: &CorePool,
+    log: StatementLog,
+    command_id: Uuid,
+    lock: OperatorCommandLock,
+) -> Result<OperatorCommandRepeatProbe, RunLimitError> {
+    if !is_client_uuid7(command_id) {
+        return Err(RunLimitError::InvalidCommandId { command_id });
+    }
+
+    let deadline = pool.caller_work_deadline();
+    let mut conn = checkout_batch(pool, &PROBE_OPERATOR_COMMAND_REPEAT, deadline).await?;
+    match lock {
+        OperatorCommandLock::Call => {
+            let wait = WAIT_FOR_OPEN_CALL
+                .bind()
+                .value(&LOCK_NS_CALL)
+                .value(&command_id)
+                .finish();
+            let _waited = query_on(&mut conn, log, &wait, deadline)
+                .await
+                .map_err(BrokerError::from)?;
+        }
+        OperatorCommandLock::RootStart => {
+            wait_for_open_start_on(&mut conn, log, command_id, deadline).await?;
+        }
+    }
+    probe_operator_command_repeat_on(&mut conn, log, command_id, deadline).await
+}
+
+async fn probe_operator_command_repeat_on(
+    conn: &mut PooledConnection,
+    log: StatementLog,
+    command_id: Uuid,
+    deadline: WorkDeadline,
+) -> Result<OperatorCommandRepeatProbe, RunLimitError> {
     let rows = query_on(
-        &mut conn,
+        conn,
         log,
         &PROBE_OPERATOR_COMMAND_REPEAT
             .bind()
@@ -2592,7 +2672,7 @@ pub async fn probe_operator_command_repeat(
                 .map_err(BrokerError::from)?;
 
         let _ = query_on(
-            &mut conn,
+            conn,
             log,
             &REPEAT_COMMIT_WAITS_FOR_REPLICATION.bind().finish(),
             deadline,
