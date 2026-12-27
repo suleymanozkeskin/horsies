@@ -84,7 +84,7 @@ pub fn receipt_call(order_id: String) -> TaskCall<String, (), horsies::NoError> 
 
 A key names one request of one task or workflow. It has 1 to 255 bytes and no NUL character (`TextHasNul`). The same key text of two definitions names two requests. A request is the input and the options of the call: the delay, the start bound or the deadline, the priority, the retention and the queue.
 
-While a keyed run is open, and for `keep` after it ends, the same request gives the existing run with `already_sent: true`. Another input or another option under the same key gives `KeyConflict`. Use ordered collections (`Vec`, `BTreeMap`, `BTreeSet`) in the input of a keyed call: a `HashMap` or a `HashSet` writes its entries in another order in each process, and that is another input. Give the delay, the start bound and the deadline as a `Duration`: an instant that the code computes from its clock is another request at each call. `Once::forever(key)` keeps the key with no end. A lost reply of a keyed send is repaired by the same call again; `app.repeat` does not take a keyed maybe: it does not compile.
+While a keyed run is open, and for `keep` after it ends, the same request gives the existing run: `AlreadySent`. Another input or another option under the same key gives `KeyConflict`. Use ordered collections (`Vec`, `BTreeMap`, `BTreeSet`) in the input of a keyed call: a `HashMap` or a `HashSet` writes its entries in another order in each process, and that is another input. Give the delay, the start bound and the deadline as a `Duration`: an instant that the code computes from its clock is another request at each call. `Once::forever(key)` keeps the key with no end. A lost reply of a keyed send is repaired by the same call again; `app.repeat` does not take a keyed maybe: it does not compile.
 
 ```rust
 use std::time::Duration;
@@ -94,7 +94,8 @@ use horsies::{Client, KeyedSendOutcome, Once};
 pub async fn send_once(app: &Client, order_id: &str) -> String {
     let key = Once::keep(format!("receipt-{order_id}"), Duration::from_secs(24 * 3_600));
     match app.send_keyed(SendReceipt::call(order_id.to_owned()), key).await {
-        KeyedSendOutcome::Sent(sent) => format!("{} already_sent={}", sent.run.id(), sent.already_sent),
+        KeyedSendOutcome::Sent(sent) => format!("sent: {}", sent.run.id()),
+        KeyedSendOutcome::AlreadySent(already) => format!("sent before: {}", already.run.id()),
         KeyedSendOutcome::KeyConflict(conflict) => format!("key names another request: {}", conflict.run.id()),
         KeyedSendOutcome::NotSent(reason) => format!("not sent: {}", reason.code()),
         KeyedSendOutcome::MaybeSent(maybe) => format!("call send_keyed again with the same call: {}", maybe.reason),
@@ -102,11 +103,11 @@ pub async fn send_once(app: &Client, order_id: &str) -> String {
 }
 ```
 
-A repeat that the library makes inside one call, after a lost reply, is the same call with the same run id, so it answers `Sent` with `already_sent: false`. A second `send_keyed` after a committed first call answers `Sent` with `already_sent: true`. `app.run_for_key(SendReceipt::definition(), "key-text")` reads the run that a key names.
+A repeat that the library makes inside one call, after a lost reply, is the same call with the same run id, so it answers `Sent`. A second `send_keyed` after a committed first call answers `AlreadySent`. `app.run_for_key(SendReceipt::definition(), "key-text")` reads the run that a key names.
 
 ## Batches
 
-`app.send_batch(calls)` writes 1 to 1,000 runs of one task in one transaction. `send_batch_keyed` takes `Vec<(TaskCall, Once)>`. The outcome is `BatchSent` with one `Sent` per item in input order, or one `NotSent` for the whole batch: a batch commits every item or none. These reasons name the item (`item`, from 0) that stopped the batch: `BatchItemRefused` with its `cause`, `BatchItemKeyConflict` with the run `existing` that the key names, or `BatchItemRunLimitFull` with the `limit`.
+`app.send_batch(calls)` writes 1 to 1,000 runs of one task in one transaction. `send_batch_keyed` takes `Vec<(TaskCall, Once)>`. The outcome is `BatchSent` with one `Sent` per item in input order (`send_batch_keyed`: `KeyedBatchSent` with one `Sent` or `AlreadySent` per item), or one `NotSent` for the whole batch: a batch commits every item or none. These reasons name the item (`item`, from 0) that stopped the batch: `BatchItemRefused` with its `cause`, `BatchItemKeyConflict` with the run `existing` that the key names, or `BatchItemRunLimitFull` with the `limit`.
 
 ```rust
 use horsies::{BatchSendOutcome, Client};
@@ -155,7 +156,7 @@ pub async fn repair_stored(app: &Client, stored: &str) -> Result<String, String>
 
 While the database does not answer, `app.repeat` gives `MaybeSent` again: the first call may still have written the run. Call `app.repeat` again later.
 
-`maybe.to_text()` stores the maybe. It holds the request input: store it as private data. `SendReceipt::parse_lost_send(text)` reads it back, typed for `app.repeat`.
+`maybe.to_text()` stores the maybe. It holds the request input: store it as private data. `SendReceipt::parse_lost_send(text)` reads it back, typed for `app.repeat`. A keyed call is repaired by the same call again: the parse call refuses its text with `TextOfAnotherKind`.
 
 The library does not resend a send on its own after a `MaybeSent`. A retry policy of the task applies to attempts of the task body, not to the send.
 

@@ -116,7 +116,7 @@ impl DurableFunction for Checkout {
 ## Start Each Checkout Once
 
 A workflow start can carry an idempotency key with `Client::start_keyed(call, Once::keep(key, keep))`. While the run
-is open, and for `keep` after it ends, the same start with the key gives the existing run with `already_started: true`;
+is open, and for `keep` after it ends, the same start with the key gives the existing run (`AlreadyStarted`);
 another start with the same key gives `KeyConflict`. A lost reply of a keyed start is repaired by the same call again.
 
 ```rust
@@ -128,6 +128,7 @@ pub async fn start_checkout(app: &Client, order: Order) -> String {
     let key = Once::keep(format!("checkout-{}", order.order_id), Duration::from_secs(86_400));
     match app.start_keyed(Checkout::call(order), key).await {
         KeyedStartOutcome::Started(started) => started.run.id().to_string(),
+        KeyedStartOutcome::AlreadyStarted(already) => already.run.id().to_string(),
         KeyedStartOutcome::KeyConflict(conflict) => format!("key names another start: {}", conflict.run.id()),
         KeyedStartOutcome::NotStarted(reason) => format!("not started: {}", reason.code()),
         KeyedStartOutcome::MaybeStarted(maybe) => format!("call start_keyed again with the same call: {}", maybe.reason),

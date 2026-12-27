@@ -174,6 +174,7 @@ export async function chargeOneOff(charge: ChargeInput): Promise<Reply> {
   const sent = await app.sendKeyed(chargeCard, charge, { key, startBy });
   switch (sent.kind) {
     case "SENT":
+    case "ALREADY_SENT":
       return chargeResult(sent.run);
     case "KEY_CONFLICT":
       return {

@@ -173,9 +173,7 @@ async fn a_blocking_driver_with_a_runtime_of_its_own_carries_the_calls_of_a_tran
                 other => panic!("the written send ran: {other:?}"),
             }
             match runtime.app().held_answer(&held.call).await {
-                Ok(HeldAnswer::Resolved(KeyedSendOutcome::Sent(sent))) => {
-                    assert!(!sent.already_sent);
-                }
+                Ok(HeldAnswer::Resolved(KeyedSendOutcome::Sent(_))) => {}
                 other => panic!("the held send was applied: {other:?}"),
             }
             Ok(())

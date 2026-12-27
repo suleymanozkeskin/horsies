@@ -294,7 +294,7 @@ class _FakeReason:
 def test_every_label_of_a_send_outcome_is_a_member_of_the_catalog_set() -> None:
     run: TaskRunRef[Any, Any, Any] = TaskRunRef(TaskRunId(uuid.uuid4()), task_name='charge')
     labels = {
-        _result_label(Sent(run=run, already_sent=False)),
+        _result_label(Sent(run=run)),
         _result_label(NotSent(reason=cast('Any', InvalidCall(code=InvalidCallCode.TEXT_NOT_UTF8, field='key', subject=_SUBJECT, detail='x')))),  # SAFETY: the reason is typed `Any` so that one `NotSent` takes the reason classes of any call, or a class that is no reason; `_result_label` reads the class of the reason
         _result_label(NotSent(reason=cast('Any', BatchItemKeyConflict(item=0, existing=TaskRunId(uuid.uuid4()), subject=_SUBJECT, detail='x')))),  # SAFETY: the reason is typed `Any` so that one `NotSent` takes the reason classes of any call, or a class that is no reason; `_result_label` reads the class of the reason
     }

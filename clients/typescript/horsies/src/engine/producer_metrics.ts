@@ -153,7 +153,7 @@ type NotWrittenReason =
   | AttemptLostClaim;
 
 type RecordedWriteOutcome =
-  | { readonly kind: "SENT" | "STARTED" | "BATCH_SENT" | "BATCH_STARTED" | "KEY_CONFLICT" | "MAYBE_SENT" | "MAYBE_STARTED" | "MAYBE_BATCH_SENT" | "MAYBE_BATCH_STARTED" }
+  | { readonly kind: "SENT" | "ALREADY_SENT" | "STARTED" | "ALREADY_STARTED" | "BATCH_SENT" | "KEYED_BATCH_SENT" | "BATCH_STARTED" | "KEYED_BATCH_STARTED" | "KEY_CONFLICT" | "MAYBE_SENT" | "MAYBE_STARTED" | "MAYBE_BATCH_SENT" | "MAYBE_BATCH_STARTED" }
   | { readonly kind: "NOT_SENT" | "NOT_STARTED"; readonly reason: { readonly kind: NotWrittenReason["kind"] } };
 
 /** The send or start outcome as data: its kind is read without marking it as looked at, so the metric of a call never
@@ -173,9 +173,13 @@ function recordedWriteOutcomeOf(outcome: object): RecordedWriteOutcome {
 function resultLabel(outcome: RecordedWriteOutcome): CallResultValue {
   switch (outcome.kind) {
     case "SENT":
+    case "ALREADY_SENT":
     case "STARTED":
+    case "ALREADY_STARTED":
     case "BATCH_SENT":
+    case "KEYED_BATCH_SENT":
     case "BATCH_STARTED":
+    case "KEYED_BATCH_STARTED":
       return SEND_OK_RESULT;
     case "KEY_CONFLICT":
       return "KEY_CONFLICT";

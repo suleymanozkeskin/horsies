@@ -656,7 +656,6 @@ mod tests {
                     crate::SendOutcome::Sent(sent) => sent,
                     other => panic!("the send commits: {other:?}"),
                 };
-                assert!(!sent.already_sent);
                 let items = rt.run_until_idle(100).await.expect("the engine goes idle");
                 Ok(items)
             },

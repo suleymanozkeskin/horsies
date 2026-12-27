@@ -481,7 +481,7 @@ async fn ret_01_short_classes_drop_keyed_replay_pinned_projects_and_a_forever_cl
             })
             .await;
             let keyed_task_run = match keyed_task_sent {
-                KeyedSendOutcome::Sent(sent) if !sent.already_sent => sent.run,
+                KeyedSendOutcome::Sent(sent) => sent.run,
                 other => panic!("send keyed task: {other:?}"),
             };
             assert_eq!(
@@ -795,12 +795,9 @@ async fn ret_01_short_classes_drop_keyed_replay_pinned_projects_and_a_forever_cl
             })
             .await;
             match replay {
-                KeyedStartOutcome::Started(started) => {
+                KeyedStartOutcome::AlreadyStarted(already) => {
                     // guarantee: S9
-                    assert!(
-                        started.already_started && started.run == keyed_run,
-                        "{started:?}"
-                    );
+                    assert_eq!(already.run, keyed_run);
                 }
                 other => panic!("replay keyed flow: {other:?}"),
             }
@@ -816,7 +813,7 @@ async fn ret_01_short_classes_drop_keyed_replay_pinned_projects_and_a_forever_cl
             assert!(
                 matches!(
                     &task_replay,
-                    KeyedSendOutcome::Sent(sent) if sent.already_sent && sent.run == keyed_task_run
+                    KeyedSendOutcome::AlreadySent(already) if already.run == keyed_task_run
                 ),
                 "the keyed task send did not replay: {task_replay:?}"
             );

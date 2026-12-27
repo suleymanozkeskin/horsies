@@ -298,9 +298,9 @@ export async function startCampaignBatch(
 
   const res = await startKeyedBatchUntilKnown(app, requests);
   switch (res.kind) {
-    case "BATCH_STARTED": {
+    case "KEYED_BATCH_STARTED": {
       const runIds = res.answers.map((a) => a.run.id.toText());
-      const replayedCount = res.answers.filter((a) => a.alreadyStarted).length;
+      const replayedCount = res.answers.filter((a) => a.kind === "ALREADY_STARTED").length;
       return { kind: "STARTED", runIds, replayedCount };
     }
     case "NOT_STARTED":

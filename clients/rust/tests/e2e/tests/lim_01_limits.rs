@@ -574,9 +574,8 @@ async fn key_before_limit() {
     };
     let _holder_starts = mix::wait_body_starts(&url, "vendor", "holder-key", 1).await;
     match app.send_keyed(call("holder-key", true), key()).await {
-        KeyedSendOutcome::Sent(replay) => {
+        KeyedSendOutcome::AlreadySent(replay) => {
             // guarantee: R03p
-            assert!(replay.already_sent, "{replay:?}");
             assert_eq!(replay.run.id(), first.run.id());
         }
         other => panic!("the replay at a full limit: {other:?}"),

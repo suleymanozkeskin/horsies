@@ -508,11 +508,17 @@ source = "a write that can end in a Maybe gives one flat outcome enum"
 enum = "BatchSendOutcome"
 calls = [
   "app.send_batch",
-  "app.send_batch_keyed",
   "app.repeat.send_batch",
   "no_wait_app.send_batch",
-  "no_wait_app.send_batch_keyed",
   "no_wait_app.repeat.send_batch",
+]
+source = "a write that can end in a Maybe gives one flat outcome enum; one enum for the unkeyed and the keyed batch (`N` and `M` differ)"
+
+[[outcome_enum]]
+enum = "KeyedBatchSendOutcome"
+calls = [
+  "app.send_batch_keyed",
+  "no_wait_app.send_batch_keyed",
 ]
 source = "a write that can end in a Maybe gives one flat outcome enum; one enum for the unkeyed and the keyed batch (`N` and `M` differ)"
 
@@ -530,11 +536,17 @@ source = "a write that can end in a Maybe gives one flat outcome enum"
 enum = "BatchStartOutcome"
 calls = [
   "app.start_batch",
-  "app.start_batch_keyed",
   "app.repeat.start_batch",
   "no_wait_app.start_batch",
-  "no_wait_app.start_batch_keyed",
   "no_wait_app.repeat.start_batch",
+]
+source = "a write that can end in a Maybe gives one flat outcome enum"
+
+[[outcome_enum]]
+enum = "KeyedBatchStartOutcome"
+calls = [
+  "app.start_batch_keyed",
+  "no_wait_app.start_batch_keyed",
 ]
 source = "a write that can end in a Maybe gives one flat outcome enum"
 

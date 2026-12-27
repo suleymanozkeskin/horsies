@@ -127,7 +127,6 @@ async fn test_declared_errors_panics_and_reruns() {
         .rerun(&err_run.run, "layer1 rerun")
         .await
         .must("rerun failed task");
-    assert!(!rerun.already_rerun);
     assert_ne!(rerun.run.id().to_string(), err_run.run.id().to_string());
     assert!(matches!(
         failed(&suite.app, &rerun.run, RESULT_WAIT).await,
@@ -295,8 +294,7 @@ async fn test_idempotency_keys_batches_delays_cancel_and_task_sends() {
         )
         .await
         .must("first keyed send");
-    assert!(!first.already_sent);
-    let dup = suite
+    let duplicate = suite
         .app
         .send_keyed(
             Idempotent::call(TokenInput {
@@ -304,9 +302,10 @@ async fn test_idempotency_keys_batches_delays_cancel_and_task_sends() {
             }),
             key.clone(),
         )
-        .await
-        .must("duplicate keyed send replays");
-    assert!(dup.already_sent);
+        .await;
+    let horsies::KeyedSendOutcome::AlreadySent(dup) = duplicate else {
+        panic!("the duplicate keyed send names the first run, got {duplicate:?}");
+    };
     assert_eq!(first.run.id().to_string(), dup.run.id().to_string());
     assert_eq!(
         succeeded(&suite.app, &first.run, RESULT_WAIT).await,

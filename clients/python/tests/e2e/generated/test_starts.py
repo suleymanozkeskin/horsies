@@ -3,7 +3,7 @@
 each mode. Each expected value is derived by hand from the rule it cites.
 
 Rules: a run that `ctx.start` started is a root of its own tree: its parent's end does not reach it (durable-reach-design.md,
-calls of a durable body). `Started.already_started` is true when the key named a run of an earlier, equal start; `KeyConflict` is
+calls of a durable body). `AlreadyStarted` says that the key named a run of an earlier, equal start; `KeyConflict` is
 the answer when the key names a run made from another request (`_outcomes.py`).
 """
 

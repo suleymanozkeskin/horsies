@@ -3,7 +3,7 @@
 checks, and cases on the test runtime in each mode. Each expected value is derived by hand from the rule it cites.
 
 Rules: a task run that a body sends is not a step: the sender's return and end do not stop it (durable-reach-design.md, calls
-of a durable body: `ctx.send`). `Sent.already_sent` is true when the key named a run of an earlier, equal send;
+of a durable body: `ctx.send`). `AlreadySent` says that the key named a run of an earlier, equal send;
 `KeyConflict` is the answer when the key names a run made from another request (`_outcomes.py`). A run limit of one place:
 REFUSE answers `RunLimitFull` with no run; WAIT queues the run in arrival order; a retry keeps the place (run limits).
 """
@@ -74,7 +74,7 @@ def test_g80_the_end_of_the_sender_does_not_stop_a_sent_run() -> None:
 
 
 def test_g81_the_same_key_with_the_same_work_answers_replayed_and_makes_no_second_run() -> None:
-    """`already_sent`: the key names a run of an earlier, equal send."""
+    """`AlreadySent`: the key names a run of an earlier, equal send."""
     send = Send(work('r.s0'), KEY)
     found = result(case_of(durable('r', send, send)))
     assert answers(found) == ['sent', 'replayed']

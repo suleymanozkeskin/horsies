@@ -4,9 +4,10 @@
 use std::time::Duration;
 
 use horsies::{
-    BatchSendOutcome, CancelScope, CommandOutcome, DefinitionRef, KeyedRun, KeyedSendOutcome, Once,
-    PageRequest, QueueStateCode, RunEndKind, RunFilter, RunForKeyAnswer, RunSummary, SendOutcome,
-    SendReason, Task, TaskRunState, TestRuntime, TestSettings, WaitAnswer, WaitError,
+    BatchSendOutcome, CancelScope, CommandOutcome, DefinitionRef, KeyedBatchItemSent,
+    KeyedBatchSendOutcome, KeyedRun, KeyedSendOutcome, Once, PageRequest, QueueStateCode,
+    RunEndKind, RunFilter, RunForKeyAnswer, RunSummary, SendOutcome, SendReason, Task,
+    TaskRunState, TestRuntime, TestSettings, WaitAnswer, WaitError,
 };
 use horsies_program_test_support::database::ScratchDatabase;
 use standard_programs::quick_start::domain::WelcomeEmailInput;
@@ -60,15 +61,18 @@ async fn a_batch_of_sends_stores_every_item_in_order_and_each_run_ends_with_its_
                 )])
                 .await
             {
-                BatchSendOutcome::BatchSent(sent) => sent,
+                KeyedBatchSendOutcome::KeyedBatchSent(sent) => sent,
                 other => return Err(format!("the keyed batch: {other:?}").into()),
             };
-            assert_eq!((unkeyed.answers.len(), keyed.answers.len()), (2, 1));
+            assert_eq!(unkeyed.answers.len(), 2);
+            let [KeyedBatchItemSent::Sent(grace)] = keyed.answers.as_slice() else {
+                return Err(format!("one new run of the keyed batch: {keyed:?}").into());
+            };
             rt.run_until_idle(200).await?;
             let runs = [
                 (&unkeyed.answers[0].run, "ada"),
                 (&unkeyed.answers[1].run, "edsger"),
-                (&keyed.answers[0].run, "grace"),
+                (&grace.run, "grace"),
             ];
             for (run, name) in runs {
                 let WaitAnswer::Completed(receipt) = rt.app().wait(run, WAIT).await? else {

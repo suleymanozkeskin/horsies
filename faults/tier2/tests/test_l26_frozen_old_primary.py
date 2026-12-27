@@ -771,7 +771,7 @@ async def test_l26_frozen_old_primary_failover(tier2_env: Tier2FaultEnv) -> None
                 pre_keyed_send_preserved = (
                     p_keyed is not None
                     and p_keyed.task_row.status == 'COMPLETED'
-                    and isinstance(replay_keyed, horsies.Sent)
+                    and isinstance(replay_keyed, horsies.AlreadySent)
                     and db_uuid_of(replay_keyed.run) == str(pre_keyed_handle.task_id)
                 )
                 tier2_env.register_keyed_send(pre_keyed_key, [str(pre_keyed_handle.task_id)])

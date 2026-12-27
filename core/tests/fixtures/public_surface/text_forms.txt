@@ -1,5 +1,7 @@
+enum LostCallKey
 enum LostCallRuns
 enum LostCallSubtag
+fn key_of_text
 fn runs_of_text
 fn subtag_of_text
 mod convert

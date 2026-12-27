@@ -146,7 +146,7 @@ async def test_txn_03_a_keyed_task_rerun_goes_through_the_outbox_relay(scenario:
             # The held keyed send: the relay makes the run with the id that the held call named; the run refuses.
             held_send = await _commit_send(app, prog, app_db_url)
             sent = await _answer_of(app, held_send.call, wanted=horsies.Sent, what='the relay applied the keyed send')
-            assert not sent.already_sent and sent.run.id == held_send.run.id, sent
+            assert sent.run.id == held_send.run.id, sent
             source = sent.run
             source_end = await wait_end(app, source)
             assert isinstance(source_end, PayoutRefused) and source_end.ref == REF, source_end
@@ -155,7 +155,7 @@ async def test_txn_03_a_keyed_task_rerun_goes_through_the_outbox_relay(scenario:
             # The held keyed rerun: the relay resolves the source task and the key, and makes one new run.
             held_rerun = await _commit_rerun(app, source, app_db_url)
             rerun = await _answer_of(app, held_rerun.call, wanted=horsies.Rerun, what='the relay applied the keyed rerun')
-            assert not rerun.already_rerun and rerun.run.id == held_rerun.run.id, rerun
+            assert rerun.run.id == held_rerun.run.id, rerun
             rerun_end = await wait_end(app, rerun.run)
             assert rerun_end == horsies.Completed(Paid(ref=REF)), rerun_end
             await inv.check_origin(app, rerun.run, horsies.RerunOf(source=source.id))
@@ -167,8 +167,8 @@ async def test_txn_03_a_keyed_task_rerun_goes_through_the_outbox_relay(scenario:
             # The same rerun key in a second application transaction names the first rerun and makes no run.
             held_again = await _commit_rerun(app, source, app_db_url)
             assert held_again.run.id != held_rerun.run.id, 'a second held call names a run id of its own'
-            again = await _answer_of(app, held_again.call, wanted=horsies.Rerun, what='the relay applied the repeated rerun')
-            assert again.already_rerun and again.run.id == rerun.run.id, again
+            again = await _answer_of(app, held_again.call, wanted=horsies.AlreadyRerun, what='the relay applied the repeated rerun')
+            assert again.run.id == rerun.run.id, again
             await wait_until(lambda: _outbox_empty(app_db_url), bound=STEP_BOUND, what='the relay emptied the outbox')
 
             listed = await app.ops.list_runs(horsies.RunFilter.reruns_of(source), page_size=inv.PAGE_SIZE)

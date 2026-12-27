@@ -1,6 +1,7 @@
 from datetime import timedelta
 
 from horsies import (
+    AlreadyStarted,
     AsyncHorsies,
     Err,
     KeyConflict,
@@ -44,8 +45,10 @@ async def submit_expense(app: AsyncHorsies, sub: ExpenseSubmission) -> SubmitRes
     key = Once(f"expense:{sub.expense_id}", keep=timedelta(days=30))
     for _ in range(MAX_CALLS):
         match await app.start_keyed(expense_approval, sub, key=key):
-            case Started(run=ref, already_started=already_started):
-                return SubmitAccepted(run_id=ref.id.to_text(), replayed=already_started)
+            case Started(run=ref):
+                return SubmitAccepted(run_id=ref.id.to_text(), replayed=False)
+            case AlreadyStarted(run=ref):
+                return SubmitAccepted(run_id=ref.id.to_text(), replayed=True)
             case KeyConflict(run=existing):
                 return SubmitAccepted(run_id=existing.id.to_text(), replayed=True)
             case NotStarted(reason):

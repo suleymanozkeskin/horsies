@@ -272,7 +272,7 @@ def program() -> Program:
                 raise AssertionError(f'first keyed send answered {other!r}')
         second = await ctx.send_keyed(surface_echo, Label(label=f'{value.label}:a'), key=key)
         match second:
-            case horsies.Sent(run=second_run):
+            case horsies.AlreadySent(run=second_run):
                 pass
             case other:
                 raise AssertionError(f'replayed keyed send answered {other!r}')

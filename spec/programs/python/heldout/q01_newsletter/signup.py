@@ -1,6 +1,7 @@
 from datetime import timedelta
 
 from horsies import (
+    AlreadySent,
     AsyncHorsies,
     Database,
     Err,
@@ -70,8 +71,10 @@ async def signup_subscriber(
     key = Once(f"welcome:{email}", keep=timedelta(days=30))
     for _ in range(MAX_SEND_CALLS):
         match await app.send_keyed(send_welcome_email, payload, key=key):
-            case Sent(run=ref, already_sent=already_sent):
-                return SignupQueued(run_id=ref.id.to_text(), already_signed_up=already_sent)
+            case Sent(run=ref):
+                return SignupQueued(run_id=ref.id.to_text(), already_signed_up=False)
+            case AlreadySent(run=ref):
+                return SignupQueued(run_id=ref.id.to_text(), already_signed_up=True)
             case KeyConflict(run=existing):
                 return SignupQueued(run_id=existing.id.to_text(), already_signed_up=True)
             case NotSent(reason):

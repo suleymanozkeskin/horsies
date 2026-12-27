@@ -182,7 +182,7 @@ def program(mode: Mode) -> Program:
                     )))
                 case Awaited.PUBLISHED_VALUE:
                     match ctx.send(courier, CourierIn(desk=value.awaited.value)):
-                        case horsies.Sent(sent, _):
+                        case horsies.Sent(sent):
                             pass
                         case refused:
                             raise AssertionError(f'send refused: {refused}')
@@ -211,7 +211,7 @@ def program(mode: Mode) -> Program:
                     )))
                 case Awaited.PUBLISHED_VALUE:
                     match await ctx.send(courier, CourierIn(desk=value.awaited.value)):
-                        case horsies.Sent(sent, _):
+                        case horsies.Sent(sent):
                             pass
                         case refused:
                             raise AssertionError(f'send refused: {refused}')

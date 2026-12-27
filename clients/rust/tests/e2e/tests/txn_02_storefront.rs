@@ -290,7 +290,6 @@ async fn scenario_after_install(
             other => panic!("{what}: {other:?}"),
         };
         // guarantee: O16p
-        assert!(!started.already_started, "{what}: {started:?}");
         assert_eq!(
             started.run.id(),
             held.started.run.id(),
@@ -327,7 +326,6 @@ async fn scenario_after_install(
             HeldAnswer::Resolved(StartOutcome::Started(started)) => started,
             other => panic!("{what}: {other:?}"),
         };
-        assert!(!started.already_started, "{what}: {started:?}");
         assert_eq!(
             started.run.id(),
             cart.started.run.id(),
@@ -346,7 +344,6 @@ async fn scenario_after_install(
             HeldAnswer::Resolved(SendOutcome::Sent(sent)) => sent,
             other => panic!("{what}: {other:?}"),
         };
-        assert!(!sent.already_sent, "{what}: {sent:?}");
         assert_eq!(sent.run.id(), cart.sent.run.id(), "{what}: {sent:?}");
 
         let what = format!("{cart_id}: cart session signal_or_start applied");

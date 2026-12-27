@@ -63,6 +63,9 @@ from horsies.core.wire_sends import (
     rerun_replayed,
     send_replayed,
     start_replayed,
+    unkeyed_rerun,
+    unkeyed_sent,
+    unkeyed_started,
 )
 
 if TYPE_CHECKING:
@@ -92,12 +95,16 @@ def _lost_reply(call: CallName) -> LostReply[Any]:
 
 
 def _read_text(text: str) -> tuple[_core.LostCallName, _LostRuns] | InvalidCall[ParseInvalid]:
-    """The call that a lost-call text names and the runs of that call, or the refusal of the text."""
+    """The call that a lost-call text names and the runs of that call, or the refusal of the text. The text of a call
+    with a key is refused: `app.repeat` takes a call with no key."""
     try:
         subtag = _core.lost_call_subtag(text)
+        key = _core.lost_call_key(text)
         runs = _core.lost_call_runs(text)
     except ValueError as err:
         return stored_text_refusal(err)
+    if key == 'KEYED':
+        return _another_kind(f'the text is of a {subtag} call with a key: the same call again repairs it')
     return subtag, runs
 
 
@@ -147,7 +154,7 @@ def encoded_send_decoder(task_name: str) -> Callable[[object], Sent[AnyTaskRunRe
         if not isinstance(raw, wo.RepeatAnsRepairedSendTask):
             raise repaired_of_other_call('send', raw)
         item = raw.answer.item
-        return Sent(_task_ref(item.run, task_name), send_replayed(item))
+        return unkeyed_sent(_task_ref(item.run, task_name), replayed=send_replayed(item))
 
     return decode
 
@@ -157,7 +164,9 @@ def encoded_send_batch_decoder(task_name: str) -> Callable[[object], BatchSent[A
     def decode(raw: object) -> BatchSent[AnyTaskRunRef]:
         if not isinstance(raw, wo.RepeatAnsRepairedSendTaskBatch):
             raise repaired_of_other_call('send_batch', raw)
-        return BatchSent(tuple(Sent(_task_ref(item.run, task_name), send_replayed(item)) for item in raw.answer.items))
+        return BatchSent(
+            tuple(unkeyed_sent(_task_ref(item.run, task_name), replayed=send_replayed(item)) for item in raw.answer.items)
+        )
 
     return decode
 
@@ -167,7 +176,7 @@ def encoded_task_rerun_decoder(task_name: str) -> Callable[[object], Rerun[AnyTa
     def decode(raw: object) -> Rerun[AnyTaskRunRef]:
         if not isinstance(raw, wo.RepeatAnsRepairedRerunTaskRun):
             raise repaired_of_other_call('rerun of a task run', raw)
-        return Rerun(_task_ref(raw.answer.run, task_name), rerun_replayed(raw.answer))
+        return unkeyed_rerun(_task_ref(raw.answer.run, task_name), replayed=rerun_replayed(raw.answer))
 
     return decode
 
@@ -178,7 +187,7 @@ def encoded_start_decoder(runs: _core.LostWorkflowRuns) -> Callable[[object], St
         if not isinstance(raw, wo.RepeatAnsRepairedStartWorkflow):
             raise repaired_of_other_call('start', raw)
         item = raw.answer.answer.item
-        return Started(_workflow_ref(item.run, runs), start_replayed(item))
+        return unkeyed_started(_workflow_ref(item.run, runs), replayed=start_replayed(item))
 
     return decode
 
@@ -189,7 +198,10 @@ def encoded_start_batch_decoder(runs: _core.LostWorkflowRuns) -> Callable[[objec
         if not isinstance(raw, wo.RepeatAnsRepairedStartWorkflowBatch):
             raise repaired_of_other_call('start_batch', raw)
         return BatchStarted(
-            tuple(Started(_workflow_ref(item.run, runs), start_replayed(item)) for item in raw.answer.answer.items)
+            tuple(
+                unkeyed_started(_workflow_ref(item.run, runs), replayed=start_replayed(item))
+                for item in raw.answer.answer.items
+            )
         )
 
     return decode
@@ -200,7 +212,9 @@ def encoded_workflow_rerun_decoder(runs: _core.LostWorkflowRuns) -> Callable[[ob
     def decode(raw: object) -> Rerun[AnyWorkflowRunRef]:
         if not isinstance(raw, wo.RepeatAnsRepairedRerunWorkflowRun):
             raise repaired_of_other_call('rerun of a workflow run', raw)
-        return Rerun(_workflow_ref(raw.answer.answer.run, runs), rerun_replayed(raw.answer.answer))
+        return unkeyed_rerun(
+            _workflow_ref(raw.answer.answer.run, runs), replayed=rerun_replayed(raw.answer.answer)
+        )
 
     return decode
 

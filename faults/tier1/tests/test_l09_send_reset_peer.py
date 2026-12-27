@@ -272,13 +272,13 @@ async def test_l09_send_reset_peer(fault_env: FaultEnv) -> None:
             {'label': label_9a},
             key=once_9a,
         )
-        assert isinstance(res_9a_2, horsies.Sent), f'9A repeat keyed send failed: {res_9a_2!r}'
+        assert isinstance(res_9a_2, (horsies.Sent, horsies.AlreadySent)), f'9A repeat keyed send failed: {res_9a_2!r}'
         res_9a_3 = await l9_app.send_keyed(
             instance.fault_l9_echo_9a,
             {'label': label_9a},
             key=once_9a,
         )
-        assert isinstance(res_9a_3, horsies.Sent), f'9A third keyed send failed: {res_9a_3!r}'
+        assert isinstance(res_9a_3, horsies.AlreadySent), f'9A third keyed send failed: {res_9a_3!r}'
         id_9a_2 = db_uuid_of(res_9a_2.run)
         id_9a_3 = db_uuid_of(res_9a_3.run)
         same_id_9a = id_9a_2 == id_9a_3
@@ -298,7 +298,7 @@ async def test_l09_send_reset_peer(fault_env: FaultEnv) -> None:
                 {'label': label_9a},
                 key=once_9a,
             )
-            assert isinstance(replayed, horsies.Sent), (
+            assert isinstance(replayed, horsies.AlreadySent), (
                 f'INV-6 replay probe failed for {key_9a}: {replayed!r}'
             )
             return db_uuid_of(replayed.run)

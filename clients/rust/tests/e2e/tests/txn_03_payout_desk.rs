@@ -150,7 +150,6 @@ async fn scenario_after_install(
         other => panic!("{what}: {other:?}"),
     };
     // guarantee: O16p
-    assert!(!sent.already_sent, "{what}: {sent:?}");
     // guarantee: O17p
     assert_eq!(sent.run.id(), held_send.run.id(), "{what}: {sent:?}");
     let source = sent.run;
@@ -178,7 +177,6 @@ async fn scenario_after_install(
         other => panic!("{what}: {other:?}"),
     };
     // guarantee: S4
-    assert!(!rerun.already_rerun, "{what}: {rerun:?}");
     assert_eq!(rerun.run.id(), held_rerun.run.id(), "{what}: {rerun:?}");
     let paid = Paid {
         reference: REFERENCE.to_owned(),
@@ -207,15 +205,19 @@ async fn scenario_after_install(
     let again = match answer_of(
         app,
         &held_again.call,
-        |answer| matches!(answer, HeldAnswer::Resolved(KeyedRerunOutcome::Rerun(_))),
+        |answer| {
+            matches!(
+                answer,
+                HeldAnswer::Resolved(KeyedRerunOutcome::AlreadyRerun(_))
+            )
+        },
         what,
     )
     .await
     {
-        HeldAnswer::Resolved(KeyedRerunOutcome::Rerun(again)) => again,
+        HeldAnswer::Resolved(KeyedRerunOutcome::AlreadyRerun(again)) => again,
         other => panic!("{what}: {other:?}"),
     };
-    assert!(again.already_rerun, "{what}: {again:?}");
     assert_eq!(again.run.id(), rerun.run.id(), "{what}: {again:?}");
     let outbox_empty = async || (outbox_count(app_url).await == 0).then_some(());
     wait_until(outbox_empty, STEP_BOUND, "the relay emptied the outbox").await;

@@ -68,11 +68,11 @@ async fn send_call_async(
         match ctx.send_keyed(call, once_of(key)).await {
             Ok(KeyedSent::Sent(sent)) => {
                 log_send(sender, work, &sent.run.id().to_string());
-                if sent.already_sent {
-                    "replayed".to_owned()
-                } else {
-                    "sent".to_owned()
-                }
+                "sent".to_owned()
+            }
+            Ok(KeyedSent::AlreadySent(already)) => {
+                log_send(sender, work, &already.run.id().to_string());
+                "replayed".to_owned()
             }
             Ok(KeyedSent::KeyConflict(_)) => "key_conflict".to_owned(),
             Err(horsies::RecordedKeyedNewRunReason::RunLimitFull(_)) => "run_limit_full".to_owned(),
@@ -82,11 +82,7 @@ async fn send_call_async(
         match ctx.send(call).await {
             Ok(sent) => {
                 log_send(sender, work, &sent.run.id().to_string());
-                if sent.already_sent {
-                    "replayed".to_owned()
-                } else {
-                    "sent".to_owned()
-                }
+                "sent".to_owned()
             }
             Err(horsies::RecordedNewRunReason::RunLimitFull(_)) => "run_limit_full".to_owned(),
             Err(other) => format!("unmodelled {other:?}"),
@@ -103,23 +99,20 @@ async fn start_call_word_async<S: horsies::StartCall>(
 ) -> String {
     let started = match key {
         Some(key) => match ctx.start_keyed(call, key).await {
-            Ok(horsies::KeyedStarted::Started(started)) => Ok(started),
+            Ok(horsies::KeyedStarted::Started(_)) => Ok("started"),
+            Ok(horsies::KeyedStarted::AlreadyStarted(_)) => Ok("replayed"),
             Ok(horsies::KeyedStarted::KeyConflict(_)) => Err("key_conflict"),
             Err(_) => Err("unmodelled"),
         },
         None => match ctx.start(call).await {
-            Ok(started) => Ok(started),
+            Ok(_) => Ok("started"),
             Err(_) => Err("unmodelled"),
         },
     };
     match started {
-        Ok(started) => {
+        Ok(word) => {
             log_start(sender, child_path);
-            if started.already_started {
-                "replayed".to_owned()
-            } else {
-                "started".to_owned()
-            }
+            word.to_owned()
         }
         Err(word) => word.to_owned(),
     }

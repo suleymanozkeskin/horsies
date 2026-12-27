@@ -212,7 +212,7 @@ async def test_a_second_keyed_start_with_the_same_input_gives_the_same_run_and_a
     async with runtime:
         key = horsies.Once('st-key', keep=timedelta(days=1))
         first = await runtime.app.start_keyed(_two_nodes, Num(n=1), key=key)
-        assert isinstance(first, horsies.Started) and not first.already_started, first
+        assert isinstance(first, horsies.Started), first
         await run_idle(runtime)
         rows_before = await table_count(db_url, 'horsies_workflow_runs')
         task_runs_before = await table_count(db_url, 'horsies_task_runs')
@@ -222,9 +222,9 @@ async def test_a_second_keyed_start_with_the_same_input_gives_the_same_run_and_a
         await run_idle(runtime)
         rows_after = await table_count(db_url, 'horsies_workflow_runs')
         task_runs_after = await table_count(db_url, 'horsies_task_runs')
-    assert isinstance(same, horsies.Started) and same.already_started and same.run.id == first.run.id, same
+    assert isinstance(same, horsies.AlreadyStarted) and same.run.id == first.run.id, same
     assert isinstance(other_input, horsies.KeyConflict) and other_input.run.id == first.run.id, other_input
-    assert isinstance(other_graph, horsies.Started) and not other_graph.already_started, 'a key belongs to one graph'
+    assert isinstance(other_graph, horsies.Started), 'a key belongs to one graph'
     assert other_graph.run.id != first.run.id
     assert (rows_after - rows_before, task_runs_after - task_runs_before) == (1, 1), 'only the other graph started a run'
 
@@ -244,9 +244,9 @@ async def test_concurrent_starts_under_one_key_give_one_run_and_with_two_inputs_
             runtime.app.start_keyed(_two_nodes, Num(n=2), key=race_key),
         )
         rows = await table_count(db_url, 'horsies_workflow_runs')
-    assert all(isinstance(s, horsies.Started) for s in same), same
-    same_starts = [s for s in same if isinstance(s, horsies.Started)]
-    assert len({s.run.id for s in same_starts}) == 1 and sum(1 for s in same_starts if not s.already_started) == 1, same
+    same_starts = [s for s in same if isinstance(s, (horsies.Started, horsies.AlreadyStarted))]
+    assert len(same_starts) == len(same) and len({s.run.id for s in same_starts}) == 1, same
+    assert sum(isinstance(s, horsies.Started) for s in same_starts) == 1, same
     kinds = sorted(type(m).__name__ for m in mixed)
     assert kinds == ['KeyConflict', 'Started'], mixed
     assert rows == 2

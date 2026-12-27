@@ -277,7 +277,7 @@ async def test_l46_async_failover(tier2_env: Tier2FaultEnv) -> None:
             await wait_task_detail(app, baseline_keyed_ref, timeout_s=TASK_TIMEOUT_S)
             keyed_replay = await app.send_keyed(fault_echo, {'label': baseline_echo_label}, key=horsies.Once(baseline_key, keep=timedelta(seconds=120)))
             baseline_keyed_replay_preserved = (
-                isinstance(keyed_replay, horsies.Sent)
+                isinstance(keyed_replay, horsies.AlreadySent)
                 and db_uuid_of(keyed_replay.run) == baseline_keyed_id
             )
 
@@ -399,7 +399,7 @@ async def test_l46_async_failover(tier2_env: Tier2FaultEnv) -> None:
                     {'label': lost_keyed_label},
                     key=horsies.Once(lost_key, keep=timedelta(seconds=120)),
                 )
-                if not (isinstance(lost_keyed_local_replay, horsies.Sent)
+                if not (isinstance(lost_keyed_local_replay, horsies.AlreadySent)
                         and db_uuid_of(lost_keyed_local_replay.run) == lost_keyed_id):
                     raise RuntimeError('lost keyed send did not replay on the old primary')
                 lost_wf = await app.start_keyed(
@@ -481,7 +481,7 @@ async def test_l46_async_failover(tier2_env: Tier2FaultEnv) -> None:
                     key=horsies.Once(baseline_key, keep=timedelta(seconds=120)),
                 )
                 baseline_keyed_replay_preserved = (
-                    isinstance(keyed_replay_after, horsies.Sent)
+                    isinstance(keyed_replay_after, horsies.AlreadySent)
                     and db_uuid_of(keyed_replay_after.run) == baseline_keyed_id
                 )
                 base_wf_after = await read_workflow_detail(app, baseline_wf_ref)
@@ -530,7 +530,7 @@ async def test_l46_async_failover(tier2_env: Tier2FaultEnv) -> None:
                     fault_echo, {'label': lost_keyed_label},
                     key=horsies.Once(lost_key, keep=timedelta(seconds=120)),
                 )
-                if isinstance(lost_keyed_repeat, horsies.Sent):
+                if isinstance(lost_keyed_repeat, (horsies.Sent, horsies.AlreadySent)):
                     new_keyed_ref = lost_keyed_repeat.run
                     new_keyed_id = db_uuid_of(lost_keyed_repeat.run)
                     expected_task_ids.append(new_keyed_id)
@@ -541,7 +541,7 @@ async def test_l46_async_failover(tier2_env: Tier2FaultEnv) -> None:
                     L4DiamondInput(wf_label='l46_lost_start_repeat', sleep_ms=10),
                     key=horsies.Once(lost_wf_key, keep=timedelta(seconds=120)),
                 )
-                if isinstance(lost_wf_repeat, horsies.Started):
+                if isinstance(lost_wf_repeat, (horsies.Started, horsies.AlreadyStarted)):
                     new_wf_ref = lost_wf_repeat.run
                     new_wf_id = db_uuid_of(lost_wf_repeat.run)
                     expected_workflow_ids.append(new_wf_id)

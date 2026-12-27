@@ -46,6 +46,7 @@ async fn send_leaf(app: &NoWaitApp, key: &str) -> Result<Option<LeafRun>, Attemp
         .await
     {
         KeyedSendOutcome::Sent(sent) => Ok(Some(sent.run)),
+        KeyedSendOutcome::AlreadySent(already) => Ok(Some(already.run)),
         KeyedSendOutcome::KeyConflict(_) => Ok(None),
         KeyedSendOutcome::NotSent(reason) => Err(reason.into()),
         KeyedSendOutcome::MaybeSent(maybe) => Err(maybe.into()),

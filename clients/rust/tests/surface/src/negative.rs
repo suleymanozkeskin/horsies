@@ -16,7 +16,7 @@ pub mod t01 {
     pub async fn case(app: &Client, order: Order) -> u16 {
         let key = Once::keep(format!("charge-{}", order.account), Duration::from_secs(60));
         match app.send_keyed(Charge::call(order), key).await {
-            KeyedSendOutcome::Sent(_sent) => 202,
+            KeyedSendOutcome::Sent(_) | KeyedSendOutcome::AlreadySent(_) => 202,
             KeyedSendOutcome::NotSent(_reason) => 503,
             KeyedSendOutcome::MaybeSent(_maybe) => 202,
         }
@@ -32,7 +32,7 @@ pub mod t02 {
     pub async fn case(app: &Client, order: Order) -> String {
         let key = Once::keep(format!("charge-{}", order.account), Duration::from_secs(60));
         match app.send_keyed(Charge::call(order), key).await {
-            KeyedSendOutcome::Sent(_sent) => "sent".to_string(),
+            KeyedSendOutcome::Sent(_) | KeyedSendOutcome::AlreadySent(_) => "sent".to_string(),
             KeyedSendOutcome::KeyConflict(either) | KeyedSendOutcome::NotSent(either) => {
                 format!("{either:?}")
             }
@@ -53,7 +53,9 @@ pub mod t03 {
     pub async fn case(app: &Client, order: Order) -> String {
         let key = Once::keep(format!("charge-{}", order.account), Duration::from_secs(60));
         match app.send_keyed(Charge::call(order), key).await {
-            KeyedSendOutcome::Sent(_) | KeyedSendOutcome::KeyConflict(_) => "answered".to_string(),
+            KeyedSendOutcome::Sent(_)
+            | KeyedSendOutcome::AlreadySent(_)
+            | KeyedSendOutcome::KeyConflict(_) => "answered".to_string(),
             other => status_for(&other),
         }
     }
@@ -277,6 +279,7 @@ pub mod t21 {
         let key = Once::keep("k", Duration::from_secs(60));
         match app.send_keyed(Charge::call(order), key).await {
             KeyedSendOutcome::Sent(_)
+            | KeyedSendOutcome::AlreadySent(_)
             | KeyedSendOutcome::KeyConflict(_)
             | KeyedSendOutcome::NotSent(_) => {}
             KeyedSendOutcome::MaybeSent(maybe) => {
@@ -1913,9 +1916,8 @@ pub mod repeat_of_a_dedup_keyed_signal_or_start {
     pub async fn case(app: &Client, order: Order, approval: Approval) {
         let key = Once::keep("approve", Duration::from_secs(60));
         let signal = APPROVAL.with(approval).dedup_key("approve-1");
-        if let SignalOrStartOutcome::MaybeSignaledOrStarted(maybe) = app
-            .signal_or_start(Fulfill::call(order), key, signal)
-            .await
+        if let SignalOrStartOutcome::MaybeSignaledOrStarted(maybe) =
+            app.signal_or_start(Fulfill::call(order), key, signal).await
         {
             let _ = app.repeat(maybe).await;
         }

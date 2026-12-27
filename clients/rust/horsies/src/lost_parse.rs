@@ -5,7 +5,7 @@ use horsies_core::catalog::InvalidCallCode as CoreInvalidCallCode;
 use horsies_core::definitions::WorkflowForm;
 use horsies_core::operations::caller::RunDefinition;
 use horsies_core::operations::repeat::{LostCallUnreadable, Repeat, RepeatedCall};
-use horsies_core::text_forms::{LostCallRuns, runs_of_text};
+use horsies_core::text_forms::{LostCallKey, LostCallRuns, key_of_text, runs_of_text};
 
 use crate::code_sets::{ParseInvalid, ParseLostInvalid};
 use crate::definitions::{HorsiesError, Value};
@@ -43,8 +43,24 @@ fn invalid(code: ParseLostInvalid, detail: String) -> InvalidCall<ParseLostInval
     }
 }
 
-fn read(text: &str) -> Result<Repeat, InvalidCall<ParseLostInvalid>> {
-    Repeat::of_text(text).map_err(|error| unreadable(&error))
+/// The lost call of `text`, in the code set `C` of its parse call. The text of a call with a key is refused:
+/// `repeat` takes a call with no key.
+fn read<C>(text: &str) -> Result<Repeat, InvalidCall<C>>
+where
+    C: CodeSet + TryFrom<InvalidCallCode>,
+{
+    let repeat = Repeat::of_text(text).map_err(|error| unreadable(&error))?;
+    match key_of_text(text) {
+        Ok(LostCallKey::Keyed) => Err(crate::link::refused_parse(
+            CoreInvalidCallCode::TextOfAnotherKind,
+            "the text is of a call with a key: the same call again repairs it".to_owned(),
+        )),
+        Ok(LostCallKey::Unkeyed) => Ok(repeat),
+        Err(error) => Err(crate::link::refused_parse(
+            error.invalid_call_code(),
+            error.to_string(),
+        )),
+    }
 }
 
 fn new_runs(repeat: &Repeat) -> Vec<RunId> {
@@ -254,7 +270,7 @@ pub(crate) fn parse_lost_graph_start<In: Value, T: Value>(
 
 /// Reads the text of any lost call that `repeat` takes, with its values encoded.
 pub(crate) fn parse_lost_encoded(text: &str) -> Result<LostCall, InvalidCall<ParseInvalid>> {
-    let repeat = Repeat::of_text(text).map_err(|error| unreadable::<ParseInvalid>(&error))?;
+    let repeat = read::<ParseInvalid>(text)?;
     let found = runs_of_text(text).map_err(|error| InvalidCall {
         code: ParseInvalid::TextFormMalformed,
         field: "text".to_owned(),

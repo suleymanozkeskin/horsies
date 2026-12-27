@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use horsies::{
     Attempt, AttemptStop, Execution, KeyedSendOutcome, NoError, Once, PROCESS_LOSS_CODES,
-    Retention, Retry, RunEndHookInput, RunEndKind, Sent, Task, TaskSpec,
+    Retention, Retry, RunEndHookInput, RunEndKind, Task, TaskSpec,
 };
 
 use crate::clients::{InvoiceEnd, LEDGER, MAILER, METRICS, STRIPE};
@@ -218,15 +218,9 @@ impl Task for SweepOverdueInvoices {
                 .send_keyed(SendInvoiceEmail::call(reminder), key)
                 .await
             {
-                KeyedSendOutcome::Sent(Sent {
-                    already_sent: false,
-                    ..
-                }) => sent += 1,
+                KeyedSendOutcome::Sent(_) => sent += 1,
                 // An earlier sweep sent today's reminder.
-                KeyedSendOutcome::Sent(Sent {
-                    already_sent: true, ..
-                })
-                | KeyedSendOutcome::KeyConflict(_) => {}
+                KeyedSendOutcome::AlreadySent(_) | KeyedSendOutcome::KeyConflict(_) => {}
                 // The next hourly sweep tries again with the same key.
                 KeyedSendOutcome::NotSent(_) | KeyedSendOutcome::MaybeSent(_) => not_confirmed += 1,
             }

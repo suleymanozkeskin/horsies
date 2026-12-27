@@ -24,6 +24,9 @@ use crate::core::defaults::DECLARED_ERROR_CODE_MAX_BYTES;
 pub const RESERVED_DECLARED_ERROR_CODES: &[&str] = &[
     "ALREADY_FIRED",
     "ALREADY_IN_TARGET_STATE",
+    "ALREADY_RERUN",
+    "ALREADY_SENT",
+    "ALREADY_STARTED",
     "APPLIED",
     "APPLY_REFUSED",
     "ATTEMPT_LOST_CLAIM",
@@ -72,6 +75,8 @@ pub const RESERVED_DECLARED_ERROR_CODES: &[&str] = &[
     "INVALID_CALL",
     "INVALID_CONFIG",
     "ITEM_LIMIT_REACHED",
+    "KEYED_BATCH_SENT",
+    "KEYED_BATCH_STARTED",
     "KEY_CONFLICT",
     "KEY_RUN_ENDED_INSIDE_WINDOW",
     "KEY_RUN_ENDED_KEY_KEPT_FOREVER",
@@ -442,6 +447,11 @@ mod tests {
             "TRANSIENT_ERROR",
             "ID_RANGE_CLOSED",
             "OUTCOME_UNKNOWABLE",
+            "ALREADY_SENT",
+            "ALREADY_STARTED",
+            "ALREADY_RERUN",
+            "KEYED_BATCH_SENT",
+            "KEYED_BATCH_STARTED",
             "ATTEMPT_LOST_CLAIM",
         ] {
             assert_eq!(

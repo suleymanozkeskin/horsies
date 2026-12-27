@@ -57,7 +57,6 @@ async def test_the_blocking_start_gives_started_and_the_run_reads_to_its_end_lik
         ended_async = await runtime.app.wait(started_async.run, max_wait=timedelta(seconds=5))
         ended_blocking = await runtime.app.wait(started_blocking.run, max_wait=timedelta(seconds=5))
     assert type(started_blocking) is type(started_async)
-    assert started_blocking.already_started is started_async.already_started is False
     assert (ended_async, ended_blocking) == (horsies.Completed(1), horsies.Completed(2))
 
 
@@ -73,10 +72,9 @@ async def test_the_blocking_keyed_start_repeats_as_the_async_keyed_start_repeats
         repeat_async = await runtime.app.start_keyed(_graph, Plan(n=1), key=key)
         runs = await table_count(db_url, 'horsies_workflow_runs')
         await asyncio.to_thread(blocking.close)
-    assert isinstance(first, horsies.Started) and first.already_started is False, first
+    assert isinstance(first, horsies.Started), first
     for repeat in (repeat_blocking, repeat_async):
-        assert isinstance(repeat, horsies.Started), repeat
-        assert repeat.already_started is True
+        assert isinstance(repeat, horsies.AlreadyStarted), repeat
         assert repeat.run.id == first.run.id
     assert runs == 1
 

@@ -477,7 +477,7 @@ export function program(): Program {
     const firstRun = first.run;
     const second = await ctx.sendKeyed(surfaceEcho, { label: `${value.label}:a` }, { key });
 
-    if (second.kind !== "SENT") {
+    if (second.kind !== "ALREADY_SENT") {
       throw new Error(`replayed keyed send answered ${JSON.stringify(second)}`);
     }
 

@@ -287,7 +287,7 @@ async def test_ret_01_short_classes_drop_keyed_replay_pinned_projects_and_a_fore
         keyed_task_sent = await when_range_open(
             lambda: app.send_keyed(prog.keyed_task, ret.RetIn(label='keyed-task'), key=task_when)
         )
-        assert isinstance(keyed_task_sent, horsies.Sent) and not keyed_task_sent.already_sent, keyed_task_sent
+        assert isinstance(keyed_task_sent, horsies.Sent), keyed_task_sent
         keyed_task_run = keyed_task_sent.run
         keyed_task_end = await wait_for_end(app, keyed_task_run, bound=STEP_BOUND)
         assert keyed_task_end == horsies.Completed(ret.RetOut(label='keyed-task')), keyed_task_end
@@ -456,14 +456,14 @@ async def test_ret_01_short_classes_drop_keyed_replay_pinned_projects_and_a_fore
             lambda: app.start_keyed(prog.keyed_flow, ret.RetIn(label='keyed'), key=when)
         )
         # guarantee: S9
-        assert isinstance(replay, horsies.Started) and replay.already_started and replay.run == keyed_run, replay
+        assert isinstance(replay, horsies.AlreadyStarted) and replay.run == keyed_run, replay
 
         # The same for a keyed task send: the task record left history with its leaf.
         assert rows_of(url, 'horsies_task_runs', uuid_of(keyed_task_run)) == 0
         task_replay = await when_range_open(
             lambda: app.send_keyed(prog.keyed_task, ret.RetIn(label='keyed-task'), key=task_when)
         )
-        replayed = isinstance(task_replay, horsies.Sent) and task_replay.already_sent and task_replay.run == keyed_task_run
+        replayed = isinstance(task_replay, horsies.AlreadySent) and task_replay.run == keyed_task_run
         # guarantee: S9
         assert replayed, f'the keyed task send did not replay: {task_replay}'
         assert [start.key for start in ledger.body_starts(url, 'ret01_keyed_task')] == ['keyed-task']

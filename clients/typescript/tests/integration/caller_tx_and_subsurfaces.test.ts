@@ -228,7 +228,6 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
 
         // Verify heldAnswer on every held call
         const keyedSendAns = assertKind(await rt.app.heldAnswer(keyedSendDef.call), "SENT");
-        assert.equal(keyedSendAns.alreadySent, false);
         assert.deepEqual(
           assertOk(await rt.app.wait(keyedSendAns.run, { maxWait: Duration.seconds(5) })),
           { done: "ok:keyed" },
@@ -259,10 +258,10 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
           out: "wf:held_in_tx",
         });
 
-        const kbAns = assertKind(await rt.app.heldAnswer(keyedBatchDef.call), "BATCH_SENT");
+        const kbAns = assertKind(await rt.app.heldAnswer(keyedBatchDef.call), "KEYED_BATCH_SENT");
         assert.equal(kbAns.answers.length, 2);
 
-        const sbAns = assertKind(await rt.app.heldAnswer(startBatchDef.call), "BATCH_STARTED");
+        const sbAns = assertKind(await rt.app.heldAnswer(startBatchDef.call), "KEYED_BATCH_STARTED");
         assert.equal(sbAns.answers.length, 2);
 
         const sigAns = assertKind(await rt.app.heldAnswer(signalDef.call), "SIGNALED");
@@ -1429,8 +1428,8 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
         assert.ok(held !== undefined);
         // SAFETY: the test narrows the type of this value by the kind checked next to it.
         const answer = await rt.app.heldAnswer(held);
-        assert.equal(answer.kind, "BATCH_SENT");
-        assert.equal(answer.kind === "BATCH_SENT" ? answer.answers.length : 0, 1);
+        assert.equal(answer.kind, "KEYED_BATCH_SENT");
+        assert.equal(answer.kind === "KEYED_BATCH_SENT" ? answer.answers.length : 0, 1);
       } finally {
         await pg.end();
         await rt.close();

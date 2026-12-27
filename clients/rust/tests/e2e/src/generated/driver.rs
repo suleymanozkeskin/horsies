@@ -456,14 +456,7 @@ async fn start_root(
 
 fn start_answer<R: RunRef>(outcome: StartOutcome<R>) -> Result<(String, String), DriveFailure> {
     match outcome {
-        StartOutcome::Started(started) => Ok((
-            started.run.id().to_string(),
-            if started.already_started {
-                "replayed".to_owned()
-            } else {
-                "started".to_owned()
-            },
-        )),
+        StartOutcome::Started(started) => Ok((started.run.id().to_string(), "started".to_owned())),
         StartOutcome::MaybeStarted(maybe) => {
             Ok((maybe.run.id().to_string(), "maybe_started".to_owned()))
         }
@@ -475,14 +468,12 @@ fn keyed_start_answer<R: RunRef>(
     outcome: KeyedStartOutcome<R>,
 ) -> Result<(String, String), DriveFailure> {
     match outcome {
-        KeyedStartOutcome::Started(started) => Ok((
-            started.run.id().to_string(),
-            if started.already_started {
-                "replayed".to_owned()
-            } else {
-                "started".to_owned()
-            },
-        )),
+        KeyedStartOutcome::Started(started) => {
+            Ok((started.run.id().to_string(), "started".to_owned()))
+        }
+        KeyedStartOutcome::AlreadyStarted(already) => {
+            Ok((already.run.id().to_string(), "replayed".to_owned()))
+        }
         KeyedStartOutcome::MaybeStarted(maybe) => {
             Ok((maybe.run.id().to_string(), "maybe_started".to_owned()))
         }
@@ -514,26 +505,23 @@ async fn start_root_send(
             Duration::from_secs(TIME_UNIT_SECONDS * KEY_KEEP_LONG_UNITS),
         ),
     };
-    match runtime.app().send_keyed(call, key).await {
-        KeyedSendOutcome::Sent(sent) => {
-            let run_id = sent.run.id().to_string();
-            with_logs(|logs| {
-                logs.sends.push(SendRecord {
-                    sender: "caller".to_owned(),
-                    work_path: root.work.path.clone(),
-                    task_name: root.work.palette_task.clone(),
-                    run_id,
-                })
-            });
-            Ok(Some(if sent.already_sent {
-                "replayed".to_owned()
-            } else {
-                "sent".to_owned()
-            }))
+    let (run_id, answer) = match runtime.app().send_keyed(call, key).await {
+        KeyedSendOutcome::Sent(sent) => (sent.run.id().to_string(), "sent"),
+        KeyedSendOutcome::AlreadySent(already) => (already.run.id().to_string(), "replayed"),
+        KeyedSendOutcome::MaybeSent(_) => return Ok(Some("maybe_started".to_owned())),
+        other => {
+            return Err(DriveFailure::engine("app.send_keyed", format!("{other:?}")));
         }
-        KeyedSendOutcome::MaybeSent(_) => Ok(Some("maybe_started".to_owned())),
-        other => Err(DriveFailure::engine("app.send_keyed", format!("{other:?}"))),
-    }
+    };
+    with_logs(|logs| {
+        logs.sends.push(SendRecord {
+            sender: "caller".to_owned(),
+            work_path: root.work.path.clone(),
+            task_name: root.work.palette_task.clone(),
+            run_id,
+        })
+    });
+    Ok(Some(answer.to_owned()))
 }
 
 fn delivery_word(delivery: SignalDelivery) -> &'static str {
@@ -802,7 +790,7 @@ pub async fn repeat_start_live(
 
 fn repeat_keyed_answer<R: RunRef>(outcome: KeyedStartOutcome<R>) -> (&'static str, &'static str) {
     match outcome {
-        KeyedStartOutcome::Started(started) if started.already_started => ("replayed", "Started"),
+        KeyedStartOutcome::AlreadyStarted(_) => ("replayed", "AlreadyStarted"),
         KeyedStartOutcome::KeyConflict(_) => ("key_conflict", "KeyConflict"),
         KeyedStartOutcome::MaybeStarted(_) => ("maybe_started", "MaybeStarted"),
         KeyedStartOutcome::Started(_) => ("not_sent", "Started"),

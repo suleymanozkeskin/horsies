@@ -27,9 +27,10 @@ use horsies_core::ops_cli::{
 };
 use horsies_core::refusal::{CoreComponent, DefectSubject, HorsiesDefect};
 use horsies_core::text_forms::{
-    runs_of_text, subtag_of_text, ChangeTokenText, ChildProcessIncidentIdText, FeedPositionText,
-    FeedPositionWithin, LostCallRuns, LostCallSubtag, PageCursorText, QuarantineIdText,
-    TaskRunIdText, TextFormError, WorkerIdText, WorkflowRunIdText,
+    key_of_text, runs_of_text, subtag_of_text, ChangeTokenText, ChildProcessIncidentIdText,
+    FeedPositionText, FeedPositionWithin, LostCallKey, LostCallRuns, LostCallSubtag,
+    PageCursorText, QuarantineIdText, TaskRunIdText, TextFormError, WorkerIdText,
+    WorkflowRunIdText,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -303,6 +304,16 @@ pub fn lost_call_subtag(text: &str) -> PyResult<&'static str> {
     })
 }
 
+/// Whether the call of the lost call text had an idempotency key: `"KEYED"` or
+/// `"UNKEYED"`.
+#[pyfunction]
+pub fn lost_call_key(text: &str) -> PyResult<&'static str> {
+    Ok(match key_of_text(text).map_err(|e| text_form_err(&e))? {
+        LostCallKey::Keyed => "KEYED",
+        LostCallKey::Unkeyed => "UNKEYED",
+    })
+}
+
 /// The runs that the lost call text names, and what they are runs of.
 ///
 /// The answer is a dict with the key `kind`:
@@ -491,6 +502,7 @@ pub fn add_pure(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(parse_deferred_call, module)?)?;
     module.add_function(wrap_pyfunction!(held_call_id, module)?)?;
     module.add_function(wrap_pyfunction!(lost_call_subtag, module)?)?;
+    module.add_function(wrap_pyfunction!(lost_call_key, module)?)?;
     module.add_function(wrap_pyfunction!(lost_call_runs, module)?)?;
     module.add_function(wrap_pyfunction!(schedule_fire_times, module)?)?;
     module.add_function(wrap_pyfunction!(parse_graph_blueprint_data, module)?)?;

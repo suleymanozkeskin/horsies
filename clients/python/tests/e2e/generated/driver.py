@@ -109,7 +109,7 @@ class WindowReport:
 
 
 StartedHow = Literal['started', 'replayed', 'maybe_started']
-"""How the first call of the root start answered: `started` and `replayed` are `Started` with `already_started` false and true."""
+"""How the first call of the root start answered: `started` is `Started`, `replayed` is `AlreadyStarted`."""
 SendStartedHow = Literal['sent', 'replayed', 'maybe_started']
 """How the outside keyed send root answered."""
 
@@ -460,7 +460,7 @@ async def _start_root(case: Case, pal: Palette, runtime: horsies.TestRuntime) ->
 
 def _repeat_word(answer: object) -> DeliveryOutcome:  # SAFETY: the answer of an app call on the test runtime, of the classes of the call that the function matches
     match answer:
-        case horsies.Started(already_started=True):
+        case horsies.AlreadyStarted():
             return 'replayed'
         case horsies.KeyConflict():
             return 'key_conflict'
@@ -524,9 +524,9 @@ async def start_root_send(
     task = _task_of(pal, root.work.palette_task)
     answer = await runtime.app.send_keyed(task, work_input(root.work, 'queued'), key=_once_of(root.key))  # type: ignore[arg-type]  # SAFETY: `_task_of` gives the palette task by name as `object`; `send_keyed` takes a `Task`
     match answer:
-        case horsies.Sent(already_sent=already_sent, run=run):
+        case horsies.Sent(run=run) | horsies.AlreadySent(run=run):
             pal.send_log.append(SendRecord('caller', root.work.path, root.work.palette_task, run))
-            return 'replayed' if already_sent else 'sent'
+            return 'replayed' if isinstance(answer, horsies.AlreadySent) else 'sent'
         case horsies.MaybeSent():
             return 'maybe_started'
         case _:
@@ -544,9 +544,9 @@ async def drive(case: Case, pal: Palette, runtime: horsies.TestRuntime) -> Drive
         return failure
     started = await _start_root(case, pal, runtime)
     match started:
-        case horsies.Started(already_started=False):
+        case horsies.Started():
             started_how: StartedHow = 'started'
-        case horsies.Started(already_started=True):
+        case horsies.AlreadyStarted():
             started_how = 'replayed'
         case horsies.MaybeStarted():
             started_how = 'maybe_started'

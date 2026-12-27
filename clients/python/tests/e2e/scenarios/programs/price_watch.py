@@ -196,7 +196,7 @@ def program(mode: Mode) -> Program:
             await ctx.publish(BULK, 'x' * OVERSIZE_CHARS)
             return horsies.Ok(Watch(sku=value.sku, t0=t0, ref=ref, band=band, quotes=(), peer=PeerOut(sku=value.sku)))
         match await ctx.send(quote_feed, QuoteIn(sku=value.sku)):
-            case horsies.Sent(feed, _):
+            case horsies.Sent(feed):
                 pass
             case other_send:
                 raise AssertionError(f'send refused: {other_send}')
@@ -210,7 +210,7 @@ def program(mode: Mode) -> Program:
                 case other_change:
                     raise AssertionError(f'quote change wait gave {other_change}')
         match await ctx.start(peer, PeerIn(sku=value.sku)):
-            case horsies.Started(peer_run, _):
+            case horsies.Started(peer_run):
                 pass
             case other_start:
                 raise AssertionError(f'start refused: {other_start}')

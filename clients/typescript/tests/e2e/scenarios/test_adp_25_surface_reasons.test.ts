@@ -1040,7 +1040,6 @@ test("surface_02_held_answer_reports_pending_rollback_apply_and_refusal", async 
       const applied = await waitHeldAnswer(() => app.heldAnswer(committed.call));
 
       mustBe(applied, "SENT");
-      assert.equal(applied.alreadySent, false, JSON.stringify(applied));
       assert.equal(applied.run.id.toText(), committed.run.id.toText(), JSON.stringify(applied));
       assert.deepEqual(await completedValue(app.wait(applied.run, { maxWait: BOUND })), {
         label: "call-answer-committed",

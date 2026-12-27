@@ -245,9 +245,9 @@ async def test_live_worker_quick_start_and_keyed_send(db_url: str) -> None:
                 req = ReportInput(report_id='live-q4', report_format=ReportFormat.CSV)
                 key = horsies.Once('live-report-q4', keep=timedelta(days=1))
                 first = await _send_ready_keyed(app, generate_report, req, key=key)
-                assert isinstance(first, horsies.Sent) and not first.already_sent
+                assert isinstance(first, horsies.Sent)
                 second = await _send_ready_keyed(app, generate_report, req, key=key)
-                assert isinstance(second, horsies.Sent) and second.already_sent
+                assert isinstance(second, horsies.AlreadySent)
                 assert second.run.id == first.run.id
                 res = await app.wait(first.run, max_wait=timedelta(seconds=15))
                 assert isinstance(res, horsies.Completed), res

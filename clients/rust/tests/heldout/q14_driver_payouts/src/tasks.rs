@@ -99,7 +99,7 @@ async fn dispatch_driver(
         currency: driver.currency,
     };
     match send_driver_payout(app, &input, &key).await {
-        KeyedSendOutcome::Sent(sent) if sent.already_sent => Ok(DriverDispatch::ReplayedExisting),
+        KeyedSendOutcome::AlreadySent(_) => Ok(DriverDispatch::ReplayedExisting),
         KeyedSendOutcome::Sent(_) => Ok(DriverDispatch::SentNew),
         KeyedSendOutcome::KeyConflict(conflict) => {
             Ok(DriverDispatch::Conflict(DriverKeyConflictRecord {

@@ -5,7 +5,11 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use horsies::{
-    Client, DurableFunction, DurableRunRef, Graph, InvalidCall, KeyedSendOutcome, Once, ParseInvalid, PublishedReadAnswer, Reason, ReasonCode, ReplyWaitAnswer, RequestEndOutcome, RetryCondition, RunRef, ScheduleCreateOutcome, SendOutcome, SignalOutcome, Signaled, StartBy, StartOutcome, StartReason, StartedOnCommit, Task, TaskRunRef, WaitAnswer, WaitError, WorkflowRunId, WorkflowRunState,
+    Client, DurableFunction, DurableRunRef, Graph, InvalidCall, KeyedSendOutcome, Once,
+    ParseInvalid, PublishedReadAnswer, Reason, ReasonCode, ReplyWaitAnswer, RequestEndOutcome,
+    RetryCondition, RunRef, ScheduleCreateOutcome, SendOutcome, SignalOutcome, Signaled, StartBy,
+    StartOutcome, StartReason, StartedOnCommit, Task, TaskRunRef, WaitAnswer, WaitError,
+    WorkflowRunId, WorkflowRunState,
 };
 use tokio_postgres::types::ToSql;
 
@@ -185,6 +189,7 @@ pub async fn charge_one_off(app: &Client, charge: ChargeInput) -> Reply {
         .await
     {
         KeyedSendOutcome::Sent(sent) => charge_result(app, &sent.run).await,
+        KeyedSendOutcome::AlreadySent(already) => charge_result(app, &already.run).await,
         KeyedSendOutcome::KeyConflict(other) => {
             let error = "this invoice has a charge with another input".to_string();
             Reply::new(

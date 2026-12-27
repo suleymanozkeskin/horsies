@@ -141,7 +141,8 @@ rerun in a transaction: COMMITTED RERUN_ON_COMMIT
 
 | Outcome | Meaning |
 |---------|---------|
-| `RERUN` | The new run is `run`. With a key, `alreadyRerun` is true when the key named an earlier equal rerun. |
+| `RERUN` | This call made the new run `run`. |
+| `ALREADY_RERUN` | `rerunKeyed` only. An earlier, equal rerun made `run`. This call wrote nothing. |
 | `NOT_RERUN` | No run was made. `reason.code` says why. |
 | `MAYBE_RERUN` | The reply was lost. The run may exist. An unkeyed rerun is repaired with `app.repeat`. A keyed rerun is repaired by the same call again. |
 | `KEY_CONFLICT` | `rerunKeyed` only. The key names a run that is not the rerun of this source. |

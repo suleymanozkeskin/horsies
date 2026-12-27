@@ -9,6 +9,7 @@ import pytest
 
 import horsies
 from horsies import (
+    AlreadySent,
     CallName,
     Completed,
     Ok,
@@ -70,10 +71,9 @@ async def test_program_2_keyed_send_lost_reply_is_repaired_by_the_same_call(db_u
         # key holds the run of the first copy.
         repaired = await rt.app.send_keyed(generate_report, request, key=key)
         assert isinstance(repaired, Sent), repaired
-        assert not repaired.already_sent
 
         second = await rt.app.send_keyed(generate_report, request, key=key)
-        assert isinstance(second, Sent) and second.already_sent
+        assert isinstance(second, AlreadySent)
         assert second.run.id == repaired.run.id
 
         await _idle(rt)

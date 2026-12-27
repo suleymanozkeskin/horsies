@@ -198,7 +198,7 @@ describe("the outcome of a step", () => {
 });
 
 describe("recorded writes", () => {
-  it("a send gives SENT with the run and alreadySent false", async () => {
+  it("a send gives SENT with the run", async () => {
     const ctx = contextAnswering({ answer: { kind: "sent", task_run_id: RUN_UUID, limit: { kind: "unlimited" } } });
     const sent = await ctx.send(reserve, { sku: "s1" });
 
@@ -206,8 +206,15 @@ describe("recorded writes", () => {
 
     if (sent.kind === "SENT") {
       assert.equal(sent.run.id.toText(), makeTaskRunIdFromUuid(RUN_UUID).toText());
-      assert.equal(sent.alreadySent, false);
     }
+  });
+
+  it("the run of an earlier call is ALREADY_SENT for a send with a key, and a defect for one with no key", async () => {
+    const replayed = { answer: { kind: "key_replayed", task_run_id: RUN_UUID, run: { kind: "open" } } };
+    const keyed = await contextAnswering(replayed).sendKeyed(reserve, { sku: "s1" }, { key: Once("k", { keep: Duration.hours(1) }) });
+
+    assert.equal(keyed.kind, "ALREADY_SENT");
+    await assert.rejects(async () => await contextAnswering(replayed).send(reserve, { sku: "s1" }), /a call with no key answered the run of an earlier call/u);
   });
 
   it("a boundary refusal gives NOT_SENT with an INVALID_CALL reason, tracked in the ledger", async () => {

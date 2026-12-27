@@ -253,8 +253,7 @@ describe("frozen v10 standard programs against a live worker", () => {
 
       const again = await client.sendKeyed(tasksMod.generateReport, input, { key });
 
-      assert.equal(again.kind, "SENT");
-      assert.equal(again.alreadySent, true);
+      assert.equal(again.kind, "ALREADY_SENT");
       assert.equal(again.run.id.toText(), first.run.id.toText());
     });
   });

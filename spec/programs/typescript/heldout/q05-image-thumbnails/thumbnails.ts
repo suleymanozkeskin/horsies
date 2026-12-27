@@ -326,6 +326,7 @@ export async function processUploadAndWait(
   let runRef;
   switch (started.kind) {
     case "STARTED":
+    case "ALREADY_STARTED":
       runRef = started.run;
       break;
     case "MAYBE_STARTED": {
@@ -333,6 +334,7 @@ export async function processUploadAndWait(
       const again = await app.startKeyed(generateThumbnails, upload, { key });
       switch (again.kind) {
         case "STARTED":
+        case "ALREADY_STARTED":
           runRef = again.run;
           break;
         case "KEY_CONFLICT":

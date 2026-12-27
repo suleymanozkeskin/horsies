@@ -755,7 +755,7 @@ class AsyncWorkflowContext:
         return await self._eng._call_async(
             meta,
             values,
-            lambda m, v: self._eng.decode_start_answer(wc.decode_ctx_start_answer(m, v), workflow),
+            lambda m, v: self._eng.decode_start_answer(wc.decode_ctx_start_answer(m, v), workflow, keyed=False),
             call=CallName.START,
             invalid_as=NotStarted,
         )
@@ -783,7 +783,7 @@ class AsyncWorkflowContext:
         return await self._eng._call_async(
             meta,
             values,
-            lambda m, v: self._eng.decode_start_answer(wc.decode_ctx_start_answer(m, v), workflow),
+            lambda m, v: self._eng.decode_start_answer(wc.decode_ctx_start_answer(m, v), workflow, keyed=True),
             call=CallName.START,
             invalid_as=NotStarted,
         )
@@ -1761,7 +1761,7 @@ class WorkflowContext:
         return self._eng._call_blocking(
             meta,
             values,
-            lambda m, v: self._eng.decode_start_answer(wc.decode_ctx_start_answer(m, v), workflow),
+            lambda m, v: self._eng.decode_start_answer(wc.decode_ctx_start_answer(m, v), workflow, keyed=False),
             call=CallName.START,
             invalid_as=NotStarted,
         )
@@ -1789,7 +1789,7 @@ class WorkflowContext:
         return self._eng._call_blocking(
             meta,
             values,
-            lambda m, v: self._eng.decode_start_answer(wc.decode_ctx_start_answer(m, v), workflow),
+            lambda m, v: self._eng.decode_start_answer(wc.decode_ctx_start_answer(m, v), workflow, keyed=True),
             call=CallName.START,
             invalid_as=NotStarted,
         )

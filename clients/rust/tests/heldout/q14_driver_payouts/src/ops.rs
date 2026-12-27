@@ -1,7 +1,7 @@
 use chrono::{DateTime, Utc};
 use horsies::{
-    Client, CommandApplied, CommandOutcome, Fire, ScheduleFireOutcome, FireRefusalCode, PageRequest,
-    Reason, ScheduleFireReason,
+    Client, CommandApplied, CommandOutcome, Fire, FireRefusalCode, PageRequest, Reason,
+    ScheduleFireOutcome, ScheduleFireReason,
 };
 
 use super::domain::{
@@ -127,7 +127,9 @@ async fn backfill_one_slot(
     };
     match outcome {
         ScheduleFireOutcome::Fired { fire_time, .. } => Ok(BackfillSlot::Backfilled(fire_time)),
-        ScheduleFireOutcome::AlreadyFired { fire_time, .. } => Ok(BackfillSlot::AlreadyTaken(fire_time)),
+        ScheduleFireOutcome::AlreadyFired { fire_time, .. } => {
+            Ok(BackfillSlot::AlreadyTaken(fire_time))
+        }
         ScheduleFireOutcome::NotFired(ScheduleFireReason::FireTimeTakenByAnotherRun(_)) => {
             Ok(BackfillSlot::AlreadyTaken(slot))
         }

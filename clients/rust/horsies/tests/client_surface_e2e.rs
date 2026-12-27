@@ -726,7 +726,6 @@ async fn caller_transaction_works_with_tokio_postgres_adapter() {
                 .expect("held_answer of the held keyed send")
             {
                 horsies::HeldAnswer::Resolved(horsies::KeyedSendOutcome::Sent(sent)) => {
-                    assert!(!sent.already_sent);
                     assert_eq!(sent.run.id(), held_keyed.run.id());
                 }
                 other => panic!("expected the applied keyed send, got {other:?}"),
@@ -826,7 +825,6 @@ async fn caller_transaction_works_with_sqlx_adapter() {
                 .expect("held_answer of the held keyed start")
             {
                 horsies::HeldAnswer::Resolved(horsies::KeyedStartOutcome::Started(started)) => {
-                    assert!(!started.already_started);
                     assert_eq!(started.run.id(), deferred_wf.run.id());
                 }
                 other => panic!("expected the applied keyed start, got {other:?}"),

@@ -523,7 +523,7 @@ async def _after_commit_task_send(
         assert isinstance(outcome, horsies.SendHeld), outcome
         assert isinstance(outcome.call, horsies.HeldKeyedSend if keyed else horsies.HeldSend), outcome.call
         answer = await _answer_of(app, outcome.call, env)
-        assert isinstance(answer, horsies.Sent) and not answer.already_sent, answer
+        assert isinstance(answer, horsies.Sent), answer
         assert answer.run.id == outcome.run.id
         assert answer.run.task_name == tx_effect.name
         run = answer.run
@@ -578,7 +578,7 @@ async def test_send_in_a_caller_transaction(live_env: LiveEnv, form: Form, keyed
 @pytest.mark.e2e
 @pytest.mark.asyncio
 async def test_a_keyed_send_in_two_transactions_runs_once(live_env: LiveEnv) -> None:
-    """The same key and input in two committed transactions give one run; the second answer says `already_sent`."""
+    """The same key and input in two committed transactions give one run; the second answer is `AlreadySent`."""
     label = 'send-keyed-twice'
     data = _effect(live_env, label)
     async with _app_of(live_env) as app:
@@ -587,13 +587,13 @@ async def test_a_keyed_send_in_two_transactions_runs_once(live_env: LiveEnv) -> 
         )
         assert isinstance(first, horsies.SendHeld), first
         first_answer = await _answer_of(app, first.call, live_env)
-        assert isinstance(first_answer, horsies.Sent) and not first_answer.already_sent, first_answer
+        assert isinstance(first_answer, horsies.Sent), first_answer
         second = await _in_psycopg_transaction(
             app, live_env, HORSIES_FORM, True, lambda tx: tx.after_commit.send_keyed(tx_effect, data, key=_key(label))
         )
         assert isinstance(second, horsies.SendHeld), second
         second_answer = await _answer_of(app, second.call, live_env)
-        assert isinstance(second_answer, horsies.Sent) and second_answer.already_sent, second_answer
+        assert isinstance(second_answer, horsies.AlreadySent), second_answer
         assert second_answer.run.id == first_answer.run.id
         await _completed(app, first_answer.run, label)
         assert len(_markers(live_env, label)) == 1
@@ -713,7 +713,7 @@ async def test_send_batch_in_a_caller_transaction(live_env: LiveEnv, form: Form,
                     answer = await _answer_of(app, outcome.call, live_env)
                     assert isinstance(answer, horsies.BatchSent), answer
                     assert [sent.run.id for sent in answer.answers] == [run.id for run in outcome.runs]
-                    assert all(not sent.already_sent for sent in answer.answers)
+                    assert all(isinstance(sent, horsies.Sent) for sent in answer.answers)
                     refs = tuple(sent.run for sent in answer.answers)
                 else:
                     refs = outcome.runs
@@ -762,7 +762,7 @@ async def test_start_in_a_caller_transaction(live_env: LiveEnv, form: Form, keye
                 assert isinstance(outcome.call, horsies.HeldKeyedStart if keyed else horsies.HeldStart), outcome.call
                 if commit:
                     answer = await _answer_of(app, outcome.call, live_env)
-                    assert isinstance(answer, horsies.Started) and not answer.already_started, answer
+                    assert isinstance(answer, horsies.Started), answer
                     assert answer.run.id == run.id
                     run = answer.run
             assert run.workflow_name == (tx_graph if graph else tx_flow).name
@@ -1016,7 +1016,7 @@ async def test_a_held_start_committed_while_no_worker_runs_is_applied_when_the_n
                     )
                     await asyncio.sleep(_APPLY_POLL_PAUSE.total_seconds())
                     answer = await app.held_answer(held.call)
-                assert isinstance(answer, horsies.Started) and not answer.already_started, answer
+                assert isinstance(answer, horsies.Started), answer
                 assert answer.run.id == held.run.id
                 await _completed(app, answer.run, label)
             assert len(_markers(env, label)) == 1
@@ -1067,7 +1067,7 @@ async def test_rerun_in_a_caller_transaction(live_env: LiveEnv, form: Form, keye
                 new_run = outcome.run
                 if commit:
                     answer = await _answer_of(app, outcome.call, live_env)
-                    assert isinstance(answer, horsies.Rerun) and not answer.already_rerun, answer
+                    assert isinstance(answer, horsies.Rerun), answer
                     assert answer.run.id == new_run.id
             exists = await _run_exists(app, new_run)
             if commit:
@@ -1118,7 +1118,7 @@ async def test_id_only_rerun_in_app_outbox_transaction_locates_by_id(live_env: L
         assert isinstance(outcome.call, horsies.HeldRerun)
         new_run = outcome.run
         answer = await _answer_of(app, outcome.call, live_env)
-        assert isinstance(answer, horsies.Rerun) and not answer.already_rerun, answer
+        assert isinstance(answer, horsies.Rerun), answer
         assert answer.run.id == new_run.id
         if workflow:
             assert isinstance(answer.run, horsies.DurableRunRef)

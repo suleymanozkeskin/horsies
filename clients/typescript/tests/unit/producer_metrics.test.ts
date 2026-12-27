@@ -225,10 +225,10 @@ afterEach(() => {
 describe("producer metrics of the core catalog", () => {
   test("send and start record counters and duration histograms with catalog labels and outcomes", async () => {
     const okApp = createHorsiesApp(fakeClient(sendReplayedReply()), DEFS, {});
-    const sent = (await okApp.send(Charge, 1)) as unknown as { readonly kind: string };
+    const sent = await okApp.sendKeyed(Charge, 1, { key: Once.forever("k") });
 
-    assert.equal(sent.kind, "SENT");
-    assert.equal(((await okApp.send(Charge, 2, { queue: Express })) as unknown as { readonly kind: string }).kind, "SENT");
+    assert.equal(sent.kind, "ALREADY_SENT");
+    assert.equal((await okApp.sendKeyed(Charge, 2, { key: Once.forever("k"), queue: Express })).kind, "ALREADY_SENT");
     assert.equal(((await okApp.send(Charge, "bad" as never)) as unknown as { readonly kind: string }).kind, "NOT_SENT");
 
     const limitApp = createHorsiesApp(fakeClient(runLimitFullReply("SEND")), DEFS, {});
@@ -245,11 +245,11 @@ describe("producer metrics of the core catalog", () => {
 
     const batchApp = createHorsiesApp(fakeClient(sendBatchReplayedReply()), DEFS, {});
 
-    assert.equal(((await batchApp.sendBatch(Charge, [{ input: 1 }])) as unknown as { readonly kind: string }).kind, "BATCH_SENT");
+    assert.equal((await batchApp.sendBatchKeyed(Charge, [{ input: 1, key: Once.forever("k") }])).kind, "KEYED_BATCH_SENT");
 
     const startOkApp = createHorsiesApp(fakeClient(startReplayedReply()), DEFS, {});
 
-    assert.equal(((await startOkApp.start(Order, 1)) as unknown as { readonly kind: string }).kind, "STARTED");
+    assert.equal((await startOkApp.startKeyed(Order, 1, { key: Once.forever("k") })).kind, "ALREADY_STARTED");
 
     const startLimitApp = createHorsiesApp(fakeClient(runLimitFullReply("START")), DEFS, {});
 
@@ -261,7 +261,7 @@ describe("producer metrics of the core catalog", () => {
 
     const startBatchApp = createHorsiesApp(fakeClient(startBatchReplayedReply()), DEFS, {});
 
-    assert.equal(((await startBatchApp.startBatch(Order, [{ input: 1 }])) as unknown as { readonly kind: string }).kind, "BATCH_STARTED");
+    assert.equal((await startBatchApp.startBatchKeyed(Order, [{ input: 1, key: Once.forever("k") }])).kind, "KEYED_BATCH_STARTED");
 
     const metrics = (await reader.collect()).resourceMetrics;
     const taskSent = findMetric(metrics, TASK_SENT_NAME);

@@ -26,12 +26,12 @@ pub async fn submit_and_pay_order(
     // same keyed start again.
     let run = match app.start_keyed(call, key).await {
         KeyedStartOutcome::Started(started) => {
-            if started.already_started {
-                println!("an earlier equal start made order run {}", started.run.id());
-            } else {
-                println!("started order run {}", started.run.id());
-            }
+            println!("started order run {}", started.run.id());
             started.run
+        }
+        KeyedStartOutcome::AlreadyStarted(already) => {
+            println!("an earlier equal start made order run {}", already.run.id());
+            already.run
         }
         KeyedStartOutcome::KeyConflict(conflict) => {
             return Err(format!(

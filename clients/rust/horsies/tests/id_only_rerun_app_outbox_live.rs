@@ -209,7 +209,6 @@ async fn run_test() {
                     other => panic!("unexpected held_answer: {other:?}"),
                 }
             };
-            assert!(!rerun.already_rerun, "{rerun:?}");
             assert_eq!(rerun.run.id(), held.run.id(), "{rerun:?}");
             assert!(matches!(rerun.run.workflow_name(), RefFact::NotKnown));
             assert!(matches!(rerun.run.workflow_version(), RefFact::NotKnown));

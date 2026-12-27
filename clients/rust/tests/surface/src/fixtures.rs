@@ -393,7 +393,9 @@ pub mod controls {
     ) -> Result<(), AttemptStop<NoError>> {
         let key = Once::keep("k", Duration::from_secs(60));
         match attempt.app().send_keyed(Charge::call(order), key).await {
-            KeyedSendOutcome::Sent(_) | KeyedSendOutcome::KeyConflict(_) => Ok(()),
+            KeyedSendOutcome::Sent(_)
+            | KeyedSendOutcome::AlreadySent(_)
+            | KeyedSendOutcome::KeyConflict(_) => Ok(()),
             KeyedSendOutcome::NotSent(reason) => Err(reason.into()),
             KeyedSendOutcome::MaybeSent(maybe) => Err(maybe.into()),
         }

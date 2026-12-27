@@ -4,7 +4,9 @@ import asyncio
 from datetime import timedelta
 
 from horsies import (
+    AlreadySent,
     AsyncHorsies,
+    BuiltInFailure,
     Cancelled,
     Completed,
     DeadlinePassed,
@@ -20,7 +22,6 @@ from horsies import (
     Once,
     Sent,
     StillOpen,
-    BuiltInFailure,
     TaskRunRef,
 )
 
@@ -36,7 +37,7 @@ type ReportRun = TaskRunRef[ReportInput, ReportReady, SourceUnavailable]
 def run_of_send(outcome: KeyedSendOutcome[ReportRun], key_text: str, step: str) -> ReportRun:
     """The run that a keyed send names, or the exit that says why it names none. `step` is "send" or "repair"."""
     match outcome:
-        case Sent(run, already_sent=True):
+        case AlreadySent(run):
             print(f"{step}: replayed existing run {run.id.to_text()} for key {key_text}")
             return run
         case Sent(run):

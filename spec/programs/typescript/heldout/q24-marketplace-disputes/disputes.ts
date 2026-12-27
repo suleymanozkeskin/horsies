@@ -253,6 +253,7 @@ async function startFollowUpSurvey(
   const started = await ctx.startKeyed(followUpSurveyWorkflow, payload, { key: surveyKey });
   switch (started.kind) {
     case "STARTED":
+    case "ALREADY_STARTED":
       return started.run.id.toText();
     case "KEY_CONFLICT":
     case "NOT_STARTED":

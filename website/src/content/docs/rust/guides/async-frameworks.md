@@ -56,7 +56,7 @@ pub async fn wait_for_order(app: &Client, run: &horsies::TaskRunRef<String, (), 
 ```
 
 - `SendOutcome` is a flat `#[must_use]` outcome enum: `Sent(sent)`, `NotSent(reason)` or `MaybeSent(maybe)`. Match all three arms. `?` does not compile on it on purpose; a lost reply must not become a retry that writes a second run.
-- A keyed send with `app.send_keyed(call, Once::keep(key, keep))` gives `KeyedSendOutcome`: `Sent(sent)`, `KeyConflict(conflict)`, `NotSent(reason)` or `MaybeSent(maybe)`. A `KeyConflict` is an answer about another request that holds the key, not a failure to retry blindly.
+- A keyed send with `app.send_keyed(call, Once::keep(key, keep))` gives `KeyedSendOutcome`: `Sent(sent)`, `AlreadySent(already)`, `KeyConflict(conflict)`, `NotSent(reason)` or `MaybeSent(maybe)`. A `KeyConflict` is an answer about another request that holds the key, not a failure to retry blindly.
 - A `MaybeSent` of an unkeyed send is repaired with `app.repeat(maybe)`; a keyed send is repaired by the same call again. See [Sending Tasks](/horsies/rust/tasks/sending-tasks/).
 - `app.start(call)` for a workflow gives `StartOutcome` with the same shape: `Started(started)`, `NotStarted(reason)` or `MaybeStarted(maybe)`. See [Workflow API](/horsies/rust/concepts/workflows/workflow-api/).
 

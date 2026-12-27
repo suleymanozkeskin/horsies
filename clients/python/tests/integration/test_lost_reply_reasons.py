@@ -253,9 +253,8 @@ async def test_a_lost_keyed_rerun_names_its_run_and_the_same_call_again_answers_
             assert isinstance(lost, horsies.MaybeRerun), lost
             assert lost.reason.retry is RetryCondition.SAME_CALL_AGAIN, lost
             again = await rt.app.rerun_keyed(source, reason='again', key=key)
-            assert isinstance(again, horsies.Rerun), again
+            assert isinstance(again, horsies.AlreadyRerun), again
             assert again.run.id == lost.run.id, (again, lost)
-            assert again.already_rerun, again
 
             # The run of the task ends here, so the run limit has a place for the next rerun, and only one: the call
             # that loses its reply once finds the run that it made.
@@ -265,4 +264,3 @@ async def test_a_lost_keyed_rerun_names_its_run_and_the_same_call_again_answers_
                 source, reason='again', key=horsies.Once('lr-once', keep=timedelta(days=1))
             )
             assert isinstance(repaired, horsies.Rerun), repaired
-            assert not repaired.already_rerun, repaired

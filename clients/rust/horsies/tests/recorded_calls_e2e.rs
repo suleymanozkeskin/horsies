@@ -318,6 +318,7 @@ impl DurableFunction for SendsToBulk {
             .await?
         {
             KeyedSent::Sent(sent) => Ok(sent.run.id().to_string()),
+            KeyedSent::AlreadySent(already) => Ok(already.run.id().to_string()),
             KeyedSent::KeyConflict(conflict) => Ok(format!("a conflict: {conflict:?}")),
         }
     }
@@ -492,8 +493,7 @@ async fn a_keyed_send_of_a_body_to_a_named_queue_is_the_same_request_as_the_send
                 .send_keyed(Resize::call(1).queue(BULK), Once::keep(key, DAY))
                 .await
             {
-                KeyedSendOutcome::Sent(again) => {
-                    assert!(again.already_sent, "{again:?}");
+                KeyedSendOutcome::AlreadySent(again) => {
                     assert_eq!(again.run.id().to_string(), sent_by_the_body);
                     let state = app.state(&again.run).await.expect("a state");
                     assert_eq!(state.priority, 90, "the priority of the named queue");

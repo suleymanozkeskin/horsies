@@ -138,8 +138,6 @@ function madeOf(outcome: unknown): Answer {
     | {
         readonly kind?: string;
         readonly run?: AnyRun;
-        readonly alreadySent?: boolean;
-        readonly alreadyStarted?: boolean;
       }
     | undefined;
 
@@ -148,12 +146,12 @@ function madeOf(outcome: unknown): Answer {
     assert.fail(`a keyed call gave ${JSON.stringify(outcome)}`);
   }
 
-  if (value.kind === "SENT" && value.run !== undefined) {
-    return { kind: "MADE", run: value.run, already: value.alreadySent === true };
+  if ((value.kind === "SENT" || value.kind === "STARTED") && value.run !== undefined) {
+    return { kind: "MADE", run: value.run, already: false };
   }
 
-  if (value.kind === "STARTED" && value.run !== undefined) {
-    return { kind: "MADE", run: value.run, already: value.alreadyStarted === true };
+  if ((value.kind === "ALREADY_SENT" || value.kind === "ALREADY_STARTED") && value.run !== undefined) {
+    return { kind: "MADE", run: value.run, already: true };
   }
 
   if (value.kind === "KEY_CONFLICT" && value.run !== undefined) {

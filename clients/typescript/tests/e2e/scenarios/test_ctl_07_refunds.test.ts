@@ -161,10 +161,9 @@ describe("CTL-07 the refund desk", () => {
         const graphRerun1 = rerunOk(await app.rerunKeyed(graphSource, { reason: "refund the batch", key: KEY }));
         const again = await app.rerunKeyed(graphSource, { reason: "refund the batch", key: KEY });
 
-        assert.equal(again.kind, "RERUN", JSON.stringify(again));
+        assert.equal(again.kind, "ALREADY_RERUN", JSON.stringify(again));
 
-        if (again.kind === "RERUN") {
-          assert.equal(again.alreadyRerun, true, JSON.stringify(again));
+        if (again.kind === "ALREADY_RERUN") {
           assert.ok(invariants.isSameId(again.run.id, graphRerun1.id), JSON.stringify(again));
         }
 

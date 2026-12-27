@@ -191,7 +191,7 @@ async def test_a_forever_key_still_gives_the_first_run_after_its_record_was_drop
     async with await _open(db_url) as rt:
         key = horsies.Once.forever('ecs-forever')
         first = await rt.app.send_keyed(_isolated, Num(4), key=key)
-        assert isinstance(first, horsies.Sent) and not first.already_sent, first
+        assert isinstance(first, horsies.Sent), first
         _ = await rt.run_until_idle(max_items=500)
         assert await rt.app.wait(first.run, max_wait=timedelta(seconds=5)) == horsies.Completed(4)
         assert isinstance(await rt.clock.advance(timedelta(days=60)), horsies.Ok)
@@ -200,7 +200,7 @@ async def test_a_forever_key_still_gives_the_first_run_after_its_record_was_drop
         again = await rt.app.send_keyed(_isolated, Num(4), key=key)
         runs_after = _query(db_url, 'SELECT count(*) FROM horsies.horsies_task_runs')
     assert isinstance(record, horsies.NotRead) and isinstance(record.reason, horsies.RunDroppedByRetention), record
-    assert isinstance(again, horsies.Sent) and again.already_sent and again.run.id == first.run.id, again
+    assert isinstance(again, horsies.AlreadySent) and again.run.id == first.run.id, again
     assert runs_after == [(0,)], 'the replay wrote no new run'
 
 
@@ -215,7 +215,7 @@ async def test_an_expired_key_starts_a_new_run_and_the_first_run_stays_readable(
         assert isinstance(await rt.clock.advance(timedelta(minutes=10)), horsies.Ok)
         _ = await rt.run_until_idle(max_items=500)
         second = await rt.app.send_keyed(_isolated, Num(2), key=key)
-        assert isinstance(second, horsies.Sent) and not second.already_sent and second.run.id != first.run.id, second
+        assert isinstance(second, horsies.Sent) and second.run.id != first.run.id, second
         _ = await rt.run_until_idle(max_items=500)
         first_end = await rt.app.wait(first.run, max_wait=timedelta(seconds=5))
         second_end = await rt.app.wait(second.run, max_wait=timedelta(seconds=5))
@@ -239,7 +239,7 @@ async def test_a_key_replays_inside_its_keep_after_the_run_ended_and_a_keep_of_z
         assert await rt.app.wait(first.run, max_wait=timedelta(seconds=5)) == horsies.Completed(1)
         assert isinstance(await rt.clock.advance(timedelta(minutes=3)), horsies.Ok)
         inside = await rt.app.send_keyed(_isolated, Num(1), key=kept)
-        assert isinstance(inside, horsies.Sent) and inside.already_sent and inside.run.id == first.run.id, inside
+        assert isinstance(inside, horsies.AlreadySent) and inside.run.id == first.run.id, inside
         different = await rt.app.send_keyed(_isolated, Num(2), key=kept)
         assert isinstance(different, horsies.KeyConflict), different
 
@@ -248,7 +248,7 @@ async def test_a_key_replays_inside_its_keep_after_the_run_ended_and_a_keep_of_z
         assert isinstance(zero_first, horsies.Sent), zero_first
         _ = await rt.run_until_idle(max_items=500)
         zero_second = await rt.app.send_keyed(_isolated, Num(3), key=freed)
-    assert isinstance(zero_second, horsies.Sent) and not zero_second.already_sent, zero_second
+    assert isinstance(zero_second, horsies.Sent), zero_second
     assert zero_second.run.id != zero_first.run.id
 
 
@@ -259,4 +259,4 @@ async def test_a_key_keep_longer_than_the_retention_of_the_run_is_accepted_becau
 ) -> None:
     async with await _open(db_url) as rt:
         sent = await rt.app.send_keyed(_isolated, Num(1), key=horsies.Once('ecs-long', keep=timedelta(days=400)))
-    assert isinstance(sent, horsies.Sent) and not sent.already_sent, sent
+    assert isinstance(sent, horsies.Sent), sent

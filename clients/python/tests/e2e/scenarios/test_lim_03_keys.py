@@ -66,10 +66,10 @@ type Answer = Made | Conflict
 
 def made_of(outcome: object) -> Answer:  # SAFETY: the outcome is the result of a keyed send or start; the function narrows it by its result class
     match outcome:
-        case horsies.Sent(run, already_sent):
-            return Made(run=run, already=already_sent)
-        case horsies.Started(run, already_started):
-            return Made(run=run, already=already_started)
+        case horsies.Sent(run) | horsies.Started(run):
+            return Made(run=run, already=False)
+        case horsies.AlreadySent(run) | horsies.AlreadyStarted(run):
+            return Made(run=run, already=True)
         case horsies.KeyConflict(run):
             return Conflict(run=run)
         case other:

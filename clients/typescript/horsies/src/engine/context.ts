@@ -133,7 +133,7 @@ import {
   workflowRunIdToUuid,
 } from "./ids.ts";
 import { startByFact, matchKeyOnWire, onceFact, retentionFact } from "./definitions.ts";
-import { HorsiesDefect, makeInvalidCall, makeRunAlreadyEnded } from "./results.ts";
+import { HorsiesDefect, makeInvalidCall, makeRunAlreadyEnded, requireKeyOfReplay } from "./results.ts";
 import { AMONG_KEYS, CANCEL_TASK_KEYS, CANCEL_WORKFLOW_KEYS, CHILD_KEYS, COMMAND_KEYS, FAIL_KEYS, INLINE_STEP_KEYS, KEYED_SEND_KEYS, KEYED_START_KEYS, MOVE_VERSION_KEYS, REQUEST_END_KEYS, SEND_KEYS, SIGNAL_KEYS, SIGNAL_OR_START_KEYS, START_CHILD_KEYS, START_KEYS, STEP_ITEM_KEYS, STEP_KEYS, UNBLOCK_KEYS, WAIT_ALL_KEYS, WAIT_MEMBER_KEYS, requireKnownOptions, unknownOption } from "./option_keys.ts";
 import {
   decodeEncodedError,
@@ -2721,12 +2721,11 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
 
     switch (ans.kind) {
       case "sent":
+        return this.#outcome("SENT", { run: task.ref(makeTaskRunIdFromUuid(ans.taskRunId)) }, "ctx.send");
       case "key_replayed":
-        return this.#outcome(
-          "SENT",
-          { run: task.ref(makeTaskRunIdFromUuid(ans.taskRunId)), alreadySent: ans.kind === "key_replayed" },
-          "ctx.send",
-        );
+        requireKeyOfReplay(options !== undefined && "key" in options, "ctx.send");
+
+        return this.#outcome("ALREADY_SENT", { run: task.ref(makeTaskRunIdFromUuid(ans.taskRunId)) }, "ctx.send");
       case "refused": {
         const ref = ans.refusal;
 
@@ -2854,10 +2853,13 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
 
     switch (ans.kind) {
       case "started":
+        return this.#outcome("STARTED", { run: workflow.ref(makeWorkflowRunIdFromUuid(ans.workflowRunId)) }, "ctx.start");
       case "key_replayed":
+        requireKeyOfReplay(options !== undefined && "key" in options, "ctx.start");
+
         return this.#outcome(
-          "STARTED",
-          { run: workflow.ref(makeWorkflowRunIdFromUuid(ans.workflowRunId)), alreadyStarted: ans.kind === "key_replayed" },
+          "ALREADY_STARTED",
+          { run: workflow.ref(makeWorkflowRunIdFromUuid(ans.workflowRunId)) },
           "ctx.start",
         );
       case "refused": {

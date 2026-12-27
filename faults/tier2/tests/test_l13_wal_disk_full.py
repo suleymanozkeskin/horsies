@@ -556,12 +556,12 @@ async def test_l13_wal_disk_full(tier2_env: Tier2FaultEnv) -> None:
                         {'label': fault_label},
                         key=horsies.Once(producer_fault_key, keep=timedelta(seconds=180)),
                     )
-                    if isinstance(repeat_outcome, horsies.Sent):
+                    if isinstance(repeat_outcome, (horsies.Sent, horsies.AlreadySent)):
                         resolved_run = repeat_outcome.run
                         resolved_id = instance_db_uuid(resolved_run)
                         expected_task_ids.append(resolved_id)
                         repeat_same = (
-                            (not repeat_outcome.already_sent)
+                            isinstance(repeat_outcome, horsies.Sent)
                             or (fault_maybe_run_id is not None and resolved_id == fault_maybe_run_id)
                         )
                         repeat_second = await app.send_keyed(
@@ -570,8 +570,7 @@ async def test_l13_wal_disk_full(tier2_env: Tier2FaultEnv) -> None:
                             key=horsies.Once(producer_fault_key, keep=timedelta(seconds=180)),
                         )
                         repeat_again = (
-                            isinstance(repeat_second, horsies.Sent)
-                            and repeat_second.already_sent is True
+                            isinstance(repeat_second, horsies.AlreadySent)
                             and instance_db_uuid(repeat_second.run) == resolved_id
                         )
                         count_after_repeat = await asyncio.to_thread(_task_run_count, wal_db_url)

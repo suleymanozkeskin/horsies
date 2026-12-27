@@ -15,9 +15,13 @@ from typing import TYPE_CHECKING, Any, Final, Protocol, TypeVar, assert_never
 
 from horsies._catalog import producer_metrics as pm
 from horsies._outcomes import (
+    AlreadySent,
+    AlreadyStarted,
     BatchSent,
     BatchStarted,
     KeyConflict,
+    KeyedBatchSent,
+    KeyedBatchStarted,
     MaybeBatchSent,
     MaybeBatchStarted,
     MaybeSent,
@@ -181,7 +185,16 @@ def context_trace_of(trace_type: type[_ContextTraceT]) -> _ContextTraceT | None:
 def _result_label(outcome: _CountedSend | _CountedStart) -> str:
     """The metric label of the outcome of a send, a start or a batch: one value of `pm.CALL_RESULT_VALUES`."""
     match outcome:
-        case Sent() | Started() | BatchSent() | BatchStarted():
+        case (
+            Sent()
+            | AlreadySent()
+            | BatchSent()
+            | KeyedBatchSent()
+            | Started()
+            | AlreadyStarted()
+            | BatchStarted()
+            | KeyedBatchStarted()
+        ):
             return pm.SEND_OK_RESULT
         case KeyConflict():
             return 'KEY_CONFLICT'

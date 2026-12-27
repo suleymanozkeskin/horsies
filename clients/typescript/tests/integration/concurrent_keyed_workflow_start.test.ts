@@ -74,10 +74,10 @@ describe("concurrent keyed workflow starts", () => {
           Array.from({ length: 5 }, () => rt.app.startKeyed(TWO_NODE_GRAPH, { n: 1 }, { key })),
         );
 
-        assert.ok(same.every((s) => s.kind === "STARTED"), JSON.stringify(same));
+        assert.ok(same.every((s) => s.kind === "STARTED" || s.kind === "ALREADY_STARTED"), JSON.stringify(same));
 
-        const ids = new Set(same.map((s) => (s.kind === "STARTED" ? s.run.id.toText() : "")));
-        const createdCount = same.filter((s) => s.kind === "STARTED" && !s.alreadyStarted).length;
+        const ids = new Set(same.map((s) => (s.kind === "STARTED" || s.kind === "ALREADY_STARTED" ? s.run.id.toText() : "")));
+        const createdCount = same.filter((s) => s.kind === "STARTED").length;
 
         assert.equal(ids.size, 1, JSON.stringify([...ids]));
         assert.equal(createdCount, 1, JSON.stringify(same));

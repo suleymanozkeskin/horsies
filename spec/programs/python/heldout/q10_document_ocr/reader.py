@@ -1,6 +1,7 @@
 from datetime import timedelta
 
 from horsies import (
+    AlreadySent,
     AsyncHorsies,
     ChangeToken,
     Completed,
@@ -54,7 +55,7 @@ async def submit_document_ocr(app: AsyncHorsies, doc: ScanDocumentInput) -> str 
     key = Once(f"ocr:{doc.document_id}", keep=timedelta(days=7))
     for _ in range(MAX_SEND_CALLS):
         match await app.send_keyed(ocr_scanned_document, doc, key=key):
-            case Sent(run=ref):
+            case Sent(run=ref) | AlreadySent(run=ref):
                 return ref.id.to_text()
             case KeyConflict(run=existing):
                 # A key held by a run of another request is a refusal. `KeyConflict` has no

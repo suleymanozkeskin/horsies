@@ -5,7 +5,11 @@ use std::convert::Infallible;
 use std::time::Duration;
 
 use horsies::{
-    Client, CommandOutcome, DurableRunRef, GraphRunRef, HeldAnswer, HeldKeyedSend, HeldKeyedStart, KeyedSendOutcome, KeyedStartOutcome, NoError, Once, Origin, Reason, ReasonCode, RunEndKind, RunEnded, RunRef, RunningSteps, SendHeld, SentOnCommit, SignalDelivery, SignalHeld, SignalOutcome, StartHeld, StartOutcome, StartedOnCommit, StepKind, TaskRunOpenCode, TaskRunRef, TaskRunState, WaitError, WorkflowRunEvent, WorkflowRunOpenCode, WorkflowRunState,
+    Client, CommandOutcome, DurableRunRef, GraphRunRef, HeldAnswer, HeldKeyedSend, HeldKeyedStart,
+    KeyedSendOutcome, KeyedStartOutcome, NoError, Once, Origin, Reason, ReasonCode, RunEndKind,
+    RunEnded, RunRef, RunningSteps, SendHeld, SentOnCommit, SignalDelivery, SignalHeld,
+    SignalOutcome, StartHeld, StartOutcome, StartedOnCommit, StepKind, TaskRunOpenCode, TaskRunRef,
+    TaskRunState, WaitError, WorkflowRunEvent, WorkflowRunOpenCode, WorkflowRunState,
 };
 use horsies_e2e::flt_helpers::start_run;
 use horsies_e2e::harness::{
@@ -187,7 +191,6 @@ async fn scenario(mode: Mode) {
     // guarantee: R07p
     assert_eq!(started.run, committed.started.run, "{what}: {started:?}");
     // guarantee: O15p
-    assert!(!started.already_started, "{what}: {started:?}");
 
     // guarantee: O16p
     let what = "o1: the held signal applied";
@@ -220,7 +223,6 @@ async fn scenario(mode: Mode) {
     // guarantee: P8-3
     assert_eq!(keyed.run, committed.keyed.run, "{what}: {keyed:?}");
     // guarantee: S21
-    assert!(!keyed.already_sent, "{what}: {keyed:?}");
 
     // Outcomes of the four runs, and the probe run that opened the id range.
     let probe_end = match wait_for_end(&app, &probe, STEP_BOUND).await {
@@ -604,7 +606,6 @@ async fn txn_01_a_written_run_is_readable_at_the_commit_and_a_held_start_waits_w
         other => panic!("{what}: {other:?}"),
     };
     assert_eq!(started.run, held.run, "{what}: {started:?}");
-    assert!(!started.already_started, "{what}: {started:?}");
     let sent_end = wait_for_task_end(&app, &sent.run, STEP_BOUND)
         .await
         .unwrap_or_else(|failure| panic!("o1 confirm_email: {failure}"));
@@ -794,7 +795,7 @@ async fn txn_01_an_open_application_transaction_stops_no_command_on_the_runs_and
         .await;
     // guarantee: P8-3
     assert!(
-        matches!(&sent_by_other, KeyedSendOutcome::Sent(sent) if !sent.already_sent),
+        matches!(&sent_by_other, KeyedSendOutcome::Sent(_)),
         "a send with the key of the open transaction: {sent_by_other:?}"
     );
     let other = match sent_by_other {
@@ -844,13 +845,17 @@ async fn txn_01_an_open_application_transaction_stops_no_command_on_the_runs_and
     match answer_of(
         &app,
         &keyed.call,
-        |answer| matches!(answer, HeldAnswer::Resolved(KeyedSendOutcome::Sent(_))),
+        |answer| {
+            matches!(
+                answer,
+                HeldAnswer::Resolved(KeyedSendOutcome::AlreadySent(_))
+            )
+        },
         what,
     )
     .await
     {
-        HeldAnswer::Resolved(KeyedSendOutcome::Sent(replayed)) => {
-            assert!(replayed.already_sent, "{what}: {replayed:?}");
+        HeldAnswer::Resolved(KeyedSendOutcome::AlreadySent(replayed)) => {
             assert_eq!(replayed.run, other, "{what}: {replayed:?}");
         }
         other => panic!("{what}: {other:?}"),

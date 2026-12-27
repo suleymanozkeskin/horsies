@@ -473,7 +473,7 @@ impl DurableFunction for SurfaceFlow {
             )
             .await
         {
-            Ok(KeyedSent::Sent(sent)) => sent.run,
+            Ok(KeyedSent::AlreadySent(already)) => already.run,
             other => panic!("replayed keyed send answered {other:?}"),
         };
         let conflict = match ctx

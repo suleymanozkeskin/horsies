@@ -263,6 +263,7 @@ pub fn attempt_calls(
     }
     match attempt.app().send_keyed(Charge::call(order), once("k")) {
         KeyedSendOutcome::Sent(sent) => read(sent.run),
+        KeyedSendOutcome::AlreadySent(already) => read(already.run),
         KeyedSendOutcome::KeyConflict(conflict) => read(conflict.run),
         KeyedSendOutcome::NotSent(reason) => return Err(reason.into()),
         KeyedSendOutcome::MaybeSent(maybe) => return Err(maybe.into()),
