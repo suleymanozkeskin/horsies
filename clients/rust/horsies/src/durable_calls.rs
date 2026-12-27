@@ -681,24 +681,29 @@ fn plain_input_of(encoded: &EncodedInput) -> Result<Vec<u8>, String> {
     encoded.clone().map(JsonText::into_bytes)
 }
 
+/// Moves the bytes out of an owned encoded input without copying them.
+fn into_plain_input(encoded: EncodedInput) -> Result<Vec<u8>, String> {
+    encoded.map(JsonText::into_bytes)
+}
+
 fn build_task_step_request<In: Value, T, E>(
     inner: &DurableInner,
-    call: &StepCall<In, T, E>,
+    call: StepCall<In, T, E>,
     hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, E>>>,
 ) -> Result<DurableTaskRequest, InvalidCall> {
     let name = CallName::Send;
-    let options = call.options();
-    let plain_input = plain_input_of(call.encoded_input()).map_err(|cause| {
+    let (task_name, encoded_input, options) = call.into_parts();
+    let plain_input = into_plain_input(encoded_input).map_err(|cause| {
         crate::wire::invalid_call(name, InvalidCallCode::InputRefused, "input", cause)
     })?;
-    let spec = inner.specs.task(call.task_name());
+    let spec = inner.specs.task(task_name);
     let limit_key_json = limit_key_text_of(
         name,
         spec.and_then(|spec| spec.run_limit.as_ref()),
         &plain_input,
     )?;
     Ok(DurableTaskRequest {
-        task_name: call.task_name().to_owned(),
+        task_name: task_name.to_owned(),
         plain_input: plain_input.into(),
         queue_override: None,
         priority_override: options.priority.map(i16::from),
@@ -722,7 +727,7 @@ pub(crate) async fn run_step<In: Value, T: Value, E: HorsiesError>(
     call: StepCall<In, T, E>,
     hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, E>>>,
 ) -> Result<T, StepError<E>> {
-    let request = build_task_step_request(inner, &call, hooks)
+    let request = build_task_step_request(inner, call, hooks)
         .unwrap_or_else(|invalid| inner.refused(CallName::Send, invalid));
     let outcome = inner
         .answer(CallName::Send, inner.handle.run_step(request).await)
@@ -735,7 +740,7 @@ pub(crate) async fn start_step<In: Value, T: Value, E: HorsiesError>(
     call: StepCall<In, T, E>,
     hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, E>>>,
 ) -> Pending<Result<T, StepError<E>>> {
-    let request = build_task_step_request(inner, &call, hooks)
+    let request = build_task_step_request(inner, call, hooks)
         .unwrap_or_else(|invalid| inner.refused(CallName::Send, invalid));
     let handle = inner
         .answer(CallName::Send, inner.handle.start_step(request).await)
@@ -766,7 +771,7 @@ fn step_batch_items<In: Value, T, E>(
             ));
         }
         let request =
-            build_task_step_request(inner, &call, hooks).map_err(|invalid| InvalidCall {
+            build_task_step_request(inner, call, hooks).map_err(|invalid| InvalidCall {
                 detail: format!("call {index}: {}", invalid.detail),
                 ..invalid
             })?;
@@ -781,6 +786,39 @@ fn step_batch_items<In: Value, T, E>(
     Ok(items)
 }
 
+/// Splits `items` into owned chunks of at most `chunk_size` without repeatedly
+/// copying the remaining tail via `split_off`. When `items.len() <= chunk_size`,
+/// returns `items` untouched with zero element copies.
+fn take_step_batches(
+    items: Vec<DurableTaskBatchItem>,
+    task_name: String,
+    candidates: CallCandidates,
+    chunk_size: usize,
+) -> Vec<DurableTaskBatch> {
+    if items.len() <= chunk_size {
+        return vec![DurableTaskBatch {
+            task_name,
+            items,
+            items_after: 0,
+            candidates,
+        }];
+    }
+    let chunk_count = items.len().div_ceil(chunk_size);
+    let mut batches = Vec::with_capacity(chunk_count);
+    let mut iter = items.into_iter();
+    while iter.len() > 0 {
+        let chunk: Vec<DurableTaskBatchItem> = iter.by_ref().take(chunk_size).collect();
+        let items_after = iter.len();
+        batches.push(DurableTaskBatch {
+            task_name: task_name.clone(),
+            items: chunk,
+            items_after,
+            candidates: candidates.clone(),
+        });
+    }
+    batches
+}
+
 /// Starts a queued step for each of `calls` and gives their [`Pending`] in the same order. Every call is encoded before the
 /// first one starts, so a call that a check refuses is a defect that starts no step. A list that the core refuses (empty,
 /// or too long) goes to it as it is.
@@ -792,17 +830,10 @@ pub(crate) async fn start_steps<In: Value, T: Value, E: HorsiesError>(
         .first()
         .map_or_else(String::new, |(call, _)| call.task_name().to_owned());
     let candidates = candidates_of_list(&calls, &task_name);
-    let mut rest = step_batch_items(inner, calls, &task_name)
+    let items = step_batch_items(inner, calls, &task_name)
         .unwrap_or_else(|invalid| inner.refused(CallName::Send, invalid));
-    let mut pending = Vec::with_capacity(rest.len());
-    loop {
-        let after = rest.split_off(rest.len().min(BATCH_ITEM_MAXIMUM));
-        let batch = DurableTaskBatch {
-            task_name: task_name.clone(),
-            items: rest,
-            items_after: after.len(),
-            candidates: candidates.clone(),
-        };
+    let mut pending = Vec::with_capacity(items.len());
+    for batch in take_step_batches(items, task_name, candidates, BATCH_ITEM_MAXIMUM) {
         let handles = inner
             .answer(CallName::Send, inner.handle.start_steps(batch).await)
             .await;
@@ -811,11 +842,8 @@ pub(crate) async fn start_steps<In: Value, T: Value, E: HorsiesError>(
                 .into_iter()
                 .map(|handle| Pending::of_core(handle, decode_step_end::<T, E, StepEndReason>)),
         );
-        if after.is_empty() {
-            return pending;
-        }
-        rest = after;
     }
+    pending
 }
 
 pub(crate) async fn run_inline_step<In: Value, T: Value, E: HorsiesError>(
@@ -824,7 +852,8 @@ pub(crate) async fn run_inline_step<In: Value, T: Value, E: HorsiesError>(
     hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, E>>>,
 ) -> Result<T, StepError<E>> {
     let name = CallName::Send;
-    let plain_input = plain_input_of(call.encoded_input()).unwrap_or_else(|cause| {
+    let (task_name, encoded_input, candidates) = call.into_parts();
+    let plain_input = into_plain_input(encoded_input).unwrap_or_else(|cause| {
         inner.refused(
             name,
             crate::wire::invalid_call(name, InvalidCallCode::InputRefused, "input", cause),
@@ -832,14 +861,14 @@ pub(crate) async fn run_inline_step<In: Value, T: Value, E: HorsiesError>(
     });
     let end_hooks =
         end_hooks_of(name, hooks).unwrap_or_else(|invalid| inner.refused(name, invalid));
-    let spec = inner.specs.task(call.task_name());
+    let spec = inner.specs.task(task_name);
     let config = InlineStepConfig {
         retry: retry_of_stored(spec.and_then(|spec| spec.stored_options.as_ref())).into(),
         attempt_timeout: spec.map(|spec| spec.timeout),
-        candidates: candidates_of(call.candidates()),
+        candidates: candidates_of(candidates.as_deref()),
     };
     let step = CoreInlineStepCall {
-        task_name: call.task_name().to_owned(),
+        task_name: task_name.to_owned(),
         plain_input: plain_input.into(),
         config,
         end_hooks,
@@ -856,7 +885,8 @@ pub(crate) async fn run_database_step<In: Value, T: Value, E: HorsiesError>(
     hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, E>>>,
 ) -> Result<T, StepError<E>> {
     let name = CallName::Send;
-    let plain_input = plain_input_of(call.encoded_input()).unwrap_or_else(|cause| {
+    let (task_name, encoded_input, candidates) = call.into_parts();
+    let plain_input = into_plain_input(encoded_input).unwrap_or_else(|cause| {
         inner.refused(
             name,
             crate::wire::invalid_call(name, InvalidCallCode::InputRefused, "input", cause),
@@ -864,14 +894,14 @@ pub(crate) async fn run_database_step<In: Value, T: Value, E: HorsiesError>(
     });
     let end_hooks =
         end_hooks_of(name, hooks).unwrap_or_else(|invalid| inner.refused(name, invalid));
-    let spec = inner.specs.database_step(call.task_name());
+    let spec = inner.specs.database_step(task_name);
     let config = DatabaseStepConfig {
         retry: retry_of_stored(spec.and_then(|spec| spec.stored_options.as_ref())).into(),
         step_timeout: spec.map(|spec| spec.timeout),
-        candidates: candidates_of(call.candidates()),
+        candidates: candidates_of(candidates.as_deref()),
     };
     let step = CoreDatabaseStepCall {
-        task_name: call.task_name().to_owned(),
+        task_name: task_name.to_owned(),
         plain_input: plain_input.into(),
         config,
         end_hooks,
@@ -1689,5 +1719,55 @@ mod tests {
             BodyCallAction::Suspend => {}
             other => panic!("a swallowed suspend stays a suspend: {other:?}"),
         }
+    }
+
+    #[test]
+    fn step_call_moves_encoded_input_and_single_chunk_batches_move_without_copy() {
+        let payload = "x".repeat(65_536);
+        let call = StepCall::<String, (), crate::NoError>::new("step.move", payload);
+        let orig_ptr = call
+            .encoded_input()
+            .as_ref()
+            .expect("encoded")
+            .get()
+            .as_ptr() as usize;
+        let (_name, encoded, _opts) = call.into_parts();
+        let moved = into_plain_input(encoded).expect("moved bytes");
+        assert_eq!(moved.as_ptr() as usize, orig_ptr);
+
+        let make_item = |n: u8| DurableTaskBatchItem {
+            plain_input: vec![n].into(),
+            priority_override: None,
+            limit_key_json: None,
+            end_hooks: Vec::new(),
+            deadline: None,
+        };
+        let single_items: Vec<_> = (0..10).map(make_item).collect();
+        let vec_ptr = single_items.as_ptr() as usize;
+        let single_batches = take_step_batches(
+            single_items,
+            "step.move".to_owned(),
+            CallCandidates::NotDeclared,
+            100,
+        );
+        assert_eq!(single_batches.len(), 1);
+        assert_eq!(single_batches[0].items_after, 0);
+        assert_eq!(single_batches[0].items.as_ptr() as usize, vec_ptr);
+
+        let multi_items: Vec<_> = (0..5).map(make_item).collect();
+        let multi_batches = take_step_batches(
+            multi_items,
+            "step.move".to_owned(),
+            CallCandidates::NotDeclared,
+            2,
+        );
+        assert_eq!(multi_batches.len(), 3);
+        assert_eq!(
+            multi_batches
+                .iter()
+                .map(|b| (b.items.len(), b.items_after))
+                .collect::<Vec<_>>(),
+            vec![(2, 3), (2, 1), (1, 0)]
+        );
     }
 }
