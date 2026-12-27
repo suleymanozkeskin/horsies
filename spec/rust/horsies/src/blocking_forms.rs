@@ -547,7 +547,12 @@ impl Client {
     pub fn close(self) {
         unimplemented!("API design crate")
     }
-    /// The same client with another `give_up_after` bound for its calls (zero is one try). It shares the connections.
+    /// The same client with another `give_up_after`: how long its calls repeat a lost or failed database call (zero is
+    /// one try). It shares the connections.
+    ///
+    /// It does not limit the whole call. A try that has started is not cut, and each of its steps can take 30 seconds,
+    /// or `acquire_timeout` when that is longer, for its wait for a connection and its statements together, and then 10
+    /// seconds for the cancel of a statement.
     // The Rust form of the per-call `give_up_after` of the model (Rust has no keyword arguments).
     /// A bound with a part below a microsecond, or above `u64::MAX` microseconds, is a defect (a panic with
     /// `HorsiesDefect`): the core holds the bound in whole microseconds, and the call has no refusal for it.
