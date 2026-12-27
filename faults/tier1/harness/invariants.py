@@ -796,6 +796,17 @@ def _read_inv4_facts(cur: psycopg.Cursor[Any]) -> tuple[list[str], list[str], li
 
 
 def _read_inv7_facts(cur: psycopg.Cursor[Any]) -> FeedDensityFacts:
+    """Read the feed counter and the feed events of one moment.
+
+    A worker can still move groups into the feed while the row is checked. Each statement of READ COMMITTED has a snapshot
+    of its own, so the four reads share one REPEATABLE READ snapshot. ``cur`` belongs to a connection in autocommit mode.
+    """
+    with cur.connection.transaction():
+        cur.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
+        return _read_inv7_facts_in_snapshot(cur)
+
+
+def _read_inv7_facts_in_snapshot(cur: psycopg.Cursor[Any]) -> FeedDensityFacts:
     cur.execute('SELECT dropped_below, next_position FROM horsies.horsies_feed_counter')
     counter_rows = cur.fetchall()
     if len(counter_rows) != 1:

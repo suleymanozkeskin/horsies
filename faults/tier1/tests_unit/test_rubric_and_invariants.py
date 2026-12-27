@@ -8826,3 +8826,47 @@ def test_l15_describe_setup_error_names_type_text_and_innermost_frame() -> None:
         text = _describe_setup_error(exc)
     assert text.startswith('TimeoutError: timed out [')
     assert 'raise_timeout' in text
+
+
+class _WaitThatIsOpenThenCompleted:
+    """An app whose first wait ends just before the run does: it answers open, and the second wait has the value."""
+
+    def __init__(self, open_answer: object) -> None:
+        self._answers: list[object] = [open_answer, horsies.Completed('the value')]
+
+    async def wait(self, _ref: object, *, max_wait: object) -> object:
+        return self._answers.pop(0)
+
+
+def test_a_workflow_wait_that_ends_just_before_the_run_gives_the_value_of_the_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    from faults.tier1.harness import public_api
+
+    row = public_api.WorkflowRunRow(workflow_id='w', status='COMPLETED', workflow_name='n', workflow_version=1)
+    detail = public_api.WorkflowRunDetail(run=row)
+
+    async def _ended(*_args: object) -> object:
+        return detail
+
+    monkeypatch.setattr(public_api, 'read_workflow_detail', _ended)
+    app = _WaitThatIsOpenThenCompleted(horsies.StillOpen(horsies.WorkflowRunStateCode.ACTIVE))
+    read, given = asyncio.run(public_api.wait_workflow_handle_detail(app, object(), timeout_s=5.0))  # type: ignore[arg-type]
+    assert read == horsies.Completed('the value')
+    assert given is detail
+
+
+def test_a_task_wait_that_ends_just_before_the_run_gives_the_value_of_the_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    from faults.tier1.harness import public_api
+
+    detail = SimpleNamespace(task_row=SimpleNamespace(status='COMPLETED'))
+
+    async def _ended(*_args: object) -> object:
+        return detail
+
+    monkeypatch.setattr(public_api, 'read_task_detail', _ended)
+    monkeypatch.setattr(public_api, 'require_task_detail', _ended)
+    app = _WaitThatIsOpenThenCompleted(horsies.StillOpen(horsies.TaskRunStateCode.RUNNING))
+    read, given = asyncio.run(public_api.wait_task_handle_detail(app, object(), timeout_s=5.0))  # type: ignore[arg-type]
+    assert read == horsies.Completed('the value')
+    assert given is detail

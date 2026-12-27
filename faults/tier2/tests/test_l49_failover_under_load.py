@@ -592,6 +592,11 @@ class _HeldPeak:
     scrape_failures: int
 
 
+async def _sample_held_ends() -> dict[str, int]:
+    """One scrape of every worker: the held ends of each worker that answered."""
+    return {svc: snap.held_ends for svc, snap in await _sample_workers() if snap is not None}
+
+
 async def _sample_held_peak(stop: asyncio.Event) -> _HeldPeak:
     """Scrape every worker, the workers at once, every ``SAMPLE_POLL_S`` until ``stop`` is set."""
     peak = 0
@@ -1808,9 +1813,28 @@ async def test_l49_past_span(tier2_env: Tier2FaultEnv) -> None:
 
         t_cut_start = time.monotonic()
         await _cut_proxies(tier2_env)
-        # Release all 32 cut ends into the outage immediately so they hit the dead worker-pg.
-        for _, _, g in cut_targets:
-            _write_gate_payload(tier2_env, run_id, g, str(bounds.bytes_variant_payload_bytes))
+        # Release the 32 cut ends into the outage, one large end of each worker at a time, so they hit the dead worker-pg.
+        releaser = asyncio.create_task(
+            release_waves_when_held(
+                {
+                    svc: l49_release_waves(
+                        L49Variant.BYTES_FILL,
+                        [gate_name for _, _, gate_name in by_svc[svc][:L49_BYTES_VARIANT_ENDS_PER_WORKER]],
+                    )
+                    for svc in L49_WORKER_SERVICES
+                },
+                release=lambda gate_name: _write_gate_payload(
+                    tier2_env,
+                    run_id,
+                    gate_name,
+                    str(bounds.bytes_variant_payload_bytes),
+                ),
+                sample_held_ends=_sample_held_ends,
+                # No worker stops itself before this time.
+                until_mono=t_cut_start + window.exit_lower_bound_s,
+                poll_s=SAMPLE_POLL_S,
+            ),
+        )
 
         stop_sampling = asyncio.Event()
         sampler = asyncio.create_task(_sample_held_peak(stop_sampling))
@@ -1861,7 +1885,9 @@ async def test_l49_past_span(tier2_env: Tier2FaultEnv) -> None:
 
             # Hold worker proxies cut for the full derived outage window.
             await _sleep_until(t_cut_start + window.outage_s)
+            await releaser
         finally:
+            releaser.cancel()
             stop_sampling.set()
             held_peak = await sampler
             peak_held_total = held_peak.total
