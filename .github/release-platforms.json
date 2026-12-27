@@ -13,7 +13,7 @@
     "  npm          platform: the napi platform name, the suffix of the platform package @horsies/native-<platform>; cpu: the npm cpu value",
     "               build: glibc-2.17-toolchain (napi build --use-napi-cross on the runner; glibc floor 2.17), manylinux-container (napi build in the manylinux image, as the wheel of the row; glibc_floor: its glibc), alpine-container (napi build in a node:<version>-<node_variant> container), runner (napi build on the runner)",
     "               a glibc row builds with glibc-2.17-toolchain or manylinux-container, a musl row with alpine-container, a macOS row on the runner",
-    "               install: container (the install checks run in node:<version>-<node_variant> and oven/bun:<version>-<bun_variant>; the versions are in typescript-packages.yml), runner (the install checks run on the runner)"
+    "               install: container (the install checks run in node:<version>-<node_variant> and the copy of oven/bun:<version>-<bun_variant>; the versions are in typescript-packages.yml), runner (the install checks run on the runner)"
   ],
   "platforms": [
     {

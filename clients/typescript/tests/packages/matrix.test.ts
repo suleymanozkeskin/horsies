@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { buildEntryOf, installEntriesOf, releaseFilterOf, rowsOfRelease, runtimeVersionsOf, webPageOf } from "./matrix.ts";
+import { buildEntryOf, bunImage, installEntriesOf, releaseFilterOf, rowsOfRelease, runtimeVersionsOf, webPageOf } from "./matrix.ts";
 import type { ReleasePlatform } from "./platforms.ts";
 
 const VERSIONS = { node: "26.13.1", bun: "1.4.4" };
@@ -43,6 +43,12 @@ const MACOS_ROW: ReleasePlatform = {
   install: { kind: "runner" },
 };
 
+describe("bunImage", () => {
+  test("a tag that has no copy is a defect", () => {
+    assert.throws(() => bunImage({ ...VERSIONS, bun: "9.9.9" }, "debian"), /9\.9\.9-debian has no copy/u);
+  });
+});
+
 describe("buildEntryOf", () => {
   test("a glibc row builds with the toolchain and checks in its images", () => {
     assert.deepEqual(buildEntryOf(GLIBC_ROW, VERSIONS), {
@@ -53,7 +59,7 @@ describe("buildEntryOf", () => {
       build: "glibc-2.17-toolchain",
       check: "container",
       node_image: "node:26.13.1-trixie-slim",
-      bun_image: "oven/bun:1.4.4-debian",
+      bun_image: "ghcr.io/suleymanozkeskin/horsies/bun:1.4.4-debian@sha256:93d5032fe06d163427822dc1598f420363759bb18155c9cc90eb1be05a64a19e",
     });
   });
 
@@ -89,7 +95,7 @@ describe("installEntriesOf", () => {
       installEntriesOf(MUSL_ROW, VERSIONS).map((entry) => [entry.installer, entry.runtime, entry.image, entry.release, entry.package]),
       [
         ["npm", "node", "node:26.13.1-alpine3.23", "hold", "@horsies/native-linux-x64-musl"],
-        ["bun", "bun", "oven/bun:1.4.4-alpine", "hold", "@horsies/native-linux-x64-musl"],
+        ["bun", "bun", "ghcr.io/suleymanozkeskin/horsies/bun:1.4.4-alpine@sha256:4cf82f5686b196504fe119db3fcd9185b191f82ece82c40680e597228ec6070a", "hold", "@horsies/native-linux-x64-musl"],
       ],
     );
   });

@@ -57,9 +57,25 @@ export function nodeImage(versions: RuntimeVersions, variant: string): string {
   return `node:${versions.node}-${variant}`;
 }
 
-/** The Bun image of a variant, such as `oven/bun:1.4.4-alpine`. Pure. */
+/** The digests of the Bun images that `.github/image-copies.json` lists, by tag. `test_images.py` compares the two. */
+const BUN_IMAGE_DIGESTS: ReadonlyMap<string, string> = new Map([
+  ["1.4.4-debian", "sha256:93d5032fe06d163427822dc1598f420363759bb18155c9cc90eb1be05a64a19e"],
+  ["1.4.4-alpine", "sha256:4cf82f5686b196504fe119db3fcd9185b191f82ece82c40680e597228ec6070a"],
+]);
+
+/**
+ * The Bun image of a variant, such as `ghcr.io/suleymanozkeskin/horsies/bun:1.4.4-alpine@sha256:...`: the copy that
+ * `.github/workflows/copy-images.yml` makes. Pure. A tag with no listed digest is a defect of the lists: it throws.
+ */
 export function bunImage(versions: RuntimeVersions, variant: string): string {
-  return `oven/bun:${versions.bun}-${variant}`;
+  const tag = `${versions.bun}-${variant}`;
+  const digest = BUN_IMAGE_DIGESTS.get(tag);
+
+  if (digest === undefined) {
+    throw new Error(`the Bun image ${tag} has no copy: add it to .github/image-copies.json and to BUN_IMAGE_DIGESTS`);
+  }
+
+  return `ghcr.io/suleymanozkeskin/horsies/bun:${tag}@${digest}`;
 }
 
 /** The container image of a build: the Node image of an Alpine build, the manylinux image of a manylinux build. Pure. */

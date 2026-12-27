@@ -1,12 +1,13 @@
 """The images of the workflows: pinned by digest, and one PostgreSQL image for each major.
 
 A registry can refuse a pull of a GitHub runner, and a job with a refused service image fails before its first step. Docker Hub
-did so ("Request blocked"), and so did its mirror public.ecr.aws ("Data limit exceeded"), so no image comes from the mirror.
-From Docker Hub come only the images that have no other public registry of their publisher.
+did so ("Request blocked"), and so did its mirror public.ecr.aws ("Data limit exceeded"). So the PostgreSQL, PgBouncer and Bun
+images come from the copies that copy-images.yml makes on ghcr.io. From Docker Hub come only the other Docker official images.
 """
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
@@ -22,8 +23,9 @@ FIXTURES = sorted(
     for file in (ROOT / folder).rglob(pattern)
 )
 PINNED = re.compile(r'[\w.-]+\.[\w.-]+/[\w./-]+:[\w.-]+@sha256:[0-9a-f]{64}')
-# The Docker official images, and one whose publisher has it on Docker Hub only.
-FROM_DOCKER_HUB = ('docker.io/library/', 'docker.io/edoburu/pgbouncer:')
+COPIES = json.loads((ROOT / '.github/image-copies.json').read_text(encoding='utf-8'))['images']
+# The files that name a copy: the workflows, the fixtures, and the list of the Bun images of the package checks.
+USERS_OF_COPIES = [*WORKFLOWS, *FIXTURES, ROOT / 'clients/typescript/tests/packages/matrix.ts']
 
 
 def images_of(text: str) -> list[str]:
@@ -42,13 +44,16 @@ def resolved(image: str) -> list[str]:
 def test_each_image_is_pinned_and_comes_from_a_known_registry(file: Path) -> None:
     for image in (one for written in images_of(file.read_text(encoding='utf-8')) for one in resolved(written)):
         assert PINNED.fullmatch(image), f'{image} has no registry, no tag or no digest'
-        assert not image.startswith('docker.io/') or image.startswith(FROM_DOCKER_HUB), f'{image} has another registry than Docker Hub'
+        assert not image.startswith('docker.io/') or image.startswith('docker.io/library/'), f'{image} has another registry than Docker Hub'
         assert not image.startswith('public.ecr.aws/'), f'{image} comes from a mirror that refused the runners'
 
 
-def test_the_workflows_have_one_postgres_image_for_each_major() -> None:
-    text = '\n'.join(file.read_text(encoding='utf-8') for file in WORKFLOWS)
+def test_the_users_of_the_copies_have_the_images_of_the_list() -> None:
+    """The one digest of each listed tag, and no other PostgreSQL, PgBouncer or Bun image."""
+    text = '\n'.join(file.read_text(encoding='utf-8') for file in USERS_OF_COPIES)
     # A shell step can name an image too, so this reads the whole text.
-    assert not re.search(r'(?<![\w/])postgres:(?:\d|\$)', text)
-    found = {tag for tag in re.findall(r'(\d\d@sha256:[0-9a-f]{64})', text)}
-    assert sorted(tag.partition('@')[0] for tag in found) == ['16', '17', '18']
+    assert not re.search(r'(?<!horsies/)postgres:(?:1[678]|\$)|edoburu/pgbouncer|(?<!copy of )oven/bun:', text)
+    used = set(re.findall(r'horsies/(?:postgres|pgbouncer):([\w.-]+)@(sha256:[0-9a-f]{64})', text))
+    used |= set(re.findall(r'"(\d\d)":"\d\d@(sha256:[0-9a-f]{64})"', text))
+    used |= set(re.findall(r'\["([\w.-]+)", "(sha256:[0-9a-f]{64})"\]', text))
+    assert used == {(image['tag'], image['digest']) for image in COPIES}
