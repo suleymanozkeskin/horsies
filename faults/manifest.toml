@@ -2483,7 +2483,7 @@ runner = "pytest"
 id = "clients/python/tests/e2e/scenarios/test_flt_08_lost_replies.py::test_flt_08_a_lost_reply_after_the_commit_gives_the_maybe_outcome_and_the_repair_keeps_the_run"
 requires = ["postgres-createdb"]
 kind = "LINK"
-note = "FLT-08: a keyed send whose reply is lost after the commit gives MaybeSent with SAME_CALL_AGAIN; the same keyed call again answers the same run."
+note = "FLT-08: a keyed send whose reply is lost after the commit gives MaybeKeyedSent with SAME_CALL_AGAIN; the same keyed call again answers the same run."
 
 [[entry]]
 cell = "send-key-once/lost-reply"

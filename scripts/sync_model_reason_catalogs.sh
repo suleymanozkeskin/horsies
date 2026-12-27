@@ -9,7 +9,9 @@
 # The nine catalogs are the members of `AnyReasonCode`, in the order of the model. A code that the model lists in
 # `catalog_client_only` for the catalog without `typescript` is left out: the TypeScript client holds no such code.
 set -eu
-repo_root=$(git rev-parse --show-toplevel)
+# The repository of this script. Git would name the repository of the current folder: none in a copy without .git, and
+# another one when the caller stands in another worktree or the copy lies inside a repository.
+repo_root=$(cd "$(dirname "$0")/.." && pwd)
 if [ "$#" -gt 1 ]; then
     echo "sync_model_reason_catalogs: usage: scripts/sync_model_reason_catalogs.sh [path to model/catalog.toml]" >&2
     exit 2

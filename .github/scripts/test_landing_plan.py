@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import importlib.util
+import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -96,3 +98,71 @@ def test_a_test_file_of_the_rust_client_is_a_module_or_a_program() -> None:
 def test_a_named_test_starts_its_job_without_a_changed_path() -> None:
     tests = landing_plan.named_tests(['clients/python/tests/unit/test_codec.py'], REPOSITORY)
     assert landing_plan.outputs_of({}, tests)['landing_python'] == 'true'
+
+
+def crate(repository: Path, root_file: str, text: str) -> None:
+    root = repository / root_file
+    root.parent.mkdir(parents=True)
+    root.write_text(text, encoding='utf-8')
+
+
+MACRO_OF_TESTS = 'macro_rules! cases { ($name:ident) => { #[test] fn $name() {} }; }\n'
+
+
+def test_a_filter_with_a_test_in_its_crate_is_checked(tmp_path: Path) -> None:
+    crate(tmp_path, landing_plan.CORE_LIBRARY, 'mod signals { #[test] fn a_signal_arrives() {} }')
+    crate(tmp_path, landing_plan.RUST_CLIENT_LIBRARY, 'mod calls { #[tokio::test] async fn a_call_ends() {} }')
+    tests = landing_plan.named_tests(['signals::a_', 'horsies::calls::'], tmp_path)
+    assert landing_plan.check_filters(tests, tmp_path) == landing_plan.FiltersChecked(())
+
+
+@pytest.mark.parametrize(
+    ('name', 'cause'),
+    [
+        ('signals::gone', 'no test has this filter in its name in the crate of core/src/lib.rs'),
+        ('horsies::signals', 'no test has this filter in its name in the crate of clients/rust/horsies/src/lib.rs'),
+        ('writes_a_file', 'only ignored tests have this filter in their names in the crate of core/src/lib.rs'),
+    ],
+)
+def test_a_filter_with_no_test_that_runs_is_refused(tmp_path: Path, name: str, cause: str) -> None:
+    crate(tmp_path, landing_plan.CORE_LIBRARY, 'mod signals { #[test] fn a() {} #[test] #[ignore = "x"] fn writes_a_file() {} }')
+    crate(tmp_path, landing_plan.RUST_CLIENT_LIBRARY, 'mod calls { #[test] fn a() {} }')
+    checked = landing_plan.check_filters(landing_plan.named_tests([name], tmp_path), tmp_path)
+    assert checked == landing_plan.NameRefused(name, cause)
+
+
+def test_a_filter_that_only_a_macro_can_meet_is_allowed_with_a_note(tmp_path: Path) -> None:
+    crate(tmp_path, landing_plan.CORE_LIBRARY, MACRO_OF_TESTS + 'mod walks { cases!(a_walk_ends); }')
+    checked = landing_plan.check_filters(landing_plan.named_tests(['walks::a_walk'], tmp_path), tmp_path)
+    assert checked == landing_plan.FiltersChecked(('walks::a_walk',))
+
+
+def run_plan(repository: Path, tests: str) -> subprocess.CompletedProcess[str]:
+    """Runs the program as the workflow does, in a small repository whose core has a macro of tests."""
+    scripts = repository / '.github/scripts'
+    scripts.mkdir(parents=True)
+    for name in ('landing_plan.py', 'rust_test_names.py'):
+        shutil.copy2(SCRIPT.with_name(name), scripts / name)
+    crate(repository, landing_plan.CORE_LIBRARY, MACRO_OF_TESTS + 'mod walks { cases!(a_walk_ends); }')
+    crate(repository, landing_plan.RUST_CLIENT_LIBRARY, 'mod calls { #[test] fn a() {} }')
+    (repository / 'clients/rust/horsies/Cargo.toml').write_text('[[test]]\nname = "a_program"\n', encoding='utf-8')
+    author = ['-c', 'user.name=test', '-c', 'user.email=test@localhost', '-c', 'commit.gpgsign=false']
+    for command in (['init', '-q'], ['add', '.'], [*author, 'commit', '-q', '-m', 'a tree']):
+        subprocess.run(['git', *command], cwd=repository, check=True)
+    environment = {name: value for name, value in os.environ.items() if name != 'GITHUB_OUTPUT'}
+    return subprocess.run(
+        [sys.executable, '-I', str(scripts / 'landing_plan.py'), '--base', 'HEAD', '--tests', tests],
+        capture_output=True, text=True, check=False, env=environment,
+    )
+
+
+def test_the_program_ends_with_2_for_a_filter_with_no_test(tmp_path: Path) -> None:
+    planned = run_plan(tmp_path, 'horsies::a_module_with_no_test')
+    assert planned.returncode == 2
+    assert planned.stderr.startswith('::error::horsies::a_module_with_no_test: no test has this filter in its name')
+
+
+def test_the_plan_names_each_filter_that_the_source_does_not_decide(tmp_path: Path) -> None:
+    planned = run_plan(tmp_path, 'walks::a_walk')
+    assert planned.returncode == 0, planned.stderr
+    assert '- note: the source does not decide whether a test has `walks::a_walk` in its name' in planned.stdout

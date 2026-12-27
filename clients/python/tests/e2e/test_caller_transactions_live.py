@@ -711,7 +711,7 @@ async def test_send_batch_in_a_caller_transaction(live_env: LiveEnv, form: Form,
                 assert isinstance(outcome.call, horsies.HeldKeyedBatchSend if keyed else horsies.HeldBatchSend)
                 if commit:
                     answer = await _answer_of(app, outcome.call, live_env)
-                    assert isinstance(answer, horsies.BatchSent), answer
+                    assert isinstance(answer, horsies.KeyedBatchSent if keyed else horsies.BatchSent), answer
                     assert [sent.run.id for sent in answer.answers] == [run.id for run in outcome.runs]
                     assert all(isinstance(sent, horsies.Sent) for sent in answer.answers)
                     refs = tuple(sent.run for sent in answer.answers)
@@ -807,7 +807,7 @@ async def test_start_batch_in_a_caller_transaction(live_env: LiveEnv, form: Form
                 assert isinstance(outcome.call, horsies.HeldKeyedBatchStart if keyed else horsies.HeldBatchStart)
                 if commit:
                     answer = await _answer_of(app, outcome.call, live_env)
-                    assert isinstance(answer, horsies.BatchStarted), answer
+                    assert isinstance(answer, horsies.KeyedBatchStarted if keyed else horsies.BatchStarted), answer
                     assert [started.run.id for started in answer.answers] == [run.id for run in outcome.runs]
             for label, run in zip(labels, outcome.runs, strict=True):
                 if commit:

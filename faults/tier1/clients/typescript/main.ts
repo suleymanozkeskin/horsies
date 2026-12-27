@@ -656,8 +656,8 @@ async function readCommand(
       case "NOT_SENT":
       case "NOT_RERUN":
       case "KEY_CONFLICT":
-      case "MAYBE_SENT":
-      case "MAYBE_RERUN":
+      case "MAYBE_KEYED_SENT":
+      case "MAYBE_KEYED_RERUN":
         return { kind: "refused", detail: JSON.stringify(answer) };
       default:
         return { kind: "refused", detail: JSON.stringify(answer) };
