@@ -13,6 +13,7 @@ can be not ready (settings that are not loaded), and a read of it can have effec
 from __future__ import annotations
 
 import ast
+import builtins
 import dataclasses
 import inspect
 import os
@@ -67,23 +68,31 @@ def names_bound_once(function_tree: ast.AST) -> frozenset[str]:
 
 
 def resolve_name(name: str, fn: Callable[..., object]) -> object:
-    """The object that `name` means in `fn`: a closure name, a global or a builtin. `None` when there is none."""
+    """The object that `name` means in `fn`: a closure name, a global or a builtin. `None` when there is none.
+
+    A builtin counts only when the code of `fn` itself loads the name. `inspect.getclosurevars` tells that, and it reads
+    the whole bytecode of `fn`, so only a name that can be a builtin asks for it.
+    """
+    function: object = fn.__func__ if isinstance(fn, types.MethodType) else fn
+    if not isinstance(function, types.FunctionType):
+        # A callable with no Python code (a builtin, an extension function, an object with `__call__`).
+        globs = getattr(fn, '__globals__', None)
+        # SAFETY: `__globals__` of a callable is the dict of its module, and the keys of a module dict are `str`.
+        return cast('Mapping[str, object]', globs).get(name) if isinstance(globs, Mapping) else None
+    module_names = function.__globals__
     try:
-        closure = inspect.getclosurevars(fn)
-        if name in closure.nonlocals:
-            return closure.nonlocals[name]
-        if name in closure.globals:
-            return closure.globals[name]
-        if name in closure.builtins:
-            return closure.builtins[name]
-    # kein-slop: ignore[no-swallowed-failure] -- a callable whose closure cannot be read (a builtin, an extension function) is resolved through its globals below
-    except (TypeError, ValueError):
-        pass
-    globs = getattr(fn, '__globals__', None)
-    if isinstance(globs, Mapping):
-        # SAFETY: `__globals__` of a function is the dict of its module, and the keys of a module dict are `str`.
-        return cast('Mapping[str, object]', globs).get(name)
-    return None
+        held = {var: cell.cell_contents for var, cell in zip(function.__code__.co_freevars, function.__closure__ or ())}
+    # kein-slop: ignore[no-swallowed-failure] -- a cell with no value yet (the body refers to a later definition): the name resolves through the globals only
+    except ValueError:
+        return module_names.get(name)
+    if name in held:
+        return held[name]
+    if name in module_names:
+        return module_names[name]
+    builtin_names = module_names.get('__builtins__', builtins.__dict__)
+    if isinstance(builtin_names, types.ModuleType):
+        builtin_names = builtin_names.__dict__
+    return inspect.getclosurevars(function).builtins.get(name) if name in builtin_names else None
 
 
 def is_of_type[Kind](value: object, kind: type[Kind]) -> TypeIs[Kind]:
