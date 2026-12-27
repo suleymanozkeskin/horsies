@@ -31,6 +31,8 @@ from typing import Any, Final, cast
 from pydantic import BaseModel
 
 import horsies
+
+import horsies.sets
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.programs.common import (
     BEAT_INTERVAL,
@@ -187,7 +189,7 @@ class ImportIn:
 @dataclass(frozen=True)
 class ReportIn:
     echoed: EchoOut
-    rejection: horsies.NodeOutcome[Cleared, DataRejected]
+    rejection: horsies.sets.NodeOutcome[Cleared, DataRejected]
 
 
 @dataclass(frozen=True)

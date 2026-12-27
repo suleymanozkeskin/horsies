@@ -18,8 +18,8 @@ use horsies::{
     CallerTransaction, DatabaseStepSpec, DatabaseStepStop, DatabaseStepTask, Definitions,
     DurableFunction, DurableFunctionCall, DurableFunctionSpec, DurableRunRef, Execution,
     IsolatedProcesses, NoError, RunStop, SharedAsyncProcesses, SharedProcessSpec,
-    SharedThreadProcesses, StepEndReason, StepError, Task, TaskRunRef, TaskSpec, Worker,
-    WorkflowContext, WorkflowPolicy,
+    SharedThreadProcesses, StepError, Task, TaskRunRef, TaskSpec, Worker, WorkflowContext,
+    WorkflowPolicy, sets::StepEndReason,
 };
 use serde::{Deserialize, Serialize};
 

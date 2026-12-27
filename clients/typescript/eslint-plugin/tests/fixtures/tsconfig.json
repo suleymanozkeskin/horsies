@@ -6,6 +6,7 @@
   "compilerOptions": {
     "paths": {
       "horsies": ["../../../../../spec/typescript/horsies.d.ts"],
+      "horsies/sets": ["../../../../../spec/typescript/sets.d.ts"],
       "pg": ["../../../../../spec/typescript/pg.d.ts"]
     }
   },

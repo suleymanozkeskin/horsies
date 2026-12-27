@@ -11,18 +11,8 @@ from dataclasses import dataclass
 from typing import Final
 
 import horsies
-from horsies import (
-    Attempt,
-    Completed,
-    Err,
-    Error,
-    Execution,
-    NodeNotEnded,
-    NodeOutcome,
-    NotCompleted,
-    Ok,
-    TaskResult,
-)
+from horsies import Attempt, Completed, Err, Error, Execution, NodeNotEnded, NotCompleted, Ok, TaskResult
+from horsies.sets import NodeOutcome
 
 from .. import simulate, store, tuning
 from ..domain import (

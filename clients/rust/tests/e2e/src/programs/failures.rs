@@ -11,8 +11,8 @@ use horsies::{
     BlockingTaskSpec, Client, Cluster, Definitions, DurableFunction, DurableFunctionCall,
     DurableFunctionSpec, DurableRunRef, Execution, HorsiesError, IsolatedProcesses, NoError,
     RunStop, SendOutcome, SharedAsyncProcesses, SharedProcessSpec, SharedThreadProcesses, StartBy,
-    StepEndReason, StepError, StepFacts, Task, TaskRunRef, TaskSpec, Worker, WorkflowContext,
-    WorkflowPolicy,
+    StepError, StepFacts, Task, TaskRunRef, TaskSpec, Worker, WorkflowContext, WorkflowPolicy,
+    sets::StepEndReason,
 };
 use serde::{Deserialize, Serialize};
 
@@ -119,20 +119,20 @@ impl ReasonText for StepEndReason {
     }
 }
 
-impl ReasonText for horsies::NodeEndReason {
+impl ReasonText for horsies::sets::NodeEndReason {
     fn reason_text(&self) -> String {
         match self {
-            horsies::NodeEndReason::BuiltInFailure(reason) => reason.code.text().to_owned(),
-            horsies::NodeEndReason::FailedOutcomeReturned(reason) => {
+            horsies::sets::NodeEndReason::BuiltInFailure(reason) => reason.code.text().to_owned(),
+            horsies::sets::NodeEndReason::FailedOutcomeReturned(reason) => {
                 horsies::Reason::code(reason).text().to_owned()
             }
-            horsies::NodeEndReason::Cancelled(reason) => {
+            horsies::sets::NodeEndReason::Cancelled(reason) => {
                 format!("CANCELLED {}", reason.code.text())
             }
-            horsies::NodeEndReason::DeadlinePassed(reason) => {
+            horsies::sets::NodeEndReason::DeadlinePassed(reason) => {
                 format!("DEADLINE {}", reason.code.text())
             }
-            horsies::NodeEndReason::NodeSkipped(_) => "SKIPPED".to_owned(),
+            horsies::sets::NodeEndReason::NodeSkipped(_) => "SKIPPED".to_owned(),
         }
     }
 }

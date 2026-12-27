@@ -6,8 +6,9 @@ use std::fmt::Debug;
 use std::time::Duration;
 
 use horsies::{
-    BlockingTask, HorsiesError, NoError, NotCompleted, Task, TaskCall, TaskRunEndFailure,
-    TaskRunEndReason, TaskRunRef, Value, WaitError,
+    BlockingTask, HorsiesError, NoError, NotCompleted, Task, TaskCall, TaskRunRef, Value,
+    WaitError,
+    sets::{TaskRunEndFailure, TaskRunEndReason},
 };
 use horsies_test_support::poll;
 use horsies_test_support::tokio_postgres::Client as Connection;

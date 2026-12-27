@@ -1128,7 +1128,10 @@ async fn scenario(_mode: Mode) {
         match gone {
             FeedReadOutcome::NotRead(reason) => {
                 assert!(
-                    matches!(&reason, horsies::FeedReadReason::FeedReaderNotRegistered(_)),
+                    matches!(
+                        &reason,
+                        horsies::sets::FeedReadReason::FeedReaderNotRegistered(_)
+                    ),
                     "{name}: {reason:?}"
                 );
             }

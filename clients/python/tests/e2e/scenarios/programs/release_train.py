@@ -25,6 +25,8 @@ from datetime import timedelta
 from typing import Any, Final, Never
 
 import horsies
+
+import horsies.sets
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.helpers_e import GATED_TIMEOUT, effect_core, sync_task
 from tests.e2e.scenarios.programs.common import LOSS_CODES, RETRY_DELAY, Mode, mixed_worker, worker_app
@@ -83,7 +85,7 @@ class Tested:
 @dataclass(frozen=True)
 class NoteIn:
     train_id: str
-    outcomes: tuple[horsies.GraphChildNodeOutcome[Built], ...]
+    outcomes: tuple[horsies.sets.GraphChildNodeOutcome[Built], ...]
 
 
 @dataclass(frozen=True)
@@ -97,13 +99,13 @@ class Note:
 @dataclass(frozen=True)
 class ProbeNoteIn:
     train_id: str
-    outcomes: tuple[horsies.GraphChildNodeOutcome[Built], ...]
+    outcomes: tuple[horsies.sets.GraphChildNodeOutcome[Built], ...]
 
 
 @dataclass(frozen=True)
 class QuorumIn:
     train_id: str
-    outcomes: tuple[horsies.NodeOutcome[Tested, SuiteFailed], ...]
+    outcomes: tuple[horsies.sets.NodeOutcome[Tested, SuiteFailed], ...]
 
 
 @dataclass(frozen=True)
@@ -132,8 +134,8 @@ class DocsIn:
 @dataclass(frozen=True)
 class AuditIn:
     train_id: str
-    lint: horsies.NodeOutcome[Linted, LintFailed]
-    docs: horsies.GraphChildNodeOutcome[Built]
+    lint: horsies.sets.NodeOutcome[Linted, LintFailed]
+    docs: horsies.sets.GraphChildNodeOutcome[Built]
 
 
 @dataclass(frozen=True)

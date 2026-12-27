@@ -10,8 +10,8 @@ use horsies::{
     AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec, BlockingTask,
     BlockingTaskSpec, BoundedWaitAnswer, Definitions, Execution, NoError, PublishedReadAnswer,
     PublishedValue, QuarantineReason, RunDeadline, RunStop, SendOutcome, Signal, SignalOutcome,
-    SignalReceived, StartOutcome, TestRuntime, TestRuntimeReason, TestSettings, WaitAnswer,
-    WorkflowRunState, blocking,
+    SignalReceived, StartOutcome, TestRuntime, TestSettings, WaitAnswer, WorkflowRunState,
+    blocking, sets::TestRuntimeReason,
 };
 use horsies_test_support::database::TestDatabase;
 use serde::{Deserialize, Serialize, Serializer};

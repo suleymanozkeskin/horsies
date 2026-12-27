@@ -14,7 +14,7 @@ use horsies::{
     AllOf, Attempt, AttemptStop, Client, Definitions, Execution, Graph, GraphBuilder, GraphEnd,
     GraphSpec, NoError, NodeValue, RunDeadline, StartOutcome, Task, TaskSpec, WaitAnswer,
 };
-use horsies_examples::{DemoFuture, config_with, isolated_worker, main_of};
+use horsies_examples::{config_with, isolated_worker, main_of, DemoFuture};
 use serde::{Deserialize, Serialize};
 
 /// The order that the demo prices.

@@ -10,9 +10,9 @@ use horsies::sets::TxSendReason;
 use horsies::{
     BlockingDatabaseStepSpec, BlockingDatabaseStepTask, CallerStatementCause, CallerTransaction,
     DatabaseStepSpec, DatabaseStepStop, DatabaseStepTask, Definitions, DurableFunction,
-    DurableFunctionSpec, Execution, HorsiesError, NoError, Retry, RunStop, StepEndReason,
-    StepError, Task, TaskSpec, TestRuntime, TestRuntimeReason, TestSettings, WaitAnswer,
-    WorkflowContext, blocking,
+    DurableFunctionSpec, Execution, HorsiesError, NoError, Retry, RunStop, StepError, Task,
+    TaskSpec, TestRuntime, TestSettings, WaitAnswer, WorkflowContext, blocking,
+    sets::{StepEndReason, TestRuntimeReason},
 };
 use serde::{Deserialize, Serialize};
 

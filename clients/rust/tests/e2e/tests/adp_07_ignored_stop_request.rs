@@ -1,7 +1,10 @@
 //! A stop request that an async body on a shared seat does not read: horsies drops the body future at its await when
 //! `cancel_grace` passes.
 
-use horsies::{CancelScope, CommandOutcome, TaskRunEndCancel, TaskRunEndReason, WaitError};
+use horsies::{
+    CancelScope, CommandOutcome, WaitError,
+    sets::{TaskRunEndCancel, TaskRunEndReason},
+};
 use horsies_e2e::flt_helpers::wait_body_starts;
 use horsies_e2e::harness::{Scenario, live_worker_id, producer};
 use horsies_e2e::ledger;

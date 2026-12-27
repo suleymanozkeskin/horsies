@@ -25,10 +25,10 @@ import {
   type Definitions as DefinitionsType,
   type DurableFunctionDefinition,
   type Pending,
-  type StepOutcome,
   type TaskDefinition,
   type WorkflowContext,
 } from "../../../../horsies/src/index.ts";
+import type { StepOutcome } from "../../../../horsies/src/sets.ts";
 
 import { WORKFLOW_POLICY_LINGER_SECONDS } from "../../../../horsies/src/_catalog/defaults.ts";
 

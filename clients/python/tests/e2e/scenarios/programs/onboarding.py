@@ -21,6 +21,8 @@ from datetime import timedelta
 from typing import Any, Final, Protocol, cast
 
 import horsies
+
+import horsies.sets
 from tests.e2e.scenarios.helpers_e import (
     GATED_TIMEOUT,
     database_step_worker,
@@ -269,7 +271,7 @@ def program(mode: Mode) -> Program:
             schema = ctx.start_step(create_schema, step)
             seed = ctx.start_step(seed_data, step)
             # SAFETY: `wait_all` on pending steps returns the tuple of their outcomes
-            outcomes = cast('tuple[horsies.StepOutcome[object, object], ...]', ctx.wait_all(schema, seed))
+            outcomes = cast('tuple[horsies.sets.StepOutcome[object, object], ...]', ctx.wait_all(schema, seed))
             for outcome in outcomes:
                 if isinstance(outcome, horsies.NotCompleted):
                     return outcome

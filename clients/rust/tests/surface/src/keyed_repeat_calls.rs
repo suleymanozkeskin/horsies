@@ -3,6 +3,8 @@
 
 use horsies::*;
 
+use horsies::sets::*;
+
 use crate::fixtures::*;
 use crate::read;
 

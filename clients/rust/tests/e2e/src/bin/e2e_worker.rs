@@ -11,7 +11,7 @@
 
 use std::process::ExitCode;
 
-use horsies::{Reason, ServeReason, WorkerExitCode};
+use horsies::{Reason, WorkerExitCode, sets::ServeReason};
 use horsies_e2e::ledger::DATABASE_URL_VARIABLE;
 use horsies_e2e::programs;
 use horsies_e2e::selection::Selection;

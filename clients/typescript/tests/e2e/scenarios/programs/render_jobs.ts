@@ -28,11 +28,11 @@ import {
   type DurableFunctionDefinition,
   type GraphDefinition,
   type Pending,
-  type StepOutcome,
   type TaskDefinition,
   type TaskImplementation,
   type WorkflowImplementation,
 } from "../../../../horsies/src/index.ts";
+import type { StepOutcome } from "../../../../horsies/src/sets.ts";
 
 import * as ledger from "../ledger.ts";
 import {

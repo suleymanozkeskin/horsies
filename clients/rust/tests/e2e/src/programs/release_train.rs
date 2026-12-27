@@ -20,9 +20,9 @@ use std::time::Duration;
 use horsies::{
     AllOf, AnyOf, Attempt, AttemptStop, DefinitionRef, Definitions, DurableFunction,
     DurableFunctionSpec, DurableRunRef, Execution, Graph, GraphBuilder, GraphCall, GraphEnd,
-    GraphNodeEndReason, GraphRunRef, GraphSpec, HorsiesError, NoError, NodeEndReason, NodeOutcome,
-    NodeOutcomeValue, QuorumOf, RunStop, Signal, Task, TaskRunRef, TaskSpec, Worker,
-    WorkflowContext, outcomes_of,
+    GraphRunRef, GraphSpec, HorsiesError, NoError, NodeOutcome, NodeOutcomeValue, QuorumOf,
+    RunStop, Signal, Task, TaskRunRef, TaskSpec, Worker, WorkflowContext, outcomes_of,
+    sets::{GraphNodeEndReason, NodeEndReason},
 };
 use serde::{Deserialize, Serialize};
 

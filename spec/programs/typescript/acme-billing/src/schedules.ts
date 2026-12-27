@@ -1,6 +1,7 @@
 // Code schedules (registered with the definitions) and a data schedule made at run time.
 
-import { Duration, Schedule, SchedulePattern, type Horsies, type ScheduleCreateOutcome } from "horsies";
+import { Duration, Schedule, SchedulePattern, type Horsies } from "horsies";
+import type { ScheduleCreateOutcome } from "horsies/sets";
 
 import { sweepOverdueInvoices } from "./tasks/payments";
 import { nightlyReconcile } from "./workflows/nightly-reconcile";

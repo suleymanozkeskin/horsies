@@ -7,11 +7,11 @@ use std::time::Duration;
 
 use horsies::{
     AttemptEnd, AttemptEndCode, AttemptFacts, BuiltInCode, CheckProblemCode, CheckSeverity,
-    CommandOutcome, DurableRunEndReason, EndHooksReadAnswer, LiveCheckAnswer, PauseReason,
-    Quarantine, QuarantineReason, Reason, ReasonCode, ReplayAnswer, ReturnedOutcome, RunDeadline,
-    RunEndKind, RunningSteps, SignalDelivery, SignalOutcome, StartOutcome, StateChangeCause,
-    StepKind, UnblockReason, WaitAnswer, WaitError, WorkerId, WorkflowRunEvent,
-    WorkflowRunOpenCode, WorkflowRunState,
+    CommandOutcome, EndHooksReadAnswer, LiveCheckAnswer, PauseReason, Quarantine, QuarantineReason,
+    Reason, ReasonCode, ReplayAnswer, ReturnedOutcome, RunDeadline, RunEndKind, RunningSteps,
+    SignalDelivery, SignalOutcome, StartOutcome, StateChangeCause, StepKind, WaitAnswer, WaitError,
+    WorkerId, WorkflowRunEvent, WorkflowRunOpenCode, WorkflowRunState,
+    sets::{DurableRunEndReason, UnblockReason},
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
 use horsies_e2e::helpers::{
@@ -1249,7 +1249,9 @@ async fn ending_poison_flow(mode: Mode) {
     assert!(
         matches!(
             &refused_ending,
-            SignalOutcome::NotSignaled(horsies::SignalReason::SignalRefusedWorkflowRunEnding(_))
+            SignalOutcome::NotSignaled(
+                horsies::sets::SignalReason::SignalRefusedWorkflowRunEnding(_)
+            )
         ),
         "the ending run took the signal: {refused_ending:?}"
     );

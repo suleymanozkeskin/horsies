@@ -15,6 +15,8 @@ from typing import Never
 
 import horsies
 
+import horsies.sets
+
 TEST_TIMEOUT = timedelta(seconds=10)
 """The timeout of a test task: long enough that no test task meets it."""
 
@@ -202,14 +204,14 @@ class TaskCall:
     of different tasks in one list. Build it with `task_call`."""
 
     task: horsies.AnyTask
-    send: Callable[[horsies.AsyncHorsies], Awaitable[horsies.SendOutcome[horsies.AnyTaskRunRef]]]
+    send: Callable[[horsies.AsyncHorsies], Awaitable[horsies.sets.SendOutcome[horsies.AnyTaskRunRef]]]
     """Sends the input to the task through the app. It does not wait for the run."""
 
 
 def task_call[In, T, E: horsies.Error](task: horsies.Task[In, T, E], value: In) -> TaskCall:
     """The call of `task` with `value`. The type checker checks that `value` is an input of the task."""
 
-    async def send(app: horsies.AsyncHorsies) -> horsies.SendOutcome[horsies.AnyTaskRunRef]:
+    async def send(app: horsies.AsyncHorsies) -> horsies.sets.SendOutcome[horsies.AnyTaskRunRef]:
         return await app.send(task, value)
 
     return TaskCall(task=task, send=send)

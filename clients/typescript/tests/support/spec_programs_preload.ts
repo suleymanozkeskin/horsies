@@ -9,6 +9,7 @@ import { plugin } from "bun";
 
 /** The entry of the client under test: the programs import `horsies`, which resolves here. */
 const CLIENT_ENTRY = path.resolve(import.meta.dirname, "../../horsies/src/index.ts");
+const CLIENT_SETS = path.resolve(import.meta.dirname, "../../horsies/src/sets.ts");
 
 const DEFAULT_ADMIN_URL = "postgresql://postgres@127.0.0.1:55433/postgres";
 
@@ -205,9 +206,11 @@ plugin({
       exports: virtualClients,
       loader: "object",
     }));
-    // A program imports `horsies`; a bare name would resolve to an installed package, so the import names the client.
+    // A program imports `horsies` and `horsies/sets`; a bare name would resolve to an installed package, so the import names the client.
     build.onLoad({ filter: /\/programs\/.*\.ts$/ }, ({ path: file }) => ({
-      contents: readFileSync(file, "utf8").replaceAll(/from "horsies"/g, `from ${JSON.stringify(CLIENT_ENTRY)}`),
+      contents: readFileSync(file, "utf8")
+        .replaceAll(/from "horsies"/g, `from ${JSON.stringify(CLIENT_ENTRY)}`)
+        .replaceAll(/from "horsies\/sets"/g, `from ${JSON.stringify(CLIENT_SETS)}`),
       loader: "ts",
     }));
   },

@@ -12,6 +12,8 @@ import psycopg
 import pytest
 
 import horsies
+
+import horsies.sets
 from tests.flow_support import FlowError, Num, open_runtime, run_idle, table_count
 from tests.ss_support import uuid_of
 from tests.task_support import shared_task
@@ -47,7 +49,7 @@ async def _state(runtime: horsies.TestRuntime, run: horsies.AnyTaskRunRef) -> ho
 
 
 def _refused_call(
-    outcome: horsies.SendOutcome[horsies.AnyTaskRunRef] | horsies.KeyedSendOutcome[horsies.AnyTaskRunRef],
+    outcome: horsies.sets.SendOutcome[horsies.AnyTaskRunRef] | horsies.sets.KeyedSendOutcome[horsies.AnyTaskRunRef],
     code: horsies.InvalidCallCode,
     field_in_detail: str,
 ) -> None:

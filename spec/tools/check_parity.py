@@ -1161,11 +1161,15 @@ class AdapterFailed(Exception):
 
 
 def check_set_names(language: str, path: Path, report: Report) -> None:
-    """The names of the exact sets have the word order of `model/set-names.toml`. `path` is a folder, or the entry file of
-    a TypeScript surface: the types of that surface stand in the files beside it."""
+    """The names of the exact sets have the word order of `model/set-names.toml`, and in the projection each public type
+    stands in the module that the same table gives it. `path` is a folder, or the entry file of a TypeScript surface: the
+    types of that surface stand in the files beside it."""
     folder = path.parent if path.is_file() else path
     for name, problem in set_names.refused_names(language, folder):
         report.add("set name", name, problem)
+    if folder.resolve() == (set_names.API_DIR / set_names.PROJECTIONS[language]).resolve():
+        for name, problem in set_names.misplaced_names(language):
+            report.add("set name", name, problem)
     report.count("set name")
 
 

@@ -1,7 +1,7 @@
 use chrono::{DateTime, Utc};
 use horsies::{
     Client, CommandApplied, CommandOutcome, Fire, FireRefusalCode, PageRequest, Reason,
-    ScheduleFireOutcome, ScheduleFireReason,
+    ScheduleFireOutcome, sets::ScheduleFireReason,
 };
 
 use super::domain::{

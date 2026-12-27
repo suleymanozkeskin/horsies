@@ -22,6 +22,8 @@ from enum import Enum
 from typing import Final, Never
 
 import horsies
+
+import horsies.sets
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.programs.common import (
     MAX_DRAIN_TIME,
@@ -97,7 +99,7 @@ def seat_here() -> Seat:
     return Seat(pid=os.getpid(), thread=threading.get_ident(), loop=loop_of_this_thread())
 
 
-def _recorded(outcome: horsies.Ok[Seat] | horsies.Err[horsies.InvalidCall[horsies.RecordedValueInvalid]]) -> Seat:
+def _recorded(outcome: horsies.Ok[Seat] | horsies.Err[horsies.InvalidCall[horsies.sets.RecordedValueInvalid]]) -> Seat:
     match outcome:
         case horsies.Ok(seat):
             return seat

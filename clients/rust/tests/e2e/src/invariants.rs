@@ -2081,7 +2081,7 @@ pub async fn step_was_completed<W, In, T, E>(
 where
     W: WorkflowRef,
     TaskRunRef<In, T, E>:
-        RunRef<StepOutcome = Result<T, horsies::StepError<E, horsies::NodeEndReason>>>,
+        RunRef<StepOutcome = Result<T, horsies::StepError<E, horsies::sets::NodeEndReason>>>,
 {
     match app.step(run, step, definition).await {
         Ok(found) => matches!(found.outcome, Some(Ok(_))),
@@ -2102,7 +2102,7 @@ pub async fn check_completed_iff_effect<W, In, T, E>(
 ) where
     W: WorkflowRef,
     TaskRunRef<In, T, E>:
-        RunRef<StepOutcome = Result<T, horsies::StepError<E, horsies::NodeEndReason>>>,
+        RunRef<StepOutcome = Result<T, horsies::StepError<E, horsies::sets::NodeEndReason>>>,
 {
     let completed = step_was_completed(app, run, step, definition).await;
     let applied = ledger_effects(url)

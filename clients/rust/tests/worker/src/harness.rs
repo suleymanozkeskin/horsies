@@ -11,11 +11,14 @@ use horsies::HorsiesError;
 
 use horsies::{
     BatchSendOutcome, BatchSent, BlockingTask, Client, CommandOutcome, EndJoinNotMet,
-    GraphRunEndReason, KeyedSendOutcome, KeyedStartOutcome, NoError, NotCompleted, PageRequest,
-    Rerun, RerunOutcome, RunRef, ScheduleFireOutcome, SendOutcome, Sent, SignalOutcome, Signaled,
-    StartOutcome, Started, StepStateCode, Task, TaskCall, TaskRunEndCancel, TaskRunEndDeadline,
-    TaskRunEndFailure, TaskRunEndReason, TaskRunOpenCode, TaskRunRef, TaskRunState, Value,
-    WaitAnswer, WaitError, WorkflowRef,
+    KeyedSendOutcome, KeyedStartOutcome, NoError, NotCompleted, PageRequest, Rerun, RerunOutcome,
+    RunRef, ScheduleFireOutcome, SendOutcome, Sent, SignalOutcome, Signaled, StartOutcome, Started,
+    StepStateCode, Task, TaskCall, TaskRunOpenCode, TaskRunRef, TaskRunState, Value, WaitAnswer,
+    WaitError, WorkflowRef,
+    sets::{
+        GraphRunEndReason, TaskRunEndCancel, TaskRunEndDeadline, TaskRunEndFailure,
+        TaskRunEndReason,
+    },
 };
 use horsies_test_support::database::{TestDatabase, Topology};
 use horsies_test_support::poll;

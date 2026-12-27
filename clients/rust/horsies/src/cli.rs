@@ -29,8 +29,9 @@ use horsies_core::check::{
 
 use crate::blocking::Client;
 use crate::{
-    CheckPassed, Config, ConfigProblem, Definitions, InvalidConfig, LiveCheckAnswer, OpsReadReason,
-    ServeReason, Timestamp, WorkerExitCode, WorkerStopCause, WorkerStopped,
+    CheckPassed, Config, ConfigProblem, Definitions, InvalidConfig, LiveCheckAnswer, Timestamp,
+    WorkerExitCode, WorkerStopCause, WorkerStopped,
+    sets::{OpsReadReason, ServeReason},
 };
 
 /// What a command line asks for.
@@ -532,8 +533,8 @@ mod tests {
     use super::*;
     use crate::{
         CheckProblemCode, CheckSeverity, CheckSubject, DefaultedOption, DefinitionDefaults,
-        DeployError, InvalidCall, OpsReadDeploy, OpsReadTransient, ReasonSubject, ServeDeploy,
-        ServeInvalid, ServeTransient, TransientError, UsedDefault,
+        DeployError, InvalidCall, ReasonSubject, TransientError, UsedDefault,
+        sets::{OpsReadDeploy, OpsReadTransient, ServeDeploy, ServeInvalid, ServeTransient},
     };
 
     fn words(text: &str) -> Vec<String> {

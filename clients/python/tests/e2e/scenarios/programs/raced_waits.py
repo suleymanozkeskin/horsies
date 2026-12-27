@@ -21,6 +21,8 @@ from enum import Enum
 from typing import Final, Literal, Never
 
 import horsies
+
+import horsies.sets
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.programs.common import (
     GATED_BODY_TIMEOUT,
@@ -84,7 +86,7 @@ class Raced:
 
 
 type RaceAnswer = (
-    horsies.First[Literal['slow'], horsies.StepOutcome[Done, Never]]
+    horsies.First[Literal['slow'], horsies.sets.StepOutcome[Done, Never]]
     | horsies.First[Literal['decided'], horsies.SignalReceived[Decided]]
     | horsies.TimeReached
 )

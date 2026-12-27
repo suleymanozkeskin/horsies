@@ -36,7 +36,8 @@ import {
   implement,
   ok,
 } from "horsies";
-import type { AnyReasonCode, AppDatabase, KeyedRunLimit, MaybeReason, StartBy, ValueCodec } from "horsies";
+import type { AnyReasonCode, AppDatabase, KeyedRunLimit, StartBy, ValueCodec } from "horsies";
+import type { MaybeReason } from "horsies/sets";
 
 import { LOST_REPLY_GIVE_UP } from "../support/give_up_bounds.ts";
 import { assertDone, assertKind, assertOk } from "../support/outcomes.ts";

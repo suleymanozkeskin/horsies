@@ -395,7 +395,7 @@ These reasons name the item (`item`, from 0) that stopped the batch: `BatchItemR
 ```rust
 use std::time::Duration;
 
-use horsies::{TaskRunEndReason, TaskRunRef, WaitAnswer, WaitError};
+use horsies::{TaskRunRef, WaitAnswer, WaitError, sets::TaskRunEndReason};
 
 pub async fn wait_for_charge(app: &Client, run: &TaskRunRef<ChargeInput, Receipt, ChargeError>) -> String {
     match app.wait(run, Duration::from_secs(10)).await {
@@ -541,7 +541,7 @@ pub async fn send_with_the_order(app: &Client, database_url: &str, order_id: &st
 ```
 
 - A caller-transaction call gives `Result<..., reason>`. It gives no `Maybe`: the caller's commit decides.
-  `tx.now().send` gives `Ok(SentOnCommit { run })`, or `Err(TxSendReason::CallerTransactionFailed(..))`. `TxSendReason` is in `horsies::sets`, with the other exact sets of a caller transaction.
+  `tx.now().send` gives `Ok(SentOnCommit { run })`, or `Err(TxSendReason::CallerTransactionFailed(..))`. `TxSendReason` is in `horsies::sets`, with the other exact sets of the calls.
 - `tx.now().start` gives `Ok(StartedOnCommit { run })`, and `tx.now().start_batch` gives `Ok(BatchStartedOnCommit { runs })`. Nothing of a workflow runs at the start: a worker builds the graph, or runs the function for the first time, after the commit. A start in the transaction does not read a run limit: at a full limit that refuses, its run ends `REFUSED_BY_RUN_LIMIT` after the commit.
 - A failed call leaves the caller transaction able only to roll back. Run the whole transaction again (`AFTER_CALLER_TRANSACTION_RESTART`).
 - A call of `tx.after_commit()` gives its held value with a `call`: `SendHeld { run, call }` for a keyed send, `StartHeld` for a keyed start, `SendBatchHeld { runs, call }` for a keyed batch. Read its answer with `app.held_answer(&held.call)`. A refusal at the apply also writes a `FeedEvent::HeldCallRefused` to the feed and to `on_notice`. Its `call_id` equals `held.call.id()`.
@@ -637,7 +637,7 @@ pub async fn run_retry_example(database_url: &str) -> Result<(), Box<dyn std::er
 A keyed send, a delay, a cancel and a rerun on the test runtime:
 
 ```rust
-use horsies::{CancelScope, CommandOutcome, KeyedSendOutcome, Once, RerunOutcome, TaskRunEndReason, WaitError};
+use horsies::{CancelScope, CommandOutcome, KeyedSendOutcome, Once, RerunOutcome, WaitError, sets::TaskRunEndReason};
 
 pub async fn run_key_cancel_rerun_example(database_url: &str) -> Result<(), Box<dyn std::error::Error>> {
     let definitions = Definitions::new().task::<ChargeCard>();

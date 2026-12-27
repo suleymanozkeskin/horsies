@@ -1,7 +1,7 @@
 use horsies::{
     CheckProblemCode, Client, CommandApplied, CommandOutcome, DurableFunction, LiveCheckAnswer,
     PageRequest, QuarantineReason, Reason, ReplayAnswer, RunFilter, RunSummary, Timestamp,
-    UnblockReason, WorkflowRunState,
+    WorkflowRunState, sets::UnblockReason,
 };
 
 use crate::domain::{

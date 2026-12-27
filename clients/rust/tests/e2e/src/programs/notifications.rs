@@ -130,39 +130,39 @@ pub fn hook_key(run: &horsies::WorkflowRunId, order_id: &str, end_kind: &str, ta
 }
 
 pub fn graph_outcome_tag(
-    end: &Result<Dispatched, StepError<NoError, horsies::GraphRunEndReason>>,
+    end: &Result<Dispatched, StepError<NoError, horsies::sets::GraphRunEndReason>>,
 ) -> &'static str {
     match end {
         Ok(_) => "completed",
         Err(StepError::Failed(never)) => match *never {},
         Err(StepError::NotCompleted(failure)) => match failure.reason {
-            horsies::GraphRunEndReason::EndJoinNotMet(_) => "join_not_met",
-            horsies::GraphRunEndReason::Cancelled(_) => "cancelled",
-            horsies::GraphRunEndReason::BuiltInFailure(_)
-            | horsies::GraphRunEndReason::FailedOutcomeReturned(_)
-            | horsies::GraphRunEndReason::DeadlinePassed(_) => "not_completed",
+            horsies::sets::GraphRunEndReason::EndJoinNotMet(_) => "join_not_met",
+            horsies::sets::GraphRunEndReason::Cancelled(_) => "cancelled",
+            horsies::sets::GraphRunEndReason::BuiltInFailure(_)
+            | horsies::sets::GraphRunEndReason::FailedOutcomeReturned(_)
+            | horsies::sets::GraphRunEndReason::DeadlinePassed(_) => "not_completed",
         },
     }
 }
 
 pub fn order_outcome_tag(
-    end: &Result<Receipt, StepError<NoError, horsies::DurableRunEndReason>>,
+    end: &Result<Receipt, StepError<NoError, horsies::sets::DurableRunEndReason>>,
 ) -> &'static str {
     match end {
         Ok(_) => "completed",
         Err(StepError::Failed(never)) => match *never {},
         Err(StepError::NotCompleted(failure)) => match failure.reason {
-            horsies::DurableRunEndReason::Cancelled(_) => "cancelled",
-            horsies::DurableRunEndReason::DeadlinePassed(_) => "deadline_passed",
-            horsies::DurableRunEndReason::BuiltInFailure(_)
-            | horsies::DurableRunEndReason::FailedOutcomeReturned(_) => "not_completed",
+            horsies::sets::DurableRunEndReason::Cancelled(_) => "cancelled",
+            horsies::sets::DurableRunEndReason::DeadlinePassed(_) => "deadline_passed",
+            horsies::sets::DurableRunEndReason::BuiltInFailure(_)
+            | horsies::sets::DurableRunEndReason::FailedOutcomeReturned(_) => "not_completed",
         },
     }
 }
 
 /// The cause code of a run that did not complete, or its outcome tag for another end.
 pub fn order_outcome_cause(
-    end: &Result<Receipt, StepError<NoError, horsies::DurableRunEndReason>>,
+    end: &Result<Receipt, StepError<NoError, horsies::sets::DurableRunEndReason>>,
 ) -> String {
     match end {
         Err(StepError::NotCompleted(failure)) => Reason::code(&failure.reason).to_string(),

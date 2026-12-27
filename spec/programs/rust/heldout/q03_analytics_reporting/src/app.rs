@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use horsies::{
-    Client, Config, Database, Definitions, InvalidConfig, Scheduler, ServeReason,
-    SharedAsyncProcesses, SharedProcessSpec, Worker, WorkerStopped,
+    Client, Config, Database, Definitions, InvalidConfig, Scheduler, SharedAsyncProcesses,
+    SharedProcessSpec, Worker, WorkerStopped, sets::ServeReason,
 };
 
 use super::tasks::BuildSalesReport;

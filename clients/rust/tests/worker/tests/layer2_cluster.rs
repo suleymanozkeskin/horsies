@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use horsies::{
     AttemptEnd, AttemptEnded, AttemptFacts, BlockingTask, BuiltInCode, Client, NoError,
-    QueueStateCode, Task, TaskRunEndFailure, TaskRunOpenCode, TaskRunQueue, TaskRunRef,
-    TaskRunState, Timestamp, WaitAnswer, WaitError,
+    QueueStateCode, Task, TaskRunOpenCode, TaskRunQueue, TaskRunRef, TaskRunState, Timestamp,
+    WaitAnswer, WaitError, sets::TaskRunEndFailure,
 };
 use horsies_test_support::process::TestProcess;
 use horsies_test_support::{poll, rows};
