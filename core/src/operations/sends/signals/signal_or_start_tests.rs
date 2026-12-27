@@ -147,7 +147,7 @@ fn the_refusals_of_the_call_are_the_expected_signal_or_start_union() {
 #[tokio::test]
 async fn a_call_with_a_free_key_starts_a_run_and_its_repeat_finds_the_first_copy() {
     let h = fixture().await;
-    let on = Connected::for_test_url(h.db.url(), 4).await;
+    let on = Connected::for_test_url(h.db.url()).await;
     let item = keyed_item(&h, "dur.sig", "sos-1");
     let op = operation(&item, b"1");
     let new_run = op.prepared().new_run_id();
@@ -181,7 +181,7 @@ async fn a_call_with_a_free_key_starts_a_run_and_its_repeat_finds_the_first_copy
 #[tokio::test]
 async fn a_repeat_of_a_call_that_never_committed_applies_it_now() {
     let h = fixture().await;
-    let on = Connected::for_test_url(h.db.url(), 4).await;
+    let on = Connected::for_test_url(h.db.url()).await;
     let op = operation(&keyed_item(&h, "dur.sig", "sos-2"), b"1");
     let pools = on.open_pools().expect("pools");
     let repaired =
@@ -486,7 +486,7 @@ async fn a_repeat_that_finds_no_first_copy_in_the_ended_run_of_the_key_starts_a_
 #[tokio::test]
 async fn another_request_with_the_key_of_an_open_run_signals_that_run() {
     let h = fixture().await;
-    let on = Connected::for_test_url(h.db.url(), 4).await;
+    let on = Connected::for_test_url(h.db.url()).await;
     let first = operation(&keyed_item(&h, "dur.sig", "sos-3"), b"1");
     let started = run(&on, first, CallCopy::First).await.expect("started");
     let SignalOrStartAnswer::StartedWithSignal {
@@ -511,7 +511,7 @@ async fn another_request_with_the_key_of_an_open_run_signals_that_run() {
 #[tokio::test]
 async fn a_full_run_limit_refuses_the_start_with_the_limit_and_its_capacity() {
     let h = fixture().await;
-    let on = Connected::for_test_url(h.db.url(), 4).await;
+    let on = Connected::for_test_url(h.db.url()).await;
     let mut holder =
         WorkflowStartItem::new("dur.limited", Some(1), h.workflow_class_id, b"{}".to_vec());
     holder.declared_run_limit = Some(DeclaredRunLimitBinding::whole("sos.refuse"));
@@ -541,7 +541,7 @@ async fn a_full_run_limit_refuses_the_start_with_the_limit_and_its_capacity() {
 #[tokio::test]
 async fn a_signal_to_an_unregistered_name_is_refused_as_an_invalid_call_at_the_call() {
     let h = fixture().await;
-    let on = Connected::for_test_url(h.db.url(), 4).await;
+    let on = Connected::for_test_url(h.db.url()).await;
     let mut bad = request(&keyed_item(&h, "dur.sig", "sos-5"), b"1");
     bad.signal_name = "nobody-declared-this".to_owned();
     let op = SignalOrStartWorkflow::prepare(bad, WorkflowForm::Graph)

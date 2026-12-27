@@ -10,7 +10,6 @@
     clippy::unused_result_ok
 )]
 
-use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use tokio_util::sync::CancellationToken;
@@ -30,7 +29,6 @@ use crate::core::history::rerun::caller::CallerTransactionId;
 use crate::core::value_codec::ValueCodec;
 use crate::feed::reader::FeedPositionSaves;
 use crate::operations::LostReplyRepair;
-use crate::refusal::NameKind;
 
 mod cut_outputs;
 mod schema_watch;
@@ -38,87 +36,6 @@ use cut_outputs::CutOutputs;
 pub(crate) use schema_watch::SchemaCheckRefused;
 use schema_watch::SchemaWatch;
 pub(crate) use schema_watch::SCHEMA_CHECK_INTERVAL;
-
-/// The id that the registry gave to a registered name. A registry row is never
-/// deleted, so an id never goes stale.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct RegistryId(i64);
-
-impl RegistryId {
-    /// The id `id` of a registry row.
-    pub const fn new(id: i64) -> Self {
-        Self(id)
-    }
-
-    /// The id as a number.
-    pub const fn get(self) -> i64 {
-        self.0
-    }
-}
-
-/// What the cache did with a name that an operation gave it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Remembered {
-    /// The name is in the cache now.
-    Stored,
-    /// The cache holds as many names as the definitions have: the name is not
-    /// one of them, so it is not stored.
-    NotStoredAtCapacity { capacity: usize },
-}
-
-/// The registered names of a client and their registry ids. A miss reads the
-/// registry. The cache holds at most as many names as the definitions of the
-/// client hold: a name that the definitions do not hold is not cached.
-pub struct RegisteredNameCache {
-    capacity: usize,
-    ids: Mutex<HashMap<(NameKind, String), RegistryId>>,
-}
-
-impl RegisteredNameCache {
-    /// An empty cache for `capacity` names, the count of names in the
-    /// definitions of the client.
-    pub fn with_capacity(capacity: usize) -> Self {
-        Self {
-            capacity,
-            ids: Mutex::new(HashMap::new()),
-        }
-    }
-
-    /// The id of the name `name` of `kind`, when the cache holds it.
-    pub fn lookup(&self, kind: NameKind, name: &str) -> Option<RegistryId> {
-        let ids = self.ids.lock().unwrap_or_else(PoisonError::into_inner);
-        ids.get(&(kind, name.to_owned())).copied()
-    }
-
-    /// Keeps `id` as the id of the name `name` of `kind`, unless the cache is
-    /// full of other names.
-    pub fn remember(&self, kind: NameKind, name: &str, id: RegistryId) -> Remembered {
-        let mut ids = self.ids.lock().unwrap_or_else(PoisonError::into_inner);
-        let key = (kind, name.to_owned());
-        match ids.contains_key(&key) || ids.len() < self.capacity {
-            true => {
-                ids.insert(key, id);
-                Remembered::Stored
-            }
-            false => Remembered::NotStoredAtCapacity {
-                capacity: self.capacity,
-            },
-        }
-    }
-
-    /// How many names the cache holds.
-    pub fn len(&self) -> usize {
-        self.ids
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .len()
-    }
-
-    /// Whether the cache holds no name.
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
-}
 
 /// What a connected client or a wake-up child holds.
 pub(crate) enum ConnectedScope {
@@ -175,7 +92,6 @@ pub struct Connected {
     installation: Mutex<KnownInstallation>,
     codec: Arc<dyn ValueCodec>,
     feed_saves: FeedPositionSaves,
-    names: RegisteredNameCache,
     calls: CancellationToken,
     sequencer_watch: Arc<FeedSequencerWatch>,
     schema_watch: SchemaWatch,
@@ -183,13 +99,8 @@ pub struct Connected {
 }
 
 impl Connected {
-    /// A connected scope with the app codec `codec` and a name cache for
-    /// `name_capacity` names.
-    pub(crate) fn new(
-        scope: ConnectedScope,
-        codec: Arc<dyn ValueCodec>,
-        name_capacity: usize,
-    ) -> Connected {
+    /// A connected scope with the app codec `codec`.
+    pub(crate) fn new(scope: ConnectedScope, codec: Arc<dyn ValueCodec>) -> Connected {
         let installation = match &scope {
             ConnectedScope::Client(connection) => {
                 KnownInstallation::Read(connection.installation())
@@ -203,7 +114,6 @@ impl Connected {
             installation: Mutex::new(installation),
             codec,
             feed_saves: FeedPositionSaves::of_design(),
-            names: RegisteredNameCache::with_capacity(name_capacity),
             calls: CancellationToken::new(),
             sequencer_watch: Arc::new(FeedSequencerWatch::new()),
             schema_watch: SchemaWatch::admitted_at(
@@ -390,11 +300,6 @@ impl Connected {
         &self.feed_saves
     }
 
-    /// The registered names of this client and their ids.
-    pub fn names(&self) -> &RegisteredNameCache {
-        &self.names
-    }
-
     /// The token that close cancels: a wait in flight ends when it fires.
     pub fn calls(&self) -> &CancellationToken {
         &self.calls
@@ -421,8 +326,8 @@ impl Connected {
 
     /// A scope with no horsies connection: an outbox call uses the caller's
     /// connection only and the app codec `codec`.
-    pub(crate) fn detached(codec: Arc<dyn ValueCodec>, name_capacity: usize) -> Connected {
-        Connected::new(ConnectedScope::Detached, codec, name_capacity)
+    pub(crate) fn detached(codec: Arc<dyn ValueCodec>) -> Connected {
+        Connected::new(ConnectedScope::Detached, codec)
     }
 }
 
@@ -438,8 +343,8 @@ pub(crate) enum OwnPoolsClosed {
 #[cfg(test)]
 impl Connected {
     /// A client scope on the migrated test database at `url`, with plain
-    /// values and room for `name_capacity` names.
-    pub(crate) async fn for_test_url(url: &str, name_capacity: usize) -> Connected {
+    /// values.
+    pub(crate) async fn for_test_url(url: &str) -> Connected {
         use crate::broker::client_family::ClientFamily;
         use crate::broker::connect::{connect_process, ConnectingProcess};
         use crate::core::value_codec::NoValueCodec;
@@ -458,7 +363,6 @@ impl Connected {
         Connected::new(
             ConnectedScope::Client(Box::new(connection)),
             Arc::new(NoValueCodec),
-            name_capacity,
         )
     }
 }

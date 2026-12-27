@@ -164,7 +164,7 @@ async fn called_once<O: CoreOperation>(on: &Connected, op: O) -> Result<O::Answe
 
 async fn tasks() -> (TaskSendFixture, Connected) {
     let fixture = TaskSendFixture::new().await;
-    let on = Connected::for_test_url(fixture.pool.url(), 4).await;
+    let on = Connected::for_test_url(fixture.pool.url()).await;
     (fixture, on)
 }
 

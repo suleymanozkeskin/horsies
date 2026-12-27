@@ -85,7 +85,7 @@ fn request(
 }
 
 async fn connected(h: &GraphTestHarness) -> Connected {
-    Connected::for_test_url(h.db.url(), 4).await
+    Connected::for_test_url(h.db.url()).await
 }
 
 async fn run(

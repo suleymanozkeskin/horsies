@@ -39,7 +39,7 @@ pub(super) async fn connect_app(url: &str, codec: Arc<dyn ValueCodec>) -> Connec
     let connection = connect_process(&inputs, ClientFamily::Rust, ConnectingProcess::App)
         .await
         .expect("an app connects to the migrated test database");
-    Connected::new(ConnectedScope::Client(Box::new(connection)), codec, 8)
+    Connected::new(ConnectedScope::Client(Box::new(connection)), codec)
 }
 
 /// A client scope with plain values.

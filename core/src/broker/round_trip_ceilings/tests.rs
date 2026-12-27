@@ -888,7 +888,6 @@ async fn connect_plain(url: &str) -> Connected {
     Connected::new(
         ConnectedScope::Client(Box::new(connection)),
         Arc::new(NoValueCodec),
-        8,
     )
 }
 

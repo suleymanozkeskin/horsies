@@ -81,7 +81,7 @@ async fn payload_of(h: &GraphTestHarness, command_id: Uuid) -> Option<Vec<u8>> {
 #[tokio::test]
 async fn a_signal_is_held_through_a_driver_adapter_and_survives_only_its_commit() {
     let h = fixture().await;
-    let on = Connected::for_test_url(h.db.url(), 4).await;
+    let on = Connected::for_test_url(h.db.url()).await;
     let run_id = h.start_graph("dur.sig", 1, b"{}").await;
     let op = SignalWorkflowInCaller::on_horsies(
         request(&h, run_id, None),
@@ -135,7 +135,7 @@ async fn a_signal_is_held_through_a_driver_adapter_and_survives_only_its_commit(
 #[tokio::test]
 async fn the_core_own_transaction_writes_the_same_row_as_a_driver_adapter() {
     let h = fixture().await;
-    let on = Connected::for_test_url(h.db.url(), 4).await;
+    let on = Connected::for_test_url(h.db.url()).await;
     let run_id = h.start_graph("dur.sig", 1, b"{}").await;
     let req = request(&h, run_id, None);
     let command_id = req.request_id;
@@ -199,7 +199,7 @@ async fn the_core_own_transaction_writes_the_same_row_as_a_driver_adapter() {
 #[tokio::test]
 async fn a_signal_is_outboxed_on_the_app_database_through_the_caller_transaction() {
     let h = fixture().await;
-    let on = Connected::for_test_url(h.db.url(), 4).await;
+    let on = Connected::for_test_url(h.db.url()).await;
     let run_id = h.start_graph("dur.sig", 1, b"{}").await;
     let outbox =
         AppOutbox::in_public_schema_without_notice(AppDatabaseName::parse("orders").expect("name"));
@@ -267,7 +267,7 @@ async fn a_signal_is_outboxed_on_the_app_database_through_the_caller_transaction
 #[tokio::test]
 async fn an_outboxed_signal_to_a_run_that_the_call_did_not_find_names_a_target_not_yet_found() {
     let h = fixture().await;
-    let on = Connected::for_test_url(h.db.url(), 4).await;
+    let on = Connected::for_test_url(h.db.url()).await;
     let outbox =
         AppOutbox::in_public_schema_without_notice(AppDatabaseName::parse("orders").expect("name"));
     ensure_app_outbox_schema(&h.pool, &outbox, StatementLog::Off)
@@ -338,7 +338,7 @@ impl CallerTransaction for FailingCaller {
 async fn a_statement_that_fails_with_a_conflict_answers_caller_transaction_failed_and_leaves_the_transaction(
 ) {
     let h = fixture().await;
-    let on = Connected::for_test_url(h.db.url(), 4).await;
+    let on = Connected::for_test_url(h.db.url()).await;
     let run_id = h.start_graph("dur.sig", 1, b"{}").await;
     let inner = TestCallerTransaction::begin(h.db.url()).await;
     inner
@@ -385,7 +385,7 @@ async fn a_statement_that_fails_with_a_conflict_answers_caller_transaction_faile
 #[tokio::test]
 async fn a_class_that_is_not_a_workflow_class_is_a_deploy_refusal_inside_the_caller_transaction() {
     let h = fixture().await;
-    let on = Connected::for_test_url(h.db.url(), 4).await;
+    let on = Connected::for_test_url(h.db.url()).await;
     let run_id = h.start_graph("dur.sig", 1, b"{}").await;
     let op = SignalWorkflowInCaller::on_horsies(
         request(&h, run_id, Some(h.task_class_id)),

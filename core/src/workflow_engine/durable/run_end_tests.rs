@@ -1413,7 +1413,7 @@ async fn rerun_inline(h: &GraphTestHarness, source: Uuid) -> (Uuid, StartLimitDi
         .await
         .expect("begin");
     let database = AppDatabaseName::parse("main").expect("database name");
-    let on = Connected::for_test_url(h.db.url(), 4).await;
+    let on = Connected::for_test_url(h.db.url()).await;
     let op = RerunWorkflowRunInCaller::new(request, CallerDatabase::Horsies, database);
     let outcome = {
         let mut own = OwnTransaction::new(&mut tx, deadline);

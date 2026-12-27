@@ -349,7 +349,6 @@ async fn a_write_on_an_unreachable_database_is_recorded_and_the_next_write_is_st
             log: StatementLog::Off,
         },
         Arc::new(NoValueCodec),
-        4,
     ));
     let handle = AttemptHandle::direct(
         CallOrigin::Attempt(crate::operations::QueuedAttempt::of_own_root(attempt.fence)),
