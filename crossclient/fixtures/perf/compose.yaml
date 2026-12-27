@@ -57,7 +57,7 @@ services:
   pg18:
     # PostgreSQL 18 amd64 manifest — the newest supported major. The tag documents
     # the major; the digest pins it.
-    image: public.ecr.aws/docker/library/postgres:18@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
+    image: docker.io/library/postgres:18@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
     platform: linux/amd64
     command:
       - postgres
@@ -94,7 +94,7 @@ services:
   pg16:
     # PostgreSQL 16 amd64 manifest — the declared floor. The tag documents the
     # major; the digest pins it.
-    image: public.ecr.aws/docker/library/postgres:16@sha256:da8cf245a60506e50a0a8cbb0f39c559ca622d92490605b67fcadc74ca1ea8e4
+    image: docker.io/library/postgres:16@sha256:da8cf245a60506e50a0a8cbb0f39c559ca622d92490605b67fcadc74ca1ea8e4
     platform: linux/amd64
     command:
       - postgres
