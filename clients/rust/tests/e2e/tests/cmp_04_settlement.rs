@@ -569,8 +569,15 @@ async fn scenario(mode: Mode) {
             .iter()
             .filter(|start| start.body == "ledger" && start.key == name)
             .count();
-        assert!((1..=2).contains(&count), "ledger {name}: {count} starts");
-        let _previous = expected.insert(body_key("ledger", name), count);
+        // The kill place does not wait for l3: its child deadline can end its node before the body starts.
+        let fewest = usize::from(name != "l3");
+        assert!(
+            (fewest..=2).contains(&count),
+            "ledger {name}: {count} starts"
+        );
+        if count > 0 {
+            let _previous = expected.insert(body_key("ledger", name), count);
+        }
     }
     invariants::check_body_starts(&url, &expected).await;
     invariants::check_tokens_grow(&url, "settle", &[]).await;
