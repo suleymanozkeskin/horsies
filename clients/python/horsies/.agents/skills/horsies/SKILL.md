@@ -145,6 +145,7 @@ async def run_first_program(url: str) -> None:
 | a declared error (`CardDeclined(...)`) | A run or step ended with that error. It comes as itself. |
 | `NotCompleted(reason)` | A run or step ended with no value and no declared error. The reason is `BuiltInFailure`, `FailedOutcomeReturned`, `Cancelled`, `DeadlinePassed`, `EndJoinNotMet`, `NodeSkipped` or `ChildStepKeptRunning`. |
 | `StillOpen(state)` | `max_wait` passed, the run is open. |
+| `AlreadySent(run)`, `AlreadyStarted(run)`, `AlreadyRerun(run)` | A keyed call named the run of an earlier, equal call. This call wrote nothing. |
 | `KeyConflict(run)` | A keyed call named a run of another request. |
 
 Reasons are `InvalidCall` (change the call), `DeployError` (change the deployment), `TransientError` (try later) and the named reasons of one call (`RunLimitFull`, `RunAlreadyEnded`, ...).

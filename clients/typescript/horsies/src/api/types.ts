@@ -3954,7 +3954,8 @@ export interface TaskDefinition<I, O, E> {
   readonly kind: "TASK";
   readonly name: string;
   ref(id: TaskRunId): TaskRunRef<I, O, E>;
-  /** Reads a stored lost send of this task (`MaybeSent.toText()`), typed for `app.repeat`. */
+  /** Reads a stored lost send of this task with no key (`MaybeSent.toText()`), typed for `app.repeat`. Refuses the text
+   * of a keyed send with `TEXT_OF_ANOTHER_KIND`. */
   parseLostSend(
     text: string,
   ): Ok<MaybeSent<TaskRunRef<I, O, E>, LostReply<"ONLY_AS_REPEAT">>> | Err<InvalidCall<ParseLostInvalid>>;
@@ -3973,7 +3974,8 @@ export interface DurableFunctionDefinition<I, O, E> {
   readonly name: string;
   readonly version: number;
   ref(id: WorkflowRunId): DurableRunRef<I, O, E>;
-  /** Reads a stored lost start of this workflow, typed for `app.repeat`. */
+  /** Reads a stored lost start of this workflow with no key, typed for `app.repeat`. Refuses the text of a keyed start
+   * with `TEXT_OF_ANOTHER_KIND`. */
   parseLostStart(
     text: string,
   ): Ok<MaybeStarted<DurableRunRef<I, O, E>, LostReply<"ONLY_AS_REPEAT">>> | Err<InvalidCall<ParseLostInvalid>>;
@@ -3985,7 +3987,8 @@ export interface GraphDefinition<I, O> {
   readonly name: string;
   readonly version: number;
   ref(id: WorkflowRunId): GraphRunRef<I, O>;
-  /** Reads a stored lost start of this graph, typed for `app.repeat`. */
+  /** Reads a stored lost start of this graph with no key, typed for `app.repeat`. Refuses the text of a keyed start with
+   * `TEXT_OF_ANOTHER_KIND`. */
   parseLostStart(
     text: string,
   ): Ok<MaybeStarted<GraphRunRef<I, O>, LostReply<"ONLY_AS_REPEAT">>> | Err<InvalidCall<ParseLostInvalid>>;

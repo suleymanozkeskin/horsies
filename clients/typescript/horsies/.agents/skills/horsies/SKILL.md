@@ -153,6 +153,7 @@ export async function runFirstProgram(url: string): Promise<void> {
 | a declared error (its code is its `kind`, for example `CARD_DECLINED`) | A run or step ended with that error. It comes as itself. |
 | `NOT_COMPLETED` (`reason`) | A run or step ended with no value and no declared error. `reason.kind` is `BUILT_IN_FAILURE`, `FAILED_OUTCOME_RETURNED` (the body returned a failed outcome, and `reason.cause` holds it), `CANCELLED`, `DEADLINE_PASSED`, `NODE_SKIPPED`, `END_JOIN_NOT_MET` or `CHILD_STEP_KEPT_RUNNING`. |
 | `STILL_OPEN` (`state`) | `maxWait` passed, the run is open. |
+| `ALREADY_SENT`, `ALREADY_STARTED`, `ALREADY_RERUN` (`run`) | A keyed call named the run of an earlier, equal call. This call wrote nothing. |
 | `KEY_CONFLICT` (`run`) | A keyed call named a run of another request. |
 
 Reasons are `INVALID_CALL` (change the call), `DEPLOY_ERROR` (change the deployment), `TRANSIENT_ERROR` (try later) and the named reasons of one call (`RUN_LIMIT_FULL`, `RUN_ALREADY_ENDED`, ...).

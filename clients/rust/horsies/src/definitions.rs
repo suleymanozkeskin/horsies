@@ -1332,7 +1332,8 @@ pub trait Task: Sized + Send + Sync + 'static {
     fn definition() -> DefinitionRef<TaskRunRef<Self::Input, Self::Output, Self::Error>> {
         DefinitionRef::of_task(Self::NAME)
     }
-    /// Reads a stored `MaybeSent` of a send of this task (`maybe.to_text()`), typed for `repeat`.
+    /// Reads a stored `MaybeSent` of a send of this task with no key (`maybe.to_text()`), typed for `repeat`. Refuses the
+    /// text of a keyed send with `TextOfAnotherKind`.
     fn parse_lost_send(
         text: &str,
     ) -> Result<
@@ -1786,7 +1787,8 @@ pub trait DurableFunction: Sized + Send + Sync + 'static {
     fn definition() -> DefinitionRef<DurableRunRef<Self::Input, Self::Output, Self::Error>> {
         DefinitionRef::of_durable(Self::NAME, Self::VERSION)
     }
-    /// Reads a stored `MaybeStarted` of a start of this function, typed for `repeat`.
+    /// Reads a stored `MaybeStarted` of a start of this function with no key, typed for `repeat`. Refuses the text of a
+    /// keyed start with `TextOfAnotherKind`.
     fn parse_lost_start(
         text: &str,
     ) -> Result<
@@ -2420,7 +2422,8 @@ pub trait Graph: Sized + Send + Sync + 'static {
     fn definition() -> DefinitionRef<GraphRunRef<Self::Input, Self::Output>> {
         DefinitionRef::of_graph(Self::NAME, Self::VERSION)
     }
-    /// Reads a stored `MaybeStarted` of a start of this graph, typed for `repeat`.
+    /// Reads a stored `MaybeStarted` of a start of this graph with no key, typed for `repeat`. Refuses the text of a keyed
+    /// start with `TextOfAnotherKind`.
     fn parse_lost_start(
         text: &str,
     ) -> Result<MaybeStarted<GraphRunRef<Self::Input, Self::Output>>, InvalidCall<ParseLostInvalid>>
