@@ -1128,8 +1128,7 @@ pub(crate) async fn insert_held_row_owned_in_caller<T: CallerTransaction>(
     ranges: &BTreeSet<i32>,
 ) -> Result<HeldInsert, HeldWriteError> {
     let range_ids: Vec<i32> = ranges.iter().copied().collect();
-    let statement =
-        held_caller_command_statement(command_id, verb.kind(), payload, &range_ids)?;
+    let statement = held_caller_command_statement(command_id, verb.kind(), payload, &range_ids)?;
     let row = run.one(&statement).await?;
     let inserted: Option<Uuid> = read_opt(&row, &statement, "command_id")?;
     let not_open: Option<String> = read_opt(&row, &statement, "not_open_ranges")?;
@@ -1174,12 +1173,8 @@ pub(crate) async fn write_outbox_row_owned_in_caller<T: CallerTransaction>(
     held: HeldWriteOwned,
     run_entries: Vec<DeferredRunEntry>,
 ) -> Result<DeferredCallRecord, HeldWriteError> {
-    let statement = app_outbox_insert_statement(
-        outbox,
-        held.command_id,
-        held.verb.kind(),
-        held.payload,
-    )?;
+    let statement =
+        app_outbox_insert_statement(outbox, held.command_id, held.verb.kind(), held.payload)?;
     let _row = run.one(&statement).await?;
     Ok(DeferredCallRecord {
         app_database: outbox.database().clone(),
@@ -1344,9 +1339,7 @@ mod pure_tests {
             Ok(crate::core::history::rerun::caller::CallerResult::One(row))
         }
 
-        fn sql_state(
-            _error: &Self::Error,
-        ) -> crate::core::history::rerun::caller::SqlStateOf {
+        fn sql_state(_error: &Self::Error) -> crate::core::history::rerun::caller::SqlStateOf {
             crate::core::history::rerun::caller::SqlStateOf::NotADatabaseError
         }
     }
@@ -1379,7 +1372,10 @@ mod pure_tests {
         )
         .await
         .expect("held insert succeeds");
-        assert_eq!(inserted, HeldInsert::Inserted(CallerTransactionId::from_i64(42)));
+        assert_eq!(
+            inserted,
+            HeldInsert::Inserted(CallerTransactionId::from_i64(42))
+        );
         assert_eq!(held_tx.captured_payload_addr, Some(held_addr));
 
         let outbox = AppOutbox::new(

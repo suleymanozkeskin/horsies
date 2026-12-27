@@ -322,9 +322,12 @@ async fn read_run_limits_and_findings(
         .iter()
         .map(|limit| limit.name.as_str())
         .collect();
-    wanted.extend(declared.tasks.iter().filter_map(|task| {
-        task.run_limit().map(|binding| binding.limit_name.as_str())
-    }));
+    wanted.extend(
+        declared
+            .tasks
+            .iter()
+            .filter_map(|task| task.run_limit().map(|binding| binding.limit_name.as_str())),
+    );
     wanted.extend(declared.workflow_versions.iter().filter_map(|version| {
         version
             .run_limit

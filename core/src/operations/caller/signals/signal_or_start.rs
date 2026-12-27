@@ -214,14 +214,9 @@ pub(crate) async fn hold_signal_or_start_on_horsies<T: CallerTransaction>(
     let values = encode_held_values(codec, &prepared.signal, command_id, bound)?;
     let payload = encode_signal_or_start_payload(start, &values, prepared.signal.held_origin())?;
     let items = std::slice::from_ref(start);
-    let caller_transaction = hold_starts_owned_in_caller(
-        run,
-        command_id,
-        DeferredVerb::SignalOrStart,
-        payload,
-        items,
-    )
-    .await?;
+    let caller_transaction =
+        hold_starts_owned_in_caller(run, command_id, DeferredVerb::SignalOrStart, payload, items)
+            .await?;
     Ok(HeldCallAnswer::SameDatabase {
         call: DeferredCallRecord {
             app_database,

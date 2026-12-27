@@ -172,7 +172,8 @@ pub async fn read_refused_calls(
         Some(oldest) if rows.len() >= REFUSED_CALLS_MAXIMUM => {
             let statement = &READ_REFUSED_CALLS;
             let shape = |cause: RowDecodeError| RefusedCallsError::Broker(BrokerError::from(cause));
-            let applied_at: DateTime<Utc> = column(oldest, statement, "applied_at").map_err(shape)?;
+            let applied_at: DateTime<Utc> =
+                column(oldest, statement, "applied_at").map_err(shape)?;
             let read_at: DateTime<Utc> = column(oldest, statement, "read_at").map_err(shape)?;
             (read_at - applied_at).to_std().unwrap_or(Duration::ZERO)
         }

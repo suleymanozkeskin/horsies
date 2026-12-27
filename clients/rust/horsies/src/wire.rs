@@ -1550,7 +1550,9 @@ mod tests {
         assert_eq!(specs.task("charge").map(|spec| spec.name), Some("charge"));
         assert!(specs.task("missing").is_none());
         assert_eq!(
-            specs.workflow("order", 2).map(|spec| (spec.name, spec.version)),
+            specs
+                .workflow("order", 2)
+                .map(|spec| (spec.name, spec.version)),
             Some(("order", 2))
         );
         assert!(specs.workflow("order", 1).is_none());

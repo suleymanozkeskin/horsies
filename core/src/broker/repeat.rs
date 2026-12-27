@@ -23,8 +23,8 @@ use crate::broker::core_rows::{
 };
 use crate::broker::enqueue_task::{
     send_task_batch_with_lineage, send_task_with_lineage, NoticeDrain, ReplayedRunEnd,
-    SendItemOutcome, SendMode, SendTaskAnswer, SendTaskBatchAnswer, SendTaskError,
-    SendTaskLineage, TaskAnswerFacts,
+    SendItemOutcome, SendMode, SendTaskAnswer, SendTaskBatchAnswer, SendTaskError, SendTaskLineage,
+    TaskAnswerFacts,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::registries::{RunLimitScope, WorkflowForm};
@@ -121,9 +121,8 @@ fn append_base64url_nopad_parts(out: &mut Vec<u8>, parts: &[&[u8]]) {
             carry_len += take;
             slice = &slice[take..];
             if carry_len == 3 {
-                let n = (u32::from(carry[0]) << 16)
-                    | (u32::from(carry[1]) << 8)
-                    | u32::from(carry[2]);
+                let n =
+                    (u32::from(carry[0]) << 16) | (u32::from(carry[1]) << 8) | u32::from(carry[2]);
                 out.push(B64URL_ALPHABET[((n >> 18) & 0x3f) as usize]);
                 out.push(B64URL_ALPHABET[((n >> 12) & 0x3f) as usize]);
                 out.push(B64URL_ALPHABET[((n >> 6) & 0x3f) as usize]);
@@ -5128,7 +5127,9 @@ mod tests {
         ];
         for (kind, large_len) in kinds {
             for len in [0_usize, 1, 2, 3, 4, 5, 6, 7, 15, 16, 17, large_len] {
-                let payload: Vec<u8> = (0..len).map(|i| (i.wrapping_mul(37) & 0xff) as u8).collect();
+                let payload: Vec<u8> = (0..len)
+                    .map(|i| (i.wrapping_mul(37) & 0xff) as u8)
+                    .collect();
                 let encoded_len = text_form_len(kind, payload.len()).expect("fits");
 
                 let mut raw = Vec::with_capacity(raw_text_form_len(payload.len()));

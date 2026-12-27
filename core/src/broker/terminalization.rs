@@ -3451,7 +3451,10 @@ mod tests {
         let stmt = slices.statement();
         assert_eq!(stmt.values().len(), 26);
         assert_eq!(columns.task_run_ids, [item.task_run_id]);
-        assert_eq!(columns.direct_workflow_run_ids, [Some(item.workflow_run_id)]);
+        assert_eq!(
+            columns.direct_workflow_run_ids,
+            [Some(item.workflow_run_id)]
+        );
         assert_eq!(
             columns.error_datas[0].map(|b| b.as_ptr() as usize),
             item.error_data.as_deref().map(|b| b.as_ptr() as usize),

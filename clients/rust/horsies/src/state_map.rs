@@ -418,7 +418,12 @@ pub(crate) fn workflow_end_read(end: PublicWorkflowRunEnd) -> EndRead<'static> {
             ended_at,
         } => {
             if code == "FAILED_OUTCOME_RETURNED" {
-                return returned_failed_outcome_end("wait", message.as_deref(), data.as_ref(), ended_at);
+                return returned_failed_outcome_end(
+                    "wait",
+                    message.as_deref(),
+                    data.as_ref(),
+                    ended_at,
+                );
             }
             declared_end_owned(code, data)
         }
@@ -554,17 +559,22 @@ pub(crate) fn end_result_of<T, E, N: EndReasonWire>(
                 "the stored value does not read as its type: {cause}"
             )),
         },
-        EndRead::Declared { code, data } => match read_error(&code, &String::from_utf8_lossy(&data))
-        {
-            Ok(error) => EndResult::Outcome(Err(StepError::Failed(error))),
-            Err(StoredErrorUnread::CodeNotDeclared) => EndResult::UnknownErrorCode(code.into_owned()),
-            Err(StoredErrorUnread::DataUnreadable(cause)) => EndResult::Unreadable(format!(
-                "the stored error `{code}` does not read as its type: {cause}"
-            )),
-        },
+        EndRead::Declared { code, data } => {
+            match read_error(&code, &String::from_utf8_lossy(&data)) {
+                Ok(error) => EndResult::Outcome(Err(StepError::Failed(error))),
+                Err(StoredErrorUnread::CodeNotDeclared) => {
+                    EndResult::UnknownErrorCode(code.into_owned())
+                }
+                Err(StoredErrorUnread::DataUnreadable(cause)) => EndResult::Unreadable(format!(
+                    "the stored error `{code}` does not read as its type: {cause}"
+                )),
+            }
+        }
         // The code is read first: an error that the type does not declare is that fact, also with no data.
         EndRead::DeclaredWithoutData { code } => match read_error(&code, "null") {
-            Err(StoredErrorUnread::CodeNotDeclared) => EndResult::UnknownErrorCode(code.into_owned()),
+            Err(StoredErrorUnread::CodeNotDeclared) => {
+                EndResult::UnknownErrorCode(code.into_owned())
+            }
             Ok(_) | Err(StoredErrorUnread::DataUnreadable(_)) => EndResult::Unreadable(format!(
                 "the declared error `{code}` is stored with no data: its data was over the stored value limit"
             )),
