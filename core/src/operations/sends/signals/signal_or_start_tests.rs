@@ -126,7 +126,6 @@ fn kind_of(failure: Failure) -> RefusalKind {
 fn the_refusals_of_the_call_are_the_expected_signal_or_start_union() {
     let codes = SignalOrStartWorkflow::REFUSALS;
     for code in [
-        RefusalCode::KeyConflict,
         RefusalCode::KeyRunEnding,
         RefusalCode::KeyRunEndedInsideWindow,
         RefusalCode::KeyRunEndedKeyKeptForever,
@@ -140,6 +139,7 @@ fn the_refusals_of_the_call_are_the_expected_signal_or_start_union() {
     ] {
         assert!(codes.contains(&code), "{code:?} is in the union");
     }
+    assert!(!codes.contains(&RefusalCode::KeyConflict));
     assert!(!codes.contains(&RefusalCode::RunNotFound));
     assert!(!codes.contains(&RefusalCode::RunAlreadyEnded));
 }

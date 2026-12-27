@@ -467,13 +467,6 @@ __all__ = [
     'CtxSignalOrStartAnsRefusedRefusalSignalRefusalPayloadOverLimit',
     'CtxSignalOrStartAnsRefusedRefusalSignalRefusal',
     'CtxSignalOrStartAnsRefusedRefusalSignal',
-    'CtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflictExistingOpen',
-    'CtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflictExistingEndedKeptForever',
-    'CtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflictExistingEndedKeptUntil',
-    'CtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflictExistingEndedKept',
-    'CtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflictExistingEnded',
-    'CtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflictExisting',
-    'CtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflict',
     'CtxSignalOrStartAnsRefusedRefusalStartRefusalRunLimitFull',
     'CtxSignalOrStartAnsRefusedRefusalStartRefusalInputRefused',
     'CtxSignalOrStartAnsRefusedRefusalStartRefusal',
@@ -1964,8 +1957,11 @@ class CtxSignalOrStartAnsRefusedRefusalKeyRunEndedInsideWindow(WireRecord):
     window_ends_at: datetime | None = None
 
 
+type CtxSignalOrStartAnsRefusedRefusalStartRefusal = CtxSendAnsRefusedRefusalRunLimitFull | CtxSendAnsRefusedRefusalInputRefused
+
+
 class CtxSignalOrStartAnsRefusedRefusalStart(WireRecord):
-    refusal: CtxSendAnsRefusedRefusal
+    refusal: CtxSignalOrStartAnsRefusedRefusalStartRefusal
 
 
 type CtxSignalOrStartAnsRefusedRefusal = CtxSignalOrStartAnsRefusedRefusalKeyRunEnding | CtxSignalOrStartAnsRefusedRefusalKeyRunEndedInsideWindow | CtxSignalAnsRefusedRefusalSignal | CtxSignalOrStartAnsRefusedRefusalStart
@@ -3363,16 +3359,8 @@ CtxSignalOrStartAnsRefusedRefusalSignalRefusalDedupKeyConflict = CtxSignalAnsRef
 CtxSignalOrStartAnsRefusedRefusalSignalRefusalPayloadOverLimit = CtxSignalAnsRefusedRefusalSignalRefusalPayloadOverLimit
 CtxSignalOrStartAnsRefusedRefusalSignalRefusal = CtxSignalAnsRefusedRefusalSignalRefusal
 CtxSignalOrStartAnsRefusedRefusalSignal = CtxSignalAnsRefusedRefusalSignal
-CtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflictExistingOpen = CtxSendAnsRefusedRefusalKeyConflictExistingOpen
-CtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflictExistingEndedKeptForever = CtxSendAnsKeyReplayedRunEndedKeptForever
-CtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflictExistingEndedKeptUntil = CtxSendAnsKeyReplayedRunEndedKeptUntil
-CtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflictExistingEndedKept = CtxSendAnsKeyReplayedRunEndedKept
-CtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflictExistingEnded = CtxSendAnsRefusedRefusalKeyConflictExistingEnded
-CtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflictExisting = CtxSendAnsRefusedRefusalKeyConflictExisting
-CtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflict = CtxSendAnsRefusedRefusalKeyConflict
 CtxSignalOrStartAnsRefusedRefusalStartRefusalRunLimitFull = CtxSendAnsRefusedRefusalRunLimitFull
 CtxSignalOrStartAnsRefusedRefusalStartRefusalInputRefused = CtxSendAnsRefusedRefusalInputRefused
-CtxSignalOrStartAnsRefusedRefusalStartRefusal = CtxSendAnsRefusedRefusal
 CtxReplyAns = CtxSleepAns
 CtxRequestEndReqTargetRetentionDays = CtxSendReqRetentionDays
 CtxRequestEndReqTargetRetentionForever = CtxSendReqRetentionForever
@@ -5865,12 +5853,22 @@ def _dec_CtxSignalOrStartAnsRefusedRefusalKeyRunEndedInsideWindow(raw: object, d
     )
 
 
+def _dec_CtxSignalOrStartAnsRefusedRefusalStartRefusal(raw: object, dec: WireDecoder) -> CtxSignalOrStartAnsRefusedRefusalStartRefusal:
+    obj = dec.expect_dict(raw, 'CtxSignalOrStartAnsRefusedRefusalStartRefusal')
+    tag_val = dec.expect_str(obj.get('kind'), 'CtxSignalOrStartAnsRefusedRefusalStartRefusal.kind')
+    if tag_val == 'run_limit_full':
+        return _dec_CtxSendAnsRefusedRefusalRunLimitFull(obj, dec)
+    elif tag_val == 'input_refused':
+        return _dec_CtxSendAnsRefusedRefusalInputRefused(obj, dec)
+    raise WireDecodeError(dec.in_answer(f'unknown tag {tag_val!r} for CtxSignalOrStartAnsRefusedRefusalStartRefusal'))
+
+
 def _dec_CtxSignalOrStartAnsRefusedRefusalStart(raw: object, dec: WireDecoder) -> CtxSignalOrStartAnsRefusedRefusalStart:
     obj = dec.expect_dict(raw, 'CtxSignalOrStartAnsRefusedRefusalStart')
     if 'refusal' not in obj:
         raise WireDecodeError(dec.in_answer('missing member CtxSignalOrStartAnsRefusedRefusalStart.refusal'))
     raw_v = obj['refusal']
-    f_refusal = _dec_CtxSendAnsRefusedRefusal(raw_v, dec)
+    f_refusal = _dec_CtxSignalOrStartAnsRefusedRefusalStartRefusal(raw_v, dec)
     return CtxSignalOrStartAnsRefusedRefusalStart(
         refusal=f_refusal,
     )

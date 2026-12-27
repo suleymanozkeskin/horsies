@@ -877,7 +877,6 @@ impl<W, R, M> RangeOutcome for SignalOrStartOutcome<W, R, SignalOrStartReason, M
             SignalOrStartOutcome::NotSignaledOrStarted(_)
             | SignalOrStartOutcome::SignaledOpenRun(_)
             | SignalOrStartOutcome::StartedWithSignal(_)
-            | SignalOrStartOutcome::KeyConflict(_)
             | SignalOrStartOutcome::MaybeSignaledOrStarted(_) => false,
         }
     }

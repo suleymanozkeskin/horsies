@@ -841,7 +841,7 @@ async fn surface_02_schedule_ownership_and_fire_time_reasons() {
     assert!(
         matches!(
             &changed,
-            CommandOutcome::NotApplied(horsies::ScheduleChangeReason::ScheduleOwnedByCode(reason))
+            horsies::ScheduleChangeOutcome::NotApplied(horsies::ScheduleChangeReason::ScheduleOwnedByCode(reason))
                 if reason.subject.call == CallName::ChangeSchedule
         ),
         "reason of the change of a code schedule: {changed:?}"
@@ -853,7 +853,7 @@ async fn surface_02_schedule_ownership_and_fire_time_reasons() {
     assert!(
         matches!(
             &removed,
-            CommandOutcome::NotApplied(horsies::ScheduleRemoveReason::ScheduleOwnedByCode(reason))
+            horsies::ScheduleChangeOutcome::NotApplied(horsies::ScheduleRemoveReason::ScheduleOwnedByCode(reason))
                 if reason.subject.call == CallName::RemoveSchedule
         ),
         "{removed:?}"
@@ -912,7 +912,7 @@ async fn surface_02_schedule_ownership_and_fire_time_reasons() {
         )
         .await;
     assert!(
-        matches!(changed_data, CommandOutcome::Applied { .. }),
+        matches!(changed_data, horsies::ScheduleChangeOutcome::Applied { .. }),
         "{changed_data:?}"
     );
     let again = app
@@ -940,7 +940,7 @@ async fn surface_02_schedule_ownership_and_fire_time_reasons() {
         .remove("sr_data_sched", "surface: remove the data schedule")
         .await;
     assert!(
-        matches!(removed_data, CommandOutcome::Applied { .. }),
+        matches!(removed_data, horsies::ScheduleChangeOutcome::Applied { .. }),
         "{removed_data:?}"
     );
     invariants::check_no_stuck_run(&app).await;
