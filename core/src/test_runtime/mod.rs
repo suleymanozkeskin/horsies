@@ -971,6 +971,8 @@ async fn boot_worker(
 #[cfg(test)]
 mod app_tests;
 #[cfg(test)]
+mod boot_statement_tests;
+#[cfg(test)]
 mod crash_tests;
 #[cfg(test)]
 mod inline_step_app_tests;

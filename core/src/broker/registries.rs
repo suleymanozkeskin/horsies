@@ -35,8 +35,8 @@ use code_schedules::{lock_code_schedules_in_tx, write_code_schedules_in_tx};
 use conflicts::{
     compare_run_limit_definition, compare_task_run_limit, compare_version_definition,
     compare_version_hooks, compare_version_wait_edges, compare_workflow_form,
-    refuse_hook_target_rows_above_maximum, stored_wait_edge, RunLimitDefinition,
-    TaskRunLimitBinding, VersionDefinition, READ_VERSION_WAIT_EDGES_SQL,
+    refuse_hook_target_rows_above_maximum, RunLimitDefinition, TaskRunLimitBinding,
+    VersionDefinition,
 };
 use permit_pools::{settle_permit_pools, DeclaredCap, PoolOwner};
 use worker_configuration::ConfigurationColumns;
@@ -45,6 +45,7 @@ pub use worker_configuration::{
     TurnsConfiguration, WorkerConfiguration,
 };
 
+mod batched_rows;
 pub(crate) mod code_schedules;
 pub(crate) mod conflicts;
 mod permit_pools;
@@ -2186,123 +2187,6 @@ pub(crate) async fn register_retention_classes_alone(
     Ok(())
 }
 
-async fn ensure_task_options(
-    tx: &Transaction<'_>,
-    spec: &TaskOptionsSpec,
-    cache: &mut HashMap<Uuid, i32>,
-) -> Result<i32, RegistrationError> {
-    if let Some(&id) = cache.get(&spec.digest) {
-        return Ok(id);
-    }
-    let existing = tx
-        .query_opt(
-            "SELECT options_id FROM horsies.horsies_task_options WHERE options_digest = $1",
-            &[&spec.digest],
-        )
-        .await?;
-    let id = match existing {
-        Some(row) => row.get(0),
-        None => {
-            let new_id = next_int_id(tx, "horsies_task_options", "options_id").await?;
-            tx.execute(
-                "INSERT INTO horsies.horsies_task_options (options_id, options_digest, options) \
-                 VALUES ($1, $2, $3)",
-                &[&new_id, &spec.digest, &spec.encoded],
-            )
-            .await?;
-            new_id
-        }
-    };
-    cache.insert(spec.digest, id);
-    Ok(id)
-}
-
-async fn ensure_attempt_route(
-    tx: &Transaction<'_>,
-    queue_id: i16,
-    mode: ExecutionMode,
-    cache: &mut HashMap<(i16, ExecutionMode), i32>,
-) -> Result<i32, RegistrationError> {
-    if let Some(&id) = cache.get(&(queue_id, mode)) {
-        return Ok(id);
-    }
-    let mode_code = mode.to_db_code();
-    let existing = tx
-        .query_opt(
-            "SELECT route_id \
-             FROM horsies.horsies_claim_routes \
-             WHERE kind = 1 AND queue_id = $1 AND execution_mode = $2",
-            &[&queue_id, &mode_code],
-        )
-        .await?;
-    let id = match existing {
-        Some(row) => row.get(0),
-        None => {
-            let new_id = next_int_id(tx, "horsies_claim_routes", "route_id").await?;
-            tx.execute(
-                "INSERT INTO horsies.horsies_claim_routes \
-                     (route_id, workflow_version_id, queue_id, kind, execution_mode) \
-                 VALUES ($1, NULL, $2, 1, $3)",
-                &[&new_id, &queue_id, &mode_code],
-            )
-            .await?;
-            new_id
-        }
-    };
-    cache.insert((queue_id, mode), id);
-    Ok(id)
-}
-
-async fn ensure_wake_up_route(
-    tx: &Transaction<'_>,
-    queue_id: i16,
-    workflow_version_id: i32,
-    mode: ExecutionMode,
-    priority: i16,
-    cache: &mut HashMap<(i16, i32, ExecutionMode), i32>,
-) -> Result<i32, RegistrationError> {
-    let key = (queue_id, workflow_version_id, mode);
-    let route_id = if let Some(&id) = cache.get(&key) {
-        id
-    } else {
-        let mode_code = mode.to_db_code();
-        let existing = tx
-            .query_opt(
-                "SELECT route_id \
-                 FROM horsies.horsies_claim_routes \
-                 WHERE kind = 2 AND queue_id = $1 AND workflow_version_id = $2 AND execution_mode = $3",
-                &[&queue_id, &workflow_version_id, &mode_code],
-            )
-            .await?;
-        let id = match existing {
-            Some(row) => row.get(0),
-            None => {
-                let new_id = next_int_id(tx, "horsies_claim_routes", "route_id").await?;
-                tx.execute(
-                    "INSERT INTO horsies.horsies_claim_routes \
-                         (route_id, workflow_version_id, queue_id, kind, execution_mode) \
-                     VALUES ($1, $2, $3, 2, $4)",
-                    &[&new_id, &workflow_version_id, &queue_id, &mode_code],
-                )
-                .await?;
-                new_id
-            }
-        };
-        cache.insert(key, id);
-        id
-    };
-
-    tx.execute(
-        "INSERT INTO horsies.horsies_route_priorities (route_id, priority) \
-         VALUES ($1, $2) \
-         ON CONFLICT (route_id, priority) DO NOTHING",
-        &[&route_id, &priority],
-    )
-    .await?;
-
-    Ok(route_id)
-}
-
 async fn lookup_queue_id(
     tx: &Transaction<'_>,
     queue_name: &str,
@@ -2849,14 +2733,25 @@ async fn read_attempt_routes_of_queues_in_tx(
 ) -> Result<(), RegistrationError> {
     let queue_ids: Vec<i16> = ids.queues.values().copied().collect();
     let routes = tx
-        .query(
-            "SELECT queue_id, execution_mode, route_id \
-             FROM horsies.horsies_claim_routes \
-             WHERE kind = 1 AND queue_id = ANY($1::smallint[])",
-            &[&queue_ids],
-        )
+        .query(ATTEMPT_ROUTES_OF_QUEUES_SQL, &[&queue_ids])
         .await?;
-    for route in &routes {
+    keep_attempt_routes(&routes, ids)
+}
+
+/// Every attempt route of the queues `$1`.
+const ATTEMPT_ROUTES_OF_QUEUES_SQL: &str = "SELECT queue_id, execution_mode, route_id \
+     FROM horsies.horsies_claim_routes \
+     WHERE kind = 1 AND queue_id = ANY($1::smallint[])";
+
+/// Keeps the rows of [`ATTEMPT_ROUTES_OF_QUEUES_SQL`] in `ids`.
+///
+/// Errors: [`RegistrationError::StoredCodeUnexpected`] for a stored mode that is
+/// no mode.
+fn keep_attempt_routes(
+    routes: &[tokio_postgres::Row],
+    ids: &mut RegisteredIds,
+) -> Result<(), RegistrationError> {
+    for route in routes {
         let queue_id: i16 = route.try_get("queue_id")?;
         let mode = stored_execution_mode(route.try_get("execution_mode")?)?;
         let route_id: i32 = route.try_get("route_id")?;
@@ -2993,30 +2888,7 @@ async fn write_queues_and_limits_in_tx(
     ensure_retention_classes_in_tx(tx, &req.retention_classes, ids).await?;
 
     // 6. Error codes.
-    for code in &req.error_codes {
-        if ids.error_codes.contains_key(code) {
-            continue;
-        }
-        let existing = tx
-            .query_opt(
-                "SELECT error_code_id FROM horsies.horsies_error_codes WHERE code = $1",
-                &[code],
-            )
-            .await?;
-        let error_code_id = match existing {
-            Some(row) => row.get(0),
-            None => {
-                let new_id = next_int_id(tx, "horsies_error_codes", "error_code_id").await?;
-                tx.execute(
-                    "INSERT INTO horsies.horsies_error_codes (error_code_id, code) VALUES ($1, $2)",
-                    &[&new_id, code],
-                )
-                .await?;
-                new_id
-            }
-        };
-        ids.error_codes.insert(code.clone(), error_code_id);
-    }
+    batched_rows::ensure_error_codes(tx, &req.error_codes, ids).await?;
 
     // 7. Queues.
     for q in &req.queues {
@@ -3159,124 +3031,30 @@ async fn write_tasks_in_tx(
     tasks: &[&TaskDeclaration],
     ids: &mut RegisteredIds,
 ) -> Result<(), RegistrationError> {
-    let worker_id = ids.worker_id;
     // 9. Task options, task names, attempt routes, and task published value names.
+    if tasks.is_empty() {
+        return Ok(());
+    }
+    batched_rows::ensure_task_options(tx, tasks, ids).await?;
+    let stored = batched_rows::read_stored_tasks(tx, tasks).await?;
+    let mut rows = Vec::with_capacity(tasks.len());
+    let mut routes = Vec::new();
     for task in tasks {
-        let options_id = ensure_task_options(tx, &task.options, &mut ids.task_options).await?;
-        let queue_id = match task.queue_name() {
-            Some(qname) => Some(lookup_queue_id(tx, qname, &ids.queues).await?),
-            None => None,
-        };
-        let (run_limit_id, run_limit_scope) = match task.run_limit() {
-            Some(binding) => {
-                let limit_id =
-                    lookup_run_limit_id(tx, &binding.limit_name, &ids.run_limits).await?;
-                ensure_binding_scope_is_limit_scope(
-                    tx,
-                    &format!("task `{}`", task.name),
-                    binding,
-                    limit_id,
-                )
-                .await?;
-                (Some(limit_id), Some(binding.scope.as_i16()))
-            }
-            None => (None, None),
-        };
-        let kind_code = task.kind().as_i16();
-        let mode_code = task.execution_mode().map(ExecutionMode::to_db_code);
-        let retention_class_id = match &task.placement {
-            TaskPlacement::Queued { retention, .. } => Some(resolve_declared_retention_class(
-                &format!("task `{}`", task.name),
-                RetentionFamily::Task,
-                *retention,
-                &ids.retention_classes,
-            )?),
-            TaskPlacement::DatabaseStep => None,
-        };
-
-        let existing = tx
-            .query_opt(
-                "SELECT task_name_id, run_limit_id, run_limit_scope \
-                 FROM horsies.horsies_task_names \
-                 WHERE name = $1",
-                &[&task.name],
-            )
-            .await?;
-
-        let task_name_id = match existing {
-            Some(row) => {
-                let existing_id: i32 = row.get(0);
-                let stored_limit_id: Option<i32> = row.get(1);
-                let stored_scope_raw: Option<i16> = row.get(2);
-                compare_task_run_limit(
-                    &task.name,
-                    TaskRunLimitBinding {
-                        limit_id: stored_limit_id,
-                        scope_code: stored_scope_raw,
-                    },
-                    TaskRunLimitBinding {
-                        limit_id: run_limit_id,
-                        scope_code: run_limit_scope,
-                    },
-                )?;
-                tx.execute(
-                    "UPDATE horsies.horsies_task_names \
-                     SET options_id = $2, \
-                         registered_by = $3, \
-                         queue_id = $4, \
-                         kind = $5, \
-                         execution_mode = $6, \
-                         retention_class_id = $7 \
-                     WHERE task_name_id = $1",
-                    &[
-                        &existing_id,
-                        &options_id,
-                        &worker_id,
-                        &queue_id,
-                        &kind_code,
-                        &mode_code,
-                        &retention_class_id,
-                    ],
-                )
-                .await?;
-                existing_id
-            }
-            None => {
-                let new_id = next_int_id(tx, "horsies_task_names", "task_name_id").await?;
-                tx.execute(
-                    "INSERT INTO horsies.horsies_task_names ( \
-                         task_name_id, options_id, registered_by, run_limit_id, \
-                         queue_id, kind, execution_mode, run_limit_scope, name, \
-                         retention_class_id \
-                     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
-                    &[
-                        &new_id,
-                        &options_id,
-                        &worker_id,
-                        &run_limit_id,
-                        &queue_id,
-                        &kind_code,
-                        &mode_code,
-                        &run_limit_scope,
-                        &task.name,
-                        &retention_class_id,
-                    ],
-                )
-                .await?;
-                new_id
-            }
-        };
-        ids.task_names.insert(task.name.clone(), task_name_id);
-
-        if let (Some(qid), Some(mode)) = (queue_id, task.execution_mode()) {
-            let _ = ensure_attempt_route(tx, qid, mode, &mut ids.attempt_routes).await?;
-            if mode != ExecutionMode::Isolated {
-                let _ =
-                    ensure_attempt_route(tx, qid, ExecutionMode::Isolated, &mut ids.attempt_routes)
-                        .await?;
-            }
+        let row = task_row_of(tx, task, ids).await?;
+        if let Some(known) = stored.get(&task.name) {
+            compare_task_run_limit(&task.name, known.run_limit, row.run_limit)?;
         }
+        if let (Some(queue_id), Some(mode)) = (row.queue_id, task.execution_mode()) {
+            routes.push((queue_id, mode));
+            routes.push((queue_id, ExecutionMode::Isolated));
+        }
+        rows.push(row);
+    }
+    batched_rows::write_task_rows(tx, &rows, &stored, ids).await?;
+    batched_rows::ensure_attempt_routes(tx, &routes, ids).await?;
 
+    for task in tasks {
+        let task_name_id = ids.task_names[&task.name];
         for value_name in &task.published_value_names {
             let key = (task.name.clone(), value_name.clone());
             if ids.task_value_names.contains_key(&key) {
@@ -3287,6 +3065,55 @@ async fn write_tasks_in_tx(
         }
     }
     Ok(())
+}
+
+/// The row that the declaration `task` gives. Its options are stored already.
+/// Reads a queue or a run limit only when `ids` does not hold it.
+///
+/// Errors: the queue or the run limit is not registered, the binding has another
+/// scope than its limit, or the retention class is not declared.
+async fn task_row_of<'a>(
+    tx: &Transaction<'_>,
+    task: &'a TaskDeclaration,
+    ids: &RegisteredIds,
+) -> Result<batched_rows::TaskRow<'a>, RegistrationError> {
+    let queue_id = match task.queue_name() {
+        Some(queue) => Some(lookup_queue_id(tx, queue, &ids.queues).await?),
+        None => None,
+    };
+    let run_limit = match task.run_limit() {
+        Some(binding) => {
+            let limit_id = lookup_run_limit_id(tx, &binding.limit_name, &ids.run_limits).await?;
+            let owner = format!("task `{}`", task.name);
+            ensure_binding_scope_is_limit_scope(tx, &owner, binding, limit_id).await?;
+            TaskRunLimitBinding {
+                limit_id: Some(limit_id),
+                scope_code: Some(binding.scope.as_i16()),
+            }
+        }
+        None => TaskRunLimitBinding {
+            limit_id: None,
+            scope_code: None,
+        },
+    };
+    let retention_class_id = match &task.placement {
+        TaskPlacement::Queued { retention, .. } => Some(resolve_declared_retention_class(
+            &format!("task `{}`", task.name),
+            RetentionFamily::Task,
+            *retention,
+            &ids.retention_classes,
+        )?),
+        TaskPlacement::DatabaseStep => None,
+    };
+    Ok(batched_rows::TaskRow {
+        name: &task.name,
+        options_id: ids.task_options[&task.options.digest],
+        run_limit,
+        queue_id,
+        kind_code: task.kind().as_i16(),
+        mode_code: task.execution_mode().map(ExecutionMode::to_db_code),
+        retention_class_id,
+    })
 }
 
 /// Steps 10 to 17 of a registration: the workflows with their signals and
@@ -3374,10 +3201,18 @@ async fn write_workflows_and_schedules_in_tx(
 
     // 11. Workflow versions Pass 1: resolve/insert version rows (new rows start with
     //     hook_target_ids = NULL so forward/mutual hook targets satisfy the FK).
+    let written: HashMap<&str, (i32, WorkflowForm)> = req
+        .workflows
+        .iter()
+        .map(|wf| (wf.name.as_str(), (ids.workflows[&wf.name], wf.form)))
+        .collect();
     let mut version_states: Vec<RegisteredVersionPass1> =
         Vec::with_capacity(req.workflow_versions.len());
     for wv in &req.workflow_versions {
-        let (workflow_id, workflow_form) = lookup_workflow_info(tx, &wv.workflow_name).await?;
+        let (workflow_id, workflow_form) = match written.get(wv.workflow_name.as_str()) {
+            Some(&row) => row,
+            None => lookup_workflow_info(tx, &wv.workflow_name).await?,
+        };
         check_version_form(wv, workflow_form)?;
         let wake_up_queue_id = lookup_queue_id(tx, &wv.wake_up_queue, &ids.queues).await?;
         let (run_limit_id, run_limit_scope) = match &wv.run_limit {
@@ -3563,107 +3398,70 @@ async fn write_workflows_and_schedules_in_tx(
     // 13. Workflow versions Pass 3: wake-up routes + route priorities, wait edges,
     //     and worker-served version memberships.
     let mut served_version_ids = BTreeSet::new();
-    for (wv, state) in req.workflow_versions.iter().zip(version_states.iter()) {
-        let _ = ensure_wake_up_route(
-            tx,
-            state.wake_up_queue_id,
-            state.workflow_version_id,
-            wv.execution_mode,
-            wv.wake_up_priority,
-            &mut ids.wake_up_routes,
-        )
-        .await?;
-        if wv.execution_mode != ExecutionMode::Isolated {
-            let _ = ensure_wake_up_route(
-                tx,
-                state.wake_up_queue_id,
-                state.workflow_version_id,
-                ExecutionMode::Isolated,
-                wv.wake_up_priority,
-                &mut ids.wake_up_routes,
-            )
-            .await?;
-        }
-
-        // Resolve declared wait edges (deduplicated, ordered by primary key).
-        let mut declared_edges: BTreeSet<(i16, i16, i32)> = BTreeSet::new();
-        for edge in wv.wait_edges() {
-            let target_id = match &edge.target {
-                WaitTarget::Task(name) => lookup_task_info(tx, name).await?.0,
-                WaitTarget::Workflow(name) => lookup_workflow_info(tx, name).await?.0,
+    let wait_targets = batched_rows::WaitTargetIds::read(tx, &req.workflow_versions, ids).await?;
+    let mut new_edges = batched_rows::NewWaitEdges::default();
+    let routes: Vec<batched_rows::WakeUpRoute> = req
+        .workflow_versions
+        .iter()
+        .zip(&version_states)
+        .flat_map(|(wv, state)| {
+            let modes = match wv.execution_mode {
+                ExecutionMode::Isolated => vec![ExecutionMode::Isolated],
+                shared @ (ExecutionMode::SharedAsync | ExecutionMode::SharedThread) => {
+                    vec![shared, ExecutionMode::Isolated]
+                }
             };
-            declared_edges.insert((
-                edge.edge_kind.as_i16(),
-                edge.target.target_kind(),
-                target_id,
-            ));
-        }
-
+            modes.into_iter().map(|mode| batched_rows::WakeUpRoute {
+                queue_id: state.wake_up_queue_id,
+                workflow_version_id: state.workflow_version_id,
+                mode,
+                priority: wv.wake_up_priority,
+            })
+        })
+        .collect();
+    batched_rows::ensure_wake_up_routes(tx, &routes, ids).await?;
+    let standing: Vec<i32> = version_states
+        .iter()
+        .filter(|state| !state.is_new)
+        .map(|state| state.workflow_version_id)
+        .collect();
+    let mut standing_edges = batched_rows::read_wait_edges(tx, &standing).await?;
+    for (wv, state) in req.workflow_versions.iter().zip(version_states.iter()) {
+        let declared_edges = wv.wait_edges();
         if state.is_new {
-            for &(edge_kind, target_kind, target_id) in &declared_edges {
-                let lowest_target_version: Option<i16> = if edge_kind == 1 && target_kind == 2 {
-                    let max_ver: i16 = tx
-                        .query_one(
-                            "SELECT COALESCE(MAX(version), 1::smallint) \
-                             FROM horsies.horsies_workflow_versions \
-                             WHERE workflow_id = $1",
-                            &[&target_id],
-                        )
-                        .await?
-                        .get(0);
-                    Some(max_ver)
-                } else {
-                    None
-                };
-                tx.execute(
-                    "INSERT INTO horsies.horsies_workflow_version_waits ( \
-                         workflow_version_id, target_id, edge_kind, target_kind, \
-                         lowest_target_version \
-                     ) VALUES ($1, $2, $3, $4, $5)",
-                    &[
-                        &state.workflow_version_id,
-                        &target_id,
-                        &edge_kind,
-                        &target_kind,
-                        &lowest_target_version,
-                    ],
-                )
-                .await?;
-            }
+            new_edges.add(
+                state.workflow_version_id,
+                &declared_edges,
+                &wait_targets,
+                ids,
+            )?;
         } else {
-            let rows = tx
-                .query(
-                    READ_VERSION_WAIT_EDGES_SQL,
-                    &[&vec![state.workflow_version_id]],
-                )
-                .await?;
-            let stored_edges = rows
-                .iter()
-                .map(|row| {
-                    stored_wait_edge(
-                        row.try_get("edge_kind")?,
-                        row.try_get("target_kind")?,
-                        row.try_get("target")?,
-                    )
-                })
-                .collect::<Result<BTreeSet<WaitEdgeSpec>, RegistrationError>>()?;
+            for edge in &declared_edges {
+                let _registered = wait_targets.id_of(&edge.target, ids)?;
+            }
+            let stored_edges = standing_edges
+                .remove(&state.workflow_version_id)
+                .unwrap_or_default();
             compare_version_wait_edges(
                 &wv.workflow_name,
                 wv.version,
                 &stored_edges,
-                &wv.wait_edges().into_iter().collect(),
+                &declared_edges.into_iter().collect(),
             )?;
         }
 
         served_version_ids.insert(state.workflow_version_id);
     }
+    new_edges.write(tx).await?;
 
-    for workflow_version_id in served_version_ids {
+    if !served_version_ids.is_empty() {
+        let served: Vec<i32> = served_version_ids.into_iter().collect();
         tx.execute(
             "INSERT INTO horsies.horsies_worker_workflow_versions (workflow_version_id, worker_id) \
-             VALUES ($1, $2) \
+             SELECT workflow_version_id, $2 \
+             FROM unnest($1::integer[]) AS served (workflow_version_id) \
              ON CONFLICT (workflow_version_id, worker_id) DO NOTHING",
-            &[&workflow_version_id, &worker_id],
+            &[&served, &worker_id],
         )
         .await?;
     }

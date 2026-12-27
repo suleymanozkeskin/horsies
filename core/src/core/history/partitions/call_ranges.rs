@@ -42,7 +42,7 @@ use crate::core::history::partitions::catalog::{
 };
 use crate::core::history::partitions::manager::{cover_class, CoverageLockMode};
 use crate::core::history::partitions::range_of_id::range_of_id;
-use crate::core::history::partitions::standing::StandingPartitions;
+use crate::core::history::partitions::standing::{ClassWindowStart, StandingPartitions};
 use crate::core::history::periods::{aligned_range_for_date, uuid_utc_date, EPOCH_DATE};
 use crate::db::{CorePool, ParameterType, Transaction, TypedStatement, WorkDeadline};
 
@@ -169,6 +169,18 @@ pub(crate) async fn make_ranges_of_runs(
     if windows.is_empty() {
         return Ok(RangesOfRuns::NoneBegan);
     }
+    let (window_classes, window_starts): (Vec<RetentionClassRow>, Vec<ClassWindowStart>) = windows
+        .iter()
+        .map(|window| {
+            let start = ClassWindowStart {
+                class: window.class,
+                lower_date: window.first_day,
+            };
+            (window.class, start)
+        })
+        .unzip();
+    let standing =
+        StandingPartitions::read(pool, log, &window_classes, &window_starts, deadline).await?;
     let mut report = CoveragePassReport::default();
     for window in windows {
         let of_window = CoverageOptions {
@@ -181,7 +193,7 @@ pub(crate) async fn make_ranges_of_runs(
             window.class,
             today,
             &of_window,
-            &StandingPartitions::unknown(),
+            &standing,
             CoverageLockMode::TrySkip,
             &mut report,
         )
