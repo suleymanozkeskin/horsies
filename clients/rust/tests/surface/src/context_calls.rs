@@ -294,6 +294,7 @@ pub async fn recorded_writes(
     }
     match ctx.send_keyed(Charge::call(order.clone()), once("k")).await {
         Ok(KeyedSent::Sent(sent)) => read(sent.run),
+        Ok(KeyedSent::AlreadySent(already)) => read(already.run),
         Ok(KeyedSent::KeyConflict(conflict)) => read(conflict.run),
         Err(reason) => reasons!(reason, RecordedKeyedNewRunReason::{InvalidCall, RunLimitFull}),
     }
@@ -304,6 +305,7 @@ pub async fn recorded_writes(
         .await?
     {
         KeyedStarted::Started(started) => read(started.run),
+        KeyedStarted::AlreadyStarted(already) => read(already.run),
         KeyedStarted::KeyConflict(conflict) => read(conflict.run),
     }
     match ctx.signal(&run, NUDGE.with(nudge())).await {
