@@ -3150,14 +3150,14 @@ mod stop_cause_tests {
     }
 
     #[test]
-    fn wk07_input_keys_by_leaf_groups_32_keys_without_per_item_leaf_names() {
+    fn wk07_input_keys_by_leaf_groups_keys_without_per_item_leaf_names() {
         use crate::core::history::identity::uuid7::mint_task_id_at;
         use crate::test_support::allocator::alloc_count_of_this_thread;
 
         let mut class_meta = HashMap::new();
         class_meta.insert(1, RetentionClassMeta::Period { leaf_days: 7 });
         let base_ms = 1_800_000_000_000_i64;
-        let keys: Vec<TaskRunInputKey> = (0..32)
+        let keys: Vec<TaskRunInputKey> = (0..64)
             .map(|i| TaskRunInputKey {
                 task_run_id: mint_task_id_at(base_ms + i64::from(i) * 1_000).expect("uuid7"),
                 retention_class_id: 1,
@@ -3166,17 +3166,24 @@ mod stop_cause_tests {
             })
             .collect();
 
-        let before = alloc_count_of_this_thread();
-        let grouped = input_keys_by_leaf(&keys, &class_meta).expect("group by leaf");
-        let allocs = alloc_count_of_this_thread() - before;
+        let before_one = alloc_count_of_this_thread();
+        let grouped_one = input_keys_by_leaf(&keys[..1], &class_meta).expect("group 1");
+        let allocs_one = alloc_count_of_this_thread() - before_one;
 
-        assert_eq!(grouped.len(), 1);
-        assert_eq!(grouped[0].1.len(), 32);
-        // Previously 32 * 3 = 96 leaf-name String allocs + BTreeMap key clones.
-        // Now 3 leaf-name Strings + small map/vec overhead.
+        let before_64 = alloc_count_of_this_thread();
+        let grouped_64 = input_keys_by_leaf(&keys, &class_meta).expect("group 64");
+        let allocs_64 = alloc_count_of_this_thread() - before_64;
+
+        assert_eq!(grouped_one.len(), 1);
+        assert_eq!(grouped_64.len(), 1);
+        assert_eq!(grouped_64[0].1.len(), 64);
+        // Adding 63 more keys in the same leaf only grows the Vec (<= 6 reallocs),
+        // making 0 additional leaf-name allocations (previously 63 * 3 leaf names).
+        let delta = allocs_64.saturating_sub(allocs_one);
         assert!(
-            allocs <= 16,
-            "expected <= 16 allocs for 32 keys in 1 leaf (3 leaf names), got {allocs}"
+            delta <= 8,
+            "expected <= 8 extra allocs for 64 vs 1 keys in 1 leaf (allocs_one={allocs_one}, \
+             allocs_64={allocs_64}, delta={delta})"
         );
     }
 
@@ -3185,16 +3192,20 @@ mod stop_cause_tests {
         use crate::test_support::allocator::alloc_count_of_this_thread;
 
         let run_id = Uuid::from_u128(42);
-        let rows: Vec<(i16, i16)> = (1..=16)
+        let attempt = FRESH_RULE_PROBE_DEPTH + 1;
+        let rows: Vec<(i16, i16)> = (1..attempt)
             .rev()
-            .map(|attempt| (attempt, SeatEndCode::BodyEnded.to_db_code()))
+            .map(|prev| (prev, SeatEndCode::BodyEnded.to_db_code()))
             .collect();
 
         let before = alloc_count_of_this_thread();
-        let seat_ends = contiguous_seat_ends(run_id, 17, rows).expect("contiguous");
+        let seat_ends = contiguous_seat_ends(run_id, attempt, rows).expect("contiguous");
         let allocs = alloc_count_of_this_thread() - before;
 
-        assert_eq!(seat_ends.len(), 16);
+        assert_eq!(
+            seat_ends.len(),
+            usize::try_from(FRESH_RULE_PROBE_DEPTH).expect("positive depth")
+        );
         // Only the returned Vec<SeatEndCode> allocates (1 alloc vs 3 before).
         assert_eq!(allocs, 1, "expected 1 alloc (output Vec), got {allocs}");
     }

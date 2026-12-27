@@ -1014,7 +1014,7 @@ pub(crate) fn decode_outbox_signal_or_start(
 
 #[cfg(test)]
 mod call_names_alloc_tests {
-    use chrono::Utc;
+    use chrono::DateTime;
 
     use super::*;
     use crate::broker::outbox::held_signal_calls::HeldMatchKey;
@@ -1023,6 +1023,7 @@ mod call_names_alloc_tests {
 
     #[test]
     fn outbox_encode_64kib_payloads_make_one_buffer_alloc() {
+        let now = DateTime::from_timestamp_micros(1_700_000_000_123_456).expect("valid timestamp");
         let task_item = OutboxTaskItem {
             task_run_id: Uuid::from_u128(1),
             task_name: "demo.task".to_owned(),
@@ -1030,7 +1031,7 @@ mod call_names_alloc_tests {
             priority: None,
             retention: OutboxRetention::Days(7),
             encoded_input: vec![b'a'; 65_536],
-            sent_at: Utc::now(),
+            sent_at: now,
             due: TaskSendDue::Immediate,
             deadline: None,
             once: None,
@@ -1053,7 +1054,7 @@ mod call_names_alloc_tests {
             priority_override: None,
             retention: OutboxRetention::Days(7),
             encoded_input: vec![b'b'; 65_536],
-            started_at: Utc::now(),
+            started_at: now,
             due: WorkflowStartDue::Immediate,
             deadline: WorkflowStartDeadline::OfVersion,
             once: None,
