@@ -30,7 +30,7 @@ type HeldKeyedBatchStartAnswer[R] = KeyedBatchStarted[R] | NotStarted[BatchItemK
 
 type HeldSignalAnswer[S] = Signaled[S] | _SignalTarget | NotSignaled[ValueErased] | NotSignaled[ApplyRefused] | MaybeSignaled[S, OutcomeUnknowable]
 
-type HeldSignalOrStartAnswer[R, S] = SignaledOpenRun[R, S] | StartedWithSignal[R, S] | KeyConflict[R] | NotSignaledOrStarted[KeyRunEnding] | NotSignaledOrStarted[KeyRunEndedInsideWindow] | NotSignaledOrStarted[KeyRunEndedKeyKeptForever] | NotSignaledOrStarted[RunLimitFull] | NotSignaledOrStarted[SignalBufferFull] | NotSignaledOrStarted[SignalDedupKeyConflict] | NotSignaledOrStarted[IdRangeClosed] | NotSignaledOrStarted[ValueErased] | NotSignaledOrStarted[ApplyRefused] | MaybeSignaledOrStarted[R, S, OutcomeUnknowable]
+type HeldSignalOrStartAnswer[R, S] = SignaledOpenRun[R, S] | StartedWithSignal[R, S] | NotSignaledOrStarted[KeyRunEnding] | NotSignaledOrStarted[KeyRunEndedInsideWindow] | NotSignaledOrStarted[KeyRunEndedKeyKeptForever] | NotSignaledOrStarted[RunLimitFull] | NotSignaledOrStarted[SignalBufferFull] | NotSignaledOrStarted[SignalDedupKeyConflict] | NotSignaledOrStarted[IdRangeClosed] | NotSignaledOrStarted[ValueErased] | NotSignaledOrStarted[ApplyRefused] | MaybeSignaledOrStarted[R, S, OutcomeUnknowable]
 
 type HeldRerunAnswer[R] = Rerun[R] | NotRerun[RerunRefusedSourceCompleted] | NotRerun[RerunRefusedSourceNotEnded] | NotRerun[RerunSourceIsChild] | NotRerun[RunLimitFull] | NotRerun[RunNotFound] | NotRerun[RunDroppedByRetention] | NotRerun[RunDroppedOutsideRetention] | NotRerun[RunOfAnotherDefinition] | NotRerun[IdRangeClosed] | NotRerun[ApplyRefused] | MaybeRerun[R, OutcomeUnknowable]
 

@@ -70,6 +70,23 @@ pub struct DurableSignalOrStartRequest {
     pub dedup: SignalDedup,
 }
 
+/// A recorded refusal of the start half of a signal-or-start. It names no key
+/// conflict: a start that meets a taken key looks at the key again, and the
+/// open run of the key gets the signal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RecordedStartWithSignalRefusal {
+    /// The key of a REFUSE run limit is full. The facts are those of
+    /// [`RecordedRunRefusal::RunLimitFull`].
+    RunLimitFull {
+        run_limit_id: i32,
+        limit_name: String,
+        limit_key_digest: Uuid,
+        max_open: i32,
+    },
+    /// The call's input is refused (its cause as text).
+    InputRefused { cause: String },
+}
+
 /// A recorded refusal of a signal-or-start.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RecordedSignalOrStartRefusal {
@@ -83,7 +100,7 @@ pub enum RecordedSignalOrStartRefusal {
     /// The open run of the key refused the signal.
     Signal(SignalRefusal),
     /// The start refused: a full key of a REFUSE limit, or a refused input.
-    Start(RecordedRunRefusal),
+    Start(RecordedStartWithSignalRefusal),
 }
 
 /// The recorded answer of a signal-or-start.
@@ -132,15 +149,12 @@ const fn refusal_code(refusal: &RecordedSignalOrStartRefusal) -> RecordedRefusal
             RecordedRefusalCode::KeyRunEndedInsideWindow
         }
         RecordedSignalOrStartRefusal::Signal(_) => RecordedRefusalCode::SignalRefused,
-        RecordedSignalOrStartRefusal::Start(RecordedRunRefusal::KeyConflict { .. }) => {
-            RecordedRefusalCode::KeyConflict
-        }
-        RecordedSignalOrStartRefusal::Start(RecordedRunRefusal::RunLimitFull { .. }) => {
-            RecordedRefusalCode::RunLimitFull
-        }
-        RecordedSignalOrStartRefusal::Start(RecordedRunRefusal::InputRefused { .. }) => {
-            RecordedRefusalCode::InputRefused
-        }
+        RecordedSignalOrStartRefusal::Start(RecordedStartWithSignalRefusal::RunLimitFull {
+            ..
+        }) => RecordedRefusalCode::RunLimitFull,
+        RecordedSignalOrStartRefusal::Start(RecordedStartWithSignalRefusal::InputRefused {
+            ..
+        }) => RecordedRefusalCode::InputRefused,
     }
 }
 
@@ -242,7 +256,7 @@ impl DurableContext {
                 .await);
         }
         let recorded = RecordedSignalOrStart::Refused(RecordedSignalOrStartRefusal::Start(
-            RecordedRunRefusal::InputRefused { cause },
+            RecordedStartWithSignalRefusal::InputRefused { cause },
         ));
         self.record_without_effect(step, &recorded).await?;
         Ok(recorded)
@@ -408,6 +422,38 @@ fn recorded_refusal(refusal: SignalOrStartRefusal) -> RecordedSignalOrStartRefus
     }
 }
 
+/// The refusal of the start half that the step records.
+///
+/// Errors: a key conflict is a breach of the contract of the call, which looks at
+/// a taken key again.
+fn start_half_refusal(
+    refusal: RecordedRunRefusal,
+) -> Result<RecordedStartWithSignalRefusal, DurableBodyError> {
+    match refusal {
+        RecordedRunRefusal::RunLimitFull {
+            run_limit_id,
+            limit_name,
+            limit_key_digest,
+            max_open,
+        } => Ok(RecordedStartWithSignalRefusal::RunLimitFull {
+            run_limit_id,
+            limit_name,
+            limit_key_digest,
+            max_open,
+        }),
+        RecordedRunRefusal::InputRefused { cause } => {
+            Ok(RecordedStartWithSignalRefusal::InputRefused { cause })
+        }
+        RecordedRunRefusal::KeyConflict {
+            existing_run_id, ..
+        } => Err(ContractBreach::impossible(
+            format!("the signal-or-start that met workflow run {existing_run_id}"),
+            "its start answered a key conflict",
+        )
+        .into()),
+    }
+}
+
 /// A failure of the call that the step records (a start refusal), or the error
 /// that ends the call unrecorded.
 fn signal_or_start_failure_recorded(
@@ -415,10 +461,13 @@ fn signal_or_start_failure_recorded(
     error: SignalOrStartError,
 ) -> Result<RecordedSignalOrStart, DurableBodyError> {
     match error {
-        SignalOrStartError::Start(start) => start_refusal(step_seq, SentCall::SignalOrStart, start)
-            .map(|refusal| {
-                RecordedSignalOrStart::Refused(RecordedSignalOrStartRefusal::Start(refusal))
-            }),
+        SignalOrStartError::Start(start) => {
+            let refusal =
+                start_half_refusal(start_refusal(step_seq, SentCall::SignalOrStart, start)?)?;
+            Ok(RecordedSignalOrStart::Refused(
+                RecordedSignalOrStartRefusal::Start(refusal),
+            ))
+        }
         other @ (SignalOrStartError::Refused(_)
         | SignalOrStartError::KeyRequired
         | SignalOrStartError::Validation(_)

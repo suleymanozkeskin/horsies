@@ -2676,7 +2676,6 @@ function verbHasKeyConflict(verb: HeldVerb): boolean {
     case "SEND_KEYED":
     case "START_KEYED":
     case "RERUN_KEYED":
-    case "SIGNAL_OR_START":
       return true;
     case "SEND":
     case "SEND_BATCH":
@@ -2685,6 +2684,7 @@ function verbHasKeyConflict(verb: HeldVerb): boolean {
     case "START_BATCH":
     case "START_BATCH_KEYED":
     case "SIGNAL":
+    case "SIGNAL_OR_START":
     case "RERUN":
       return false;
   }
@@ -2842,8 +2842,6 @@ function parsedRepeatPlan(maybe: ParsedLostWrite<unknown>, ledger: LedgerSlot): 
       subject,
       ledger,
       maybeFields: (runs) => maybeWrittenRuns(maybeKind, runs, refOf, subject),
-      // Only a signal-or-start has a key among the writes that `app.repeat` takes.
-      ...(maybeKind === "MAYBE_SIGNALED_OR_STARTED" ? { keyConflict: (run) => ({ run: refs.workflow(run) }) } : {}),
     },
     (repaired) => decodeRepairedWrite(repaired, refs),
   );
@@ -3983,7 +3981,6 @@ export function createHorsiesApp(
         subject,
         ledger,
         maybeFields: (runs) => ({ run: refs.workflow(onlyRun(runs, subject)) }),
-        keyConflict: (run) => ({ run: refs.workflow(run) }),
       },
       (repaired) => decodeRepairedWrite(repaired, refs),
     );

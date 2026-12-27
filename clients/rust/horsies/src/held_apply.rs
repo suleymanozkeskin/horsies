@@ -740,11 +740,10 @@ impl<R: HeldRun> Decode<'_, R> {
             AppliedOrRefused::Refused(refusal) => {
                 match failure_of::<HeldSignalOrStartReason>(refusal) {
                     Failure::Reason(reason) => SignalOrStartOutcome::NotSignaledOrStarted(reason),
-                    Failure::KeyConflict(existing) => {
-                        SignalOrStartOutcome::KeyConflict(KeyConflict {
-                            run: self.run(existing).await,
-                        })
-                    }
+                    Failure::KeyConflict(existing) => crate::link::defect(
+                        "held_answer".to_owned(),
+                        format!("a held signal_or_start got a key conflict with {existing:?}"),
+                    ),
                     Failure::Unknowable(unknowable) => {
                         let ids = unknowable_runs(&unknowable, self.pre_assigned);
                         SignalOrStartOutcome::MaybeSignaledOrStarted(MaybeSignaledOrStarted {

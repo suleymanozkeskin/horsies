@@ -612,7 +612,7 @@ async def token_form_of_wait_change(app: AsyncHorsies, run: DurableRunRef[In, Ou
 
 async def key_kept_forever_is_an_answer(app: AsyncHorsies, data: In) -> None:
     match await app.signal_or_start(order, data, Ping(note="n"), key=Once("k", keep=timedelta(days=1)), dedup_key="n"):  # pyright: ignore[reportMatchNotExhaustive]  # NEG P47: signal_or_start can give KeyRunEndedKeyKeptForever
-        case SignaledOpenRun() | StartedWithSignal() | KeyConflict() | MaybeSignaledOrStarted():
+        case SignaledOpenRun() | StartedWithSignal() | MaybeSignaledOrStarted():
             pass
         case NotSignaledOrStarted(KeyRunEnding()) | NotSignaledOrStarted(KeyRunEndedInsideWindow()):
             pass

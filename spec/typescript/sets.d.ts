@@ -150,7 +150,6 @@ export type OutboxSignalOrStartOutcome<R = AnyWorkflowRunRef, S = SignalSent> =
 export type HeldSignalOrStartAnswer<R = AnyWorkflowRunRef, S = SignalSent> =
   | SignaledOpenRun<R, S>
   | StartedWithSignal<R, S>
-  | KeyConflict<R>
   | NotSignaledOrStarted<HeldSignalOrStartReason>
   | MaybeSignaledOrStarted<R, S, OutcomeUnknowable, never>;
 export type TxTaskRerunReason =

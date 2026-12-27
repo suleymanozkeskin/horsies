@@ -126,6 +126,7 @@ from horsies.core.wire_reads import (
     decode_registered_workflow_reply,
     decode_replay_test_reply,
     decode_request_end_reply,
+    decode_schedule_changed_reply,
     decode_schedule_fires_reply,
     decode_schedule_state_reply,
     decode_set_max_open_reply,
@@ -1037,18 +1038,20 @@ async def {name}(
 
 APP_BODIES[(_S, 'create')] = _schedule_impl('create', False, '_decoder(decode_create_schedule_reply, name)')
 APP_BODIES[(_S, 'change')] = _schedule_impl(
-    'change', True, '_decoder(decode_command_applied_reply, wo.decode_change_schedule_answer)'
+    'change', True, '_decoder(decode_schedule_changed_reply, wo.decode_change_schedule_answer)'
 )
 
 
-def _plain(encode: str, request: str, decode_fn: str) -> str:
+def _plain(encode: str, request: str, decode_fn: str, reader: str = 'decode_command_applied_reply') -> str:
     return f'''\
 meta, values = wo.{encode}(wo.{request}(name=name, reason=reason))
 answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
-return decode_command_applied_reply(answered, ans_meta, ans_values, wo.{decode_fn})'''
+return {reader}(answered, ans_meta, ans_values, wo.{decode_fn})'''
 
 
-APP_BODIES[(_S, 'remove')] = _plain('encode_remove_schedule', 'RemoveScheduleReq', 'decode_remove_schedule_answer')
+APP_BODIES[(_S, 'remove')] = _plain(
+    'encode_remove_schedule', 'RemoveScheduleReq', 'decode_remove_schedule_answer', 'decode_schedule_changed_reply'
+)
 APP_BODIES[(_S, 'pause')] = _plain('encode_pause_schedule', 'PauseScheduleReq', 'decode_pause_schedule_answer')
 APP_BODIES[(_S, 'resume')] = _plain('encode_resume_schedule', 'ResumeScheduleReq', 'decode_resume_schedule_answer')
 APP_BODIES[(_S, 'fire')] = '''\

@@ -3105,20 +3105,17 @@ export type SignalOrStartRepeat<R, S, L extends LostReply> =
 export type SignalOrStartOutcome<R = AnyWorkflowRunRef, S = SignalSent, L extends LostReply = LostReply> =
   | SignaledOpenRun<R, S>
   | StartedWithSignal<R, S>
-  | KeyConflict<R>
   | NotSignaledOrStarted<SignalOrStartReason>
   | MaybeSignaledOrStarted<R, S, L, SignalOrStartRepeat<R, S, L>>;
 export type RepeatSignalOrStartOutcome<R = AnyWorkflowRunRef, S = SignalSent> =
   | SignaledOpenRun<R, S>
   | StartedWithSignal<R, S>
-  | KeyConflict<R>
   | NotSignaledOrStarted<RepeatSignalOrStartReason>
   | MaybeSignaledOrStarted<R, S, LostReply<"ONLY_AS_REPEAT">, RepeatSignalOrStartOutcome<R, S>>
   | MaybeSignaledOrStarted<R, S, OutcomeUnknowable, never>;
 export type RecordedSignalOrStartOutcome<R = AnyWorkflowRunRef, S = SignalSent> =
   | SignaledOpenRun<R, S>
   | StartedWithSignal<R, S>
-  | KeyConflict<R>
   | NotSignaledOrStarted<RecordedSignalOrStartReason>;
 
 // ── rerun ────────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -5920,11 +5917,11 @@ export interface Schedules {
   ): Promise<ScheduleCreateOutcome>;
   change<T extends AnyTaskDefinition | AnyWorkflowDefinition>(
     declaration: ScheduleDeclaration<T> & CommandOptions,
-  ): Promise<Applied | AlreadyInTargetState | NotApplied<ScheduleChangeReason> | MaybeApplied>;
+  ): Promise<Applied | NotApplied<ScheduleChangeReason> | MaybeApplied>;
   remove(
     name: string,
     options: CommandOptions,
-  ): Promise<Applied | AlreadyInTargetState | NotApplied<ScheduleRemoveReason> | MaybeApplied>;
+  ): Promise<Applied | NotApplied<ScheduleRemoveReason> | MaybeApplied>;
   pause(
     name: string,
     options: CommandOptions,

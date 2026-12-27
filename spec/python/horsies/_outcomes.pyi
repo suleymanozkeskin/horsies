@@ -1103,7 +1103,7 @@ type DedupSignalOutcome[S] = (
     | NotSignaled[TransientError[SignalTransient]] | MaybeSignaled[S, LostReplyCallAgain]
 )
 type SignalOrStartOutcome[R, S] = (
-    SignaledOpenRun[R, S] | StartedWithSignal[R, S] | KeyConflict[R] | NotSignaledOrStarted[KeyRunEnding]
+    SignaledOpenRun[R, S] | StartedWithSignal[R, S] | NotSignaledOrStarted[KeyRunEnding]
     | NotSignaledOrStarted[KeyRunEndedInsideWindow] | NotSignaledOrStarted[KeyRunEndedKeyKeptForever]
     | NotSignaledOrStarted[RunLimitFull] | NotSignaledOrStarted[SignalBufferFull]
     | NotSignaledOrStarted[SignalDedupKeyConflict] | NotSignaledOrStarted[InvalidCall[SignalOrStartInvalid]]
@@ -1112,7 +1112,7 @@ type SignalOrStartOutcome[R, S] = (
     | MaybeSignaledOrStarted[R, S, LostReplyOnlyAsRepeat]
 )
 type DedupSignalOrStartOutcome[R, S] = (
-    SignaledOpenRun[R, S] | StartedWithSignal[R, S] | KeyConflict[R] | NotSignaledOrStarted[KeyRunEnding]
+    SignaledOpenRun[R, S] | StartedWithSignal[R, S] | NotSignaledOrStarted[KeyRunEnding]
     | NotSignaledOrStarted[KeyRunEndedInsideWindow] | NotSignaledOrStarted[KeyRunEndedKeyKeptForever]
     | NotSignaledOrStarted[RunLimitFull] | NotSignaledOrStarted[SignalBufferFull]
     | NotSignaledOrStarted[SignalDedupKeyConflict] | NotSignaledOrStarted[InvalidCall[SignalOrStartInvalid]]
@@ -1192,7 +1192,7 @@ type RepeatSignalOutcome[S] = (
     | MaybeSignaled[S, LostReplyOnlyAsRepeat] | MaybeSignaled[S, OutcomeUnknowable]
 )
 type RepeatSignalOrStartOutcome[R, S] = (
-    SignaledOpenRun[R, S] | StartedWithSignal[R, S] | KeyConflict[R]
+    SignaledOpenRun[R, S] | StartedWithSignal[R, S]
     | NotSignaledOrStarted[RepeatRefusedFirstCallNotCommitted] | NotSignaledOrStarted[KeyRunEnding]
     | NotSignaledOrStarted[KeyRunEndedInsideWindow] | NotSignaledOrStarted[KeyRunEndedKeyKeptForever]
     | NotSignaledOrStarted[RunLimitFull] | NotSignaledOrStarted[SignalBufferFull]
@@ -1401,12 +1401,12 @@ type ScheduleCreateOutcome = (
     | ScheduleNotCreated[DeployError[ScheduleCreateDeploy]] | ScheduleNotCreated[TransientError[ScheduleCreateTransient]] | MaybeScheduleCreated
 )
 type ScheduleChangeOutcome = (
-    Applied | AlreadyInTargetState | NotApplied[ScheduleOwnedByCode]
+    Applied | NotApplied[ScheduleOwnedByCode]
     | NotApplied[ScheduleWasRemoved] | NotApplied[InvalidCall[ScheduleChangeInvalid]]
     | NotApplied[DeployError[ScheduleChangeDeploy]] | NotApplied[TransientError[ScheduleChangeTransient]] | MaybeApplied
 )
 type ScheduleRemoveOutcome = (
-    Applied | AlreadyInTargetState | NotApplied[ScheduleOwnedByCode]
+    Applied | NotApplied[ScheduleOwnedByCode]
     | NotApplied[ScheduleWasRemoved] | NotApplied[InvalidCall[SchedulePauseInvalid]]
     | NotApplied[DeployError[SchedulePauseDeploy]] | NotApplied[TransientError[SchedulePauseTransient]] | MaybeApplied
 )
@@ -1524,7 +1524,7 @@ type RecordedKeyedStartOutcome[R] = (
 )
 type RecordedSignalOutcome[S] = Signaled[S] | _SignalTarget | NotSignaled[InvalidCall[RecordedSignalInvalid]]
 type RecordedSignalOrStartOutcome[R, S] = (
-    SignaledOpenRun[R, S] | StartedWithSignal[R, S] | KeyConflict[R] | NotSignaledOrStarted[KeyRunEnding]
+    SignaledOpenRun[R, S] | StartedWithSignal[R, S] | NotSignaledOrStarted[KeyRunEnding]
     | NotSignaledOrStarted[KeyRunEndedInsideWindow] | NotSignaledOrStarted[KeyRunEndedKeyKeptForever]
     | NotSignaledOrStarted[RunLimitFull] | NotSignaledOrStarted[SignalBufferFull]
     | NotSignaledOrStarted[SignalDedupKeyConflict] | NotSignaledOrStarted[InvalidCall[RecordedSignalOrStartInvalid]]

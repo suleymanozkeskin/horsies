@@ -267,7 +267,6 @@ pub async fn signals(app: &Client, order: Order, run: DurableRunRef<Order, Recei
         match app.repeat(maybe).await {
             SignalOrStartOutcome::SignaledOpenRun(signaled) => read(signaled.run),
             SignalOrStartOutcome::StartedWithSignal(started) => read(started.run),
-            SignalOrStartOutcome::KeyConflict(conflict) => read(conflict.run),
             SignalOrStartOutcome::NotSignaledOrStarted(reason) => {
                 reasons!(reason, RepeatSignalOrStartReason::{RepeatRefusedFirstCallNotCommitted, KeyRunEnding, KeyRunEndedInsideWindow, KeyRunEndedKeyKeptForever, RunLimitFull, SignalBufferFull, SignalDedupKeyConflict, InvalidCall, DeployError})
             }
@@ -283,9 +282,12 @@ pub async fn signals(app: &Client, order: Order, run: DurableRunRef<Order, Recei
         .signal_or_start(Fulfill::call(order), once("s"), nudge)
         .await
     {
-        SignalOrStartOutcome::SignaledOpenRun(signaled) => read((signaled.run, signaled.sent.run_id)),
-        SignalOrStartOutcome::StartedWithSignal(started) => read((started.run, started.sent.run_id)),
-        SignalOrStartOutcome::KeyConflict(conflict) => read(conflict.run),
+        SignalOrStartOutcome::SignaledOpenRun(signaled) => {
+            read((signaled.run, signaled.sent.run_id))
+        }
+        SignalOrStartOutcome::StartedWithSignal(started) => {
+            read((started.run, started.sent.run_id))
+        }
         SignalOrStartOutcome::NotSignaledOrStarted(reason) => {
             reasons!(reason, SignalOrStartReason::{KeyRunEnding, KeyRunEndedInsideWindow, KeyRunEndedKeyKeptForever, RunLimitFull, SignalBufferFull, SignalDedupKeyConflict, InvalidCall, DeployError, TransientError})
         }
@@ -569,7 +571,6 @@ pub async fn stored_held_answers(app: &Client, held: &AnyHeldCall) {
             None => {}
             Some(SignalOrStartOutcome::SignaledOpenRun(signaled)) => read(signaled.run),
             Some(SignalOrStartOutcome::StartedWithSignal(started)) => read(started.run),
-            Some(SignalOrStartOutcome::KeyConflict(conflict)) => read(conflict.run),
             Some(SignalOrStartOutcome::NotSignaledOrStarted(reason)) => {
                 reasons!(reason, HeldSignalOrStartReason::{KeyRunEnding, KeyRunEndedInsideWindow, KeyRunEndedKeyKeptForever, RunLimitFull, SignalBufferFull, SignalDedupKeyConflict, IdRangeClosed, ValueErased, ApplyRefused});
             }
@@ -1043,14 +1044,25 @@ fn workflow_event(event: &WorkflowRunEvent) -> String {
             "{run} {workflow_name} {workflow_version} {}",
             origin_text(origin)
         ),
-        E::Ended { run_id: run, end, cause } => format!("{run} {end:?} {}", workflow_end_cause(cause)),
+        E::Ended {
+            run_id: run,
+            end,
+            cause,
+        } => format!("{run} {end:?} {}", workflow_end_cause(cause)),
         E::SignalAccepted {
             run_id: run,
             signal,
             delivery,
         } => format!("{run} {signal} {delivery:?}"),
-        E::SignalConsumed { run_id: run, signal, step } => format!("{run} {signal} {step}"),
-        E::SignalNotConsumedAtEnd { run_id: run, signal } => format!("{run} {signal}"),
+        E::SignalConsumed {
+            run_id: run,
+            signal,
+            step,
+        } => format!("{run} {signal} {step}"),
+        E::SignalNotConsumedAtEnd {
+            run_id: run,
+            signal,
+        } => format!("{run} {signal}"),
         E::WakeUpEnded {
             run_id: run,
             began_at,
@@ -1065,7 +1077,11 @@ fn workflow_event(event: &WorkflowRunEvent) -> String {
             let exit = (ended_how, exit_kind, exit_value);
             format!("{run} {began_at} {ended_at} {steps_recorded} {exit:?} {generation} {worker}")
         }
-        E::StateChanged { run_id: run, state, cause } => format!("{run} {state:?} {cause:?}"),
+        E::StateChanged {
+            run_id: run,
+            state,
+            cause,
+        } => format!("{run} {state:?} {cause:?}"),
         E::Quarantined {
             run_id: run,
             quarantine_id,
@@ -1092,15 +1108,25 @@ fn workflow_event(event: &WorkflowRunEvent) -> String {
             hook,
             code,
         } => format!("{run} {step:?} {hook} {code:?}"),
-        E::ChildStepKeptRunning { run_id: run, step, child } => format!("{run} {step} {child}"),
+        E::ChildStepKeptRunning {
+            run_id: run,
+            step,
+            child,
+        } => format!("{run} {step} {child}"),
         E::StepRecorded {
             run_id: run,
             step,
             kind,
             state,
         } => format!("{run} {step} {kind:?} {state:?}"),
-        E::DuplicateInboxItemDropped { run_id: run, item_kind } => format!("{run} {item_kind:?}"),
-        E::VersionMoved { run_id: run, version } => format!("{run} {version}"),
+        E::DuplicateInboxItemDropped {
+            run_id: run,
+            item_kind,
+        } => format!("{run} {item_kind:?}"),
+        E::VersionMoved {
+            run_id: run,
+            version,
+        } => format!("{run} {version}"),
         E::VersionMoveRefused {
             run_id: run,
             version,
@@ -1207,7 +1233,7 @@ pub async fn schedules(app: &Client, order: Order, at: DateTime<Utc>) {
         }
         ScheduleCreateOutcome::MaybeScheduleCreated(maybe) => read(maybe.reason.detail),
     }
-    if let CommandOutcome::NotApplied(reason) = schedules.change(tenant(), "changed").await {
+    if let ScheduleChangeOutcome::NotApplied(reason) = schedules.change(tenant(), "changed").await {
         reasons!(reason, ScheduleChangeReason::{ScheduleOwnedByCode, ScheduleWasRemoved, InvalidCall, DeployError, TransientError});
     }
     if let CommandOutcome::NotApplied(reason) = schedules.pause("tenant", "maintenance").await {
@@ -1246,7 +1272,7 @@ pub async fn schedules(app: &Client, order: Order, at: DateTime<Utc>) {
             reasons!(reason, ScheduleFiresReadReason::{ScheduleWasRemoved, InvalidCall, DeployError, TransientError})
         }
     }
-    if let CommandOutcome::NotApplied(reason) = schedules.remove("tenant", "removed").await {
+    if let ScheduleChangeOutcome::NotApplied(reason) = schedules.remove("tenant", "removed").await {
         reasons!(reason, ScheduleRemoveReason::{ScheduleOwnedByCode, ScheduleWasRemoved, InvalidCall, DeployError, TransientError});
     }
 }
@@ -1432,7 +1458,11 @@ fn task_event(event: &TaskRunEvent) -> String {
             task_name,
             origin,
         } => format!("{run} {task_name} {}", origin_text(origin)),
-        TaskRunEvent::Ended { run_id: run, end, cause } => {
+        TaskRunEvent::Ended {
+            run_id: run,
+            end,
+            cause,
+        } => {
             let cause = match cause {
                 None => "completed",
                 Some(TaskRunEndCause::BuiltIn(code)) => code.text(),
@@ -1443,7 +1473,11 @@ fn task_event(event: &TaskRunEvent) -> String {
             };
             format!("{run} {end:?} {cause}")
         }
-        TaskRunEvent::AttemptSuperseded { run_id: run, attempt, code } => {
+        TaskRunEvent::AttemptSuperseded {
+            run_id: run,
+            attempt,
+            code,
+        } => {
             let code = match code {
                 AttemptFailureCode::BuiltIn(code) => code.text(),
                 AttemptFailureCode::DeclaredError(declared) => declared.code.as_str(),
@@ -1505,7 +1539,12 @@ fn summary_text(row: &RunSummary) -> String {
             format!("{:?} {:?} {}", row.state, row.form, row.workflow_version)
         }
     };
-    format!("{:?} {} {} {state}", row.run_id(), row.name(), row.sent_at())
+    format!(
+        "{:?} {} {} {state}",
+        row.run_id(),
+        row.name(),
+        row.sent_at()
+    )
 }
 
 /// The operations of a client: health, workers, registered workflows, the live check, the outbox and the replay test.

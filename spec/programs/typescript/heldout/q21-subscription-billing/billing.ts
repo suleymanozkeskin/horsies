@@ -507,8 +507,6 @@ function toDelivery(res: CustomerSignalOrStart): SignalOrStartOutcome {
         startedNewRun: true,
         delivery: res.sent.delivery,
       };
-    case "KEY_CONFLICT":
-      return { kind: "REFUSED", reason: `KEY_CONFLICT: the key names run ${res.run.id.toText()}` };
     case "NOT_SIGNALED_OR_STARTED":
     case "MAYBE_SIGNALED_OR_STARTED":
       return { kind: "REFUSED", reason: formatReason(res.reason) };

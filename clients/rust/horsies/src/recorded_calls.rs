@@ -15,9 +15,9 @@ use horsies_core::host::{
     CommandAnswer, CommandRefusal, EndRequestAnswer as CoreEndRequestAnswer,
     EndRequestRefusal as CoreEndRequestRefusal, RecordedEndRequest, RecordedRead,
     RecordedReadRefusal, RecordedRunRefusal, RecordedSend, RecordedSignal, RecordedSignalOrStart,
-    RecordedSignalOrStartRefusal, RecordedSignalRefusal, RecordedStart, RecordedTaskRunCancel,
-    RecordedWorkflowCommand, SignalRefusal as CoreSignalRefusal, UnreadableRecord,
-    WorkflowAbsenceReason,
+    RecordedSignalOrStartRefusal, RecordedSignalRefusal, RecordedStart,
+    RecordedStartWithSignalRefusal, RecordedTaskRunCancel, RecordedWorkflowCommand,
+    SignalRefusal as CoreSignalRefusal, UnreadableRecord, WorkflowAbsenceReason,
 };
 use horsies_core::operations::reads::DecodedValue;
 use horsies_core::operations::wire::context::calls::WireContextCall;
@@ -750,7 +750,7 @@ fn signal_or_start_refusal_any(
     call: CallName,
     workflow_name: &str,
     refusal: RecordedSignalOrStartRefusal,
-) -> Result<AnyRefusal, Uuid> {
+) -> AnyRefusal {
     let subject = ReasonSubject {
         call,
         target: Some(ReasonTarget::Named(NamedTarget {
@@ -760,56 +760,48 @@ fn signal_or_start_refusal_any(
     };
     match refusal {
         RecordedSignalOrStartRefusal::KeyRunEnding { workflow_run_id } => {
-            Ok(AnyRefusal::KeyRunEnding(KeyRunEnding {
+            AnyRefusal::KeyRunEnding(KeyRunEnding {
                 run_id: workflow_id_of_core(workflow_run_id),
                 subject,
                 detail: "the workflow run of the key is ending".to_owned(),
-            }))
+            })
         }
         RecordedSignalOrStartRefusal::KeyRunEndedInsideWindow {
             workflow_run_id,
             window_ends_at: Some(window_ends_at),
-        } => Ok(AnyRefusal::KeyRunEndedInsideWindow(
-            KeyRunEndedInsideWindow {
-                ended_run: workflow_id_of_core(workflow_run_id),
-                window_ends_at,
-                subject,
-                detail: "the workflow run of the key ended inside the key window".to_owned(),
-            },
-        )),
+        } => AnyRefusal::KeyRunEndedInsideWindow(KeyRunEndedInsideWindow {
+            ended_run: workflow_id_of_core(workflow_run_id),
+            window_ends_at,
+            subject,
+            detail: "the workflow run of the key ended inside the key window".to_owned(),
+        }),
         RecordedSignalOrStartRefusal::KeyRunEndedInsideWindow {
             workflow_run_id,
             window_ends_at: None,
-        } => Ok(AnyRefusal::KeyRunEndedKeyKeptForever(
-            KeyRunEndedKeyKeptForever {
-                ended_run: workflow_id_of_core(workflow_run_id),
-                subject,
-                detail: "the workflow run of the key ended and its key is kept forever".to_owned(),
-            },
-        )),
-        RecordedSignalOrStartRefusal::Start(RecordedRunRefusal::KeyConflict {
-            existing_run_id,
-            ..
-        }) => Err(existing_run_id),
-        RecordedSignalOrStartRefusal::Start(RecordedRunRefusal::RunLimitFull {
+        } => AnyRefusal::KeyRunEndedKeyKeptForever(KeyRunEndedKeyKeptForever {
+            ended_run: workflow_id_of_core(workflow_run_id),
+            subject,
+            detail: "the workflow run of the key ended and its key is kept forever".to_owned(),
+        }),
+        RecordedSignalOrStartRefusal::Start(RecordedStartWithSignalRefusal::RunLimitFull {
             limit_name,
             max_open,
             ..
-        }) => Ok(recorded_run_limit_full(subject, limit_name, max_open)),
-        RecordedSignalOrStartRefusal::Start(RecordedRunRefusal::InputRefused { cause }) => {
-            Ok(AnyRefusal::InvalidCall(InvalidCall {
-                code: InvalidCallCode::InputRefused,
-                field: "input".to_owned(),
-                subject,
-                detail: cause,
-            }))
-        }
+        }) => recorded_run_limit_full(subject, limit_name, max_open),
+        RecordedSignalOrStartRefusal::Start(RecordedStartWithSignalRefusal::InputRefused {
+            cause,
+        }) => AnyRefusal::InvalidCall(InvalidCall {
+            code: InvalidCallCode::InputRefused,
+            field: "input".to_owned(),
+            subject,
+            detail: cause,
+        }),
         RecordedSignalOrStartRefusal::Signal(
             refusal @ (CoreSignalRefusal::NotDeclared
             | CoreSignalRefusal::BufferFull { .. }
             | CoreSignalRefusal::DedupKeyConflict { .. }
             | CoreSignalRefusal::PayloadOverLimit { .. }),
-        ) => Ok(signal_refusal_any(call, subject, refusal)),
+        ) => signal_refusal_any(call, subject, refusal),
         RecordedSignalOrStartRefusal::Signal(
             refusal @ (CoreSignalRefusal::RunEnding
             | CoreSignalRefusal::RunEnded { .. }
@@ -889,14 +881,11 @@ pub(crate) async fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K
                 sent: crate::calls::signaled_with_retention(answer, retention.into()),
             }))
         }
-        RecordedSignalOrStart::Refused(refusal) => {
-            match signal_or_start_refusal_any(name, call.start_parts().name, refusal) {
-                Ok(any) => Err(from_any(any)),
-                Err(existing) => Ok(SignaledOrStarted::KeyConflict(KeyConflict {
-                    run: run_of(existing),
-                })),
-            }
-        }
+        RecordedSignalOrStart::Refused(refusal) => Err(from_any(signal_or_start_refusal_any(
+            name,
+            call.start_parts().name,
+            refusal,
+        ))),
     }
 }
 
@@ -1982,14 +1971,13 @@ mod tests {
         let reason = signal_or_start_refusal_any(
             CallName::SignalOrStart,
             "greeter",
-            RecordedSignalOrStartRefusal::Start(RecordedRunRefusal::RunLimitFull {
+            RecordedSignalOrStartRefusal::Start(RecordedStartWithSignalRefusal::RunLimitFull {
                 run_limit_id: 3,
                 limit_name: "greeter_limit".to_owned(),
                 limit_key_digest: Uuid::nil(),
                 max_open: 4,
             }),
-        )
-        .expect("a reason");
+        );
         match from_any::<RecordedSignalOrStartReason>(reason) {
             RecordedSignalOrStartReason::RunLimitFull(full) => {
                 assert_eq!(full.limit, "greeter_limit");
@@ -2033,7 +2021,7 @@ mod tests {
     }
 
     #[test]
-    fn a_recorded_signal_or_start_refusal_becomes_a_reason_or_a_key_conflict() {
+    fn a_recorded_signal_or_start_refused_for_an_ended_run_is_a_reason() {
         let run = Uuid::from_u128(5);
         let ended = signal_or_start_refusal_any(
             CallName::SignalOrStart,
@@ -2042,8 +2030,7 @@ mod tests {
                 workflow_run_id: run,
                 window_ends_at: None,
             },
-        )
-        .expect("a reason");
+        );
         assert!(matches!(
             from_any::<RecordedSignalOrStartReason>(ended),
             RecordedSignalOrStartReason::KeyRunEndedKeyKeptForever(_)
@@ -2055,21 +2042,10 @@ mod tests {
                 workflow_run_id: run,
                 window_ends_at: Some(instant()),
             },
-        )
-        .expect("a reason");
+        );
         assert!(matches!(
             from_any::<RecordedSignalOrStartReason>(windowed),
             RecordedSignalOrStartReason::KeyRunEndedInsideWindow(_)
         ));
-        let conflict = signal_or_start_refusal_any(
-            CallName::SignalOrStart,
-            "greeter",
-            RecordedSignalOrStartRefusal::Start(RecordedRunRefusal::KeyConflict {
-                key_digest: Uuid::nil(),
-                existing_run_id: run,
-                existing: horsies_core::host::ReplayedRunState::Open,
-            }),
-        );
-        assert_eq!(conflict.expect_err("a key conflict is an answer"), run);
     }
 }

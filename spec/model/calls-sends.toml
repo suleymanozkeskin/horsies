@@ -386,7 +386,7 @@ inputs = [
   { name = "dedup_key", type = "text", default = "none", bound = "1..255 bytes" },
 ]
 outcomes = [
-  "SignaledOpenRun", "StartedWithSignal", "KeyConflict",
+  "SignaledOpenRun", "StartedWithSignal",
   { name = "NotSignaledOrStarted", reasons = ["KeyRunEnding", "KeyRunEndedInsideWindow", "KeyRunEndedKeyKeptForever", "RunLimitFull", "SignalBufferFull", "SignalDedupKeyConflict", "InvalidCall", "DeployError", "TransientError"] },
   { name = "MaybeSignaledOrStarted", reasons = ["LostReply"] },
 ]
@@ -409,7 +409,7 @@ inputs = [
   { name = "dedup_key", type = "text", default = "none", bound = "1..255 bytes" },
 ]
 outcomes = [
-  "SignaledOpenRun", "StartedWithSignal", "KeyConflict",
+  "SignaledOpenRun", "StartedWithSignal",
   { name = "NotSignaledOrStarted", reasons = ["KeyRunEnding", "KeyRunEndedInsideWindow", "KeyRunEndedKeyKeptForever", "RunLimitFull", "SignalBufferFull", "SignalDedupKeyConflict", "AttemptLostClaim", "InvalidCall", "DeployError", "TransientError"] },
   { name = "MaybeSignaledOrStarted", reasons = ["LostReply"] },
 ]
@@ -655,7 +655,7 @@ blocking = true
 repeat_of = "MaybeSignaledOrStarted"
 inputs = [{ name = "maybe", type = "MaybeSignaledOrStarted with LostReply ONLY_AS_REPEAT" }]
 outcomes = [
-  "SignaledOpenRun", "StartedWithSignal", "KeyConflict",
+  "SignaledOpenRun", "StartedWithSignal",
   { name = "NotSignaledOrStarted", reasons = ["RepeatRefusedFirstCallNotCommitted", "KeyRunEnding", "KeyRunEndedInsideWindow", "KeyRunEndedKeyKeptForever", "RunLimitFull", "SignalBufferFull", "SignalDedupKeyConflict", "InvalidCall", "DeployError"] },
   { name = "MaybeSignaledOrStarted", reasons = ["LostReply", "OutcomeUnknowable"] },
 ]
@@ -689,7 +689,7 @@ blocking = true
 repeat_of = "MaybeSignaledOrStarted"
 inputs = [{ name = "maybe", type = "MaybeSignaledOrStarted with LostReply ONLY_AS_REPEAT" }]
 outcomes = [
-  "SignaledOpenRun", "StartedWithSignal", "KeyConflict",
+  "SignaledOpenRun", "StartedWithSignal",
   { name = "NotSignaledOrStarted", reasons = ["RepeatRefusedFirstCallNotCommitted", "KeyRunEnding", "KeyRunEndedInsideWindow", "KeyRunEndedKeyKeptForever", "RunLimitFull", "SignalBufferFull", "SignalDedupKeyConflict", "AttemptLostClaim", "InvalidCall", "DeployError"] },
   { name = "MaybeSignaledOrStarted", reasons = ["LostReply", "OutcomeUnknowable"] },
 ]

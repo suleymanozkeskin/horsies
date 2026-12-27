@@ -30,7 +30,7 @@ use crate::operations::commands::support::{
     command_site, invalid_call, open_pools, page_field, read_site, record_lost_to_retention,
 };
 use crate::operations::commands::types::{
-    CommandApplied, CommandEffect, CommandId, OperatorReason,
+    AppliedByRepeat, CommandApplied, CommandCommitted, CommandEffect, CommandId, OperatorReason,
 };
 use crate::operations::{
     sealed, CallMode, CallName, CallSite, CoreOperation, LostReplyRepair, OperationFuture,
@@ -355,7 +355,7 @@ impl sealed::Sealed for ChangeSchedule {}
 impl CoreOperation for ChangeSchedule {
     const CALL: CallName = CallName::ChangeSchedule;
     const REFUSALS: &'static [RefusalCode] = refusal_set!(INFRASTRUCTURE_CODES; ScheduleOwnedByCode, ScheduleWasRemoved, OutcomeUnknownReadsTheState, CommandIdReused);
-    type Answer = CommandApplied;
+    type Answer = CommandCommitted;
 
     fn target(&self) -> SubjectTarget {
         schedule_target(&self.name)
@@ -365,7 +365,11 @@ impl CoreOperation for ChangeSchedule {
         LostReplyRepair::ReadsTheState
     }
 
-    fn apply<'a>(self, on: &'a Connected, _mode: CallMode) -> OperationFuture<'a, CommandApplied> {
+    fn apply<'a>(
+        self,
+        on: &'a Connected,
+        _mode: CallMode,
+    ) -> OperationFuture<'a, CommandCommitted> {
         Box::pin(async move {
             let site = command_site(Self::CALL);
             let pools = open_pools(on, &site)?;
@@ -389,12 +393,14 @@ impl CoreOperation for ChangeSchedule {
             .await
             .map_err(|error| error.failure(&site))?;
             Ok(match outcome {
-                UpdateDataScheduleOutcome::Applied { applied_at, .. } => {
-                    applied(applied_at, CommandEffect::Applied)
-                }
-                UpdateDataScheduleOutcome::AlreadyApplied { applied_at, .. } => {
-                    applied(applied_at, CommandEffect::AlreadyApplied)
-                }
+                UpdateDataScheduleOutcome::Applied { applied_at, .. } => CommandCommitted {
+                    applied_at,
+                    repeat: AppliedByRepeat::ThisCall,
+                },
+                UpdateDataScheduleOutcome::AlreadyApplied { applied_at, .. } => CommandCommitted {
+                    applied_at,
+                    repeat: AppliedByRepeat::FirstCopyFound,
+                },
             })
         })
     }
@@ -413,7 +419,7 @@ impl sealed::Sealed for RemoveSchedule {}
 impl CoreOperation for RemoveSchedule {
     const CALL: CallName = CallName::RemoveSchedule;
     const REFUSALS: &'static [RefusalCode] = refusal_set!(INFRASTRUCTURE_CODES; ScheduleOwnedByCode, ScheduleWasRemoved, OutcomeUnknownReadsTheState, CommandIdReused);
-    type Answer = CommandApplied;
+    type Answer = CommandCommitted;
 
     fn target(&self) -> SubjectTarget {
         schedule_target(&self.name)
@@ -423,7 +429,11 @@ impl CoreOperation for RemoveSchedule {
         LostReplyRepair::ReadsTheState
     }
 
-    fn apply<'a>(self, on: &'a Connected, _mode: CallMode) -> OperationFuture<'a, CommandApplied> {
+    fn apply<'a>(
+        self,
+        on: &'a Connected,
+        _mode: CallMode,
+    ) -> OperationFuture<'a, CommandCommitted> {
         Box::pin(async move {
             let site = command_site(Self::CALL);
             let pools = open_pools(on, &site)?;
@@ -436,12 +446,14 @@ impl CoreOperation for RemoveSchedule {
                 .await
                 .map_err(|error| error.failure(&site))?;
             Ok(match outcome {
-                RemoveDataScheduleOutcome::Applied { removed_at, .. } => {
-                    applied(removed_at, CommandEffect::Applied)
-                }
-                RemoveDataScheduleOutcome::AlreadyApplied { applied_at, .. } => {
-                    applied(applied_at, CommandEffect::AlreadyApplied)
-                }
+                RemoveDataScheduleOutcome::Applied { removed_at, .. } => CommandCommitted {
+                    applied_at: removed_at,
+                    repeat: AppliedByRepeat::ThisCall,
+                },
+                RemoveDataScheduleOutcome::AlreadyApplied { applied_at, .. } => CommandCommitted {
+                    applied_at,
+                    repeat: AppliedByRepeat::FirstCopyFound,
+                },
             })
         })
     }

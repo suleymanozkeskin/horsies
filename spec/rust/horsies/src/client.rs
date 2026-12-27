@@ -23,10 +23,10 @@ use crate::outcomes::{
     LimitSetMaxOpenOutcome, LiveCheckAnswer, OutboxInstallOutcome, OutputWaitAnswer,
     PublishedReadAnswer, PublishedWaitAnswer, Repeatable, ReplayAnswer, ReplyWaitAnswer,
     RequestEndOutcome, RerunHeld, RerunOnCommit, RerunOutcome, RunForKeyAnswer,
-    ScheduleCreateOutcome, ScheduleFireOutcome, SendBatchHeld, SendHeld, SendOutcome, SentOnCommit,
-    SignalHeld, SignalOrStartHeld, SignalOrStartOutcome, SignalOutcome, Signaled, StartBatchHeld,
-    StartHeld, StartOutcome, StartedOnCommit, VersionMoveOutcome, WaitAnswer, WaitError,
-    WorkerStopped,
+    ScheduleChangeOutcome, ScheduleCreateOutcome, ScheduleFireOutcome, SendBatchHeld, SendHeld,
+    SendOutcome, SentOnCommit, SignalHeld, SignalOrStartHeld, SignalOrStartOutcome, SignalOutcome,
+    Signaled, StartBatchHeld, StartHeld, StartOutcome, StartedOnCommit, VersionMoveOutcome,
+    WaitAnswer, WaitError, WorkerStopped,
 };
 use crate::reasons::*;
 use crate::runs::{
@@ -1482,10 +1482,14 @@ impl Schedules {
         &self,
         schedule: Schedule,
         reason: &str,
-    ) -> CommandOutcome<ScheduleChangeReason> {
+    ) -> ScheduleChangeOutcome<ScheduleChangeReason> {
         unimplemented!("API design crate")
     }
-    pub async fn remove(&self, name: &str, reason: &str) -> CommandOutcome<ScheduleRemoveReason> {
+    pub async fn remove(
+        &self,
+        name: &str,
+        reason: &str,
+    ) -> ScheduleChangeOutcome<ScheduleRemoveReason> {
         unimplemented!("API design crate")
     }
     /// Pauses the schedule: it fires no run until `resume`.
