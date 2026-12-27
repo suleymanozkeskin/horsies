@@ -25,7 +25,7 @@ use uuid::Uuid;
 
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
-    column, one_row, query_in, query_on, run_ddl_in, run_ddl_on, StatementLog,
+    column, one_row, query_in, query_on, run_ddl_on, run_ddl_steps_in, StatementLog,
 };
 use crate::broker::migrations::SET_LOCAL_LOCK_TIMEOUT;
 #[cfg(test)]
@@ -35,7 +35,9 @@ use crate::core::history::ddl::classes::{
     built_identifier, class_partition_name, forever_class_partition_plan,
     period_class_partition_plan, ClassPartitionPlan,
 };
-use crate::core::history::ddl::runtime_names::{build_leaf_attach_plan, period_leaf_name};
+use crate::core::history::ddl::runtime_names::{
+    build_leaf_attach_plan, period_leaf_name, LeafAttachPlan,
+};
 use crate::core::history::errors::HistoryError;
 use crate::core::history::maintenance::coverage::{LEAF_CREATE_LOCK_STEPS, LEAF_CREATE_LOCK_WAIT};
 use crate::core::history::names::{
@@ -127,6 +129,12 @@ async fn acquire_ddl_lock_in(
 /// operator).
 const CLASS_PARTITION_LOCK_WAIT: Duration =
     LEAF_CREATE_LOCK_WAIT.saturating_mul(LEAF_CREATE_LOCK_STEPS.get());
+
+/// The name of the DDL statements that create a class partition, in errors.
+const CREATE_CLASS_PARTITION: &str = "create_and_attach_class_partition";
+
+/// The name of the DDL statements that create or attach a period leaf, in errors.
+const CREATE_PERIOD_LEAF: &str = "create_and_attach_period_leaf";
 
 /// Safety ceiling on feed leaf creation iterations in a single pass.
 const FEED_MAKE_LEAF_EXTRA_CAP: usize = 16;
@@ -773,24 +781,23 @@ async fn ensure_class_partition(
     let name = plan.class_partition.as_str();
     let deadline = pool.leaf_creation_deadline(LEAF_CREATE_LOCK_WAIT, LEAF_CREATE_LOCK_STEPS);
     let mut conn = checkout_maintenance(pool, plan.attach.name(), deadline).await?;
-    let state = inspect_leaf_attachment_on(&mut conn, log, name, deadline).await?;
-    if is_attached_as_planned(state, plan)? {
-        return Ok(LeafCreation::AlreadyAttached);
-    }
-
     let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
     match create_class_partition_in(&mut tx, log, plan, lock_mode, deadline).await {
         Ok(LeafCreation::Created) => {
             tx.commit(deadline).await?;
             Ok(LeafCreation::Created)
         }
-        Ok(
-            nothing_written @ (LeafCreation::AlreadyAttached
-            | LeafCreation::HeldByAnotherWorker
-            | LeafCreation::WaitTimedOut),
-        ) => {
+        Ok(LeafCreation::AlreadyAttached) => {
             let _rolled = tx.rollback(deadline).await;
-            Ok(nothing_written)
+            Ok(LeafCreation::AlreadyAttached)
+        }
+        Ok(not_locked @ (LeafCreation::HeldByAnotherWorker | LeafCreation::WaitTimedOut)) => {
+            let _rolled = tx.rollback(deadline).await;
+            let state = inspect_leaf_attachment_on(&mut conn, log, name, deadline).await?;
+            Ok(match is_attached_as_planned(state, plan)? {
+                true => LeafCreation::AlreadyAttached,
+                false => not_locked,
+            })
         }
         Err(HistoryError::Statement(failure)) if is_concurrent_create_race(&failure) => {
             let _rolled = tx.rollback(deadline).await;
@@ -839,9 +846,44 @@ async fn create_class_partition_in(
     let lock_wait = postgres_millis_setting(CLASS_PARTITION_LOCK_WAIT);
     let set_lock_wait = SET_LOCAL_LOCK_TIMEOUT.bind().value(&lock_wait).finish();
     let _set = query_in(tx, log, &set_lock_wait, deadline).await?;
-    run_ddl_in(tx, log, &plan.create_plain, deadline).await?;
-    run_ddl_in(tx, log, &plan.attach, deadline).await?;
+    let steps = [&plan.create_plain, &plan.attach];
+    run_ddl_steps_in(tx, log, CREATE_CLASS_PARTITION, &steps, deadline).await?;
     Ok(LeafCreation::Created)
+}
+
+/// Where a period leaf is, against its plan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LeafPlace {
+    /// Attached to its class partition.
+    InPlace,
+    /// A table that is attached to none.
+    Detached,
+    Absent,
+}
+
+/// The place of the leaf of `plan` whose state is `state`. Pure.
+///
+/// Errors: the leaf is attached to another table.
+fn place_of_leaf(
+    state: LeafAttachState,
+    plan: &LeafAttachPlan,
+) -> Result<LeafPlace, ContractBreach> {
+    match state {
+        LeafAttachState::Attached { parent_name, .. }
+            if parent_name == plan.class_partition.as_str() =>
+        {
+            Ok(LeafPlace::InPlace)
+        }
+        LeafAttachState::Attached { parent_name, .. } => Err(ContractBreach::impossible(
+            format!("the leaf {}", plan.leaf),
+            format!(
+                "it is attached to {parent_name}, not to {}",
+                plan.class_partition
+            ),
+        )),
+        LeafAttachState::Detached => Ok(LeafPlace::Detached),
+        LeafAttachState::Absent => Ok(LeafPlace::Absent),
+    }
 }
 
 /// Ensures one aligned period leaf is created as a plain table with its
@@ -865,35 +907,26 @@ async fn ensure_period_leaf(
     let deadline = pool.leaf_creation_deadline(LEAF_CREATE_LOCK_WAIT, LEAF_CREATE_LOCK_STEPS);
     let mut conn = checkout_maintenance(pool, plan.attach.name(), deadline).await?;
 
-    match inspect_leaf_attachment_on(&mut conn, log, plan.leaf.as_str(), deadline).await? {
-        LeafAttachState::Attached { parent_name, .. }
-            if parent_name == plan.class_partition.as_str() =>
-        {
-            return Ok(LeafCreation::AlreadyAttached);
-        }
-        LeafAttachState::Attached { parent_name, .. } => {
-            return Err(ContractBreach::impossible(
-                format!("the leaf {}", plan.leaf),
-                format!(
-                    "it is attached to {parent_name}, not to {}",
-                    plan.class_partition
-                ),
-            )
-            .into());
-        }
-        LeafAttachState::Absent | LeafAttachState::Detached => {}
-    }
-
     let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
     match acquire_ddl_lock_in(&mut tx, log, plan.leaf.as_str(), lock_mode, deadline).await {
         Ok(AcquiredDdlLock::Held) => {}
         Ok(AcquiredDdlLock::HeldByAnotherWorker) => {
             let _rolled = tx.rollback(deadline).await;
-            return Ok(LeafCreation::HeldByAnotherWorker);
+            let state =
+                inspect_leaf_attachment_on(&mut conn, log, plan.leaf.as_str(), deadline).await?;
+            return Ok(match place_of_leaf(state, &plan)? {
+                LeafPlace::InPlace => LeafCreation::AlreadyAttached,
+                LeafPlace::Detached | LeafPlace::Absent => LeafCreation::HeldByAnotherWorker,
+            });
         }
         Ok(AcquiredDdlLock::WaitTimedOut) => {
             let _rolled = tx.rollback(deadline).await;
-            return Ok(LeafCreation::WaitTimedOut);
+            let state =
+                inspect_leaf_attachment_on(&mut conn, log, plan.leaf.as_str(), deadline).await?;
+            return Ok(match place_of_leaf(state, &plan)? {
+                LeafPlace::InPlace => LeafCreation::AlreadyAttached,
+                LeafPlace::Detached | LeafPlace::Absent => LeafCreation::WaitTimedOut,
+            });
         }
         Err(error) => {
             let _rolled = tx.rollback(deadline).await;
@@ -901,13 +934,10 @@ async fn ensure_period_leaf(
         }
     }
     let attach_result: Result<LeafInItsPlace, HistoryError> = async {
-        match inspect_leaf_attachment_in(&mut tx, log, plan.leaf.as_str(), deadline).await {
-            Ok(LeafAttachState::Attached { parent_name, .. })
-                if parent_name == plan.class_partition.as_str() =>
-            {
-                return Ok(LeafInItsPlace::WasThere);
-            }
-            Ok(LeafAttachState::Detached) => {
+        let state = inspect_leaf_attachment_in(&mut tx, log, plan.leaf.as_str(), deadline).await?;
+        match place_of_leaf(state, &plan)? {
+            LeafPlace::InPlace => Ok(LeafInItsPlace::WasThere),
+            LeafPlace::Detached => {
                 // A leaf has no range CHECK after its creation, so this
                 // adds it again: its validation scans the leaf under the
                 // lock of the leaf alone, and the attach then does not scan
@@ -923,36 +953,30 @@ async fn ensure_period_leaf(
                     deadline,
                 )
                 .await?;
-                if !exists {
-                    run_ddl_in(&mut tx, log, &plan.add_check, deadline).await?;
-                }
-                run_ddl_in(&mut tx, log, &plan.attach, deadline).await?;
-                // No lock step more: this transaction holds the lock of the
-                // leaf since the attach.
-                run_ddl_in(&mut tx, log, &plan.drop_check, deadline).await?;
-                return Ok(LeafInItsPlace::Attached);
+                let with_check = [&plan.add_check, &plan.attach, &plan.drop_check];
+                let steps = match exists {
+                    true => &with_check[1..],
+                    false => &with_check[..],
+                };
+                // The drop of the CHECK is no lock step more: this transaction
+                // holds the lock of the leaf since the attach.
+                run_ddl_steps_in(&mut tx, log, CREATE_PERIOD_LEAF, steps, deadline).await?;
+                Ok(LeafInItsPlace::Attached)
             }
-            Ok(LeafAttachState::Absent) | Ok(LeafAttachState::Attached { .. }) => {}
-            Err(error) => return Err(error),
+            LeafPlace::Absent => {
+                // The new table has no CHECK of this name. A table that a session
+                // without the DDL lock made meanwhile can have one: the server then
+                // refuses the second one, which is the race of two creations.
+                let steps = [
+                    &plan.create_plain,
+                    &plan.add_check,
+                    &plan.attach,
+                    &plan.drop_check,
+                ];
+                run_ddl_steps_in(&mut tx, log, CREATE_PERIOD_LEAF, &steps, deadline).await?;
+                record_a_lost_leaf_in(&mut tx, log, spec, (class_id, lower_date), deadline).await
+            }
         }
-
-        run_ddl_in(&mut tx, log, &plan.create_plain, deadline).await?;
-        let exists = has_constraint_in(
-            &mut tx,
-            log,
-            plan.leaf.as_str(),
-            plan.constraint_name.as_str(),
-            deadline,
-        )
-        .await?;
-        if !exists {
-            run_ddl_in(&mut tx, log, &plan.add_check, deadline).await?;
-        }
-        run_ddl_in(&mut tx, log, &plan.attach, deadline).await?;
-        // No lock step more: this transaction made the leaf and holds its
-        // lock.
-        run_ddl_in(&mut tx, log, &plan.drop_check, deadline).await?;
-        record_a_lost_leaf_in(&mut tx, log, spec, (class_id, lower_date), deadline).await
     }
     .await;
 
@@ -1237,3 +1261,6 @@ async fn collect_open_leaf_names(
 
     Ok(names.into_iter().collect())
 }
+
+#[cfg(test)]
+mod made_by_another_tests;

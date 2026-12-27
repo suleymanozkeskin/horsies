@@ -229,6 +229,28 @@ pub(crate) fn run_ddl_on<'a>(
     })
 }
 
+/// Runs the partition DDL statements `steps` inside `transaction`, in their order and in one
+/// round trip, within `deadline`. `name` names them in errors; the log has a line for each.
+///
+/// Errors: the first statement that the server refused, or an unknown outcome. The statements
+/// after a refused one did not run, and the transaction is aborted.
+pub(crate) fn run_ddl_steps_in<'a>(
+    transaction: &'a mut Transaction<'_>,
+    log: StatementLog,
+    name: &'static str,
+    steps: &'a [&'a PartitionDdl],
+    deadline: WorkDeadline,
+) -> DatabaseCall<'a, Result<(), StatementFailure>> {
+    Box::pin(async move {
+        for step in steps {
+            log.log_ddl(step);
+        }
+        transaction
+            .run_partition_ddl_steps(name, steps, deadline)
+            .await
+    })
+}
+
 /// Runs a transactional partition DDL statement inside `transaction` within `deadline`.
 pub(crate) fn run_ddl_in<'a>(
     transaction: &'a mut Transaction<'_>,

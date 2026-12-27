@@ -689,6 +689,27 @@ impl Transaction<'_> {
         result
     }
 
+    /// Runs the partition DDL statements `steps` in their order, as one script
+    /// named `name`: one round trip. Failures as in [`Transaction::run_script`].
+    pub(crate) async fn run_partition_ddl_steps(
+        &mut self,
+        name: &'static str,
+        steps: &[&PartitionDdl],
+        deadline: WorkDeadline,
+    ) -> Result<(), StatementFailure> {
+        let mut script = String::new();
+        for step in steps {
+            assert!(
+                step.allowed_in_transaction(),
+                "partition DDL `{}` must run in autocommit on PooledConnection, not inside a Transaction",
+                step.name(),
+            );
+            script.push_str(&step.sql());
+            script.push(';');
+        }
+        self.run_script_text(name, &script, deadline).await
+    }
+
     /// Runs a script in the transaction (simple query protocol, no
     /// parameters). Failures as in [`Transaction::query`]: a server ERROR in
     /// any statement of the script aborts the transaction.

@@ -111,6 +111,8 @@ pub(crate) use payload::OversizedEvictions;
 #[cfg(test)]
 #[cfg(test)]
 pub(crate) use pool::sent_statements;
+#[cfg(test)]
+pub(crate) use pool::PING_SQL;
 pub(crate) use pool::SCHEMA_CHANGE_STATEMENT_TIMEOUT_SQL;
 pub(crate) use pool::{core_statement_settings, runs_at_read_committed, server_statement_settings};
 pub(crate) use pool::{CancelTarget, LateCancel, LoopWork, PoolDeadlines, SessionSetup};
