@@ -1,5 +1,5 @@
 # Digest-pinned node:26.13.1-trixie-slim (glibc 2.41 >= ubuntu-24.04 glibc 2.39).
-FROM docker.io/library/node:26.13.1-trixie-slim@sha256:abe7e5a82b61a8ef67b315b85497c9e65173387ccf2f4a029248184b8e020be5
+FROM public.ecr.aws/docker/library/node:26.13.1-trixie-slim@sha256:abe7e5a82b61a8ef67b315b85497c9e65173387ccf2f4a029248184b8e020be5
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates \

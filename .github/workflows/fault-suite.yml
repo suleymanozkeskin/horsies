@@ -46,7 +46,7 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: line-tables-only
     services:
       postgres:
-        image: postgres:18
+        image: public.ecr.aws/docker/library/postgres:18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: testpassword
@@ -126,7 +126,7 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: line-tables-only
     services:
       postgres:
-        image: postgres:18
+        image: public.ecr.aws/docker/library/postgres:18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: testpassword
@@ -197,7 +197,7 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: line-tables-only
     services:
       postgres:
-        image: postgres:18
+        image: public.ecr.aws/docker/library/postgres:18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: testpassword

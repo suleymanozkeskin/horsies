@@ -52,13 +52,13 @@ describe("buildEntryOf", () => {
       platform: "linux-x64-gnu",
       build: "glibc-2.17-toolchain",
       check: "container",
-      node_image: "node:26.13.1-trixie-slim",
+      node_image: "public.ecr.aws/docker/library/node:26.13.1-trixie-slim",
       bun_image: "oven/bun:1.4.4-debian",
     });
   });
 
   test("an Alpine row names its build image", () => {
-    assert.equal(buildEntryOf(MUSL_ROW, VERSIONS).build_image, "node:26.13.1-alpine3.23");
+    assert.equal(buildEntryOf(MUSL_ROW, VERSIONS).build_image, "public.ecr.aws/docker/library/node:26.13.1-alpine3.23");
   });
 
   test("a manylinux row names its manylinux image", () => {
@@ -88,7 +88,7 @@ describe("installEntriesOf", () => {
     assert.deepEqual(
       installEntriesOf(MUSL_ROW, VERSIONS).map((entry) => [entry.installer, entry.runtime, entry.image, entry.release, entry.package]),
       [
-        ["npm", "node", "node:26.13.1-alpine3.23", "hold", "@horsies/native-linux-x64-musl"],
+        ["npm", "node", "public.ecr.aws/docker/library/node:26.13.1-alpine3.23", "hold", "@horsies/native-linux-x64-musl"],
         ["bun", "bun", "oven/bun:1.4.4-alpine", "hold", "@horsies/native-linux-x64-musl"],
       ],
     );
