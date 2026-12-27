@@ -72,7 +72,7 @@ use crate::catalog::{BuiltInCode, WorkflowRunState};
 use crate::core::defaults::NO_BODY_RELEASE_DELAY_SECS;
 use crate::core::task::{AttemptLineage, TaskRunOrigin};
 use crate::core::value_codec::{
-    decode_stored_bytes, CodecContext, CodecRoot, ValueCodec, ValueCodecError,
+    decode_owned_stored_bytes, CodecContext, CodecRoot, ValueCodec, ValueCodecError,
 };
 use crate::db::{CorePool, StatementFailure};
 use crate::telemetry::labels::ClaimReleaseReason;
@@ -306,6 +306,14 @@ pub struct ReadAttempt {
 }
 
 impl ReadAttempt {
+    /// The claim of an attempt that the pass does not begin.
+    fn into_claim(self) -> ClaimInPass {
+        ClaimInPass {
+            claimed: self.claimed,
+            hold: self.hold,
+        }
+    }
+
     /// The log fields of this attempt.
     pub fn log(&self) -> AttemptLog {
         let step = LoggedStep::of_columns(self.claimed.workflow_run_id, self.step_seq);
@@ -621,11 +629,17 @@ struct ReadyForBegin {
 impl ReadyForBegin {
     /// The claim of an attempt that the pass does not begin.
     fn into_claim(self) -> ClaimInPass {
-        ClaimInPass {
-            claimed: self.read.claimed,
-            hold: self.read.hold,
-        }
+        self.read.into_claim()
     }
+}
+
+/// The stored input of a claimed attempt, before its decode.
+struct StoredClaimInput {
+    /// The stored form: the header byte and the value.
+    input: Vec<u8>,
+    /// The name of the schedule that fired the task run (origin 2): the input
+    /// is under the schedule's synthetic codec root.
+    schedule_name: Option<String>,
 }
 
 /// Runs one claim -> body check -> pre-begin input/codec check -> batch `begin` pass.
@@ -714,7 +728,7 @@ impl ClaimPass<'_> {
             let Some(claim) = self.go_on_with(claim, outcome) else {
                 continue;
             };
-            let Some(ready) = self.decode(claim, &input_row, outcome).await else {
+            let Some(ready) = self.decode(claim, input_row, outcome).await else {
                 continue;
             };
             ready_for_begin.extend(self.place(ready, &mut begin_room, outcome).await);
@@ -1107,18 +1121,18 @@ impl ClaimPass<'_> {
     async fn decode(
         &self,
         claim: ClaimInPass,
-        input_row: &TaskRunInputRow,
+        input_row: TaskRunInputRow,
         outcome: &mut ClaimPassOutcome,
     ) -> Option<ReadyForBegin> {
-        let claimed = &claim.claimed;
-        let step = LoggedStep::of_columns(claimed.workflow_run_id, input_row.step_seq);
-        let named = AttemptLog::of_columns(claimed.attempt, step, input_row.trace_id);
+        let (read, stored) = read_attempt_of(claim, input_row);
         let sent = Instant::now();
-        let input = claimed_input(self.pool, self.log, claimed, input_row, self.scope.codec).await;
+        let input = claimed_input(self.pool, self.log, &read, stored, self.scope.codec).await;
         let decoded_input = match input {
             Ok(ClaimedInput::Decoded(plain)) => Some(plain),
             Ok(ClaimedInput::Erased) => None,
             Ok(ClaimedInput::NotDecoded(err)) => {
+                let claimed = &read.claimed;
+                let named = read.log();
                 tracing::warn!(
                     task_run_id = %claimed.task_run_id,
                     attempt = named.attempt.get(),
@@ -1129,22 +1143,24 @@ impl ClaimPass<'_> {
                     "ValueCodec refused input before begin ({err}); releasing claim unstarted"
                 );
                 outcome.codec_refused_task_run_ids.push(claimed.task_run_id);
+                let claim = read.into_claim();
                 self.release_later(claim, ClaimReleaseReason::ValueCodecRefused, outcome)
                     .await;
                 return None;
             }
             Ok(ClaimedInput::NoStoredForm(cause)) => {
-                self.count_unreadable(claim, &cause, outcome).await;
+                self.count_unreadable(read.into_claim(), &cause, outcome)
+                    .await;
                 return None;
             }
             Err(error) => {
-                self.settle_failed_read(claim, &error, sent.elapsed(), outcome)
+                self.settle_failed_read(read.into_claim(), &error, sent.elapsed(), outcome)
                     .await;
                 return None;
             }
         };
         Some(ReadyForBegin {
-            read: read_attempt_of(claim, input_row),
+            read,
             decoded_input,
         })
     }
@@ -1251,24 +1267,33 @@ fn with_rows(
 }
 
 /// The claimed attempt `claim` with the facts of its task run row
-/// `input_row`. Pure.
-fn read_attempt_of(claim: ClaimInPass, input_row: &TaskRunInputRow) -> ReadAttempt {
-    ReadAttempt {
+/// `input_row`, and the stored input of the row. Moves every value out of the
+/// row. Pure.
+fn read_attempt_of(
+    claim: ClaimInPass,
+    input_row: TaskRunInputRow,
+) -> (ReadAttempt, StoredClaimInput) {
+    let stored = StoredClaimInput {
+        input: input_row.input,
+        schedule_name: input_row.schedule_name,
+    };
+    let read = ReadAttempt {
         claimed: claim.claimed,
         hold: claim.hold,
         options_id: input_row.options_id,
-        options_encoded: input_row.options_encoded.clone(),
+        options_encoded: input_row.options_encoded,
         max_attempts: input_row.max_attempts,
         deadline_scope: input_row.deadline_scope,
         trace_id: input_row.trace_id,
-        trace_carrier: input_row.trace_carrier.clone(),
+        trace_carrier: input_row.trace_carrier,
         rerun_root_task_run_id: input_row.rerun_root_task_run_id,
-        lineage: input_row.lineage.clone(),
+        lineage: input_row.lineage,
         tree_root: input_row.tree_root,
         key: input_row.key,
         step_seq: input_row.step_seq,
         replaced_attempt: input_row.replaced_attempt,
-    }
+    };
+    (read, stored)
 }
 
 impl ClaimPassOutcome {
@@ -1810,7 +1835,7 @@ impl ClaimedInput {
     }
 }
 
-/// The input of `entry` from its stored input, by the one rule of
+/// The input of `read` from its stored input `stored`, by the one rule of
 /// [`crate::workflow_engine::stored_input`]. A hook task run (origins 5 and
 /// 6) stores a reference to its subject: its input is the end hook input
 /// text that the reference resolves to, each value decoded with `codec`
@@ -1824,11 +1849,11 @@ impl ClaimedInput {
 async fn claimed_input(
     pool: &CorePool,
     log: StatementLog,
-    entry: &ClaimedAttempt,
-    input_row: &TaskRunInputRow,
+    read: &ReadAttempt,
+    stored: StoredClaimInput,
     codec: Option<&dyn ValueCodec>,
 ) -> Result<ClaimedInput, BrokerError> {
-    let stored = input_row.input.as_slice();
+    let entry = &read.claimed;
     let Some(origin) = TaskRunOrigin::from_db_code(entry.origin) else {
         let subject = format!("task run {}", entry.task_run_id);
         return Err(ContractBreach::outside_its_set(subject, "origin", entry.origin).into());
@@ -1836,14 +1861,14 @@ async fn claimed_input(
     let owner = StoredTaskInputOwner {
         task_run_id: entry.task_run_id,
         origin,
-        tree_root: input_row.tree_root,
-        schedule_name: input_row.schedule_name.as_deref(),
+        tree_root: read.tree_root,
+        schedule_name: stored.schedule_name.as_deref(),
     };
     match owner.input_form()? {
         StoredInputForm::HookSubject => {
             let input = StoredHookInput {
                 hook_run: HookRun::Task(entry.task_run_id),
-                stored,
+                stored: &stored.input,
             };
             let text = resolve_end_hook_input_text(pool, log, input, codec).await?;
             Ok(match text {
@@ -1859,17 +1884,18 @@ async fn claimed_input(
                 }
             })
         }
-        StoredInputForm::Value(ctx) => Ok(decoded_claimed_input(codec, stored, &ctx)),
+        StoredInputForm::Value(ctx) => Ok(decoded_claimed_input(codec, stored.input, &ctx)),
     }
 }
 
-/// The claimed input of a stored value decoded under `ctx`. Pure.
+/// The claimed input of the stored value `stored` decoded under `ctx`. A plain
+/// value keeps its allocation. Pure.
 fn decoded_claimed_input(
     codec: Option<&dyn ValueCodec>,
-    stored: &[u8],
+    stored: Vec<u8>,
     ctx: &CodecContext,
 ) -> ClaimedInput {
-    match decode_stored_bytes(codec, stored, ctx) {
+    match decode_owned_stored_bytes(codec, stored, ctx) {
         Ok(plain) => ClaimedInput::Decoded(plain),
         Err(refused) => ClaimedInput::refused(&refused, refused.to_string()),
     }

@@ -7,7 +7,7 @@ use crate::broker::claims::{ClaimRouteInput, SkippedTaskNameIds};
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::enqueue_task::{send_task, SendItemOutcome, SendMode};
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
-use crate::core::value_codec::{CodecContext, ValueCodec};
+use crate::core::value_codec::{encode_stored_bytes, CodecContext, CodecRole, ValueCodec};
 use crate::test_support::task_send_fixture::TaskSendFixture;
 
 struct ErasingCodec;
@@ -675,6 +675,51 @@ fn read_of_a_claimed_attempt(task_run_id: Uuid) -> ReadAttempt {
         step_seq: None,
         replaced_attempt: crate::broker::claims::ReplacedAttempt::FirstAttempt,
     }
+}
+
+/// A claimed attempt takes the options, the trace carrier and the input of its
+/// row with no copy: each keeps its allocation, up to the decoded plain input.
+#[test]
+fn a_claimed_attempt_takes_the_values_of_its_row_without_a_copy() {
+    let task_run_id = Uuid::new_v4();
+    let ctx = CodecContext::new(CodecRole::Input, CodecRoot::task_run(task_run_id));
+    let plain = vec![b'1'; 64 * 1024];
+    let row = TaskRunInputRow {
+        task_run_id,
+        replaced_attempt: crate::broker::claims::ReplacedAttempt::FirstAttempt,
+        retention_class_id: 1,
+        input: encode_stored_bytes(None, &plain, &ctx, None).expect("a plain value encodes"),
+        options_id: 1,
+        options_encoded: br#"{"timeout_micros": 5000000}"#.to_vec(),
+        max_attempts: 1,
+        deadline_scope: None,
+        trace_id: None,
+        trace_carrier: Some("carrier".to_owned()),
+        rerun_root_task_run_id: None,
+        lineage: AttemptLineage::of_plain_send(),
+        step_seq: None,
+        invocation: 1,
+        workflow_run_id: None,
+        tree_root: CodecRoot::task_run(task_run_id),
+        key: crate::broker::terminalization::RunKey::NotRead,
+        schedule_name: None,
+    };
+    let input_at = row.input.as_ptr();
+    let options_at = row.options_encoded.as_ptr();
+    let carrier_at = row.trace_carrier.as_ref().map(|text| text.as_ptr());
+    let claim = read_of_a_claimed_attempt(task_run_id).into_claim();
+
+    let (read, stored) = read_attempt_of(claim, row);
+    assert_eq!(read.options_encoded.as_ptr(), options_at);
+    assert_eq!(
+        read.trace_carrier.as_ref().map(|text| text.as_ptr()),
+        carrier_at
+    );
+    let ClaimedInput::Decoded(decoded) = decoded_claimed_input(None, stored.input, &ctx) else {
+        panic!("a plain value decodes");
+    };
+    assert_eq!(decoded.as_ptr(), input_at);
+    assert_eq!(decoded, plain);
 }
 
 /// The begin answers `SourceStateConflict` and `TaskAbsent`: the worker drops
