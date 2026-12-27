@@ -4,8 +4,9 @@
 Window `w` starts at `base + w * TIME_UNIT`. The outside events of a later window are sent in case order `EVENT_HEADROOM`
 before its start, and no engine step runs between them and the jump to the start. Then the window settles: the driver steps
 the engine one step at a time (so it counts steps and arms each fault before its step index), and between two idle runs it
-advances the clock by `SETTLE_STEP` until a run to idle does no work past `SETTLE_ZONE`. A case that leaves the grid is a
-harness failure (`GridViolation`), reported apart from product failures.
+advances the clock by `SETTLE_STEP` until a run to idle does no work past `SETTLE_ZONE`. When nothing more can be due in
+the zone, the rest of it passes in one advance (`idle_settle_steps`). A case that leaves the grid is a harness
+failure (`GridViolation`), reported apart from product failures.
 
 The driver reads the state of the engine only through the public surfaces: the run lists, the inputs, the health.
 """
@@ -100,7 +101,8 @@ class EventReport:
 
 @dataclass(frozen=True, slots=True)
 class WindowReport:
-    """The cost of one window: engine steps that did work, clock advances, real seconds (rounded to a whole number)."""
+    """The cost of one window: engine steps that did work, the `SETTLE_STEP`s of test time that passed (`advances`), real
+    seconds (rounded to a whole number)."""
 
     window: int
     working_steps: int
@@ -133,7 +135,7 @@ class GridViolation:
     """The case left the time grid: a harness failure, not a product failure."""
 
     window: int
-    cause: Literal['step_cap', 'work_after_zone', 'window_too_slow', 'run_to_idle_too_slow', 'clock_behind']
+    cause: Literal['step_cap', 'work_after_zone', 'work_after_idle', 'window_too_slow', 'run_to_idle_too_slow', 'clock_behind']
     detail: str
 
 
@@ -151,12 +153,23 @@ class _Counter:
             index: FaultReport(fault.step_index, fault.point, None, None, False) for index, fault in enumerate(faults)
         }
         self.baseline: frozenset[object] = frozenset()
+        self.latest_work = timedelta(0)
+        """The latest test time after a window start at which a step did work, over all windows so far."""
 
     def take_due(self) -> list[tuple[int, Fault]]:
         """The faults whose step index is the next step. They leave the pending list."""
         due = [item for item in self.pending if item[1].step_index == self.steps]
         self.pending = [item for item in self.pending if item[1].step_index != self.steps]
         return due
+
+    def pass_idle_steps(self, count: int) -> None:
+        """Counts `count` engine steps that were not run because nothing was due. No fault is due at one of them."""
+        assert not self.fault_due_within(count), f'a fault is due in the {count} steps after step {self.steps}'
+        self.steps += count
+
+    def fault_due_within(self, count: int) -> bool:
+        """Whether a fault is due at one of the next `count` steps."""
+        return any(self.steps <= fault.step_index < self.steps + count for _, fault in self.pending)
 
     def mark(self, index: int, *, armed: bool = False, fired: bool = False, superseded: bool = False) -> None:
         report = self.reports[index]
@@ -365,6 +378,20 @@ def overrun_of(real: timedelta, bound: timedelta) -> timedelta | None:
     return real - bound if real > bound else None
 
 
+def idle_settle_steps(elapsed: timedelta, worked: int, counter: _Counter) -> int:
+    """How many `SETTLE_STEP`s the next advance of the clock takes: 1, or all that are left of the zone.
+
+    All that are left when nothing was due in a whole step past `counter.latest_work`. A fast retry, a lease and a recovery are
+    due within one step of the work that made them. A timer of whole units is due as late in its window as the work that made
+    it was in an earlier one, plus less than one step of real time. So the steps between would run the engine with nothing to
+    do. They still count as engine steps, so a fault keeps its step; when a fault is due at one of them, the driver takes them
+    one by one. Work that is due all the same is the grid violation `work_after_idle`."""
+    left = -(-(SETTLE_ZONE - elapsed) // SETTLE_STEP)
+    if worked > 0 or elapsed <= counter.latest_work or left <= 1 or counter.fault_due_within(left - 1):
+        return 1
+    return left
+
+
 async def _settle(
     runtime: horsies.TestRuntime, counter: _Counter, window: int, window_started: float
 ) -> WindowReport | EngineFailure | GridViolation:
@@ -373,6 +400,7 @@ async def _settle(
     elapsed = timedelta(0)
     working = 0
     advances = 0
+    steps = 1
     while True:
         idle_started = time.monotonic()
         worked = await _run_to_idle(runtime, counter)
@@ -386,15 +414,21 @@ async def _settle(
         if isinstance(worked, EngineFailure):
             return worked
         working += worked
+        if worked > 0 and steps > 1:
+            return GridViolation(window, 'work_after_idle', f'work at {elapsed} after the window start, after an advance over {steps} steps')
+        if worked > 0:
+            counter.latest_work = max(counter.latest_work, elapsed)
         if worked > 0 and elapsed >= SETTLE_ZONE + SETTLE_STEP:
             return GridViolation(window, 'work_after_zone', f'work at {elapsed} after the window start')
         if worked == 0 and elapsed >= SETTLE_ZONE:
             break
-        advanced = await runtime.clock.advance(SETTLE_STEP)
+        steps = idle_settle_steps(elapsed, worked, counter)
+        advanced = await runtime.clock.advance(SETTLE_STEP * steps)
         if isinstance(advanced, horsies.Err):
             return EngineFailure('clock.advance', repr(advanced.error))
-        elapsed += SETTLE_STEP
-        advances += 1
+        counter.pass_idle_steps(steps - 1)
+        elapsed += SETTLE_STEP * steps
+        advances += steps
     real = timedelta(seconds=time.monotonic() - window_started)
     window_overrun = overrun_of(real, WINDOW_REAL_MAXIMUM)
     if window_overrun is not None:
