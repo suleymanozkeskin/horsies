@@ -483,6 +483,12 @@ export function appliedOutcome(
   return makeOutcome("ALREADY_IN_TARGET_STATE", {}, ledger, "command");
 }
 
+/** The outcome of a change or a removal of a schedule that the core answered. It always writes, so there is no answer for
+ * a schedule that is in its state already. */
+function scheduleChangedOutcome(ans: { readonly appliedAt: number }, ledger: LedgerSlot): Applied {
+  return makeOutcome("APPLIED", { appliedAt: microsToInstant(ans.appliedAt) }, ledger, "command");
+}
+
 /** The outcome kind of a call of a surface that the core refused. */
 export type SurfaceNotKind =
   | "NOT_APPLIED"
@@ -1044,7 +1050,7 @@ export function createSchedules(
         return failedOutcome(decodeWireRefusal(reply.meta), "NOT_APPLIED", "MAYBE_APPLIED", ledger, "schedules.change");
       }
 
-      return appliedOutcome(decodeChangeScheduleAnswer(reply.meta, reply.values), ledger);
+      return scheduleChangedOutcome(decodeChangeScheduleAnswer(reply.meta, reply.values), ledger);
     },
 
     async remove(name, options) {
@@ -1083,7 +1089,7 @@ export function createSchedules(
         return failedOutcome(decodeWireRefusal(reply.meta), "NOT_APPLIED", "MAYBE_APPLIED", ledger, "schedules.remove");
       }
 
-      return appliedOutcome(decodeRemoveScheduleAnswer(reply.meta, reply.values), ledger);
+      return scheduleChangedOutcome(decodeRemoveScheduleAnswer(reply.meta, reply.values), ledger);
     },
 
     async pause(name, options) {

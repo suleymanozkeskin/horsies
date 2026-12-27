@@ -318,7 +318,6 @@ pub async fn recorded_writes(
     {
         Ok(SignaledOrStarted::SignaledOpenRun(signaled)) => read(signaled.run),
         Ok(SignaledOrStarted::StartedWithSignal(started)) => read(started.run),
-        Ok(SignaledOrStarted::KeyConflict(conflict)) => read(conflict.run),
         Err(reason) => {
             reasons!(reason, RecordedSignalOrStartReason::{KeyRunEnding, KeyRunEndedInsideWindow, KeyRunEndedKeyKeptForever, RunLimitFull, SignalBufferFull, SignalDedupKeyConflict, InvalidCall})
         }

@@ -413,12 +413,11 @@ fn call_answer_answers_the_codes_of_its_expected_union() {
 
 /// The verbs whose held answer can be a key conflict of the call: the keyed
 /// single verbs and the signal or start.
-const VERBS_WITH_A_KEY_CONFLICT: [DeferredVerb; 5] = [
+const VERBS_WITH_A_KEY_CONFLICT: [DeferredVerb; 4] = [
     DeferredVerb::TaskSendKeyed,
     DeferredVerb::WorkflowStartKeyed,
     DeferredVerb::TaskRerunKeyed,
     DeferredVerb::WorkflowRerunKeyed,
-    DeferredVerb::SignalOrStart,
 ];
 
 #[test]

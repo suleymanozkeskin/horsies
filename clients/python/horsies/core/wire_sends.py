@@ -864,15 +864,14 @@ def decode_signal_or_start_reply(
     values: bytes,
     workflow: WorkflowDefinition,
     payload: Signal[Any],
-) -> SignaledOpenRun | StartedWithSignal | NotSignaledOrStarted | MaybeSignaledOrStarted | KeyConflict[AnyWorkflowRunRef]:
+) -> SignaledOpenRun | StartedWithSignal | NotSignaledOrStarted | MaybeSignaledOrStarted:
     reply_tp = extract_signal_reply_type(type(payload))
     if not answered:
         # SAFETY: the call's own decoder gives the narrow reason union of this call.
-        return cast('SignaledOpenRun | StartedWithSignal | NotSignaledOrStarted | MaybeSignaledOrStarted | KeyConflict[AnyWorkflowRunRef]', failed_write(
+        return cast('SignaledOpenRun | StartedWithSignal | NotSignaledOrStarted | MaybeSignaledOrStarted', failed_write(
             decode_refusal(meta, lost_decoder=lambda raw: decode_repeat_sos(raw, workflow.ref, reply_tp)),
             WriteVerb.SIGNAL_OR_START,
             refs_of=_workflow_refs(workflow),
-            conflict_ref_of=lambda run: workflow.ref(_as_workflow_run(run)),
             decoder=lambda r: r,
         ))
 
@@ -1571,7 +1570,6 @@ type RepeatReply = (
     | NotStarted
     | NotSignaled
     | NotSignaledOrStarted
-    | KeyConflict[AnyWorkflowRunRef]
     | NotRerun
     | MaybeSent
     | MaybeBatchSent
@@ -1594,15 +1592,6 @@ def _runs_of_lost_write(maybe: LostWrite) -> tuple[AnyRunRef, ...]:
             return ()
 
 
-def _conflict_refs_of(maybe: LostWrite) -> Callable[[TaskRunId | WorkflowRunId], AnyRunRef] | None:
-    """Makes the ref of the run of a key conflict. Only a `signal_or_start` has a key among the writes that `app.repeat`
-    takes; for each other write a key conflict is a defect."""
-    if not isinstance(maybe, MaybeSignaledOrStarted):
-        return None
-    source = maybe.run
-    return lambda run: _ref_for_rerun_wf(source, _as_workflow_run(run)._uuid)
-
-
 def decode_repeat_reply(
     answered: bool, meta: bytes, values: bytes, maybe: LostWrite, *, verb: WriteVerb
 ) -> RepeatReply:
@@ -1615,7 +1604,6 @@ def decode_repeat_reply(
             decode_refusal(meta, lost_decoder=decoder),
             verb,
             refs_of=lambda _ids: refs,
-            conflict_ref_of=_conflict_refs_of(maybe),
             decoder=lambda r: r,
             lost_text=maybe._text,
         ))
