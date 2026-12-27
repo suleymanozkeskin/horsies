@@ -253,11 +253,7 @@ impl ProxiedWorker {
         let _notified = self
             .database
             .client()
-            .execute(
-                "SELECT pg_notify('horsies_route_' || route_id, workflow_run_id::text) \
-                 FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
-                &[&run],
-            )
+            .execute(RING_THE_ROUTE_OF_A_RUN, &[&run])
             .await
             .expect("a notice through the cut proxy");
         tokio::time::sleep(CUT_LENGTH).await;
@@ -291,6 +287,11 @@ async fn claim_with_a_lost_reply(database: &TestDatabase, run: Uuid, worker_id: 
         .expect("claim the entry");
     assert_eq!(claimed, 1, "the entry waited");
 }
+
+/// Rings the doorbell of the route of the waiting entry of the run `$1`.
+const RING_THE_ROUTE_OF_A_RUN: &str =
+    "SELECT pg_notify('horsies_route_' || route_id, workflow_run_id::text) \
+     FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1";
 
 /// Pauses (`true`) or resumes (`false`) the claims of the default queue.
 pub(super) async fn pause_the_default_queue(database: &TestDatabase, paused: bool) {
@@ -376,7 +377,10 @@ fn first_wake_up_row_of(run: Uuid) -> &'static [u8] {
     const NO_VALUE: i32 = -1;
     let id = run.as_bytes();
     let id_length = i32::try_from(id.len()).expect("the length of an id fits i32");
-    let mut bytes = COLUMNS.to_be_bytes().to_vec();
+    // The needle starts at the low byte of the column count. The high byte is zero, and each
+    // notice of the server ends with a zero byte: the proxy would keep the end of a notice back
+    // as a possible start of the needle, and the worker would read no doorbell.
+    let mut bytes = COLUMNS.to_be_bytes()[1..].to_vec();
     bytes.extend_from_slice(&id_length.to_be_bytes());
     bytes.extend_from_slice(id);
     for _column in 1..COLUMNS {
@@ -408,6 +412,15 @@ async fn a_transient_probe_failure_after_a_wake_up_claim_does_not_strand_the_wak
         first_wake_up_row_of(run),
     ));
     pause_the_default_queue(&worker.database, false).await;
+    // The resume of this fixture rings nothing, and the doorbell of the start can have come
+    // while the queue was paused.
+    let rang = worker
+        .database
+        .client()
+        .execute(RING_THE_ROUTE_OF_A_RUN, &[&run])
+        .await
+        .expect("ring the route of the run");
+    assert_eq!(rang, 1, "the run waits in one entry");
 
     let detail = tokio::time::timeout(Duration::from_secs(10), ended_workflow_run(&pool, run))
         .await
