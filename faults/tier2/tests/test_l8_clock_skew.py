@@ -23,6 +23,7 @@ import psycopg
 import pytest
 
 import horsies
+from faults.tier1.app.config import FAST_TIMING
 from faults.tier1.app.instance import fault_echo
 from faults.tier1.harness.compat_api import Succeeded, is_ok, send_task
 from faults.tier1.harness.db import (
@@ -69,6 +70,11 @@ DEFAULT_FAKETIME_DIRECT_DB_URL: Final = (
 )
 WORKER_SKEW_S: Final = -600
 WORKER_POS_SKEW_S: Final = 600
+# The skewed workers run with this profile in every run of the row, whatever profile the runner has.
+WORKER_TIMING: Final = FAST_TIMING
+# The hold passes the claim lease of the workers, so a lease that is not renewed ends it.
+HOLD_PAST_LEASE_S: Final = 5.0
+HOLD_SECONDS: Final = WORKER_TIMING.effective_claim_lease_s + HOLD_PAST_LEASE_S
 PRODUCER_DEADLINE_SKEW_S: Final = 240
 PRODUCER_TEN_MINUTE_SKEW_S: Final = 600
 PRODUCER_IN_BOUND_SKEW_S: Final = 60
@@ -107,7 +113,7 @@ def _spawn_worker(offset_s: int, locator: str, log_name: str) -> tuple[subproces
     env = faketime_env(offset_s)
     env.update(
         {
-            'FAULT_PROFILE': 'fast',
+            'FAULT_PROFILE': WORKER_TIMING.name,
             # The row waits for an INFO line of the worker (CHILDREN_READY_LINE).
             'FAULT_LOG_LEVEL': 'INFO',
             'FAULT_DB_URL': 'postgresql://horsies:horsies@toxiproxy:15432/horsies_faults?application_name=fault_l8_worker',
@@ -419,10 +425,9 @@ async def test_l8_clock_skew(tier2_env: Tier2FaultEnv) -> None:
             baseline_beats = sum(beats for _wid, beats, _live in baseline_workers)
 
             hold_label = f'{run_id}_hold'
-            hold_seconds = timing.effective_claim_lease_s + 5.0
             hold_outcome = await app.send(
                 l8_hold_echo,
-                {'label': hold_label, 'seconds': hold_seconds},
+                {'label': hold_label, 'seconds': HOLD_SECONDS},
             )
             if not isinstance(hold_outcome, horsies.Sent):
                 raise RuntimeError(f'Hold send failed: {hold_outcome!r}')
@@ -442,13 +447,13 @@ async def test_l8_clock_skew(tier2_env: Tier2FaultEnv) -> None:
                     f"{_log_tails((('scheduler', scheduler_log), ('worker', worker_log)))}",
                 )
             running_since = time.monotonic()
-            await asyncio.sleep(timing.effective_claim_lease_s + 1.5)
+            await asyncio.sleep(WORKER_TIMING.effective_claim_lease_s + 1.5)
             mid_detail = await read_task_detail(app, hold_ref)
             lease_still_open = (
                 mid_detail is not None
                 and mid_detail.task_row.status == 'RUNNING'
                 and len(mid_detail.attempts) == 1
-                and time.monotonic() - running_since >= timing.effective_claim_lease_s
+                and time.monotonic() - running_since >= WORKER_TIMING.effective_claim_lease_s
             )
             hold_detail = await wait_task_detail(app, hold_ref, timeout_s=TASK_TIMEOUT_S)
             hold_wait = await app.wait(hold_ref, max_wait=timedelta(seconds=1))

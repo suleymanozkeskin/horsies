@@ -31,6 +31,7 @@ L19_SCHEDULE_LATEST_TASK: Final = 'fault_l9_echo_9a'
 L19_SCHEDULE_CATCHUP_TASK: Final = 'fault_l9_echo_9b'
 L19_SCHEDULE_CHECK_INTERVAL_S: Final = 1
 L19_SCHEDULE_MAX_CATCHUP_RUNS: Final = 20
+L8_HOLD_TIMEOUT_S: Final = 30
 
 
 def build_l19_schedules() -> tuple[horsies.Schedule, ...]:
@@ -108,7 +109,7 @@ def l8_retryable_echo(attempt: horsies.Attempt, payload: dict[str, Any]) -> hors
 @horsies.task(
     'l8_hold_echo',
     execution=horsies.Execution.ISOLATED,
-    timeout=timedelta(seconds=30),
+    timeout=timedelta(seconds=L8_HOLD_TIMEOUT_S),
 )
 def l8_hold_echo(attempt: horsies.Attempt, payload: dict[str, Any]) -> horsies.TaskResult[str]:
     """Hold an isolated seat across the claim lease; use a monotonic wait because libfaketime breaks sleep."""
