@@ -1403,8 +1403,8 @@ def test_a_typescript_client_path_selects_the_typescript_jobs() -> None:
     assert _jobs_of('clients/typescript/horsies/src/index.ts').jobs == (
         'static-checks',
         'python-wheel',
-        'typescript-unit',
         'typescript-addon',
+        'typescript-unit',
         'typescript-native',
         'crossclient',
     )
@@ -1438,6 +1438,7 @@ def test_a_docs_page_selects_the_site_build_and_the_jobs_that_build_its_code_blo
     assert _jobs_of('website/src/content/docs/typescript/tasks.md').jobs == (
         'python-wheel',
         'python',
+        'typescript-addon',
         'typescript-unit',
         'docs-website',
     )
@@ -1489,6 +1490,10 @@ def test_a_selected_job_pulls_in_the_jobs_that_it_needs() -> None:
     assert group_verify.close_over_needs(['typescript-native']) == (
         'typescript-addon',
         'typescript-native',
+    )
+    assert group_verify.close_over_needs(['typescript-unit']) == (
+        'typescript-addon',
+        'typescript-unit',
     )
     assert group_verify.close_over_needs([]) == ()
 

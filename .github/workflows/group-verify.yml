@@ -804,12 +804,21 @@ jobs:
   # type tests and the docs check of the TypeScript code blocks in every
   # compiler lane.
   typescript-unit:
-    needs: resolve
-    if: ${{ !inputs.only_faults && needs.resolve.outputs.run_typescript_unit == 'true' }}
+    needs: [resolve, typescript-addon]
+    if: >-
+      ${{
+        !cancelled()
+        && !inputs.only_faults
+        && needs.resolve.outputs.run_typescript_unit == 'true'
+        && needs.resolve.result == 'success'
+        && needs.typescript-addon.result == 'success'
+      }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: read
+    env:
+      HORSIES_NATIVE_ADDON_PATH: ${{ github.workspace }}/clients/typescript/bridge/horsies.linux-x64-gnu.node
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -829,6 +838,12 @@ jobs:
         with:
           bun-version: ${{ env.TYPESCRIPT_BUN_VERSION }}
 
+      - name: Download the dev addon
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: typescript-dev-addon
+          path: clients/typescript/bridge
+
       - name: Run the checks of the TypeScript client
         id: typescript-unit
         run: group-verify-step.sh typescript-unit clients/typescript/ci/unit.sh
@@ -843,8 +858,8 @@ jobs:
           retention-days: 14
 
   # The dev addon of the TypeScript client for linux-x64-gnu and the check of
-  # its generated declarations. typescript-native, crossclient, and TypeScript
-  # fault jobs download it (pinned ubuntu-24.04 for glibc 2.39 compatibility).
+  # its generated declarations. typescript-unit, typescript-native, crossclient,
+  # and TypeScript fault jobs download it (pinned ubuntu-24.04 for glibc 2.39 compatibility).
   typescript-addon:
     needs: [resolve, fault-plan]
     if: >-

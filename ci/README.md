@@ -83,6 +83,7 @@ The jobs that a job needs:
 | Job | Also starts |
 |---|---|
 | `python` | `python-wheel` |
+| `typescript-unit` | `typescript-addon` |
 | `typescript-native` | `typescript-addon` |
 | `crossclient` | `python-wheel`, `typescript-addon` |
 | `fault-unit` | `python-wheel` |
