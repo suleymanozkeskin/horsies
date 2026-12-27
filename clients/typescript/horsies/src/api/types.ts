@@ -6241,8 +6241,12 @@ export interface Horsies extends WriteCalls<"APP">, RunCommands<"APP"> {
    * oldest served schema version is above this build stops at once (`DATABASE_SCHEMA_NEWER_THAN_CLIENT`, with
    * `SchemaVersions` as `subject.target`). */
   serve(): Promise<Ok<WorkerStopped> | Err<ServeFaults>>;
-  /** The same app with `giveUpAfter` as the bound of its calls (zero is one try), in place of the bound of the app. It
-   * shares the connections: `close()` on either closes both. A call in a caller's transaction is not repeated, so the
+  /** The same app with another `giveUpAfter`: how long its calls repeat a lost or failed database call (zero is one
+   * try). It does not limit the whole call. A try that has started is not cut, and each of its steps can take 30
+   * seconds, or `acquireTimeout` when that is longer, for its wait for a connection and its statements together, and
+   * then 10 seconds for the cancel of a statement.
+   *
+   * It shares the connections: `close()` on either closes both. A call in a caller's transaction is not repeated, so the
    * bound does not change it. Two bounds are defects (`HorsiesDefect`), as the call has no refusal for them: a negative
    * bound and a bound with a part below a microsecond. */
   withGiveUpAfter(giveUpAfter: Duration): Horsies;
@@ -6357,8 +6361,9 @@ export interface TestRuntime {
 export type TestRuntimeApi = {
   /** Makes a fresh horsies schema in the test database at `url` and registers `definitions` on a worker in this
    * process: it needs no worker profile and runs every execution kind. `wakeUpCrashLimit`: 1 to 1,000, default 3.
-   * `giveUpAfter` (0 or more, default 5 s; zero is one try): the bound of the app's calls. Refuses a database with a
-   * production schema (`TEST_DATABASE_IS_PRODUCTION`) and one that another live runtime holds (`TEST_DATABASE_IN_USE`). */
+   * `giveUpAfter` (0 or more, default 5 s; zero is one try): how long the app's calls repeat a lost or failed database
+   * call. Refuses a database with a production schema (`TEST_DATABASE_IS_PRODUCTION`) and one that another live
+   * runtime holds (`TEST_DATABASE_IN_USE`). */
   create(
     definitions: Definitions,
     options: {

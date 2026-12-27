@@ -156,7 +156,7 @@ The check reads the source files that declare the definitions, and no database. 
 |-------|---------|
 | `url` | The PostgreSQL URL. Required. horsies never writes it to a log. A URL with a driver suffix such as `postgresql+psycopg://` is refused. |
 | `poolSize` | The most connections of the pool for the calls of your own code: 1 or more. The default is 15. A worker has its own pools: see [Connections of a Worker](/horsies/workers/worker-architecture/#connections-of-a-worker). |
-| `acquireTimeout` | The longest wait for a pooled connection. The default is 30 seconds. It is above zero: zero is refused with `DURATION_NOT_ABOVE_ZERO`. It does not limit the statements of the call: they have at least 30 s. |
+| `acquireTimeout` | The longest wait for a pooled connection. The default is 30 seconds. It is above zero: zero is refused with `DURATION_NOT_ABOVE_ZERO`. The wait counts against the time of the statements after it: both have 30 s together, or `acquireTimeout` when that is longer. |
 | `recycleAfter` | The longest age of a pooled connection. The default is 30 minutes. |
 | `tcpUserTimeout` | The TCP retransmit timeout of the database sockets. The default is 30 seconds. |
 | `poolerSessionUrl` | A direct session-mode URL for advisory locks and notices, when a transaction pooler sits in front of PostgreSQL. It must differ from `url` (`POOLER_SESSION_URL_EQUALS_DATABASE_URL`). |
