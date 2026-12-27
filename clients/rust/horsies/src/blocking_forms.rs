@@ -1105,8 +1105,9 @@ impl Client {
             self.inner.rerun_keyed(source, key, reason),
         )
     }
-    /// Repairs a lost write that had no key, with the same run id: it answers the first call if it committed, else it
-    /// makes the same request now.
+    /// Repairs a lost write, with the same run id: it answers the first call if it committed, else it makes the same
+    /// request now. The same call again repairs a lost write with a key too, and its repeat can name the run of another
+    /// call.
     pub fn repeat<M: Repeatable>(&self, maybe: M) -> M::Outcome {
         self.runtime.run("Client::repeat", self.inner.repeat(maybe))
     }

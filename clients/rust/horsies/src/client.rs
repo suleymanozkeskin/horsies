@@ -2441,8 +2441,9 @@ impl Client {
     ) -> KeyedRerunOutcome<R, R::KeyedRerunReason> {
         crate::calls::rerun_keyed(self, source, key, reason).await
     }
-    /// Repairs a lost write that had no key, with the same run id: it answers the first call if it committed, else it
-    /// makes the same request now.
+    /// Repairs a lost write, with the same run id: it answers the first call if it committed, else it makes the same
+    /// request now. The same call again repairs a lost write with a key too, and its repeat can name the run of another
+    /// call.
     pub async fn repeat<M: Repeatable>(&self, maybe: M) -> M::Outcome {
         crate::run_ops::RepeatOps::<M::Outcome>::repeat_with(maybe, &self.runner()).await
     }

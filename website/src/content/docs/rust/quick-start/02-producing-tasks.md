@@ -105,7 +105,8 @@ let call = ValidateOrder::call(order)
 ```
 
 `Client::send_batch(calls)` sends 1 to 1,000 calls of one task in one transaction; `send_batch_keyed` takes
-`Vec<(TaskCall, Once)>`. The batch outcome is `BatchSendOutcome::BatchSent`, `NotSent` or `MaybeBatchSent`. See
+`Vec<(TaskCall, Once)>`. The batch outcome is `BatchSendOutcome::BatchSent`, `NotSent` or `MaybeBatchSent`, and
+with keys `KeyedBatchSendOutcome::KeyedBatchSent`, `NotSent` or `MaybeKeyedBatchSent`. See
 [Sending Tasks](/horsies/rust/tasks/sending-tasks/) for the outcomes, lost replies and transactions.
 
 ## The Next Step
