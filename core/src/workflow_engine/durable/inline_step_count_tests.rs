@@ -34,7 +34,7 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::{
     session_core_pool_for_test_url, transaction_mode_core_pool_for_test_url,
 };
-use crate::db::CorePool;
+use crate::db::{CheckoutClass, CorePool};
 use crate::test_support::own_process::OwnProcess;
 use crate::test_support::queue_plans::{
     assert_no_whole_read_of_a_leaf_of_the_run, logged_texts_of,
@@ -680,9 +680,47 @@ async fn run_with_every_held_statement(
     (run, calls)
 }
 
+/// Asserts that every logged run of the statements `names` was a run of the statement that
+/// the one connection of `pool` holds prepared. The server counts one plan for each run of
+/// a prepared statement, and none for an unnamed one.
+async fn assert_each_run_used_the_held_statement(
+    pool: &CorePool,
+    capture: &LogCapture,
+    names: &[&str],
+) {
+    let mut connection = pool
+        .checkout(CheckoutClass::Batch)
+        .await
+        .expect("the one connection is free");
+    for (name, sql) in logged_texts_of(capture, names) {
+        let runs = capture
+            .events()
+            .iter()
+            .filter(|event| event.target == "horsies.sql" && event.message == sql)
+            .count();
+        let answer = connection
+            .query_unnamed(
+                "test_runs_of_a_held_statement",
+                "SELECT coalesce(sum(generic_plans + custom_plans), 0)::int8 \
+                 FROM pg_prepared_statements WHERE statement = $1",
+                &[ParameterType::Text],
+                &[&sql.as_str()],
+                pool.caller_work_deadline(),
+            )
+            .await
+            .expect("read the prepared statements of the session");
+        let held_runs: i64 = answer.rows.first().expect("one row").get(0);
+        assert_eq!(
+            usize::try_from(held_runs).expect("a count"),
+            runs,
+            "{name}: the runs of the held statement, and all runs"
+        );
+    }
+}
+
 /// On a pool with one connection, the first use of a held statement prepares it and
 /// each later use prepares nothing: a second step that ends as an earlier one prepares
-/// no statement, in the same wake-up and in a later one.
+/// no statement, in the same wake-up and in a later one. Every use runs the held one.
 #[tokio::test]
 async fn one_connection_prepares_each_held_statement_of_inline_steps_once() {
     if !OWN_PROCESS.runs_here() {
@@ -705,17 +743,19 @@ async fn one_connection_prepares_each_held_statement_of_inline_steps_once() {
         assert!(call.sent > 0, "{case} runs: {call:?}");
         assert_eq!(call.prepared, 0, "{case}: {call:?}");
     }
-    for statement in names_of(&[
+    let every_held = names_of(&[
         &HELD_OF_A_SUCCESS,
         &HELD_OF_FAILURES_AND_RETRIES,
         &HELD_OF_A_WAKE_UP,
-    ]) {
+    ]);
+    for statement in &every_held {
         assert_eq!(
             one_connection.leaf_statements_prepared_of(statement),
             1,
             "{statement}"
         );
     }
+    assert_each_run_used_the_held_statement(&one_connection, &capture, &every_held).await;
     one_connection.close();
 }
 
