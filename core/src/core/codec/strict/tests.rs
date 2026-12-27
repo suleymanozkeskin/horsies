@@ -446,7 +446,13 @@ fn a_random_value_has_the_text_of_the_oracle_and_reads_back() {
         let value = random_value(&mut dice, 6);
         assert_written(&value);
         let text = JsonText::of(&value, TextRule::Stored).expect("strict JSON");
-        assert_eq!(text.decode::<serde_json::Value>().expect("reads"), value);
+        let read: serde_json::Value = text.decode().expect("reads");
+        let written_again = JsonText::of(&read, TextRule::Stored).expect("strict JSON");
+        assert_eq!(written_again.get(), text.get());
+        // With the feature on, serde_json compares two numbers by their text: `1e-9` is not `1e-09`.
+        if cfg!(not(feature = "arbitrary-precision")) {
+            assert_eq!(read, value);
+        }
     }
 }
 

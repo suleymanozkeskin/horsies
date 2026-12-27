@@ -10939,8 +10939,10 @@ reason_set!(TokenChangeWaitReason {
 /// The reasons of `app.wait_reply:NotRead`.
 #[derive(Debug, Clone)]
 pub enum ReplyWaitReason {
+    RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
     RunDroppedOutsideRetention(RunDroppedOutsideRetention),
+    RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     ValueErased(ValueErased),
     InvalidCall(InvalidCall<ReplyWaitInvalid>),
     DeployError(DeployError<ReplyWaitDeploy>),
@@ -10948,8 +10950,10 @@ pub enum ReplyWaitReason {
 }
 
 reason_set!(ReplyWaitReason {
+    RunNotFound,
     RunDroppedByRetention,
     RunDroppedOutsideRetention,
+    RunNotFoundMayStillCommit,
     ValueErased,
     InvalidCall,
     DeployError,
@@ -12121,14 +12125,18 @@ reason_set!(ChangeOfPublishedReason {
 /// The reasons of `change_of.reply:NotRead`.
 #[derive(Debug, Clone)]
 pub enum ChangeOfReplyReason {
+    RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
     RunDroppedOutsideRetention(RunDroppedOutsideRetention),
+    RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     ValueErased(ValueErased),
 }
 
 reason_set!(ChangeOfReplyReason {
+    RunNotFound,
     RunDroppedByRetention,
     RunDroppedOutsideRetention,
+    RunNotFoundMayStillCommit,
     ValueErased
 });
 

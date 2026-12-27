@@ -294,12 +294,16 @@ mod tests {
             "export const GRAPH_JOIN_TREE_MAX_DEPTH = 16;",
             "export const GRAPH_JOIN_TREE_MAX_NODES = 16_384;",
             "export const EVENT_CONTRACT_VERSION = 29;",
-            "export const PROTOCOL_VERSION = 24;",
             "export const WIRE_META_MAXIMUM =",
             "export const CONTEXT_WIRE_META_MAXIMUM =",
             "export const TEST_WIRE_META_MAXIMUM = 256;",
         ] {
             assert!(rendered.contains(expected), "missing {expected}");
         }
+        let protocol_version = format!("export const PROTOCOL_VERSION = {PROTOCOL_VERSION};");
+        assert!(
+            rendered.contains(&protocol_version),
+            "missing {protocol_version}"
+        );
     }
 }

@@ -475,24 +475,20 @@ pub(crate) fn decode_reply<R: Value>(
                 },
             ))
         }
-        ChangeAnswer::ReplySignalNotFound
-        | ChangeAnswer::Refused(ChangeMemberRefusal::RunDroppedByRetention) => Err(refused_member(
+        ChangeAnswer::ReplySignalNotFound => Err(refused_member(
             CallName::WaitReply,
             receiver,
             ChangeMemberRefusal::RunDroppedByRetention,
         )),
-        ChangeAnswer::Refused(ChangeMemberRefusal::RunDroppedOutsideRetention) => {
-            Err(refused_member(
-                CallName::WaitReply,
-                receiver,
-                ChangeMemberRefusal::RunDroppedOutsideRetention,
-            ))
-        }
+        ChangeAnswer::Refused(
+            absent @ (ChangeMemberRefusal::RunNotFound
+            | ChangeMemberRefusal::RunNotFoundMayStillCommit
+            | ChangeMemberRefusal::RunDroppedByRetention
+            | ChangeMemberRefusal::RunDroppedOutsideRetention),
+        ) => Err(refused_member(CallName::WaitReply, receiver, absent)),
         other @ (ChangeAnswer::Observed(_)
         | ChangeAnswer::Refused(
-            ChangeMemberRefusal::RunNotFound
-            | ChangeMemberRefusal::RunNotFoundMayStillCommit
-            | ChangeMemberRefusal::WaitTargetRunsInsideWakeUp
+            ChangeMemberRefusal::WaitTargetRunsInsideWakeUp
             | ChangeMemberRefusal::RunOfAnotherDefinition { .. }
             | ChangeMemberRefusal::PublishedValueNotDeclared { .. }
             | ChangeMemberRefusal::TokenOfAnotherRun { .. },
@@ -1051,6 +1047,22 @@ mod tests {
         assert!(matches!(
             gone,
             ChangeOfReplyReason::RunDroppedByRetention(_)
+        ));
+        let absent = |refusal| {
+            decode_reply::<String>(&kind, ChangeAnswer::Refused(refusal), &ErasedCodec)
+                .expect_err("the receiver is absent")
+        };
+        assert!(matches!(
+            absent(ChangeMemberRefusal::RunNotFound),
+            ChangeOfReplyReason::RunNotFound(_)
+        ));
+        assert!(matches!(
+            absent(ChangeMemberRefusal::RunNotFoundMayStillCommit),
+            ChangeOfReplyReason::RunNotFoundMayStillCommit(_)
+        ));
+        assert!(matches!(
+            absent(ChangeMemberRefusal::RunDroppedOutsideRetention),
+            ChangeOfReplyReason::RunDroppedOutsideRetention(_)
         ));
     }
 

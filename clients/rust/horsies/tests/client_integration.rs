@@ -43,6 +43,7 @@ mod refusal_matrix;
 mod refusals_of_a_live_database_are_answers_e2e;
 mod refused_child_e2e;
 mod repeat_of_signal_or_start_e2e;
+mod reply_of_an_absent_run_e2e;
 mod reruns_by_a_ref_of_another_definition_e2e;
 mod results_codec_and_ids;
 mod run_lists_of_other_definitions_e2e;

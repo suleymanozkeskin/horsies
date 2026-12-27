@@ -431,7 +431,7 @@ describe("the values of an input", () => {
 
       assert.equal(refused.kind, "NOT_SENT");
       assert.equal(refused.reason?.code, "INPUT_REFUSED");
-      assert.match(refused.reason?.detail ?? "", /deeper than 200 levels/);
+      assert.match(refused.reason?.detail ?? "", /: expected a value of at most 200 JSON levels$/u);
     });
   });
 

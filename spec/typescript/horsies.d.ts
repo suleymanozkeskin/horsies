@@ -3212,7 +3212,7 @@ export type TokenPublishedWaitReason =
   | ValueErased
   | TokenPublishedWaitFaults;
 export type OutputWaitReason = TargetNotReadable | ValueErased | OutputWaitFaults;
-export type ReplyWaitReason = RunDroppedByRetention | RunDroppedOutsideRetention | ValueErased | ReplyWaitFaults;
+export type ReplyWaitReason = RunNotFound | RunDroppedByRetention | RunDroppedOutsideRetention | RunNotFoundMayStillCommit | ValueErased | ReplyWaitFaults;
 export type RunForKeyReason = RunForKeyFaults;
 /** `app.workflowRun`: the run of the id is not readable, or the read failed. */
 export type WorkflowRunReadReason = RunNotFound | RunDroppedByRetention | RunDroppedOutsideRetention | RunNotFoundMayStillCommit | ReadByIdFaults;
@@ -4277,7 +4277,7 @@ export declare const ChangeOf: {
   /** Waits for the reply to a signal sent with a reply type. */
   reply<R>(
     sent: SignalAwaitingReply<R>,
-  ): WaitMember<Replied<R> | ReplyNotComing | NotRead<RunDroppedByRetention | RunDroppedOutsideRetention | ValueErased>, "ChangeOf">;
+  ): WaitMember<Replied<R> | ReplyNotComing | NotRead<RunNotFound | RunDroppedByRetention | RunDroppedOutsideRetention | RunNotFoundMayStillCommit | ValueErased>, "ChangeOf">;
 };
 
 // =====================================================================================================================

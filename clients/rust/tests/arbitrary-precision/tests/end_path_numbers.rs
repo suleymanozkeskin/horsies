@@ -4,12 +4,9 @@
 //! The strict JSON writer counts no nesting level for it and enforces every
 //! number rule of a stored value.
 
-use horsies_core::values::{JsonText, TextRule};
+use horsies_core::values::{JsonText, MAX_VALUE_JSON_DEPTH, TextRule};
 use serde::Deserialize;
 use serde_json::Value;
-
-/// The most levels of arrays and objects of a stored JSON text (`MAX_JSON_DEPTH`).
-const DEPTH_BOUND: usize = 300;
 
 /// The most digits of an integer of a stored value.
 const INTEGER_DIGITS_BOUND: usize = 4300;
@@ -21,7 +18,7 @@ fn stored(returned: &Value) -> Result<Vec<u8>, String> {
 }
 
 /// The value of `text`, with no recursion limit (`unbounded_depth`): the
-/// default limit of the reader is below 200 levels.
+/// default limit of the reader is below `MAX_VALUE_JSON_DEPTH` levels.
 fn parsed(text: &str) -> Value {
     let mut reader = serde_json::Deserializer::from_str(text);
     reader.disable_recursion_limit();
@@ -33,13 +30,14 @@ fn arrays_around(levels: usize, number: &str) -> String {
 }
 
 #[test]
-fn a_value_of_300_levels_with_a_number_is_written_and_301_is_refused() {
-    let at_bound = arrays_around(DEPTH_BOUND, "1");
+fn a_user_value_of_the_most_levels_with_a_number_is_written_and_one_level_more_is_refused() {
+    let at_bound = arrays_around(MAX_VALUE_JSON_DEPTH, "1");
     assert_eq!(stored(&parsed(&at_bound)), Ok(at_bound.into_bytes()));
 
-    let message =
-        stored(&parsed(&arrays_around(DEPTH_BOUND + 1, "1"))).expect_err("301 levels are refused");
-    assert!(message.contains("nested deeper than 300"), "{message}");
+    let message = stored(&parsed(&arrays_around(MAX_VALUE_JSON_DEPTH + 1, "1")))
+        .expect_err("a level above the bound is refused");
+    let expected = format!("nested deeper than {MAX_VALUE_JSON_DEPTH} levels");
+    assert!(message.contains(&expected), "{message}");
 }
 
 #[test]
