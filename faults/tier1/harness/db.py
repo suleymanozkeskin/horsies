@@ -581,6 +581,33 @@ def has_waiting_lock_on_table(
             return bool(row[0]) if row is not None else False
 
 
+ATTEMPT_RECORD_TEXT_LIMIT: Final = 2_000
+"""Engine tuning: the most characters of one attempt record in a report. More keeps longer error texts."""
+
+
+def read_attempt_records(db_url: str, task_ids: Sequence[str]) -> list[str]:
+    """Each stored attempt and end of the runs `task_ids` as JSON text, for the report of a row. No verdict reads it.
+
+    A failed read gives one text that says why: a diagnostic never changes the outcome of a row.
+    """
+    query = """
+        SELECT 'superseded attempt ' || to_jsonb(a)::text FROM horsies.horsies_task_run_superseded_attempts a
+        WHERE a.task_run_id::text = ANY(%(ids)s)
+        UNION ALL
+        SELECT 'open attempt ' || to_jsonb(q)::text FROM horsies.horsies_attempt_queue q
+        WHERE q.task_run_id::text = ANY(%(ids)s)
+        UNION ALL
+        SELECT 'run end ' || to_jsonb(e)::text FROM horsies.horsies_task_run_ends e
+        WHERE e.task_run_id::text = ANY(%(ids)s)
+    """
+    try:
+        with psycopg.connect(db_url, autocommit=True) as conn:
+            rows = conn.execute(query, {'ids': list(task_ids)}).fetchall()
+    except psycopg.Error as exc:
+        return [f'the attempt records were not read: {type(exc).__name__}: {exc}']
+    return [str(row[0])[:ATTEMPT_RECORD_TEXT_LIMIT] for row in rows]
+
+
 def fetch_phase2_pending_count(db_url: str, workflow_ids: Sequence[str]) -> int:
     """Count pending wake-up queue rows for ``workflow_ids`` in ``horsies_wake_up_queue``."""
     if not workflow_ids:

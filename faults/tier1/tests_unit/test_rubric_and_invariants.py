@@ -14,6 +14,7 @@ from uuid import UUID, uuid4
 
 import pytest
 
+import horsies
 from faults.tier1.harness import invariants as inv_mod
 from faults.tier1.harness.db import PostgresProbeResult
 from faults.tier1.harness.docker_ctl import ChildProcState
@@ -984,6 +985,7 @@ def test_decide_l07_verdict_all_outcomes() -> None:
             child_process_gone_during_fault=True,
             attempt1_finished_normally=False,
             child_stopped_after_fault_s=93.5,
+            child_kill_lower_bound_s=0.0,
             child_kill_upper_bound_s=110.0,
             reaper_running_after_fault=True,
             recovered_status='COMPLETED',
@@ -1003,6 +1005,7 @@ def test_decide_l07_verdict_all_outcomes() -> None:
         child_process_gone_during_fault=True,
         attempt1_finished_normally=False,
         child_stopped_after_fault_s=93.5,
+        child_kill_lower_bound_s=0.0,
         child_kill_upper_bound_s=110.0,
         reaper_running_after_fault=True,
         recovered_status='COMPLETED',
@@ -1018,6 +1021,10 @@ def test_decide_l07_verdict_all_outcomes() -> None:
     assert green.fault_proof is not None
     assert 'blackhole_toxic_verified=True' in green.fault_proof
     assert 'postgres_paused=True' in green.fault_proof
+
+    # A child that ended long before a fail-closed stop could end it was ended by another cause -> RED.
+    too_early = replace(bh_default, child_kill_lower_bound_s=90.0, child_stopped_after_fault_s=63.5)
+    assert decide_l07_verdict(L7Observation((too_early, pause_default))).verdict is Verdict.RED
 
     # Missing fault proof in either subcase -> INCONCLUSIVE (FAULT_NOT_PROVEN).
     not_proven = decide_l07_verdict(
@@ -1504,17 +1511,58 @@ def test_decide_l16_verdict_all_outcomes() -> None:
 
 def test_decide_l17_verdict_all_outcomes() -> None:
     assert decide_l17_verdict(
-        L17Observation(True, True, False, 3.0, 6.0, 1, 'COMPLETED', (1, 2), 1),
+        L17Observation(True, True, False, 3.0, 0.0, 6.0, 1, 'COMPLETED', (1, 2), 1),
     ).verdict is Verdict.GREEN
     assert decide_l17_verdict(
-        L17Observation(False, True, False, 3.0, 6.0, 1, 'COMPLETED', (1, 2), 1),
+        L17Observation(False, True, False, 3.0, 0.0, 6.0, 1, 'COMPLETED', (1, 2), 1),
     ).verdict is Verdict.INCONCLUSIVE
     assert decide_l17_verdict(
-        L17Observation(True, True, False, 9.0, 6.0, 1, 'COMPLETED', (1, 2), 1),
+        L17Observation(True, True, False, 9.0, 0.0, 6.0, 1, 'COMPLETED', (1, 2), 1),
     ).verdict is Verdict.RED
     assert decide_l17_verdict(
-        L17Observation(True, True, False, 3.0, 6.0, 0, 'COMPLETED', (1, 2), 1),
+        L17Observation(True, True, False, 3.0, 0.0, 6.0, 0, 'COMPLETED', (1, 2), 1),
     ).verdict is Verdict.RED
+
+
+def test_a_child_that_ended_before_the_fail_closed_floor_makes_l17_red() -> None:
+    assert decide_l17_verdict(
+        L17Observation(True, True, False, 63.5, 90.0, 152.0, 5, 'COMPLETED', (1, 2), 1),
+    ).verdict is Verdict.RED
+
+
+@pytest.mark.parametrize('timing_name', ['fast', 'default-bounds'])
+def test_each_long_fault_body_has_a_time_limit_above_its_length(timing_name: str) -> None:
+    from faults.tier1.app import instance
+    from faults.tier1.app.config import load_profile_timing
+    from faults.tier1.harness.verdicts import derive_l45_burn_s
+
+    timing = load_profile_timing(timing_name)
+    # The bodies of L07, L17 and L40 run `running_stale_threshold` plus 60 s, at least 120 s.
+    ticking_s = max(120.0, timing.running_stale_s + 60.0)
+    burn_s = derive_l45_burn_s(
+        runner_heartbeat_s=timing.runner_heartbeat_s,
+        fail_closed_window_s=timing.fail_closed_window_s,
+    )
+    for task, body_s in (
+        (instance.fault_l7_blackhole, ticking_s),
+        (instance.fault_l17_locked, ticking_s),
+        (instance.fault_l45_cpu_burn, burn_s),
+    ):
+        assert task._timeout.total_seconds() > body_s, task.name
+
+
+def test_a_timed_out_attempt_is_not_a_worker_failure() -> None:
+    from types import SimpleNamespace
+
+    from faults.tier1.harness.public_api import _attempt_outcome
+
+    def ended_by_horsies(code: horsies.BuiltInCode) -> object:
+        end = object.__new__(horsies.AttemptEndedByHorsies)
+        object.__setattr__(end, 'code', code)
+        return SimpleNamespace(end=end)
+
+    assert _attempt_outcome(ended_by_horsies(horsies.BuiltInCode.TASK_TIMEOUT)) == 'TIMED_OUT'
+    assert _attempt_outcome(ended_by_horsies(horsies.BuiltInCode.ATTEMPT_LOST_WITH_WORKER)) == 'WORKER_FAILURE'
 
 
 def test_decide_l38_verdict_all_outcomes() -> None:
@@ -2952,7 +3000,7 @@ def test_l37_client_mode_marker_helpers() -> None:
         return int(m.group(1).replace('_', ''))
 
     # Shared task timeout parity (> default-bounds L5 hold window 420 s).
-    expected_l5_timeout_ms = instance.L5_SHARED_TIMEOUT_MS
+    expected_l5_timeout_ms = instance.L5_TASK_TIMEOUT_MS
     assert expected_l5_timeout_ms == 600_000
     assert expected_l5_timeout_ms > int((DEFAULT_BOUNDS_TIMING.running_stale_s + 120.0) * 1_000)
     assert _extract_int(rust_src, r'L5_SHARED_TIMEOUT_MS:\s*u64\s*=\s*([0-9_]+)') == expected_l5_timeout_ms
@@ -3505,6 +3553,7 @@ def _make_l44_base_subcases() -> tuple[Any, Any]:
         stop_before_start_min_margin_s=0.5,
         attempt1_end_record=Attempt1EndRecord.CRASH_BY_RECOVERY,
         child_stopped_after_fault_s=24.5,
+        child_kill_lower_bound_s=0.0,
         child_kill_upper_bound_s=40.0,
         reaper_running_after_fault=True,
         recovered=True,
@@ -3803,6 +3852,7 @@ def test_docker_ctl_network_helpers(monkeypatch: pytest.MonkeyPatch) -> None:
         (lambda off, on: (replace(off, attempts=(1,)), on), Verdict.RED),
         (lambda off, on: (replace(off, fenced_commits=(1, 2)), on), Verdict.RED),
         (lambda off, on: (off, on), Verdict.GREEN),
+        (lambda off, on: (replace(off, child_kill_lower_bound_s=90.0), on), Verdict.RED),
         (
             lambda off, on: (
                 replace(off, liveness_path_reachable=True, worker_exit_code=5),
@@ -3842,6 +3892,7 @@ def test_docker_ctl_network_helpers(monkeypatch: pytest.MonkeyPatch) -> None:
         'wrong_attempts',
         'wrong_fenced_commits',
         'green_fast',
+        'child_stop_below_floor',
         'green_default_bounds',
     ],
 )

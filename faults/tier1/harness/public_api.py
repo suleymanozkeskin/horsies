@@ -369,7 +369,7 @@ def _attempt_outcome(fact: object) -> str | None:
     if isinstance(end, horsies.AttemptCancelled):
         return 'CANCELLED'
     if isinstance(end, horsies.AttemptEndedByHorsies):
-        return 'WORKER_FAILURE'
+        return 'TIMED_OUT' if end.code is horsies.BuiltInCode.TASK_TIMEOUT else 'WORKER_FAILURE'
     return None
 
 

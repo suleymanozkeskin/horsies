@@ -44,6 +44,7 @@ from faults.tier1.harness.verdicts import (
     L7FaultMechanism,
     L7Observation,
     L7SubcaseObservation,
+    child_stop_floor_s,
     decide_l07_verdict,
 )
 from faults.tier1.tests.conftest import POSTGRES_READY_TIMEOUT_S, FaultEnv
@@ -158,6 +159,11 @@ async def _run_l7_subcase(
     await env.start_reaper_ready()
 
     liveness_exit_upper_bound_s = self_stop_after_s + LIVENESS_EXIT_MARGIN_S
+    child_kill_lower_bound_s = child_stop_floor_s(
+        fail_closed_window_s=env.timing.fail_closed_window_s,
+        runner_heartbeat_s=env.timing.runner_heartbeat_s,
+        liveness_regain_bound_s=env.timing.liveness_regain_bound_s,
+    )
     child_kill_upper_bound_s = self_stop_after_s + CHILD_KILL_UPPER_MARGIN_S
     recovery_margin_s = (
         env.timing.check_interval_s
@@ -352,6 +358,7 @@ async def _run_l7_subcase(
         'child_process_gone_during_fault': child_process_gone_during_fault,
         'attempt1_finished_normally': attempt1_finished_marker is not None,
         'child_stopped_after_fault_s': child_stopped_after_fault_s,
+        'child_kill_lower_bound_s': child_kill_lower_bound_s,
         'child_kill_upper_bound_s': child_kill_upper_bound_s,
         'worker_exited_during_fault': worker_exited_during_fault,
         'time_to_worker_exit_s': time_to_worker_exit_s,
@@ -382,6 +389,7 @@ async def _run_l7_subcase(
         child_state_during_fault=child_state_during_fault,
         attempt1_finished_normally=attempt1_finished_marker is not None,
         child_stopped_after_fault_s=child_stopped_after_fault_s,
+        child_kill_lower_bound_s=child_kill_lower_bound_s,
         child_kill_upper_bound_s=child_kill_upper_bound_s,
         reaper_running_after_fault=reaper_running_after_fault,
         recovered_status=detail.task_row.status,

@@ -34,7 +34,7 @@ const TOKIO_PG_CONN_CLOSE_TIMEOUT_S: u64 = 5;
 const WAIT_TASKS_POLL_MS: u64 = 100;
 const WORKER_STATE_POLL_MS: u64 = 200;
 const RERUN_KEEP_S: u64 = 24 * 3_600;
-/// Matches Python faults/tier1/app/instance.py::L5_SHARED_TIMEOUT_MS (600 s).
+/// Matches Python faults/tier1/app/instance.py::L5_TASK_TIMEOUT_MS (600 s).
 pub const L5_SHARED_TIMEOUT_MS: u64 = 600_000;
 
 #[derive(Debug, Clone, Serialize, Deserialize, HorsiesError)]

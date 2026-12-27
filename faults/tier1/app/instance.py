@@ -292,7 +292,10 @@ GATE_POLL_INTERVAL_S: Final = 0.02
 L36_GATE_POLL_INTERVAL_S: Final = 0.002
 L36_RETURN_BARRIER_TIMEOUT_S: Final = 2.0
 L1_SHARED_TIMEOUT_MS: Final = 180_000
-L5_SHARED_TIMEOUT_MS: Final = 600_000
+LONG_BODY_TIMEOUT_MS: Final = 600_000
+"""The time limit of each fault task whose body runs long on purpose: a task with no limit of its own gets 60 s. The
+longest body is 360 s (default bounds). A larger value changes no verdict."""
+L5_TASK_TIMEOUT_MS: Final = LONG_BODY_TIMEOUT_MS
 L6_SHARED_TIMEOUT_MS: Final = 180_000
 L6_ALLOC_CHUNK_BYTES: Final = 16 * 1024 * 1024
 L6_PAGE_BYTES: Final = 4096
@@ -840,6 +843,8 @@ def _run_l5_sync_body(
 
 @app.task(
     name='fault_l5_zombie',
+    # The row stops the worker after three beats, about 90 s with default bounds: past the 60 s limit of a fault task.
+    timeout_ms=L5_TASK_TIMEOUT_MS,
     retry_policy=RetryPolicy.fixed(
         [1],
         retry_for=[OperationalCode.WORKER_CRASHED],
@@ -861,7 +866,7 @@ def fault_l5_zombie(
     )
 
 
-@app.task(name='fault_l5_zombie_default_policy')
+@app.task(name='fault_l5_zombie_default_policy', timeout_ms=L5_TASK_TIMEOUT_MS)
 def fault_l5_zombie_default_policy(
     runtime: TaskRuntime,
     *,
@@ -881,7 +886,7 @@ def fault_l5_zombie_default_policy(
 @app.task(
     name='fault_l5_zombie_shared_async',
     execution=Execution.SHARED_ASYNC,
-    timeout_ms=L5_SHARED_TIMEOUT_MS,
+    timeout_ms=L5_TASK_TIMEOUT_MS,
     retry_policy=RetryPolicy.fixed(
         [1],
         retry_for=[OperationalCode.WORKER_CRASHED],
@@ -978,7 +983,7 @@ async def fault_l5_zombie_shared_async(
 @app.task(
     name='fault_l5_zombie_shared_thread',
     execution=Execution.SHARED_THREAD,
-    timeout_ms=L5_SHARED_TIMEOUT_MS,
+    timeout_ms=L5_TASK_TIMEOUT_MS,
     retry_policy=RetryPolicy.fixed(
         [1],
         retry_for=[OperationalCode.WORKER_CRASHED],
@@ -1008,6 +1013,7 @@ def fault_l5_zombie_shared_thread(
 
 @app.task(
     name='fault_l7_blackhole',
+    timeout_ms=LONG_BODY_TIMEOUT_MS,
     retry_policy=RetryPolicy.fixed(
         [1],
         retry_for=[OperationalCode.WORKER_CRASHED],
@@ -1164,6 +1170,7 @@ def fault_l16_cancellable(
 
 @app.task(
     name='fault_l17_locked',
+    timeout_ms=LONG_BODY_TIMEOUT_MS,
     retry_policy=RetryPolicy.fixed(
         [1],
         retry_for=[OperationalCode.WORKER_CRASHED],
@@ -1604,7 +1611,7 @@ def fault_l36_wf_join(
     return Ok(f'{wf_label}:joined:{left_val}+{right_val}')
 
 
-@app.task(name='fault_l45_cpu_burn')
+@app.task(name='fault_l45_cpu_burn', timeout_ms=LONG_BODY_TIMEOUT_MS)
 def fault_l45_cpu_burn(
     runtime: TaskRuntime,
     *,
@@ -2389,11 +2396,16 @@ def _l4_diamond_nodes(g: horsies.GraphBuilder, value: L4DiamondInput) -> horsies
     return g.end(output=node_d, completes_when=horsies.AllOf(node_d))
 
 
+# L39 keeps the database away for 900 s with default bounds while these runs are open, and the runs complete after it.
+# A shorter deadline ends them. A longer one changes no verdict.
+L4_DIAMOND_DEADLINE: Final = timedelta(minutes=30)
+
+
 @horsies.graph(
     'fault_l4_diamond',
     version=1,
     execution=horsies.Execution.SHARED,
-    deadline=timedelta(minutes=15),
+    deadline=L4_DIAMOND_DEADLINE,
     check_inputs=(_L4_CHECK_INPUT,),
 )
 def fault_l4_diamond(g: horsies.GraphBuilder, value: L4DiamondInput) -> horsies.GraphEnd[str]:

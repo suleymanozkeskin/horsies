@@ -31,7 +31,7 @@ const DEFAULT_SHARED_DIR = "/fault-shared";
 const GATE_POLL_MS = 20;
 const WEB_POOL_TIMEOUT_FAST_S = 5;
 const WEB_POOL_TIMEOUT_DEFAULT_S = 30;
-// Matches Python faults/tier1/app/instance.py::L5_SHARED_TIMEOUT_MS (600 s),
+// Matches Python faults/tier1/app/instance.py::L5_TASK_TIMEOUT_MS (600 s),
 // strictly exceeding the default-bounds L5 hold window (420 s).
 const L5_SHARED_TIMEOUT_MS = 600_000;
 

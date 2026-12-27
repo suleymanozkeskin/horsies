@@ -32,6 +32,7 @@ from faults.tier1.harness.db import (
     ServerKeepaliveResetError,
     ensure_external_tables,
     ensure_hog_backends_cleared,
+    read_attempt_records,
     reset_server_tcp_keepalives,
     set_current_database_idle_timeout,
     truncate_all,
@@ -72,7 +73,9 @@ REAPER_READY_MARGIN_S: Final = 15.0
 POSTGRES_READY_TIMEOUT_S: Final = 45.0
 TOXIPROXY_READY_TIMEOUT_S: Final = 30.0
 READY_CLOCK_SKEW_S: Final = 1.0
-DIAGNOSTIC_LOG_TAIL_LINES: Final = 400
+# Engine tuning: the lines of each container log that a row keeps. An outage fills a log with refused connections, and
+# a short tail then loses the first events. More lines make a larger artifact; no verdict reads them.
+DIAGNOSTIC_LOG_TAIL_LINES: Final = 20_000
 SETUP_LOG_TAIL_LINES: Final = 120
 HOOK_REASON_MAX_CHARS: Final = 240
 OPTIONAL_CLIENT_SERVICES: Final[tuple[str, ...]] = (
@@ -677,6 +680,8 @@ class FaultEnv:
         if extra_violations:
             inv.violations.extend(extra_violations)
 
+        if expected_task_ids:
+            records[0].metrics['attempt_records'] = read_attempt_records(self.direct_db_url, expected_task_ids)
         self.record_with_invariants(records, inv)
         return inv
 
