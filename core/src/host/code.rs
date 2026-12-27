@@ -292,6 +292,11 @@ impl AppCode {
         self.database_steps.get(name).map(Arc::clone)
     }
 
+    /// The body of the database step `name`, looked up by `&str` without allocating.
+    pub fn database_step_by_str(&self, name: &str) -> Option<Arc<dyn DatabaseStepBody>> {
+        self.database_steps.get(name).map(Arc::clone)
+    }
+
     /// The name of every database step that has a body, in order.
     pub fn database_step_names(&self) -> impl Iterator<Item = &RegisteredName> {
         self.database_steps.keys()

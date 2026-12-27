@@ -394,6 +394,9 @@ pub(super) fn run_blocking_body(
 
 /// The async body of `task` on `input`, polled inside `span`. The body reads
 /// the calls of its attempt as `calls` ([`crate::host::current_attempt`]).
+///
+/// Drops `input` immediately after `task.execute(&input)` builds the body
+/// future so the plain input buffer is not retained across `.await` points.
 pub(super) fn async_body_in(
     task: Arc<dyn crate::core::task::fn_trait::AsyncTaskFn>,
     input: Vec<u8>,
@@ -401,7 +404,12 @@ pub(super) fn async_body_in(
     calls: AttemptHandle,
 ) -> CatchPanic<Instrumented<impl Future<Output = RawTaskResult> + Send>> {
     CatchPanic::new(
-        with_async_attempt(calls, async move { task.execute(&input).await }).instrument(span),
+        with_async_attempt(calls, async move {
+            let fut = task.execute(&input);
+            drop(input);
+            fut.await
+        })
+        .instrument(span),
     )
 }
 
@@ -415,4 +423,61 @@ pub(super) fn kind_mismatch_end(task_name: &str, seat: &str) -> RunEnd {
         OperationalCode::WorkerResolutionError,
         format!("the body of task '{task_name}' in this binary does not fit a {seat} seat"),
     ))
+}
+
+#[cfg(test)]
+mod async_input_lifetime_tests {
+    use std::pin::Pin;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::task::{Context, Poll, Waker};
+
+    use super::*;
+    use crate::client::{RelayCalls, RelayFuture, RelayLink, RelayOutcome};
+    use crate::core::task::fn_trait::AsyncTaskFn;
+    use crate::operations::wire::WireCall;
+    use crate::test_support::allocator::held_bytes_of_this_thread;
+
+    struct NoCalls;
+    impl RelayCalls for NoCalls {
+        fn call(&self, _call: WireCall) -> RelayFuture<'_> {
+            Box::pin(std::future::ready(RelayOutcome::LinkEnded))
+        }
+    }
+
+    struct PendingTask {
+        seen_len: Arc<AtomicUsize>,
+    }
+
+    impl AsyncTaskFn for PendingTask {
+        fn execute(&self, args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+            self.seen_len.store(args.len(), Ordering::SeqCst);
+            Box::pin(std::future::pending())
+        }
+    }
+
+    /// Exact-count test (WK-01): `async_body_in` frees the multi-KiB `input`
+    /// buffer before yielding at its first `.await`.
+    #[test]
+    fn wk01_async_body_in_drops_input_before_first_await() {
+        let seen_len = Arc::new(AtomicUsize::new(0));
+        let task: Arc<dyn AsyncTaskFn> = Arc::new(PendingTask {
+            seen_len: Arc::clone(&seen_len),
+        });
+        let input = vec![b'x'; 262_144];
+        let attempt = AttemptHandle::relayed(RelayLink::new(Arc::new(NoCalls)));
+        let mut fut = Box::pin(async_body_in(task, input, tracing::Span::none(), attempt));
+
+        let held_before = held_bytes_of_this_thread();
+        let waker = Waker::noop();
+        let mut cx = Context::from_waker(waker);
+        assert!(matches!(fut.as_mut().poll(&mut cx), Poll::Pending));
+        let held_after = held_bytes_of_this_thread();
+
+        assert_eq!(seen_len.load(Ordering::SeqCst), 262_144);
+        assert!(
+            held_after <= held_before - 200_000,
+            "WK-01: expected 256 KiB input buffer to be freed before first await \
+             (held_before={held_before}, held_after={held_after})"
+        );
+    }
 }
