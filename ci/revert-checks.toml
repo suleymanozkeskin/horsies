@@ -605,8 +605,17 @@ timeout_minutes = 45
 [[check]]
 id = "the-send-of-a-list-writes-only-at-read-committed"
 file = "core/src/broker/send_in_one_statement.rs"
-find = '''         WHERE ", runs_at_read_committed!(), " \'''
-replace = '''         WHERE (", runs_at_read_committed!(), " OR true) \'''
+# The statement asks its level at the call lock and again before its writes. Each one alone
+# stops the writes, so the mutation makes the condition true in the whole file.
+find = '''use crate::db::{
+    runs_at_read_committed, CorePool,'''
+replace = '''macro_rules! runs_at_read_committed {
+    () => {
+        "true"
+    };
+}
+use crate::db::{
+    CorePool,'''
 command = 'cargo test -p horsies-core --lib -- broker::send_equivalence_tests::the_form_for_a_list_writes_only_at_read_committed --exact'
 expect = "fail"
 timeout_minutes = 45
