@@ -35,8 +35,8 @@ use crate::web::schema::{SchemaState, SchemaStatus};
 use crate::web::time_text::RunIdView;
 use crate::web::worker_configuration::{WorkerConfigurationView, WorkerStartView};
 use crate::web::worker_facts::{
-    ChildDrain, ChildFacts, ChildState, SeatFacts, SnapshotFacts, TelemetryState, WorkerFacts,
-    WorkerFactsRead, WorkerLiveness,
+    AppDatabaseWithoutListenView, ChildDrain, ChildFacts, ChildState, SeatFacts, SnapshotFacts,
+    TelemetryState, WorkerFacts, WorkerFactsRead, WorkerLiveness,
 };
 use crate::web::worker_load::WorkerLoadView;
 use crate::web::Actions;
@@ -179,6 +179,16 @@ fn snapshot() -> SnapshotFacts {
         children: children(),
         tasks_without_body: vec!["old_task".to_owned()],
         tasks_without_body_count: 1,
+        app_databases_without_listen: vec![
+            AppDatabaseWithoutListenView {
+                name: "billing".to_owned(),
+                since: at_second(-120),
+            },
+            AppDatabaseWithoutListenView {
+                name: "crm".to_owned(),
+                since: at_second(0),
+            },
+        ],
     }
 }
 
