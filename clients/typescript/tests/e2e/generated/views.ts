@@ -101,6 +101,8 @@ function pythonTypeName(what: unknown): string {
         return "ChildStepKeptRunning";
       case "MAYBE_STARTED":
         return "MaybeStarted";
+      case "MAYBE_KEYED_STARTED":
+        return "MaybeKeyedStarted";
       case "NOT_STARTED":
         return "NotStarted";
       default:

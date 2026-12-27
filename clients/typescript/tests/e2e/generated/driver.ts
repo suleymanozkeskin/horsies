@@ -422,6 +422,7 @@ export async function repeatStart(app: any, pal: Palette, case_: Case, index: nu
 
   const answerName: Readonly<Record<string, string>> = {
     STARTED: "Started",
+    ALREADY_STARTED: "AlreadyStarted",
     KEY_CONFLICT: "KeyConflict",
     NOT_STARTED: "NotStarted",
     MAYBE_KEYED_STARTED: "MaybeKeyedStarted",
