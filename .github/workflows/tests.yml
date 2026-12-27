@@ -247,6 +247,7 @@ jobs:
           .github/scripts/test_lock_files_agree.py
           .github/scripts/test_run_scopes.py
           .github/scripts/test_landing_plan.py
+          .github/scripts/test_steps_fail_through_a_pipe.py
           .github/scripts/test_rust_test_names.py
           .github/scripts/test_sync_model_scripts.py
           ci/test_select_tests.py
@@ -652,6 +653,8 @@ jobs:
         env:
           BASE: ${{ inputs.landing_base }}
           TESTS: ${{ inputs.tests }}
+        # `bash` sets pipefail, and the default shell does not: a refused plan must end the run, and not start one with no test.
+        shell: bash
         run: python3 -I .github/scripts/landing_plan.py --base "origin/$BASE" --tests "$TESTS" | tee -a "$GITHUB_STEP_SUMMARY"
 
       # The TypeScript client loads an addon that is built from the core. This
@@ -1876,6 +1879,8 @@ jobs:
         run: scripts/write_generated_files.sh
 
       - name: Make the patch
+        # For pipefail, as the step that plans a landing run.
+        shell: bash
         run: |
           git add --all
           git diff --cached --binary > generated-files.patch
