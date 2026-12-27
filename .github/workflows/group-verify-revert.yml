@@ -56,7 +56,7 @@ jobs:
       matrix:
         id: ${{ fromJSON(inputs.ids) }}
     env:
-      HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
+      HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/horsies
       MATURIN_PEP517_ARGS: --profile dev
       # Debug information as line tables only: the compile of the core with its
       # tests then needs less memory (.github/scripts/add-swap.sh).
@@ -69,8 +69,9 @@ jobs:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: testpassword
           POSTGRES_DB: horsies
+        # The Python tests refuse a server on the default port 5432.
         ports:
-          - 5432:5432
+          - 55433:5432
         options: >-
           --health-cmd pg_isready
           --health-interval 10s
