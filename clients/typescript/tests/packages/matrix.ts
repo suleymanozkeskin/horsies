@@ -52,30 +52,37 @@ export type InstallEntry = {
   readonly image?: string;
 };
 
-/** The Node image of a variant, such as `node:26.13.1-alpine3.23`. Pure. */
-export function nodeImage(versions: RuntimeVersions, variant: string): string {
-  return `node:${versions.node}-${variant}`;
-}
-
-/** The digests of the Bun images that `.github/image-copies.json` lists, by tag. `test_images.py` compares the two. */
-const BUN_IMAGE_DIGESTS: ReadonlyMap<string, string> = new Map([
-  ["1.4.4-debian", "sha256:93d5032fe06d163427822dc1598f420363759bb18155c9cc90eb1be05a64a19e"],
-  ["1.4.4-alpine", "sha256:4cf82f5686b196504fe119db3fcd9185b191f82ece82c40680e597228ec6070a"],
+/** The digests of the Node and Bun images that `.github/image-copies.json` lists. `test_images.py` compares the two. */
+const COPIED_IMAGE_DIGESTS: ReadonlyMap<string, string> = new Map([
+  ["bun:1.4.4-debian", "sha256:93d5032fe06d163427822dc1598f420363759bb18155c9cc90eb1be05a64a19e"],
+  ["bun:1.4.4-alpine", "sha256:4cf82f5686b196504fe119db3fcd9185b191f82ece82c40680e597228ec6070a"],
+  ["node:26.13.1-trixie-slim", "sha256:abe7e5a82b61a8ef67b315b85497c9e65173387ccf2f4a029248184b8e020be5"],
+  ["node:26.13.1-alpine3.23", "sha256:39d8c143e60e99ae98f014bebea1e72fc96d3c9bdf9504bc3a27af5c05bfa39f"],
 ]);
 
 /**
- * The Bun image of a variant, such as `ghcr.io/suleymanozkeskin/horsies/bun:1.4.4-alpine@sha256:...`: the copy that
- * `.github/workflows/copy-images.yml` makes. Pure. A tag with no listed digest is a defect of the lists: it throws.
+ * The copy of an image that `.github/workflows/copy-images.yml` makes, such as
+ * `ghcr.io/suleymanozkeskin/horsies/bun:1.4.4-alpine@sha256:...`. Pure. An image with no listed digest is a defect of the
+ * lists: it throws.
  */
-export function bunImage(versions: RuntimeVersions, variant: string): string {
-  const tag = `${versions.bun}-${variant}`;
-  const digest = BUN_IMAGE_DIGESTS.get(tag);
+function copiedImage(image: string): string {
+  const digest = COPIED_IMAGE_DIGESTS.get(image);
 
   if (digest === undefined) {
-    throw new Error(`the Bun image ${tag} has no copy: add it to .github/image-copies.json and to BUN_IMAGE_DIGESTS`);
+    throw new Error(`the image ${image} has no copy: add it to .github/image-copies.json and to COPIED_IMAGE_DIGESTS`);
   }
 
-  return `ghcr.io/suleymanozkeskin/horsies/bun:${tag}@${digest}`;
+  return `ghcr.io/suleymanozkeskin/horsies/${image}@${digest}`;
+}
+
+/** The copy of the Node image of a variant, such as `alpine3.23`. Pure. */
+export function nodeImage(versions: RuntimeVersions, variant: string): string {
+  return copiedImage(`node:${versions.node}-${variant}`);
+}
+
+/** The copy of the Bun image of a variant, such as `alpine`. Pure. */
+export function bunImage(versions: RuntimeVersions, variant: string): string {
+  return copiedImage(`bun:${versions.bun}-${variant}`);
 }
 
 /** The container image of a build: the Node image of an Alpine build, the manylinux image of a manylinux build. Pure. */

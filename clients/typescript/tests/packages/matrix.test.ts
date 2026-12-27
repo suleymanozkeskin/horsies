@@ -45,7 +45,7 @@ const MACOS_ROW: ReleasePlatform = {
 
 describe("bunImage", () => {
   test("a tag that has no copy is a defect", () => {
-    assert.throws(() => bunImage({ ...VERSIONS, bun: "9.9.9" }, "debian"), /9\.9\.9-debian has no copy/u);
+    assert.throws(() => bunImage({ ...VERSIONS, bun: "9.9.9" }, "debian"), /bun:9\.9\.9-debian has no copy/u);
   });
 });
 
@@ -58,13 +58,13 @@ describe("buildEntryOf", () => {
       platform: "linux-x64-gnu",
       build: "glibc-2.17-toolchain",
       check: "container",
-      node_image: "node:26.13.1-trixie-slim",
+      node_image: "ghcr.io/suleymanozkeskin/horsies/node:26.13.1-trixie-slim@sha256:abe7e5a82b61a8ef67b315b85497c9e65173387ccf2f4a029248184b8e020be5",
       bun_image: "ghcr.io/suleymanozkeskin/horsies/bun:1.4.4-debian@sha256:93d5032fe06d163427822dc1598f420363759bb18155c9cc90eb1be05a64a19e",
     });
   });
 
   test("an Alpine row names its build image", () => {
-    assert.equal(buildEntryOf(MUSL_ROW, VERSIONS).build_image, "node:26.13.1-alpine3.23");
+    assert.equal(buildEntryOf(MUSL_ROW, VERSIONS).build_image, "ghcr.io/suleymanozkeskin/horsies/node:26.13.1-alpine3.23@sha256:39d8c143e60e99ae98f014bebea1e72fc96d3c9bdf9504bc3a27af5c05bfa39f");
   });
 
   test("a manylinux row names its manylinux image", () => {
@@ -94,7 +94,7 @@ describe("installEntriesOf", () => {
     assert.deepEqual(
       installEntriesOf(MUSL_ROW, VERSIONS).map((entry) => [entry.installer, entry.runtime, entry.image, entry.release, entry.package]),
       [
-        ["npm", "node", "node:26.13.1-alpine3.23", "hold", "@horsies/native-linux-x64-musl"],
+        ["npm", "node", "ghcr.io/suleymanozkeskin/horsies/node:26.13.1-alpine3.23@sha256:39d8c143e60e99ae98f014bebea1e72fc96d3c9bdf9504bc3a27af5c05bfa39f", "hold", "@horsies/native-linux-x64-musl"],
         ["bun", "bun", "ghcr.io/suleymanozkeskin/horsies/bun:1.4.4-alpine@sha256:4cf82f5686b196504fe119db3fcd9185b191f82ece82c40680e597228ec6070a", "hold", "@horsies/native-linux-x64-musl"],
       ],
     );
