@@ -1035,7 +1035,6 @@ core/src/workflow_engine/durable/input_change.rs	PLACE_NAME_MAXIMUM	usize	120	no
 core/src/workflow_engine/durable/journal_state.rs	FRAME_HEADER_BYTES	usize	4 + 4 + 1	no
 core/src/workflow_engine/durable/observed_definitions.rs	EDGE_KIND_OBSERVED	i16	2	no
 core/src/workflow_engine/durable/recorded_calls.rs	DOMAIN_RECORDED_COMMAND_ID	&[u8]	b"horsies:0.9:recorded_command_id"	no
-core/src/workflow_engine/durable/recorded_calls/send_start.rs	DURABLE_INPUT_DIGEST_DOMAIN	&[u8]	b"horsies:0.9:durable_input:v1"	no
 core/src/workflow_engine/durable/replay.rs	DURABLE_INPUT_DIGEST_DOMAIN	&[u8]	b"horsies:0.9:durable_input:v1"	no
 core/src/workflow_engine/durable/replay.rs	DURABLE_SLEEP_DIGEST_DOMAIN	&[u8]	b"horsies:0.9:durable_sleep:v1"	no
 core/src/workflow_engine/durable/run_stop_watch.rs	FIRST_LOOK_AFTER	Duration	Duration::from_secs(1)	no

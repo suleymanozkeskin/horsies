@@ -273,9 +273,6 @@ pub(super) fn start_digest(item: &WorkflowStartItem) -> Uuid {
     )
 }
 
-/// Domain prefix matching [`crate::workflow_engine::durable::replay::compute_durable_input_digest`].
-const DURABLE_INPUT_DIGEST_DOMAIN: &[u8] = b"horsies:0.9:durable_input:v1";
-
 /// The digest of a recorded call to `name`. A call with no key has its own
 /// mark, and the length of a key stands before its text, so no key and input
 /// read as another key and input. Streams directly into SHA-256 without
@@ -296,7 +293,7 @@ fn keyed_digest(
         None => 1usize.saturating_add(plain_input.len()),
     };
     let mut hasher = Sha256::new();
-    hasher.update(DURABLE_INPUT_DIGEST_DOMAIN);
+    hasher.update(crate::workflow_engine::durable::replay::DURABLE_INPUT_DIGEST_DOMAIN);
     hasher.update(kind.to_db_code().to_be_bytes());
     let id_len = u32::try_from(name.len()).unwrap_or(u32::MAX);
     hasher.update(id_len.to_be_bytes());

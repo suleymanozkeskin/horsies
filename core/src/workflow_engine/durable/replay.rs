@@ -49,7 +49,7 @@ use crate::workflow_engine::quarantine::{
     render_quarantine_detail, NextCall, QuarantineDetail, UnreadableRecord,
 };
 
-const DURABLE_INPUT_DIGEST_DOMAIN: &[u8] = b"horsies:0.9:durable_input:v1";
+pub(super) const DURABLE_INPUT_DIGEST_DOMAIN: &[u8] = b"horsies:0.9:durable_input:v1";
 const DURABLE_SLEEP_DIGEST_DOMAIN: &[u8] = b"horsies:0.9:durable_sleep:v1";
 
 // ---------------------------------------------------------------------------
