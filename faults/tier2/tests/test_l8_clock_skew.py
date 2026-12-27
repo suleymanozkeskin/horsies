@@ -108,6 +108,8 @@ def _spawn_worker(offset_s: int, locator: str, log_name: str) -> tuple[subproces
     env.update(
         {
             'FAULT_PROFILE': 'fast',
+            # The row waits for an INFO line of the worker (CHILDREN_READY_LINE).
+            'FAULT_LOG_LEVEL': 'INFO',
             'FAULT_DB_URL': 'postgresql://horsies:horsies@toxiproxy:15432/horsies_faults?application_name=fault_l8_worker',
             'FAULT_SESSION_DB_URL': 'postgresql://horsies:horsies@toxiproxy:15434/horsies_faults?application_name=fault_l8_worker_session',
             'FAULT_DIRECT_DB_URL': 'postgresql://horsies:horsies@toxiproxy:15433/horsies_faults?application_name=fault_l8_ext',

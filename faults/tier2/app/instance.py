@@ -18,6 +18,7 @@ from typing import Any, Final
 from zoneinfo import ZoneInfo
 
 import horsies
+from horsies.core.logging import configure_logging
 
 from faults.tier1.app import instance as tier1_instance
 from faults.tier1.app.config import build_app_config
@@ -287,6 +288,12 @@ def _attach_attempt_completed_notice(target: horsies.AsyncHorsies) -> horsies.As
 
     target.ops.on_notice(_on_notice)
     return target
+
+
+# A worker prints its INFO lines, such as the one that says its children serve, only with logging configured. A row
+# that waits for such a line sets the level in the environment of the worker that it starts.
+if _LOG_LEVEL := os.environ.get('FAULT_LOG_LEVEL'):
+    configure_logging(_LOG_LEVEL)
 
 
 app = _create()

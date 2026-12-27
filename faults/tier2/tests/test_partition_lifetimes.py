@@ -167,11 +167,15 @@ async def _client_call(shared_dir: Path, *args: str, timeout_s: float = 90.0) ->
 def _worker_row_alive(db_url: str, *, hostname: str, since_utc: datetime) -> bool:
     with psycopg.connect(db_url, autocommit=True, connect_timeout=5) as conn:
         with conn.cursor() as cur:
-            cur.execute(
-                'SELECT COUNT(*)::int FROM horsies.horsies_workers '
-                'WHERE hostname = %s AND booted_at >= %s AND dead_at IS NULL AND stopped_at IS NULL',
-                (hostname, since_utc),
-            )
+            try:
+                cur.execute(
+                    'SELECT COUNT(*)::int FROM horsies.horsies_workers '
+                    'WHERE hostname = %s AND booted_at >= %s AND dead_at IS NULL AND stopped_at IS NULL',
+                    (hostname, since_utc),
+                )
+            except psycopg.errors.UndefinedTable:
+                # The first worker connects before it has installed the schema: no row yet, and the caller reads again.
+                return False
             row = cur.fetchone()
     return bool(row is not None and int(row[0]) >= 1)
 
