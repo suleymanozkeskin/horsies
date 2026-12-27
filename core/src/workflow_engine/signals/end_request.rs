@@ -429,20 +429,9 @@ pub(crate) async fn request_end_locked_in_tx(
     match probe_command_id(tx, log, command, deadline).await? {
         CommandProbe::NotRecorded => {}
         CommandProbe::AlreadyApplied => {
-            let answer = match facts.end_window {
-                EndWindow::EndsAt(window_ends_at) => {
-                    Ok(EndRequestAnswer::AlreadyApplied { window_ends_at })
-                }
-                EndWindow::NotRequested => Err(ContractBreach::fact_missing(
-                    format!(
-                        "workflow run {}, whose end request {} is applied,",
-                        command.target.workflow_run_id, command.command_id
-                    ),
-                    "end window",
-                )
-                .into()),
-            };
-            return Ok(EndRequestOutcome::NothingWritten(answer));
+            return Ok(EndRequestOutcome::NothingWritten(already_applied_answer(
+                command, &facts,
+            )));
         }
         CommandProbe::LostToRetention { deleted_below } => {
             return refuse(EndRequestRefusal::RequestRecordLostToRetention { deleted_below });
@@ -480,6 +469,25 @@ pub(crate) async fn request_end_locked_in_tx(
     Ok(EndRequestOutcome::Recorded {
         window_ends_at: requested.window_ends_at,
     })
+}
+
+fn already_applied_answer(
+    command: &EndRequestCommand,
+    facts: &TargetRunFacts,
+) -> Result<EndRequestAnswer, EndRequestError> {
+    match facts.end_window {
+        EndWindow::EndsAt(window_ends_at) => {
+            Ok(EndRequestAnswer::AlreadyApplied { window_ends_at })
+        }
+        EndWindow::NotRequested => Err(ContractBreach::fact_missing(
+            format!(
+                "workflow run {}, whose end request {} is applied,",
+                command.target.workflow_run_id, command.command_id
+            ),
+            "end window",
+        )
+        .into()),
+    }
 }
 
 /// A target whose run row is locked FOR UPDATE and whose lock X(R) is

@@ -646,7 +646,6 @@ pub(crate) async fn locate_run_with_leaves_in_tx(
 
 /// Finds the retention class of a workflow run inside a transaction: each
 /// workflow class whose leaf for this id exists is probed once. `None`: no row.
-#[cfg(test)]
 pub(crate) async fn locate_run_in_tx(
     tx: &mut Transaction<'_>,
     log: StatementLog,

@@ -1602,26 +1602,6 @@ async fn finalize_pending_root_in(
             target.run.open_steps += 1;
             Ok(DispatchStepResult::Started)
         }
-        (PendingRootKind::Task(task), BatchArrival::Refused) => {
-            hold_for_its_hooks(
-                ctx,
-                target.outcomes,
-                step_seq,
-                RefusedStepInput::Stored(task.input),
-            );
-            let (code, message) = (BuiltInCode::RunLimitFull, "run limit is full (REFUSE)");
-            refuse_root_in(
-                tx,
-                ctx,
-                target.run,
-                target.steps,
-                target.outcomes,
-                step_seq,
-                code,
-                message,
-            )
-            .await
-        }
         (PendingRootKind::Child(child), BatchArrival::Placed(placement)) => {
             let child_run_id = child.child_run_id;
             target
@@ -1634,15 +1614,19 @@ async fn finalize_pending_root_in(
             target.run.open_steps += 1;
             Ok(DispatchStepResult::Started)
         }
-        (PendingRootKind::Child(child), BatchArrival::Refused) => {
+        (kind, BatchArrival::Refused) => {
+            let (input, message) = match kind {
+                PendingRootKind::Task(task) => (task.input, "run limit is full (REFUSE)"),
+                PendingRootKind::Child(child) => {
+                    (child.input, "child workflow run limit is full (REFUSE)")
+                }
+            };
             hold_for_its_hooks(
                 ctx,
                 target.outcomes,
                 step_seq,
-                RefusedStepInput::Stored(child.input),
+                RefusedStepInput::Stored(input),
             );
-            let code = BuiltInCode::RunLimitFull;
-            let message = "child workflow run limit is full (REFUSE)";
             refuse_root_in(
                 tx,
                 ctx,
@@ -1650,7 +1634,7 @@ async fn finalize_pending_root_in(
                 target.steps,
                 target.outcomes,
                 step_seq,
-                code,
+                BuiltInCode::RunLimitFull,
                 message,
             )
             .await
