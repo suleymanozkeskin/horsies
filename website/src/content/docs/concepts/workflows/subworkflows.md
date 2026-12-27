@@ -43,15 +43,14 @@ from horsies import (
     Err,
     Execution,
     GraphBuilder,
-    GraphChildNodeOutcome,
     GraphEnd,
-    NodeOutcome,
     NotCompleted,
     Ok,
     TaskResult,
     WorkflowResult,
     values_of,
 )
+from horsies.sets import GraphChildNodeOutcome, NodeOutcome
 
 
 # --- Task inputs and declared errors

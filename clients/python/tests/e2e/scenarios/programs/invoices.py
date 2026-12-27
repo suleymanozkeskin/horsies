@@ -26,6 +26,8 @@ from datetime import timedelta
 from typing import Any, Final
 
 import horsies
+
+import horsies.sets
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.programs.common import (
     BODY_TIMEOUT,
@@ -92,9 +94,9 @@ class ManyIn:
 class ReviewIn:
     invoice_id: str
     merge_value: int
-    merge_outcome: horsies.NodeOutcome[int, RateBusy]
-    failed: tuple[horsies.NodeOutcome[int, RateBusy], ...]
-    tax_chain: horsies.NodeOutcome[int, RateBusy]
+    merge_outcome: horsies.sets.NodeOutcome[int, RateBusy]
+    failed: tuple[horsies.sets.NodeOutcome[int, RateBusy], ...]
+    tax_chain: horsies.sets.NodeOutcome[int, RateBusy]
 
 
 @dataclass(frozen=True)

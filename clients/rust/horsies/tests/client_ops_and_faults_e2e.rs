@@ -15,7 +15,7 @@ use horsies::{
     KeyedRerunOutcome, LimitKey, NoError, Once, PageRequest, Queue, QueueStateCode, Reason,
     RerunOutcome, Retention, Retry, RunFilter, RunLimit, RunRef, RunStop, RunningSteps, Schedule,
     SchedulePattern, ScheduleSet, ScheduleStateCode, Task, TaskRunRef, TaskSpec, TestRuntime,
-    TestRuntimeReason, TestSettings, WaitAnswer, WhenFull, WorkflowContext,
+    TestSettings, WaitAnswer, WhenFull, WorkflowContext, sets::TestRuntimeReason,
 };
 use horsies_test_support::database::TestDatabase;
 
@@ -551,7 +551,10 @@ async fn a_lost_call_read_back_from_its_text_has_the_definition_of_its_runs() {
             );
             let refused =
                 DoubleTask::parse_lost_send(&lost_start.to_text()).expect_err("a start is no send");
-            assert_eq!(refused.code, horsies::ParseLostInvalid::TextOfAnotherKind);
+            assert_eq!(
+                refused.code,
+                horsies::sets::ParseLostInvalid::TextOfAnotherKind
+            );
             Ok(())
         },
     )
@@ -698,10 +701,16 @@ async fn a_typed_parse_call_reads_a_text_of_its_own_kind_and_refuses_the_other_w
             };
 
             let refused = DoubleTask::parse_lost_send(&keyed).expect_err("the send had a key");
-            assert_eq!(refused.code, horsies::ParseLostInvalid::TextOfAnotherKind);
+            assert_eq!(
+                refused.code,
+                horsies::sets::ParseLostInvalid::TextOfAnotherKind
+            );
             let refused =
                 DoubleTask::parse_lost_keyed_send(&unkeyed).expect_err("the send had no key");
-            assert_eq!(refused.code, horsies::ParseLostInvalid::TextOfAnotherKind);
+            assert_eq!(
+                refused.code,
+                horsies::sets::ParseLostInvalid::TextOfAnotherKind
+            );
             let read = DoubleTask::parse_lost_keyed_send(&keyed).expect("a keyed send reads back");
             assert_eq!(read.reason.retry(), horsies::RetryCondition::SameCallAgain);
             assert_eq!(read.to_text(), keyed);
@@ -763,7 +772,7 @@ async fn the_repeat_of_a_keyed_send_names_the_run_that_has_its_key_or_the_confli
                 other => panic!("early conflict repeat must stay unknown: {other:?}"),
             };
             match &early.reason {
-                horsies::MaybeKeyedReason::LostReply(lost_reply) => assert!(
+                horsies::sets::MaybeKeyedReason::LostReply(lost_reply) => assert!(
                     matches!(
                         lost_reply.why(),
                         horsies::WhyUnknown::RepeatRefusedFirstMayArrive {
@@ -816,7 +825,10 @@ async fn the_repeat_of_a_keyed_start_names_the_run_that_has_its_key() {
             };
             let text = lost.to_text();
             let refused = SimpleWf::parse_lost_start(&text).expect_err("the start had a key");
-            assert_eq!(refused.code, horsies::ParseLostInvalid::TextOfAnotherKind);
+            assert_eq!(
+                refused.code,
+                horsies::sets::ParseLostInvalid::TextOfAnotherKind
+            );
             let parsed = SimpleWf::parse_lost_keyed_start(&text).expect("reads back");
             for maybe in [lost, parsed] {
                 match rt.app().repeat(maybe).await {
@@ -861,15 +873,15 @@ async fn refuse_sends_and_starts_and_use_after_close_guards_work() {
                 .expect("create refused_client");
             assert!(matches!(
                 refused_client.send(DoubleTask::call(1)).await,
-                horsies::SendOutcome::NotSent(horsies::SendReason::DeployError(ref d)) if matches!(d.code, horsies::SendDeploy::SendsAndStartsTurnedOff)
+                horsies::SendOutcome::NotSent(horsies::sets::SendReason::DeployError(ref d)) if matches!(d.code, horsies::sets::SendDeploy::SendsAndStartsTurnedOff)
             ));
             assert!(matches!(
                 refused_client.send_keyed(DoubleTask::call(1), Once::keep("k1", Duration::from_secs(60))).await,
-                horsies::KeyedSendOutcome::NotSent(horsies::KeyedSendReason::DeployError(ref d)) if matches!(d.code, horsies::KeyedSendDeploy::SendsAndStartsTurnedOff)
+                horsies::KeyedSendOutcome::NotSent(horsies::sets::KeyedSendReason::DeployError(ref d)) if matches!(d.code, horsies::sets::KeyedSendDeploy::SendsAndStartsTurnedOff)
             ));
             assert!(matches!(
                 refused_client.start(SimpleWf::call(1)).await,
-                horsies::StartOutcome::NotStarted(horsies::StartReason::DeployError(ref d)) if matches!(d.code, horsies::StartDeploy::SendsAndStartsTurnedOff)
+                horsies::StartOutcome::NotStarted(horsies::sets::StartReason::DeployError(ref d)) if matches!(d.code, horsies::sets::StartDeploy::SendsAndStartsTurnedOff)
             ));
             // `close` takes the client by value, so only a client made from it can be used after the close.
             let client_for_close = refused_client.with_give_up_after(Duration::from_secs(1));

@@ -10,6 +10,8 @@ from typing import Never, assert_type
 import pytest
 
 import horsies
+
+import horsies.sets
 from tests.flow_support import Num, ok_task, open_runtime, run_idle, start_graph
 from tests.task_support import WEEK, shared_task
 
@@ -72,10 +74,10 @@ async def test_a_signal_wait_node_gives_its_payload_or_its_time_out_to_a_read_wi
 
 @dataclass(frozen=True)
 class Gates:
-    payment: horsies.NodeOutcome[Payment, Never]
-    refund: horsies.NodeOutcome[Refund, Never]
-    pause: horsies.NodeOutcome[None, Never]
-    gate: horsies.NodeOutcome[None, Never]
+    payment: horsies.sets.NodeOutcome[Payment, Never]
+    refund: horsies.sets.NodeOutcome[Refund, Never]
+    pause: horsies.sets.NodeOutcome[None, Never]
+    gate: horsies.sets.NodeOutcome[None, Never]
 
 
 _SEEN: list[Gates] = []

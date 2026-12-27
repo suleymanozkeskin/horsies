@@ -18,6 +18,8 @@ import pytest
 from opentelemetry.sdk.trace import TracerProvider
 
 import horsies
+
+import horsies.sets
 from horsies import sets
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
@@ -1496,7 +1498,7 @@ CALL_NAMES: Final = (
 )
 
 
-def subject_call_of(outcome: horsies.AnyOutcome) -> horsies.CallName:
+def subject_call_of(outcome: horsies.sets.AnyOutcome) -> horsies.CallName:
     """The `subject.call` of the reason of a failed outcome or of an `Err`."""
     if isinstance(outcome, horsies.Err):
         reason = outcome.error
@@ -1530,7 +1532,7 @@ async def test_surface_02_call_name_enum_and_live_subject_calls(scenario: Scenar
     async with open_app(prog.definitions, url) as app:
         await live_worker_id(app, worker.pid)
 
-        def called(outcome: horsies.AnyOutcome, expected: horsies.CallName) -> None:
+        def called(outcome: horsies.sets.AnyOutcome, expected: horsies.CallName) -> None:
             assert subject_call_of(outcome) is expected, f'subject call of {expected.value}: {outcome}'
 
         # Send and start verbs refuse an invalid priority or an empty batch.

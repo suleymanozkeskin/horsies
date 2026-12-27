@@ -3,7 +3,8 @@
 from datetime import timedelta
 from zoneinfo import ZoneInfo
 
-from horsies import AsyncHorsies, Schedule, ScheduleCreateOutcome, SchedulePattern
+from horsies import AsyncHorsies, Schedule, SchedulePattern
+from horsies.sets import ScheduleCreateOutcome
 
 from billing.shared import DunningSweepInput, ReconcileInput
 from billing.tasks.payments import sweep_overdue_invoices

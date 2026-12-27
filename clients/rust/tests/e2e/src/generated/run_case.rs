@@ -1,6 +1,6 @@
 //! Runs one case on the Rust test runtime in a database of its own and gives its observation (or not observed).
 
-use horsies::{TestRuntime, TestRuntimeReason, TestSettings};
+use horsies::{TestRuntime, TestSettings, sets::TestRuntimeReason};
 use horsies_program_test_support::database::ScratchDatabase;
 use serde_json::{Value, json};
 

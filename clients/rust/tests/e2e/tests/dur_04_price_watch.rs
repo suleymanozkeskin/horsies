@@ -5,9 +5,10 @@ use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
 
 use horsies::{
-    AttemptEnd, AttemptFacts, BuiltInCode, CommandOutcome, EndedBy, NodeEndFailure, NodeEndReason,
-    Origin, PublishedReadAnswer, PublishedWaitAnswer, QuarantineReason, RunEndKind, RunningSteps,
-    StartOutcome, StepError, StepFacts, StepKind, WorkflowRunEvent, WorkflowRunState,
+    AttemptEnd, AttemptFacts, BuiltInCode, CommandOutcome, EndedBy, Origin, PublishedReadAnswer,
+    PublishedWaitAnswer, QuarantineReason, RunEndKind, RunningSteps, StartOutcome, StepError,
+    StepFacts, StepKind, WorkflowRunEvent, WorkflowRunState,
+    sets::{NodeEndFailure, NodeEndReason},
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
 use horsies_e2e::helpers::{wait_for_end, wait_for_open_step};
@@ -463,7 +464,7 @@ async fn scenario_oversize(mode: Mode) -> String {
     let gone = wait_for_end(&app, &big_run, STEP_BOUND).await;
     match gone {
         Err(horsies::WaitError::NotCompleted(not_completed)) => match not_completed.reason {
-            horsies::DurableRunEndReason::Cancelled(_) => {}
+            horsies::sets::DurableRunEndReason::Cancelled(_) => {}
             other => panic!("the oversize run reason: {other:?}"),
         },
         other => panic!("the oversize run did not end cancelled: {other:?}"),

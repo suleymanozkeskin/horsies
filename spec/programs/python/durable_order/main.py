@@ -9,12 +9,10 @@ from horsies import (
     Cancelled,
     Completed,
     DeadlinePassed,
-    DedupSignalOutcome,
     DurableRunRef,
     Err,
     FailedOutcomeReturned,
     KeyConflict,
-    KeyedStartOutcome,
     MaybeKeyedSignaled,
     MaybeKeyedStarted,
     NotCompleted,
@@ -33,6 +31,7 @@ from horsies import (
     StillOpen,
     BuiltInFailure,
 )
+from horsies.sets import DedupSignalOutcome, KeyedStartOutcome
 
 from .app import build_caller_app
 from .domain import OrderInput, PaymentAck, ShipmentRecord

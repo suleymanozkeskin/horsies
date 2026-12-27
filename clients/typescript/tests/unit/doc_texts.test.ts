@@ -15,9 +15,9 @@ const SPEC_ENTRY = path.resolve(TS_ROOT, "../../spec/typescript/horsies.d.ts");
 const CLIENT_ENTRY = path.join(TS_ROOT, "horsies/src/index.ts");
 const VALUES = path.join(TS_ROOT, "horsies/src/api/values.ts");
 
-// Engine tuning: the check compared 1,254 texts when this value was set. The margin lets a few public names go
+// Engine tuning: the check compared 1,163 texts when this value was set. The margin lets a few public names go
 // without a change here; a check that compares nothing, or only a part of the client, fails.
-const MINIMUM_COMPARED_TEXTS = 1_220;
+const MINIMUM_COMPARED_TEXTS = 1_130;
 
 // Each test builds a type checker of both sides: measured 6 to 7 s at a load average of 32, over the default limit of
 // 5 s of `bun test`. Engine tuning: a higher limit only waits longer for a hung run; it changes no result.

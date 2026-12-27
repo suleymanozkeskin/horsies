@@ -582,7 +582,7 @@ async fn signal_word<W: horsies::WorkflowRef>(
 
 /// The word of the model for a signal that was written, or was not, and the name of its outcome.
 fn signal_answer(
-    answer: Result<SignalDelivery, horsies::SignalReason>,
+    answer: Result<SignalDelivery, horsies::sets::SignalReason>,
 ) -> Result<(String, String), DriveFailure> {
     match answer {
         Ok(delivery) => Ok((delivery_word(delivery).to_owned(), "Signaled".to_owned())),

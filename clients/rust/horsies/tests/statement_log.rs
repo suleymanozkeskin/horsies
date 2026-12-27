@@ -4,7 +4,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use horsies::{
-    Client, Config, Database, Definitions, TestRuntime, TestRuntimeReason, TestSettings,
+    Client, Config, Database, Definitions, TestRuntime, TestSettings, sets::TestRuntimeReason,
 };
 
 #[path = "support/psql.rs"]

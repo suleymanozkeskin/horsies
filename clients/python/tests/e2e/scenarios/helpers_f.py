@@ -10,6 +10,8 @@ from datetime import datetime, timedelta
 from typing import Any, Final, cast, overload
 
 import horsies
+
+import horsies.sets
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.harness import wait_until, when_range_open
@@ -56,10 +58,10 @@ async def start_workflow(
 ) -> horsies.AnyWorkflowRunRef:
     """Start a workflow run (the transient ID_RANGE_NOT_OPEN of a fresh database is retried); gives its ref."""
 
-    async def start_once() -> horsies.StartOutcome[horsies.AnyWorkflowRunRef]:
+    async def start_once() -> horsies.sets.StartOutcome[horsies.AnyWorkflowRunRef]:
         # SAFETY: the overloads of start_workflow tie the workflow kind and its input to the returned ref; app.start starts whichever kind the caller gives
         return cast(
-            'horsies.StartOutcome[horsies.AnyWorkflowRunRef]',
+            'horsies.sets.StartOutcome[horsies.AnyWorkflowRunRef]',
             await app.start(  # pyright: ignore[reportCallIssue]  # SAFETY: the overloads of start_workflow tie the workflow kind and its input to the returned ref; app.start starts whichever kind the caller gives
                 workflow, value, deadline=deadline, delay=delay, priority=priority, retention=retention
             ),
@@ -83,7 +85,7 @@ async def wait_state(app: horsies.AsyncHorsies, run: horsies.AnyRunRef, wanted: 
 
 async def wait_end(
     app: horsies.AsyncHorsies, run: horsies.AnyRunRef, *, bound: timedelta = STEP_BOUND
-) -> horsies.TaskWaitOutcome[object, object] | horsies.DurableWaitOutcome[object, object] | horsies.GraphWaitOutcome[object]:
+) -> horsies.sets.TaskWaitOutcome[object, object] | horsies.sets.DurableWaitOutcome[object, object] | horsies.sets.GraphWaitOutcome[object]:
     """The outcome of a run that must end within `bound`; a run that stays open fails with its description."""
     outcome = await app.wait(run, max_wait=bound)
     if isinstance(outcome, horsies.StillOpen):

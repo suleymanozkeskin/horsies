@@ -1,15 +1,7 @@
 // Caller entry point for graph_fanout: start process_batch, wait up to 60 s, print summary or failure.
 
-import {
-  Definitions,
-  Duration,
-  Horsies,
-  type Database,
-  type EndJoinNotMet,
-  type Reason,
-  type Worker,
-  type WorkflowRunEndReason,
-} from "horsies";
+import { Definitions, Duration, Horsies, type Database, type EndJoinNotMet, type Reason, type Worker } from "horsies";
+import type { WorkflowRunEndReason } from "horsies/sets";
 
 import { exitProcess, printLine, readSetting } from "./clients";
 import type { BatchInput } from "./domain";

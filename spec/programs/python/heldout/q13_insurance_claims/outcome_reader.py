@@ -15,7 +15,6 @@ from horsies import (
     NotRead,
     Ok,
     Quarantine,
-    RunEndReason,
     RunEnded,
     StillOpen,
     SubjectNotEnded,
@@ -28,6 +27,7 @@ from horsies import (
     WorkflowRunQuarantinedWhilePaused,
     WorkflowRunState,
 )
+from horsies.sets import RunEndReason
 
 from .claim_graph import (
     ApprovalLedgerDownError,

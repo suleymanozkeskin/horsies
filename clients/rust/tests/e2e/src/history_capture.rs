@@ -13,8 +13,9 @@ use std::time::Duration;
 
 use horsies::{
     AttemptEnd, AttemptFacts, Client, Config, Database, Definitions, EncodedWorkflowRunRef,
-    HistoryRow, ReadReason, RunEndKind, StepFacts, TaskRunEndReason, TaskRunFacts, TaskRunState,
-    WaitAnswer, WaitError, WorkflowRunEvent, WorkflowRunFacts, WorkflowRunState,
+    HistoryRow, RunEndKind, StepFacts, TaskRunFacts, TaskRunState, WaitAnswer, WaitError,
+    WorkflowRunEvent, WorkflowRunFacts, WorkflowRunState,
+    sets::{ReadReason, TaskRunEndReason},
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -182,7 +183,11 @@ fn event_json(event: &WorkflowRunEvent) -> Value {
             "hook": hook,
             "code": code_of(code),
         }),
-        WorkflowRunEvent::ChildStepKeptRunning { run_id: run, step, child } => json!({
+        WorkflowRunEvent::ChildStepKeptRunning {
+            run_id: run,
+            step,
+            child,
+        } => json!({
             "event": "ChildStepKeptRunning",
             "run": run_id_text(run),
             "step": step,
@@ -341,7 +346,7 @@ impl EndReason for TaskRunEndReason {
     }
 }
 
-impl EndReason for horsies::DurableRunEndReason {
+impl EndReason for horsies::sets::DurableRunEndReason {
     fn end_word(&self) -> &'static str {
         match self {
             Self::Cancelled(_) => "CANCELLED",
@@ -351,7 +356,7 @@ impl EndReason for horsies::DurableRunEndReason {
     }
 }
 
-impl EndReason for horsies::GraphRunEndReason {
+impl EndReason for horsies::sets::GraphRunEndReason {
     fn end_word(&self) -> &'static str {
         match self {
             Self::Cancelled(_) => "CANCELLED",

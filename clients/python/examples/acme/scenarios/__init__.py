@@ -36,10 +36,10 @@ from horsies import (
     NotStarted,
     Ok,
     Sent,
-    StartOutcome,
     Started,
     Task,
 )
+from horsies.sets import StartOutcome
 
 from .. import simulate, store, tuning
 from ..app import app

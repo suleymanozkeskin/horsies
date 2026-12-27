@@ -227,6 +227,12 @@ pub async fn run_first_program(database_url: &str) -> Result<(), Box<dyn std::er
 Reasons are `InvalidCall` (change the call), `DeployError` (change the deployment), `TransientError` (try later) and the named reasons of one call (`RunLimitFull`, `RunAlreadyEnded`, ...).
 A reason set is one closed enum for each call. A `match` on it has no wildcard, so a new variant fails the build.
 
+The types of one call have names by one rule: `[place][Keyed][Batch][target]Verb`, and then `Outcome`, `Reason` or `Answer`. `SendReason` holds the reasons of `app.send`, `KeyedBatchSendReason` those of `app.send_batch_keyed`. The place says where the call is made: `Tx` (in your transaction), `Outbox`, `Held`, `NoWait`, `Recorded` (in a durable body) or `Repeat`; no place is the app. So `TxKeyedSendReason` holds the reasons of `tx.after_commit().send_keyed`. The codes of one reason have the same name with `Transient`, `Deploy` or `Invalid` (`SendDeploy`). These exact sets are in `horsies::sets` and not in the root. The outcome and answer enums (`SendOutcome`, `WaitAnswer`) stay in the root, because you match their variants.
+
+A write that can lose its reply returns a flat outcome enum (`Sent`, `NotSent` or `MaybeSent`), never a `Result`, so `?` cannot treat an unknown outcome as a failure. A call with a certain answer that can fail (a step, a read, `app.wait`, a call in your transaction, `create`, `check`) returns a `Result`. `ctx.wait` returns an enum of its own. A task body returns `Result<T, AttemptStop<E>>`, and a durable body returns `Result<T, RunStop<E>>`. A declared error of the body goes through `E` (the variant `Failed`). In a durable body, `NotCompleted`, `NewSegment` and the error of a step that declares no error convert into `RunStop`, with `?` or `.into()`. The error of a step that declares one has no conversion: match it, and decide what it means for the run.
+
+Make a call from the definition type (`app.send(Greet::call(input))`), and list the same type in `Definitions` (`.task::<Greet>()`): it is the definition and the body in one. The sender and the worker use the same `Definitions`. The stored values are `serde` types: their `Serialize` and `Deserialize` are the schema.
+
 ## Rust facts
 
 - Crate `horsies`, minimum Rust 1.95. The attribute macros are in the crate `horsies-derive`, which `horsies` re-exports. Cargo features: `tokio-postgres` and `sqlx` give the `CallerConnection` adapters of caller transactions. No feature is on by default.

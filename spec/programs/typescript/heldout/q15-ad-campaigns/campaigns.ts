@@ -20,18 +20,16 @@ import {
 } from "horsies";
 import type {
   CallerConnection,
-  KeyedBatchStartOutcome,
   KeyedStartItem,
   PageCursor,
   Reason,
-  StepEndReason,
   TaskResult,
   TaskRunState,
-  WorkflowRunEndReason,
   WorkflowResult,
   WorkflowRunState,
   RunRefOf,
 } from "horsies";
+import type { KeyedBatchStartOutcome, StepEndReason, WorkflowRunEndReason } from "horsies/sets";
 import type { AdAnalyticsClient } from "./clients.js";
 
 /** The state of a run as text: its state code (the kind of a paused or ended run), and the end of an ended run. */

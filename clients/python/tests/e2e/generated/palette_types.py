@@ -12,6 +12,8 @@ from dataclasses import dataclass
 from typing import Final, Literal
 
 import horsies
+
+import horsies.sets
 from tests.e2e.generated.palette_spec import SIGNAL_BUFFER_LIMITS
 
 TIME_UNIT_HOURS: Final[int] = 1  # design 3.2: TIME_UNIT is one hour
@@ -123,7 +125,7 @@ class RunSummary:
 NodeValue = WorkOut | RunSummary | GenNote | GenTight
 """Every value that a graph node can hold: a task value, a durable child, a signal, or a graph child's output."""
 
-AnyNodeOutcome = horsies.NodeOutcome[NodeValue | None, GenError] | horsies.NotCompleted[horsies.EndJoinNotMet]
+AnyNodeOutcome = horsies.sets.NodeOutcome[NodeValue | None, GenError] | horsies.NotCompleted[horsies.EndJoinNotMet]
 
 
 @dataclass(frozen=True)

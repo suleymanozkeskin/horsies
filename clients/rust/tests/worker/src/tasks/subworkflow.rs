@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use horsies::{
     AllOf, Attempt, AttemptStop, DurableFunction, DurableFunctionSpec, Execution, Graph,
-    GraphBuilder, GraphEnd, GraphNodeEndReason, GraphSpec, NoError, NodeOutcome, NodeOutcomeValue,
-    Retention, RunDeadline, RunStop, Task, TaskSpec, WorkflowContext,
+    GraphBuilder, GraphEnd, GraphSpec, NoError, NodeOutcome, NodeOutcomeValue, Retention,
+    RunDeadline, RunStop, Task, TaskSpec, WorkflowContext, sets::GraphNodeEndReason,
 };
 use serde::{Deserialize, Serialize};
 

@@ -10,7 +10,7 @@ use horsies::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{REVIEW_STAGE, ReviewStage};
+use super::{ReviewStage, REVIEW_STAGE};
 use crate::domain::{AcmeCode, PaymentRefund};
 use crate::tasks::payments::{
     ReconcilePayments, ReconcilePaymentsInput, RefundPayment, RefundPaymentInput,

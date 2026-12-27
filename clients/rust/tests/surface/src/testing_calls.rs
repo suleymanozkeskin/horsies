@@ -3,8 +3,11 @@
 use std::time::Duration;
 
 use horsies::{
-    Attempt, AttemptStop, CallName, ClockAdvanceReason, ClockNowReason, CrashPoint, NextItem,
-    RunUntilIdleReason, TestRuntime, TestRuntimeReason, TestServiceReason, TestSettings, blocking,
+    Attempt, AttemptStop, CallName, CrashPoint, NextItem, TestRuntime, TestSettings, blocking,
+    sets::{
+        ClockAdvanceReason, ClockNowReason, RunUntilIdleReason, TestRuntimeReason,
+        TestServiceReason,
+    },
 };
 
 use crate::definition_calls::registry;

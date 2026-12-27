@@ -22,7 +22,6 @@ from horsies import (
     CallerTransactionFailed,
     ChangeOf,
     ChangeToken,
-    ChangeWaitOutcome,
     Completed,
     CreatedByNoRun,
     EveryAttempt,
@@ -32,7 +31,6 @@ from horsies import (
     DeployError,
     DurableRunRef,
     EndHook,
-    EndHooksReadOutcome,
     EndJoinNotMet,
     EndRequest,
     Err,
@@ -105,6 +103,7 @@ from horsies import (
     WorkflowRunQuarantinedEvent,
     ignore,
 )
+from horsies.sets import ChangeWaitOutcome, EndHooksReadOutcome
 
 from fixtures import KEY, PROGRESS, QUEUE, UTC, Ack, Approval, Declined, In, MailRejected, Out, PayError, Ping, Unavailable, batch, notify, notify_with_error, order, pay
 

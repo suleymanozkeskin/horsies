@@ -25,7 +25,7 @@ waits for the run to end, up to a maximum wait, and gives the end of the run:
 ```rust
 use std::time::Duration;
 
-use horsies::{Client, Reason, TaskRunEndReason, TaskRunRef, WaitAnswer, WaitError};
+use horsies::{Client, Reason, TaskRunRef, WaitAnswer, WaitError, sets::TaskRunEndReason};
 
 pub async fn wait_for_receipt(
     app: &Client,

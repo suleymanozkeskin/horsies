@@ -12,12 +12,11 @@ import {
   type Definitions as DefinitionsType,
   type DurableFunctionDefinition,
   type NotCompleted,
-  type StepEndReason,
-  type StepOutcome,
   type TaskDefinition,
   type TaskImplementation,
   type WorkflowImplementation,
 } from "../../../../horsies/src/index.ts";
+import type { StepEndReason, StepOutcome } from "../../../../horsies/src/sets.ts";
 
 import * as ledger from "../ledger.ts";
 import {

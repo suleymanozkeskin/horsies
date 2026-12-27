@@ -2,7 +2,7 @@ use std::convert::Infallible;
 
 use horsies::{
     Client, DurableFunction, DurableRunRef, KeyedRun, KeyedSignalOutcome, Reason, RunForKeyAnswer,
-    SignalDelivery, SignalReason,
+    SignalDelivery, sets::SignalReason,
 };
 
 use super::domain::{

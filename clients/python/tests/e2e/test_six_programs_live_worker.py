@@ -19,6 +19,9 @@ import pytest
 
 
 import horsies
+
+
+import horsies.sets
 from tests.e2e.worker_apps import (
     PROGRESS,
     REPAIR_DEFS,
@@ -118,7 +121,7 @@ def _producer(defs: horsies.Definitions, db_url: str) -> horsies.AsyncHorsies:
 
 
 def _id_range_not_open[R](
-    res: horsies.SendOutcome[R] | horsies.KeyedSendOutcome[R] | horsies.StartOutcome[R] | horsies.KeyedStartOutcome[R],
+    res: horsies.sets.SendOutcome[R] | horsies.sets.KeyedSendOutcome[R] | horsies.sets.StartOutcome[R] | horsies.sets.KeyedStartOutcome[R],
 ) -> bool:
     """True when `res` is a refused write whose reason is the transient `ID_RANGE_NOT_OPEN`."""
     if not isinstance(res, (horsies.NotSent, horsies.NotStarted)):
@@ -129,7 +132,7 @@ def _id_range_not_open[R](
 
 async def _send_ready[In, T, E](
     app: horsies.AsyncHorsies, task: horsies.Task[In, T, E], inp: In, **kwargs: Any
-) -> horsies.SendOutcome[horsies.TaskRunRef[In, T, E]]:
+) -> horsies.sets.SendOutcome[horsies.TaskRunRef[In, T, E]]:
     """Retry transient `ID_RANGE_NOT_OPEN` briefly while a fresh worker opens today's partition range."""
     deadline = time.monotonic() + 10.0
     while True:
@@ -142,7 +145,7 @@ async def _send_ready[In, T, E](
 
 async def _send_ready_keyed[In, T, E](
     app: horsies.AsyncHorsies, task: horsies.Task[In, T, E], inp: In, *, key: horsies.Once
-) -> horsies.KeyedSendOutcome[horsies.TaskRunRef[In, T, E]]:
+) -> horsies.sets.KeyedSendOutcome[horsies.TaskRunRef[In, T, E]]:
     """Like `_send_ready`, for a keyed send."""
     deadline = time.monotonic() + 10.0
     while True:
@@ -156,13 +159,13 @@ async def _send_ready_keyed[In, T, E](
 @overload
 async def _start_ready_keyed[In, T, E](
     app: horsies.AsyncHorsies, wf: horsies.DurableFunction[In, T, E], inp: In, *, key: horsies.Once
-) -> horsies.KeyedStartOutcome[horsies.DurableRunRef[In, T, E]]: ...
+) -> horsies.sets.KeyedStartOutcome[horsies.DurableRunRef[In, T, E]]: ...
 
 
 @overload
 async def _start_ready_keyed[In, T](
     app: horsies.AsyncHorsies, wf: horsies.Graph[In, T], inp: In, *, key: horsies.Once
-) -> horsies.KeyedStartOutcome[horsies.GraphRunRef[In, T]]: ...
+) -> horsies.sets.KeyedStartOutcome[horsies.GraphRunRef[In, T]]: ...
 
 
 async def _start_ready_keyed[In](
@@ -171,7 +174,7 @@ async def _start_ready_keyed[In](
     inp: In,
     *,
     key: horsies.Once,
-) -> horsies.KeyedStartOutcome[horsies.AnyWorkflowRunRef]:
+) -> horsies.sets.KeyedStartOutcome[horsies.AnyWorkflowRunRef]:
     """Like `_start_ready`, for a keyed start."""
     deadline = time.monotonic() + 10.0
     while True:
@@ -185,13 +188,13 @@ async def _start_ready_keyed[In](
 @overload
 async def _start_ready[In, T, E](
     app: horsies.AsyncHorsies, wf: horsies.DurableFunction[In, T, E], inp: In, **kwargs: Any
-) -> horsies.StartOutcome[horsies.DurableRunRef[In, T, E]]: ...
+) -> horsies.sets.StartOutcome[horsies.DurableRunRef[In, T, E]]: ...
 
 
 @overload
 async def _start_ready[In, T](
     app: horsies.AsyncHorsies, wf: horsies.Graph[In, T], inp: In, **kwargs: Any
-) -> horsies.StartOutcome[horsies.GraphRunRef[In, T]]: ...
+) -> horsies.sets.StartOutcome[horsies.GraphRunRef[In, T]]: ...
 
 
 async def _start_ready[In](
@@ -199,7 +202,7 @@ async def _start_ready[In](
     wf: horsies.DurableFunction[In, Any, Any] | horsies.Graph[In, Any],
     inp: In,
     **kwargs: Any,
-) -> horsies.StartOutcome[horsies.AnyWorkflowRunRef]:
+) -> horsies.sets.StartOutcome[horsies.AnyWorkflowRunRef]:
     """Retry transient `ID_RANGE_NOT_OPEN` briefly while a fresh worker opens today's partition range."""
     deadline = time.monotonic() + 10.0
     while True:

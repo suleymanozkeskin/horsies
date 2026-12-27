@@ -13,6 +13,8 @@ from typing import Any, Final, LiteralString, cast
 import pytest
 
 import horsies
+
+import horsies.sets
 import horsies._core as _core
 from horsies._catalog import wire_context as wc
 from horsies.core.durable import DurableContextEngine, checked_named_members
@@ -63,7 +65,7 @@ def _engine() -> DurableContextEngine:
     ids=['recorded', 'the_same_command_again', 'an_earlier_request'],
 )
 def test_an_end_request_that_finds_its_own_row_again_is_the_recorded_request(
-    answer: wc.CtxRequestEndAnsAnsweredAnswer, expected: horsies.RecordedRequestEndOutcome
+    answer: wc.CtxRequestEndAnsAnsweredAnswer, expected: horsies.sets.RecordedRequestEndOutcome
 ) -> None:
     assert _engine().decode_request_end_answer(wc.CtxRequestEndAnsAnswered(answer=answer)) == expected
 

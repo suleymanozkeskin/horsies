@@ -12,10 +12,12 @@ use horsies::blocking;
 use horsies::{
     AllOf, Attempt, AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec,
     BlockingTask, BlockingTaskSpec, BoundedWaitAnswer, DefinitionRef, Definitions, DurableFunction,
-    DurableFunctionSpec, DurableRunRef, Execution, Graph, GraphBuilder, GraphCall,
-    GraphChildEndReason, GraphEnd, GraphRunRef, GraphSpec, HorsiesError, MatchKeyRequired, NoError,
-    NodeEndReason, NodeOutcome, NodeOutcomeValue, NodeValue, Reason, Retry, RunStop, Signal,
-    StepError, Task, TaskRunRef, TaskSpec, Worker, WorkflowContext, outcomes_of, values_of,
+    DurableFunctionSpec, DurableRunRef, Execution, Graph, GraphBuilder, GraphCall, GraphEnd,
+    GraphRunRef, GraphSpec, HorsiesError, MatchKeyRequired, NoError, NodeOutcome, NodeOutcomeValue,
+    NodeValue, Reason, Retry, RunStop, Signal, StepError, Task, TaskRunRef, TaskSpec, Worker,
+    WorkflowContext, outcomes_of,
+    sets::{GraphChildEndReason, NodeEndReason},
+    values_of,
 };
 use serde::{Deserialize, Serialize};
 

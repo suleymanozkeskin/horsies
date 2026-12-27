@@ -10,8 +10,8 @@ use horsies::{
     AnyHeldCall, AppDatabase, Client, Config, Database, Definitions, DurableFunction,
     DurableFunctionSpec, DurableRunRef, EncodedWorkflowRunRef, Execution, HeldAnswer, NoError,
     OutboxInstallOutcome, RefFact, RelayWake, RerunOutcome, Retention, RunStop, RunningSteps,
-    SharedAsyncProcesses, SharedProcessSpec, StartOutcome, TestRuntime, TestRuntimeReason,
-    TestSettings, Worker, WorkflowContext, WorkflowPolicy,
+    SharedAsyncProcesses, SharedProcessSpec, StartOutcome, TestRuntime, TestSettings, Worker,
+    WorkflowContext, WorkflowPolicy, sets::TestRuntimeReason,
 };
 
 const DAY: Duration = Duration::from_secs(86_400);

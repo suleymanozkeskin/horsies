@@ -11,7 +11,7 @@ use std::time::Duration;
 use horsies::{
     Attempt, AttemptStop, CallerStatementError, Config, Database, Definitions, Execution,
     HeldAnswer, KeyedSendOutcome, NoError, Once, Retry, SendHeld, SentOnCommit, Task, TaskRunRef,
-    TaskSpec, TestRuntime, TestRuntimeReason, TestSettings, WaitAnswer, blocking,
+    TaskSpec, TestRuntime, TestSettings, WaitAnswer, blocking, sets::TestRuntimeReason,
 };
 use horsies_test_support::database::TestDatabase;
 use tokio_postgres::SimpleQueryMessage;

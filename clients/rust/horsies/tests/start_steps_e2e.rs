@@ -10,7 +10,7 @@ use chrono::{TimeZone, Utc};
 use horsies::{
     AttemptStop, Definitions, DurableFunction, DurableFunctionCall, DurableFunctionSpec, Execution,
     HorsiesError, NoError, RunDeadline, RunStop, StartBy, StepCall, StepError, Task, TaskSpec,
-    TestRuntime, TestRuntimeReason, TestSettings, Value, WorkflowContext, WorkflowRunState,
+    TestRuntime, TestSettings, Value, WorkflowContext, WorkflowRunState, sets::TestRuntimeReason,
 };
 use horsies_test_support::database::TestDatabase;
 use serde::{Deserialize, Serialize};

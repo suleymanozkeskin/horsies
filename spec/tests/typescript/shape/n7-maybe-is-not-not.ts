@@ -8,7 +8,8 @@
 //   reason of NOT_SENT.
 // - TS2379 "Argument of type 'MaybeStarted<...>' is not assignable to parameter of type 'NotStarted<...>'".
 
-import type { NotSent, NotStarted, SendReason } from "horsies";
+import type { NotSent, NotStarted } from "horsies";
+import type { SendReason } from "horsies/sets";
 
 import { app, processOrder, reserveStock, type Order, type Reply } from "./fixture";
 

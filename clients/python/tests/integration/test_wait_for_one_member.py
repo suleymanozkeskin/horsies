@@ -9,6 +9,8 @@ from typing import Never
 import pytest
 
 import horsies
+
+import horsies.sets
 from tests.flow_support import FLOW_TASKS, FlowError, Num, ok_task, open_runtime, run_idle
 from tests.task_support import WEEK
 
@@ -46,7 +48,7 @@ async def one_of_each(ctx: horsies.AsyncWorkflowContext, value: Num) -> horsies.
     return horsies.Ok(answers)
 
 
-def _text_of(outcome: horsies.StepOutcome[int, FlowError] | horsies.Completed[int]) -> str:
+def _text_of(outcome: horsies.sets.StepOutcome[int, FlowError] | horsies.Completed[int]) -> str:
     match outcome:
         case horsies.Completed(value=value):
             return f'completed:{value}'

@@ -4,7 +4,7 @@
 //! The strict JSON writer counts no nesting level for it and enforces every
 //! number rule of a stored value.
 
-use horsies_core::values::{JsonText, MAX_VALUE_JSON_DEPTH, TextRule};
+use horsies_core::values::{JsonText, TextRule, MAX_VALUE_JSON_DEPTH};
 use serde::Deserialize;
 use serde_json::Value;
 

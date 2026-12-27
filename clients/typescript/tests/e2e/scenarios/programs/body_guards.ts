@@ -21,10 +21,10 @@ import {
   type Attempt,
   type Definitions as DefinitionsType,
   type DurableFunctionDefinition,
-  type StepOutcome,
   type TaskDefinition,
   type WorkflowContext,
 } from "../../../../horsies/src/index.ts";
+import type { StepOutcome } from "../../../../horsies/src/sets.ts";
 
 import * as ledger from "../ledger.ts";
 import {

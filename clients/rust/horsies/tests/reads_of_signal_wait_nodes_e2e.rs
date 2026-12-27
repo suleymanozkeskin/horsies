@@ -11,8 +11,8 @@ use std::time::Duration;
 use horsies::{
     AllOf, Attempt, AttemptStop, Definitions, Execution, Graph, GraphBuilder, GraphEnd, GraphSpec,
     NoError, NodeOutcome, NodeOutcomeValue, Reason, ReasonCode, Retry, RunDeadline, Signal,
-    SignalOutcome, SignalWaitEndReason, StartOutcome, StepError, Task, TaskSpec, TestRuntime,
-    TestRuntimeReason, TestSettings, WaitAnswer,
+    SignalOutcome, StartOutcome, StepError, Task, TaskSpec, TestRuntime, TestSettings, WaitAnswer,
+    sets::{SignalWaitEndReason, TestRuntimeReason},
 };
 use horsies_test_support::database::TestDatabase;
 

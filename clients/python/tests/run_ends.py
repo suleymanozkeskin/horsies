@@ -6,7 +6,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Final, TypeAliasType, get_args
 
-import horsies
+
+import horsies.sets
 from tests.json_values import JsonObject, object_of, text_of
 
 RETURNED_CODE: Final = 'FAILED_OUTCOME_RETURNED'
@@ -34,29 +35,29 @@ class EndCodes:
 
 
 TASK_ENDS: Final = EndCodes(
-    failures=codes_of(horsies.TaskRunEndFailure),
-    cancels=codes_of(horsies.TaskRunEndCancel),
-    deadlines=codes_of(horsies.TaskRunEndDeadline),
+    failures=codes_of(horsies.sets.TaskRunEndFailure),
+    cancels=codes_of(horsies.sets.TaskRunEndCancel),
+    deadlines=codes_of(horsies.sets.TaskRunEndDeadline),
 )
 WORKFLOW_ENDS: Final = EndCodes(
-    failures=codes_of(horsies.WorkflowRunEndFailure),
-    cancels=codes_of(horsies.WorkflowRunEndCancel),
-    deadlines=codes_of(horsies.WorkflowRunEndDeadline),
+    failures=codes_of(horsies.sets.WorkflowRunEndFailure),
+    cancels=codes_of(horsies.sets.WorkflowRunEndCancel),
+    deadlines=codes_of(horsies.sets.WorkflowRunEndDeadline),
 )
 CHILD_ENDS: Final = EndCodes(
-    failures=codes_of(horsies.ChildEndFailure),
-    cancels=codes_of(horsies.ChildEndCancel),
-    deadlines=codes_of(horsies.ChildEndDeadline),
+    failures=codes_of(horsies.sets.ChildEndFailure),
+    cancels=codes_of(horsies.sets.ChildEndCancel),
+    deadlines=codes_of(horsies.sets.ChildEndDeadline),
 )
 NODE_ENDS: Final = EndCodes(
-    failures=codes_of(horsies.NodeEndFailure),
-    cancels=codes_of(horsies.NodeEndCancel),
-    deadlines=codes_of(horsies.NodeEndDeadline),
+    failures=codes_of(horsies.sets.NodeEndFailure),
+    cancels=codes_of(horsies.sets.NodeEndCancel),
+    deadlines=codes_of(horsies.sets.NodeEndDeadline),
 )
 STEP_ENDS: Final = EndCodes(
-    failures=codes_of(horsies.StepEndFailure),
-    cancels=codes_of(horsies.StepEndCancel),
-    deadlines=codes_of(horsies.StepEndDeadline),
+    failures=codes_of(horsies.sets.StepEndFailure),
+    cancels=codes_of(horsies.sets.StepEndCancel),
+    deadlines=codes_of(horsies.sets.StepEndDeadline),
 )
 
 

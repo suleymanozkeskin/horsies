@@ -5,6 +5,8 @@ use std::time::Duration;
 
 use horsies::*;
 
+use horsies::sets::*;
+
 use crate::app_calls::origin_text;
 use crate::fixtures::*;
 use crate::{read, read_reason};
@@ -632,7 +634,10 @@ pub fn end_hook_inputs(order: Order, receipt: Receipt) -> (RunEndKind, RunEndKin
     let kinds = (durable.end_kind(), graph.end_kind(), step.end_kind());
     match step.end {
         StepEnd::Ended(outcome) => step_ended(outcome),
-        StepEnd::ChildKeptRunning { child, parent_ended_at } => read((child, parent_ended_at)),
+        StepEnd::ChildKeptRunning {
+            child,
+            parent_ended_at,
+        } => read((child, parent_ended_at)),
     }
     kinds
 }

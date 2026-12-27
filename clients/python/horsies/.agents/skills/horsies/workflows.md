@@ -24,9 +24,20 @@ from datetime import timedelta
 
 import horsies
 from horsies import (
-    AllOf, AsyncAttempt, Completed, Err, Execution, GraphBuilder, GraphEnd, NodeNotEnded, NodeOutcome, NotCompleted, Ok,
-    TaskResult, outcomes_of,
+    AllOf,
+    AsyncAttempt,
+    Completed,
+    Err,
+    Execution,
+    GraphBuilder,
+    GraphEnd,
+    NodeNotEnded,
+    NotCompleted,
+    Ok,
+    TaskResult,
+    outcomes_of,
 )
+from horsies.sets import NodeOutcome
 
 
 @dataclass(frozen=True)

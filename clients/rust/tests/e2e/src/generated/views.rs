@@ -211,10 +211,10 @@ pub trait ReasonView {
 
 macro_rules! view_reason_set {
     ($set:ident { $($variant:ident),+ $(,)? }) => {
-        impl ReasonView for horsies::$set {
+        impl ReasonView for horsies::sets::$set {
             fn view(&self) -> Value {
                 match self {
-                    $(horsies::$set::$variant(reason) => { view_reason_variant!($variant, reason) },)+
+                    $(horsies::sets::$set::$variant(reason) => { view_reason_variant!($variant, reason) },)+
                 }
             }
         }
@@ -302,7 +302,7 @@ pub fn view_of_step_outcome(
 pub fn view_of_durable_child_outcome(
     outcome: &Result<
         crate::generated::palette_types::PaletteNodeValue,
-        StepError<GenError, horsies::DurableChildEndReason>,
+        StepError<GenError, horsies::sets::DurableChildEndReason>,
     >,
 ) -> Value {
     match outcome {
@@ -314,7 +314,7 @@ pub fn view_of_durable_child_outcome(
 pub fn view_of_graph_child_outcome(
     outcome: &Result<
         crate::generated::palette_types::PaletteNodeValue,
-        StepError<NoError, horsies::GraphChildEndReason>,
+        StepError<NoError, horsies::sets::GraphChildEndReason>,
     >,
 ) -> Value {
     match outcome {
