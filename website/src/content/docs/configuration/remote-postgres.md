@@ -61,6 +61,30 @@ The command exits with 8 when it prints a problem, with 7 when it prints finding
 
 A connection to a host that vanished (a failover, a cable, a NAT table that dropped it) stays open on the client until the operating system gives up. `Database.tcp_user_timeout` (30 s by default) bounds the time that unacknowledged data stays on a connection, and `Database.recycle_after` (30 min by default) replaces old connections. Lower `tcp_user_timeout` for a network that drops connections.
 
+## Several Hosts in One URL
+
+The database URL can name 1 to 16 hosts, for example a primary and its standby. The form is the same in the three clients, and `pooler_session_url` takes it too.
+
+```python
+from horsies import Database
+
+database = Database(
+    url="postgresql://horsies@db-1.example.com:5432,db-2.example.com:5432/horsies?connect_timeout=5",
+)
+```
+
+| Parameter of the URL | Default | Effect with several hosts |
+|----------------------|---------|---------------------------|
+| `load_balance_hosts` | `disable` | `disable`: each new connection tries the hosts in the order of the URL. `random`: each new connection tries them in a random order. |
+| `connect_timeout` | 10 s | The time for the TCP connection to one address of a host: 1 to 3,600 seconds. |
+| `target_session_attrs` | `read-write` | `read-write`: a server that takes no writes, such as a standby, is refused at connect, and the next host is tried. `any`: the first host that answers is used, also when it takes no writes. `read-only` is refused, because horsies writes. |
+
+**A host that drops packets.** When the name of the host has one address, the host costs a new connection one `connect_timeout`. Then the next host is tried. A worker and an app start in this case, and the beats of a running worker reach the next host.
+
+**A promoted standby.** With the default `target_session_attrs`, a new connection goes to the first host in the order that takes writes. So it reaches the standby after its promotion, when each host before it is refused, drops packets or takes no writes. An open connection stays on its server. When that server refuses a write because it takes none, horsies closes the connection and opens a new one for later work. Until a host takes writes, no beat is confirmed, and a worker stops itself after `self_stop_after` (120 s by default). See [Heartbeats & Recovery](/horsies/workers/heartbeats-recovery/).
+
+**Limit: a host that accepts the connection and then sends nothing.** A frozen server process is an example. `connect_timeout` does not end the wait for such a host. The whole attempt ends after `connect_timeout` × the number of hosts, and the hosts after it are not tried. With `load_balance_hosts=disable`, each new attempt meets the same host first. See [issue #3071](https://github.com/suleymanozkeskin/horsies/issues/3071).
+
 ## Many Workers: A Transaction Pooler
 
 A server with few connection slots cannot serve many workers on direct connections. Put a transaction pooler in front of it, and give `Database` the direct URL as `pooler_session_url`. See [Database Config](/horsies/configuration/broker-config/#behind-a-transaction-pooler) and [PgBouncer](/horsies/troubleshooting/pgbouncer/).
